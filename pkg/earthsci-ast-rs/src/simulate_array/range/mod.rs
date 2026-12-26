@@ -1306,6 +1306,17 @@ impl RhsProgram {
         Some(r)
     }
 
+    /// The positions in [`Self::parameters`] of the scalar parameters
+    /// [`Self::eval_into`] may read, in order: what it writes does not depend
+    /// on the others, so a caller that compares two parameter vectors may
+    /// leave them out. `None` where that is not known (a program without a
+    /// native tape), and then it may read all of them.
+    pub fn parameter_reads(&self) -> Option<Vec<usize>> {
+        let tape = self.inner.tape.as_ref()?;
+        let read = tape.params_read.iter().enumerate();
+        Some(read.filter_map(|(k, &r)| r.then_some(k)).collect())
+    }
+
     /// The program as an XLA emission fragment ([`crate::XlaFragment`]),
     /// for a caller that emits it into a larger XLA computation of its own
     /// (a whole integrator step) rather than running it through
@@ -1526,7 +1537,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], &[])
+        lanes::build(self, &kind, capacity, false, &[], &[], &[])
     }
 
     /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
@@ -1542,7 +1553,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays, &[])
+        lanes::build(self, &kind, capacity, false, arrays, &[], &[])
     }
 
     /// [`Self::lanes`] whose lanes may belong to columns that differ in the
@@ -1563,7 +1574,27 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], inputs)
+        lanes::build(self, &kind, capacity, false, &[], inputs, &[])
+    }
+
+    /// [`Self::lanes_with_inputs`] whose lanes may also differ in the scalar
+    /// parameters `scalars`, each of which a lane holds as it holds a state: a
+    /// 0-d block of [`LaneProgram::layout`]'s `aux`, after the program's own
+    /// and in the order named, that a call is given with the lane's state. What
+    /// depends on one is computed per lane in the call and never gathered, so a
+    /// lane's new value (its own step length) costs no gather. The value in the
+    /// parameter vector is not read.
+    pub fn lanes_with_scalars(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        inputs: &[String],
+        scalars: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, &[], inputs, scalars)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).

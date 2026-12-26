@@ -446,9 +446,9 @@ pub fn check_forms_beyond_a_column() {
 /// Levels of a column whose rates read arrays over the level (`kz`, `tab`),
 /// a scalar (`gain`) and state-free observeds of them (`kf`, `tg`, `phase`):
 /// at the lane's own level, at another the level decides (`6 - k`, `ord[k]`),
-/// and in an observed of the time (`wave`); `extra` is one more term of the
+/// and in an observed of `time` (`wave`); `extra` is one more term of the
 /// rate. `w`, `ord` and `b` are the same in every column.
-fn levels(extra: Value) -> Value {
+fn levels(extra: Value, time: Value) -> Value {
     let r = json!({"k": {"from": "lev"}, "s": {"from": "sp"}});
     let at = |v: &str, subs: &[Value]| ix(json!(v), subs);
     let (k, s) = (json!("k"), json!("s"));
@@ -483,7 +483,7 @@ fn levels(extra: Value) -> Value {
                 {"lhs": "kf", "rhs": over(op("*", json!(["gain", at("kz", std::slice::from_ref(&k))])))},
                 {"lhs": "tg", "rhs": faq(json!(["k", "s"]), r.clone(),
                     op("+", json!(["phase", at("tab", &[k.clone(), s.clone()])])))},
-                {"lhs": "wave", "rhs": over(op("*", json!([op("cos", json!(["t"])),
+                {"lhs": "wave", "rhs": over(op("*", json!([op("cos", json!([time])),
                     at("kz", std::slice::from_ref(&k))])))},
                 {"lhs": {"op": "D", "args": ["q"], "wrt": "t"}, "rhs": faq(json!(["k", "s"]), r,
                     op("+", json!([
@@ -501,6 +501,157 @@ fn levels(extra: Value) -> Value {
     })
 }
 
+/// Lanes that each hold their own value of a scalar parameter, as a step
+/// length bound for each of them: one gather serves every value, and each lane
+/// has the bits of the whole program at its value. The parameter vectors of
+/// the lanes' calls hold NaN for it, which nothing reads.
+pub fn check_lanes_with_own_scalars() {
+    // A constant time exercises the separate time-independent rewrite,
+    // where phase must inherit lane dependence from gain.
+    for time in [json!("t"), json!(0.0)] {
+        check_held_scalars(time);
+    }
+}
+
+fn check_held_scalars(time: Value) {
+    let names = ["M.kz", "M.tab", "M.w", "M.ord"].map(String::from).to_vec();
+    let options = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(names),
+        ..Default::default()
+    };
+    let tab = ix(json!("tg"), &[json!("k"), json!("s")]);
+    let prog = rhs_program(&esm_problem(&levels(tab, time), (0.0, 1.0), options).expect("builds"))
+        .expect("program");
+    let kind = || LaneKind::Cells {
+        sets: vec!["lev".into(), "sp".into()],
+    };
+    let cells = LEV * SP;
+    let slot = |name: &str| {
+        (prog.forcing_slots().iter())
+            .position(|s| s.name == name)
+            .expect("a slot")
+    };
+    let base = prog.default_forcing();
+    let at = |e: usize| [(e % LEV + 1) as i32, (e / LEV + 1) as i32];
+    let all: Vec<i32> = (0..cells).flat_map(at).collect();
+    for (inputs, scalars) in [
+        (vec![], vec!["M.gain", "M.offset", "M.gain"]),
+        (vec!["M.kz", "M.tab"], vec!["M.offset", "M.gain", "M.gain"]),
+        (vec!["M.kz", "M.tab", "M.offset"], vec!["M.gain"]),
+    ] {
+        let own = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (inputs, scalars) = (own(&inputs), own(&scalars));
+        // The columns differ in the arrays that are gathered for each lane.
+        let columns: Vec<_> = (0..if inputs.is_empty() { 1 } else { 2 })
+            .map(|c| {
+                let set = (base
+                    .replace(slot("M.kz"), values(LEV, c + 20).into())
+                    .expect("kz"))
+                .replace(slot("M.tab"), values(cells, c + 40).into())
+                .expect("tab");
+                (set, values(cells, c))
+            })
+            .collect();
+        let vector = |gain: f64, offset: f64| {
+            let named = [
+                ("M.gain".to_string(), gain),
+                ("M.offset".to_string(), offset),
+            ];
+            (prog.parameter_vector(&named.into_iter().collect())).expect("parameters")
+        };
+        let held = |name: &str| scalars.iter().any(|s| s == name);
+        let shared_offset = if held("M.offset") { f64::NAN } else { 2.0 };
+        let shared = vector(f64::NAN, shared_offset);
+        let build = |cap: usize| {
+            (prog.lanes_with_scalars(kind(), cap, &inputs, &scalars)).expect("the lanes")
+        };
+        let table = build(cells);
+        let tables: Vec<_> = (columns.iter())
+            .map(|(set, _)| {
+                let mut one = table.lane_inputs();
+                (table.gather_lane_inputs(&mut one, &shared, 0.0, set, &all, cells))
+                    .expect("gathers");
+                one
+            })
+            .collect();
+        for cap in [1, 4, 32] {
+            let lanes = build(cap);
+            let held_blocks: Vec<_> = (lanes.layout().aux.iter())
+                .map(|b| (b.name.clone(), b.offset))
+                .collect();
+            let mut distinct = scalars.clone();
+            let mut seen = std::collections::HashSet::new();
+            distinct.retain(|name| seen.insert(name.clone()));
+            assert!(held_blocks.iter().map(|b| &b.0).eq(&distinct));
+            let mut ws = lanes.new_workspace();
+            let order: Vec<usize> = (0..2 * cells).map(|i| (i * 7) % (2 * cells)).collect();
+            for lot in order.chunks(cap) {
+                let mut gathered = lanes.lane_inputs();
+                let (mut u, mut du) = (vec![0.7; cap], vec![f64::NAN; cap]);
+                let mut aux = vec![0.5; cap * held_blocks.len()];
+                let (mut coordinates, mut ts, mut want) = (Vec::new(), Vec::new(), Vec::new());
+                for (l, &x) in lot.iter().enumerate() {
+                    let (c, e) = (x / cells % columns.len(), x % cells);
+                    let (set, state) = &columns[c];
+                    let (gain, t) = (0.1 + 0.3 * x as f64, 0.25 * (x % 5) as f64);
+                    let offset = if held("M.offset") {
+                        (x % 4) as f64
+                    } else {
+                        2.0
+                    };
+                    let mut whole = vec![f64::NAN; cells];
+                    let (p, mut own) = (vector(gain, offset), prog.new_workspace());
+                    (prog.eval_into(state, &[], &p, t, set, &mut whole, &mut own))
+                        .expect("the whole program");
+                    want.push(whole[e]);
+                    (lanes.copy_lane_inputs(&mut gathered, l, &tables[c], e)).expect("copies");
+                    u[l] = state[e];
+                    for (name, block) in &held_blocks {
+                        aux[block * cap + l] = if name == "M.gain" { gain } else { offset };
+                    }
+                    coordinates.extend(at(e));
+                    ts.push(t);
+                }
+                (lanes.eval_gathered_times_into(
+                    &u,
+                    &aux,
+                    &gathered,
+                    &shared,
+                    &ts,
+                    &coordinates,
+                    lot.len(),
+                    &mut du,
+                    &mut ws,
+                ))
+                .expect("the lanes");
+                for (l, want) in want.iter().enumerate() {
+                    let got = du[l];
+                    assert!(want.is_finite() && *want != 0.0);
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{cap} lanes: {got:e}, {want:e}"
+                    );
+                }
+            }
+        }
+    }
+    let refused = |inputs: &[&str], scalars: &[&str]| {
+        let own = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        (prog.lanes_with_scalars(kind(), 2, &own(inputs), &own(scalars)))
+            .expect_err("a name it cannot hold")
+            .to_string()
+    };
+    let error = refused(&[], &["M.kz"]);
+    assert!(
+        error.contains("`M.kz` is not a scalar parameter"),
+        "{error}"
+    );
+    let error = refused(&["M.gain"], &["M.gain"]);
+    assert!(error.contains("`M.gain` is named both"), "{error}");
+}
+
 /// Lanes of columns that differ in their arrays and scalars, in one call at
 /// their own times, against each column alone, bit for bit.
 pub fn check_lanes_of_many_columns() {
@@ -511,7 +662,7 @@ pub fn check_lanes_of_many_columns() {
             runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(names),
             ..Default::default()
         };
-        rhs_program(&esm_problem(&levels(extra), (0.0, 1.0), options).expect("builds"))
+        rhs_program(&esm_problem(&levels(extra, json!("t")), (0.0, 1.0), options).expect("builds"))
             .expect("program")
     };
     let picked = || {

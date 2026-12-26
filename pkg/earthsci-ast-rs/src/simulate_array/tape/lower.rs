@@ -1171,6 +1171,8 @@ pub(crate) struct TapeBuilder<'m> {
     /// Per `state_vars` entry: whether the lowering resolved a read of it
     /// ([`StateRef::read`]), set through [`Self::state_read_ix`].
     state_read: Vec<std::cell::Cell<bool>>,
+    /// Whether each of `param_names` has been read.
+    param_read: Vec<std::cell::Cell<bool>>,
     /// Every name the forcing buffer can serve, with the box a read of it
     /// compiles against ([`ForcingInputs`]).
     forcing_shapes: FxHashMap<String, DimU>,
@@ -1532,6 +1534,13 @@ impl<'m> TapeBuilder<'m> {
         Some(ix)
     }
 
+    /// The position of parameter `name`, which the program then reads.
+    fn param_read_ix(&self, name: &str) -> Option<usize> {
+        let ix = *self.param_ix.get(name)?;
+        self.param_read[ix].set(true);
+        Some(ix)
+    }
+
     fn new(
         var_shapes: &'m IndexMap<String, VarShape>,
         param_names: &'m [String],
@@ -1552,6 +1561,7 @@ impl<'m> TapeBuilder<'m> {
             });
         }
         let state_read = vec![std::cell::Cell::new(false); state_vars.len()];
+        let param_read = vec![std::cell::Cell::new(false); param_names.len()];
         let mut param_ix = FxHashMap::default();
         for (i, name) in param_names.iter().enumerate() {
             param_ix.entry(name.as_str()).or_insert(i);
@@ -1585,6 +1595,7 @@ impl<'m> TapeBuilder<'m> {
             state_vars,
             state_ix,
             state_read,
+            param_read,
             forcing_shapes: forcing.shapes.clone(),
             forcing_unsized: forcing.unsized_.clone(),
             discrete_forcing: forcing.discrete,
@@ -2866,7 +2877,7 @@ impl<'m> TapeBuilder<'m> {
                 }
             };
         }
-        if let Some(&i) = self.param_ix.get(name) {
+        if let Some(i) = self.param_read_ix(name) {
             return Ok(LV::Param(tape_index(i, "parameters")?));
         }
         if let Some(lv) = self.forcing_read(name)? {

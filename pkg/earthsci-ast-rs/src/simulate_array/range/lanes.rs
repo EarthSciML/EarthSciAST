@@ -4360,6 +4360,7 @@ pub(super) fn build(
     automatic: bool,
     arrays: &[String],
     inputs: &[String],
+    scalars: &[String],
 ) -> Result<LaneProgram, SimulateError> {
     let compiled = &*prog.inner.model;
     let precision = plain_precision(compiled, "lane")?;
@@ -4484,6 +4485,33 @@ pub(super) fn build(
         held_per_lane = compiled.with_slots_as_states(&per_lane);
         &held_per_lane
     };
+    // The scalar parameters held per lane are states no rule writes, too.
+    let mut held_scalars: Vec<String> = Vec::with_capacity(scalars.len());
+    let mut seen = HashSet::new();
+    for name in scalars {
+        if !compiled.param_index.contains_key(name) {
+            return Err(build_error(format!(
+                "`lanes`: `{name}` is not a scalar parameter of this program"
+            )));
+        }
+        if own.contains(name) {
+            return Err(build_error(format!(
+                "`lanes`: `{name}` is named both as an input gathered for each lane and as a \
+                 scalar each lane holds"
+            )));
+        }
+        if seen.insert(name) {
+            axes.insert(name.clone(), Vec::new());
+            held_scalars.push(name.clone());
+        }
+    }
+    let with_scalars;
+    let compiled: &ProgramModel = if held_scalars.is_empty() {
+        compiled
+    } else {
+        with_scalars = compiled.with_parameters_as_states(&held_scalars);
+        &with_scalars
+    };
     for rule in &compiled.observed_rules {
         let var = observed_var(rule);
         if !axes.get(var).is_none_or(Vec::is_empty) {
@@ -4519,8 +4547,9 @@ pub(super) fn build(
     } else {
         HashSet::new()
     };
-    let scalars = per_lane.iter().filter(|s| s.shape.is_empty());
-    broadcast.extend(scalars.map(|s| s.name.clone()));
+    let slots = per_lane.iter().filter(|s| s.shape.is_empty());
+    broadcast.extend(slots.map(|s| s.name.clone()));
+    broadcast.extend(held_scalars.iter().cloned());
     let carried = carried_states(
         prog, compiled, &axes, &sets, cells_mode, &broadcast, automatic,
     )?;
@@ -4550,6 +4579,7 @@ pub(super) fn build(
         .aux
         .iter()
         .filter(|n| !carried.contains(*n))
+        .chain(&held_scalars)
         .cloned()
         .collect();
     // Every state in `u` and `aux` carries every lane set; for `cells` the
@@ -4581,7 +4611,9 @@ pub(super) fn build(
     // with no lane form stays whole-domain (with every observed of `t` it
     // reads), one value per call; the program then serves a batch at one
     // time only, and a batch at mixed times is an error naming why.
-    let no_hoist = lane_dependent(compiled);
+    let mut no_hoist = lane_dependent(compiled);
+    // Nor does a gather read what a lane holds beside its state.
+    no_hoist.extend(held_scalars.iter().cloned());
     // The state-free observeds of what differs between the lanes differ too.
     if !own.is_empty() {
         for rule in &compiled.observed_rules {

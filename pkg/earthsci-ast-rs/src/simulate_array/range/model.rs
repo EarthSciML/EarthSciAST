@@ -194,6 +194,30 @@ impl ProgramModel {
         m
     }
 
+    /// This model with the scalar parameters `names` as 0-d states no rule
+    /// writes: what depends on one is then computed per lane, as what depends
+    /// on another state is. They keep their places in the parameter vector,
+    /// whose values there nothing reads.
+    pub(in crate::simulate_array) fn with_parameters_as_states(
+        &self,
+        names: &[String],
+    ) -> ProgramModel {
+        let mut m = self.keeping_rules(|_| true, |_| true);
+        for name in names {
+            m.var_shapes.insert(
+                name.clone(),
+                VarShape {
+                    shape: Vec::new(),
+                    origin: Vec::new(),
+                    flat_offset: m.n_states,
+                },
+            );
+            m.state_defaults.push(StateDefault::Scalar(None));
+            m.n_states += 1;
+        }
+        m
+    }
+
     /// An [`ArrayCompiled`] over this model with `var_shapes`, the given rules
     /// and `held`, and empty caches: the input a tape build reads.
     pub(in crate::simulate_array) fn shell(

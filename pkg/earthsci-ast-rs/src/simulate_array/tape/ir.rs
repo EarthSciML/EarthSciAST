@@ -3964,6 +3964,9 @@ pub(crate) struct TapeProgram {
     pub provenance: Vec<u32>,
     /// Length of the positional parameter vector this program binds.
     pub params_len: usize,
+    /// Whether the program may read each entry of that vector. One lowered
+    /// and dropped by a later pass counts as read.
+    pub params_read: Vec<bool>,
     /// Step 4: fused elementwise groups (`Instr::Fused` indexes here).
     pub fused: Vec<FusedSpec>,
     /// Lane programs (`Instr::Lanes` indexes here).
