@@ -279,7 +279,9 @@ func (e *expander) expand(node any) (any, bool, error) {
 					newnode["bindings"] = nb
 				}
 			}
-			body, err := expandApply(newnode, e.named, e.scope)
+			// Splice the references as written, so what holds one in the body can
+			// record its origin. Their expansions are in the memo.
+			body, err := expandApply(n, e.named, e.scope)
 			if err != nil {
 				return nil, false, err
 			}
@@ -299,20 +301,8 @@ func (e *expander) expand(node any) (any, bool, error) {
 					marked[templateOriginKey] = origin
 					entry.out = marked
 				case string:
-					// The name may be the expansion of the body, or of an argument
-					// it returns.
-					inner := []any{body}
-					args, _ := n["bindings"].(map[string]any)
-					expanded, _ := newnode["bindings"].(map[string]any)
-					for _, param := range sortedKeys(args) {
-						if expanded[param] == root {
-							inner = append(inner, args[param])
-						}
-					}
-					for _, ref := range inner {
-						if from := e.bareOrigin(ref); from != nil {
-							origin.Dead = append(origin.Dead, from.Dead...)
-						}
+					if inner := e.bareOrigin(body); inner != nil {
+						origin.Dead = append(slices.Clone(inner.Dead), origin.Dead...)
 					}
 					entry.origin = &origin
 				}

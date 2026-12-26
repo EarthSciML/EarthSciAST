@@ -482,6 +482,7 @@ CASES: list[tuple[str, str, str]] = [
             ("pointwise_lift", "pointwise_lift_through_references"),
             ("elementwise_lift", "subsystem_bare_name_application"),
             ("elementwise_lift", "dropped_binding_mismatch"),
+            ("elementwise_lift", "dropped_binding_nested"),
             ("elementwise_lift", "dropped_binding_in_subsystem"),
             ("elementwise_lift", "dropped_transform_binding"),
             ("equation_order", "transform_into_subsystem"),
