@@ -40,6 +40,11 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// output box, so the ghost zero-fill can be skipped (every element is
     /// overwritten by a segment copy).
     pub(in crate::simulate_array::tape) plan_full: Vec<bool>,
+    /// Per gather plan onto a box of at most [`SMALL_GATHER`] elements: the
+    /// row-major source position of each output element (`None` for a larger
+    /// box, or one with elements outside the source). Walking a plan has a
+    /// fixed cost that a few elements do not earn back.
+    pub(in crate::simulate_array::tape) plan_positions: Vec<Option<Box<[u32]>>>,
     /// Per `makearray` assembly: `true` when its regions cover the whole
     /// output box of every `Assemble` that uses it, so its zero fill can be
     /// skipped (every element is overwritten by a part).
@@ -161,6 +166,7 @@ impl Prepared {
             work: super::exec::program_work(prog),
             block_cuts,
             dy: dy::DyPlacement::of(prog, &guarded),
+            plan_positions: plan_positions(prog),
             plan_full: plans_full(prog),
             asm_covered: assemblies_covered(prog),
             node_elems: prog
@@ -235,6 +241,45 @@ fn plans_full(prog: &TapeProgram) -> Vec<bool> {
                 next == extent
             })
         })
+        .collect()
+}
+
+/// The largest box of [`Prepared::plan_positions`].
+const SMALL_GATHER: usize = 128;
+
+/// See [`Prepared::plan_positions`].
+fn plan_positions(prog: &TapeProgram) -> Vec<Option<Box<[u32]>>> {
+    let positions = |(plan, full): (&GatherPlan, bool)| {
+        let n: usize = plan.shape.iter().product();
+        if !full || n == 0 || n > SMALL_GATHER {
+            return None;
+        }
+        let (base, strides) = super::exec::gather_strides(plan, &rm_strides(&plan.src_shape));
+        // Each axis's source index, by output index.
+        let along: Vec<Vec<i64>> = (plan.segs.iter().zip(&plan.shape))
+            .map(|(segs, &extent)| {
+                let mut at = vec![0; extent];
+                for &(o, l, s) in segs {
+                    for k in 0..l {
+                        at[o + k] = (s + k) as i64;
+                    }
+                }
+                at
+            })
+            .collect();
+        (0..n)
+            .map(|flat| {
+                let (mut rest, mut p) = (flat, base);
+                for d in (0..plan.shape.len()).rev() {
+                    p += strides[d] * along[d][rest % plan.shape[d]];
+                    rest /= plan.shape[d];
+                }
+                u32::try_from(p).ok()
+            })
+            .collect()
+    };
+    (prog.tables.plans.iter().zip(plans_full(prog)))
+        .map(positions)
         .collect()
 }
 

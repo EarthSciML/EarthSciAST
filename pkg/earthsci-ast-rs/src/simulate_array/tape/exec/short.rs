@@ -1,0 +1,780 @@
+//! Fused groups over small boxes.
+//!
+//! A call of a few lanes runs a group over a box of one to a few hundred
+//! elements. The chunked loops of [`super::fused`] then spend their time
+//! around the loops: each operand is resolved for each micro-op, each kernel
+//! has a loop per kind of operand, and each loop starts with a scalar part. A
+//! group over a small box is executed here instead: its operands are laid out
+//! in one table per piece of a run, every kernel is one loop over blocks of
+//! [`BLOCK`] elements, and the registers lie [`SHORT`] elements apart, so they
+//! share the nearest cache.
+//!
+//! The kernels are the same scalar functions applied to the same elements in
+//! the same order, so every value has the bits the chunked loops give it.
+
+use super::super::super::scalar_ops::{with_bin_kernel, with_un_kernel};
+use super::super::super::{BinCode, UnCode};
+use super::super::ir::*;
+use super::fused::{
+    Group, MSrc, chunk_takes, flag, fold_chunk, fold_chunk_trail, with_bin2_kernels,
+};
+use smallvec::SmallVec;
+
+/// The most elements of a run executed at a time, and the distance between
+/// registers.
+const SHORT: usize = 128;
+
+/// The elements a kernel computes at a time. A run is rounded up to whole
+/// blocks; what is computed past its end stays in the registers and is read by
+/// nothing.
+const BLOCK: usize = 4;
+
+type Block = [f64; BLOCK];
+
+/// What a group's micro-ops need to run here, worked out once per program.
+#[derive(Clone, Debug)]
+pub(crate) struct ShortCode {
+    ops: Vec<ShortOp>,
+    /// How each input is found for a run.
+    inputs: Vec<InputAt>,
+    /// Registers, the input registers included.
+    n_regs: usize,
+    group: GroupCode,
+}
+
+/// The runs of a group and what surrounds its micro-ops, laid out for one
+/// pass over the whole box.
+#[derive(Clone, Debug)]
+struct GroupCode {
+    runs: Vec<FusedRun>,
+    pieces: Vec<Piece>,
+    /// Per input, how a read of the whole box goes through its plan.
+    whole: Vec<Option<Positions>>,
+    /// The inputs brought to a register before the micro-ops of a run.
+    loads: Vec<u16>,
+    fold: Option<FoldKernel>,
+}
+
+/// At most [`SHORT`] elements of a run.
+#[derive(Clone, Debug)]
+struct Piece {
+    run: usize,
+    done: usize,
+    len: usize,
+    /// Per entry of [`GroupCode::loads`], the read through its plan.
+    reads: Vec<Option<Positions>>,
+}
+
+/// The source position of each element of a row read through a plan.
+type Positions = Box<[u32]>;
+
+/// The positions the box elements `at` read through `plan`, or `None` when
+/// one of them lies outside its source.
+fn positions(plan: &ChunkGather, at: std::ops::Range<usize>) -> Option<Positions> {
+    at.map(|k| u32::try_from(plan.src_offset(k)?).ok())
+        .collect()
+}
+
+/// The most runs of a group [`run_group`] runs.
+const MAX_RUNS: usize = 256;
+
+/// The largest box of such a group. A larger one spends little of its time
+/// around the loops.
+const MAX_ELEMS: usize = 1024;
+
+/// Folds `c` values at box offset `at` into a group's reduction, whose shape
+/// is the second argument ([`FusedReduce`]'s `n_inner`, or its `trail`).
+type FoldKernel = unsafe fn(acc: *mut f64, n: usize, at: usize, init: f64, v: *const f64, c: usize);
+
+#[derive(Clone, Copy, Debug)]
+struct ShortOp {
+    kernel: Kernel,
+    /// The operands' entries in the operand table.
+    a: u16,
+    b: u16,
+    c: u16,
+    out: u16,
+    /// The output the micro-op may write instead of its register.
+    direct: u16,
+}
+
+/// `dst[k] = f(a[k], b[k], c[k])` for the first `len` elements at least, one
+/// instance per scalar function.
+type Kernel = unsafe fn(dst: *mut f64, len: usize, a: &At, b: &At, c: &At);
+
+/// How a kernel runs a scalar function that captures nothing.
+#[derive(Clone, Copy)]
+enum Loop {
+    /// Over whole blocks.
+    Blocks,
+    /// Over the run's elements alone, for a function whose cost is per element.
+    Each,
+}
+
+fn kernel_of<F: Fn(f64, f64, f64) -> f64 + Copy>(_: F, how: Loop) -> Kernel {
+    const { assert!(std::mem::size_of::<F>() == 0) };
+    #[cfg(target_arch = "x86_64")]
+    if super::simd_level() != super::SimdLevel::Generic {
+        // SAFETY of the call: the level says the processor has AVX2.
+        return match how {
+            Loop::Blocks => blocks_avx2::<F>,
+            Loop::Each => each_avx2::<F>,
+        };
+    }
+    match how {
+        Loop::Blocks => blocks::<F>,
+        Loop::Each => each::<F>,
+    }
+}
+
+/// The value of a function type that captures nothing.
+#[inline(always)]
+fn the<F: Copy>() -> F {
+    const { assert!(std::mem::size_of::<F>() == 0) };
+    // SAFETY: a value of no size is read from any aligned pointer, and the one
+    // `kernel_of` was given shows that the type has a value.
+    unsafe { std::ptr::NonNull::<F>::dangling().read() }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blocks_avx2<F: Fn(f64, f64, f64) -> f64 + Copy>(
+    dst: *mut f64,
+    len: usize,
+    a: &At,
+    b: &At,
+    c: &At,
+) {
+    unsafe { blocks::<F>(dst, len, a, b, c) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn each_avx2<F: Fn(f64, f64, f64) -> f64 + Copy>(
+    dst: *mut f64,
+    len: usize,
+    a: &At,
+    b: &At,
+    c: &At,
+) {
+    unsafe { each::<F>(dst, len, a, b, c) }
+}
+
+/// See [`Loop::Blocks`].
+#[inline(always)]
+unsafe fn blocks<F: Fn(f64, f64, f64) -> f64 + Copy>(
+    dst: *mut f64,
+    len: usize,
+    a: &At,
+    b: &At,
+    c: &At,
+) {
+    // A step is 0 or a block. Operands that all step share one index.
+    if a.step & b.step & c.step == BLOCK {
+        let [a, b, c] = [a, b, c].map(|x| At {
+            ptr: x.ptr,
+            step: BLOCK,
+        });
+        unsafe { block_loop::<F>(dst, len, a, b, c) }
+    } else {
+        unsafe { block_loop::<F>(dst, len, *a, *b, *c) }
+    }
+}
+
+#[inline(always)]
+unsafe fn block_loop<F: Fn(f64, f64, f64) -> f64 + Copy>(
+    dst: *mut f64,
+    len: usize,
+    mut a: At,
+    mut b: At,
+    mut c: At,
+) {
+    let f = the::<F>();
+    let mut j = 0;
+    while j < len {
+        unsafe {
+            let x: Block = a.ptr.cast::<Block>().read();
+            let y: Block = b.ptr.cast::<Block>().read();
+            let z: Block = c.ptr.cast::<Block>().read();
+            let mut r: Block = [0.0; BLOCK];
+            for l in 0..BLOCK {
+                r[l] = f(x[l], y[l], z[l]);
+            }
+            dst.add(j).cast::<Block>().write(r);
+        }
+        for p in [&mut a, &mut b, &mut c] {
+            p.ptr = p.ptr.wrapping_add(p.step);
+        }
+        j += BLOCK;
+    }
+}
+
+/// See [`Loop::Each`].
+#[inline(always)]
+unsafe fn each<F: Fn(f64, f64, f64) -> f64 + Copy>(
+    dst: *mut f64,
+    len: usize,
+    a: &At,
+    b: &At,
+    c: &At,
+) {
+    let f = the::<F>();
+    let at = |p: &At, k: usize| unsafe { *p.ptr.add(if p.step == 0 { 0 } else { k }) };
+    for k in 0..len {
+        unsafe { *dst.add(k) = f(at(a, k), at(b, k), at(c, k)) };
+    }
+}
+
+#[inline(always)]
+unsafe fn fold<F: Fn(f64, f64) -> f64 + Copy, const TRAIL: bool>(
+    acc: *mut f64,
+    n: usize,
+    at: usize,
+    init: f64,
+    v: *const f64,
+    c: usize,
+) {
+    unsafe {
+        if TRAIL {
+            fold_chunk_trail(acc, n, at, init, v, c, the::<F>())
+        } else {
+            fold_chunk(acc, n, at, init, v, c, the::<F>())
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fold_avx2<F: Fn(f64, f64) -> f64 + Copy, const TRAIL: bool>(
+    acc: *mut f64,
+    n: usize,
+    at: usize,
+    init: f64,
+    v: *const f64,
+    c: usize,
+) {
+    unsafe { fold::<F, TRAIL>(acc, n, at, init, v, c) }
+}
+
+fn fold_kernel_of<F: Fn(f64, f64) -> f64 + Copy>(_: F, trail: bool) -> FoldKernel {
+    #[cfg(target_arch = "x86_64")]
+    if super::simd_level() != super::SimdLevel::Generic {
+        return if trail {
+            fold_avx2::<F, true>
+        } else {
+            fold_avx2::<F, false>
+        };
+    }
+    if trail {
+        fold::<F, true>
+    } else {
+        fold::<F, false>
+    }
+}
+
+impl GroupCode {
+    fn of(fs: &FusedSpec) -> GroupCode {
+        let runs = fs.schedule.expanded();
+        let loads: Vec<u16> = (fs.inputs.iter().enumerate())
+            .filter(|(_, inp)| inp.load_reg != GroupIx::MAX)
+            .map(|(i, _)| i as u16)
+            .collect();
+        let mut pieces = Vec::new();
+        for (run, r) in runs.iter().enumerate() {
+            for done in (0..r.len as usize).step_by(SHORT) {
+                let len = (r.len as usize - done).min(SHORT);
+                let at = r.out_off as usize + done;
+                pieces.push(Piece {
+                    run,
+                    done,
+                    len,
+                    reads: (loads.iter())
+                        .map(|&i| positions(fs.inputs[i as usize].gather.as_deref()?, at..at + len))
+                        .collect(),
+                });
+            }
+        }
+        let fold = fs.reduce.as_ref().map(|r| {
+            let op = &r.op;
+            macro_rules! k {
+                ($f:expr) => {
+                    fold_kernel_of(|x: f64, y: f64| $f(x, y), r.trail != 1)
+                };
+            }
+            with_bin_kernel!(f64, op, k)
+        });
+        GroupCode {
+            runs,
+            pieces,
+            whole: (fs.inputs.iter())
+                .map(|inp| {
+                    let plan = inp.gather.as_deref().filter(|g| g.whole)?;
+                    positions(plan, 0..fs.n_elems())
+                })
+                .collect(),
+            loads,
+            fold,
+        }
+    }
+}
+
+/// The kernel of a micro-op, or `None` for one the chunked loops alone run.
+fn kernel(m: &MicroOp) -> Option<Kernel> {
+    Some(match m {
+        MicroOp::Bin { op, .. } => {
+            let how = match op {
+                BinCode::Pow | BinCode::Atan2 => Loop::Each,
+                _ => Loop::Blocks,
+            };
+            macro_rules! k {
+                ($f:expr) => {
+                    kernel_of(|x: f64, y: f64, _: f64| $f(x, y), how)
+                };
+            }
+            with_bin_kernel!(f64, op, k)
+        }
+        MicroOp::Bin2 { op1, op2, swap, .. } => {
+            macro_rules! k {
+                ($f1:ident, $f2:ident) => {
+                    if *swap {
+                        kernel_of(move |x, y, z| $f2(z, $f1(x, y)), Loop::Blocks)
+                    } else {
+                        kernel_of(move |x, y, z| $f2($f1(x, y), z), Loop::Blocks)
+                    }
+                };
+            }
+            with_bin2_kernels!(op1, op2, k)
+        }
+        MicroOp::Un { op, .. } => {
+            let how = match op {
+                UnCode::Sqrt | UnCode::Abs | UnCode::Not => Loop::Blocks,
+                _ => Loop::Each,
+            };
+            macro_rules! k {
+                ($f:expr) => {
+                    kernel_of(|x: f64, _: f64, _: f64| $f(x), how)
+                };
+            }
+            with_un_kernel!(f64, op, k)
+        }
+        MicroOp::Neg { .. } => kernel_of(|x: f64, _, _| -x, Loop::Blocks),
+        MicroOp::Mov { .. } => kernel_of(|x: f64, _, _| x, Loop::Blocks),
+        MicroOp::Select { .. } => kernel_of(
+            |x: f64, y: f64, z: f64| std::hint::select_unpredictable(z != 0.0, x, y),
+            Loop::Blocks,
+        ),
+        MicroOp::Scan { .. } | MicroOp::Load { .. } => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InputAt {
+    /// At the box offset of the run.
+    Aligned,
+    /// In its own register.
+    Register(u16),
+    /// At shifted offset `s`: the elements in order, in register `r` when they
+    /// are apart, or one element for the whole run.
+    Shifted(u16),
+    ShiftedRegister(u16, u16),
+    ShiftedOne(u16),
+}
+
+const NONE: u16 = u16::MAX;
+
+/// One operand: its first element and how far the next block is (0 for a value
+/// the whole run shares, held in a block of its own).
+#[derive(Clone, Copy, Debug)]
+struct At {
+    ptr: *const f64,
+    step: usize,
+}
+
+/// The buffers a group is run with, kept between groups.
+#[derive(Default)]
+pub(super) struct ShortScratch {
+    table: Vec<At>,
+    /// The shared values, a block each: the scalars, then the inputs that are
+    /// one element per run.
+    shared: Vec<Block>,
+    /// Copies of the inputs of a run that does not end with a block.
+    padded: Vec<f64>,
+}
+
+impl ShortCode {
+    /// [`Self::of`], worked out the first time `fs` runs.
+    fn cached(fs: &FusedSpec) -> Option<&ShortCode> {
+        fs.short.get_or_init(|| ShortCode::of(fs)).as_ref()
+    }
+
+    /// The code of `fs`, or `None` when its box is large or it has a micro-op
+    /// the chunked loops alone execute.
+    fn of(fs: &FusedSpec) -> Option<ShortCode> {
+        if fs.n_elems() > MAX_ELEMS || fs.schedule.n_runs > MAX_RUNS || !fs.scan_fuse.is_empty() {
+            return None;
+        }
+        let n_regs = fs.n_regs as usize + fs.n_load_regs as usize;
+        let n_table = n_regs + fs.scalars.len() + fs.inputs.len();
+        if n_table >= NONE as usize || fs.outputs.len() >= NONE as usize {
+            return None;
+        }
+        let at = |m: &MRef| match *m {
+            MRef::Reg(r) => r,
+            MRef::Scal(i) => (n_regs + i as usize) as u16,
+            MRef::In(i) => (n_regs + fs.scalars.len() + i as usize) as u16,
+        };
+        let mut ops = Vec::with_capacity(fs.micro.len());
+        for m in &fs.micro {
+            let (a, b, c, out) = match m {
+                MicroOp::Bin { a, b, out, .. } => (at(a), at(b), at(b), *out),
+                MicroOp::Bin2 { a, b, c, out, .. } => (at(a), at(b), at(c), *out),
+                MicroOp::Un { a, out, .. } | MicroOp::Neg { a, out } | MicroOp::Mov { a, out } => {
+                    (at(a), at(a), at(a), *out)
+                }
+                MicroOp::Select { cond, a, b, out } => (at(a), at(b), at(cond), *out),
+                MicroOp::Scan { .. } | MicroOp::Load { .. } => return None,
+            };
+            ops.push(ShortOp {
+                kernel: kernel(m)?,
+                a,
+                b,
+                c,
+                out,
+                direct: NONE,
+            });
+        }
+        for &(mi, k) in &fs.direct {
+            ops[mi as usize].direct = k as u16;
+        }
+        let inputs = fs.inputs.iter().map(|inp| match inp.shifted_ix {
+            None if inp.load_reg != GroupIx::MAX => InputAt::Register(inp.load_reg),
+            None => InputAt::Aligned,
+            Some(s) if inp.load_reg != GroupIx::MAX => InputAt::ShiftedRegister(s, inp.load_reg),
+            Some(s) if inp.elem_stride == 0 => InputAt::ShiftedOne(s),
+            Some(s) => InputAt::Shifted(s),
+        });
+        Some(ShortCode {
+            ops,
+            inputs: inputs.collect(),
+            n_regs,
+            group: GroupCode::of(fs),
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static RAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f` with every group in the chunked executor.
+#[cfg(test)]
+pub(in crate::simulate_array::tape) fn without_short_groups<R>(f: impl FnOnce() -> R) -> R {
+    let was = ENABLED.replace(false);
+    let r = f();
+    ENABLED.set(was);
+    r
+}
+
+/// The groups this thread ran here since the last call.
+#[cfg(test)]
+pub(in crate::simulate_array::tape) fn take_short_groups() -> usize {
+    RAN.replace(0)
+}
+
+/// Run group `g` over its whole box, or do nothing and return `false` when it
+/// is not one this executor runs: the reads through a plan, the micro-ops run
+/// by run, and the fold of its reduction, each without the bookkeeping that
+/// windows, chunks and repeated reads need.
+///
+/// # Safety
+/// As for `exec_fused`, with `g` resolved for this call, its accumulator
+/// seeded unless it seeds itself, and `regs` its register file.
+pub(super) unsafe fn run_group(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if super::simd_level() != super::SimdLevel::Generic {
+        // SAFETY: the level says the processor has AVX2.
+        return unsafe { run_group_avx2(g, scratch, regs) };
+    }
+    unsafe { run_group_body(g, scratch, regs) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn run_group_avx2(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) -> bool {
+    unsafe { run_group_body(g, scratch, regs) }
+}
+
+/// See [`run_group`].
+#[inline(always)]
+unsafe fn run_group_body(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) -> bool {
+    #[cfg(test)]
+    if !ENABLED.get() {
+        return false;
+    }
+    let fs = g.fs;
+    let Some(code) = ShortCode::cached(fs) else {
+        return false;
+    };
+    let group = &code.group;
+    // An index gather with no table reads its subscripts in the chunked loop.
+    let ready = |&i: &u16| {
+        let i = i as usize;
+        fs.inputs[i].index.is_none() || matches!(g.idx.get(i), Some(Some(_)))
+    };
+    if crate::precision::is_f32() || !group.loads.iter().all(ready) {
+        return false;
+    }
+    #[cfg(test)]
+    RAN.set(RAN.get() + 1);
+    let n = fs.n_elems();
+    for f in g.whole_src.0 {
+        // SAFETY: the box holds the group's elements, and every position lies
+        // in the plan's source.
+        unsafe {
+            match &group.whole[f.input] {
+                Some(pos) => read_at(f.src, pos, f.dst),
+                None => (*f.gather).fill(f.src, 0, n, f.dst),
+            }
+        }
+    }
+    scratch.start(code, g.svals, regs);
+    let reg = |r: GroupIx| regs.wrapping_add(r as usize * SHORT);
+    for piece in &group.pieces {
+        let run = &group.runs[piece.run];
+        let (done, len) = (piece.done, piece.len);
+        let at = run.out_off as usize + done;
+        for (&i, planned) in group.loads.iter().zip(&piece.reads) {
+            let i = i as usize;
+            let inp = &fs.inputs[i];
+            let (src, dst) = (g.bases[i], reg(inp.load_reg));
+            // SAFETY: each source is its input's live box, each position lies
+            // in it, and a register holds a run.
+            unsafe {
+                if let Some(plan) = inp.gather.as_deref() {
+                    match planned {
+                        Some(pos) => read_at(src, pos, dst),
+                        None => plan.fill(src, at, len, dst),
+                    }
+                } else if let Some(Some(t)) = g.idx.get(i).filter(|_| inp.index.is_some()) {
+                    let pos = &t.pos[at..at + len];
+                    if t.all_in {
+                        read_at(src, pos, dst);
+                        continue;
+                    }
+                    for (k, &p) in pos.iter().enumerate() {
+                        *dst.add(k) = if p == GATHER_GHOST {
+                            0.0
+                        } else {
+                            *src.add(p as usize)
+                        };
+                    }
+                } else if let Some(s) = inp.shifted_ix
+                    && run.in_off[s as usize] != GHOST_OFF
+                {
+                    let from = src.offset(run.in_off[s as usize] as isize);
+                    for k in 0..len {
+                        let k = done + k;
+                        *dst.add(k - done) = *from.offset(k as isize * inp.elem_stride as isize);
+                    }
+                }
+            }
+        }
+        let r = Run {
+            in_off: &run.in_off,
+            at,
+            done,
+            len,
+            bases: g.bases,
+            outs: g.outs,
+        };
+        unsafe { run_short(fs, code, scratch, regs, &r) };
+        if let (Some(fold), Some(r)) = (group.fold, &fs.reduce) {
+            let n = if r.trail != 1 { r.trail } else { r.n_inner };
+            unsafe { fold(g.red, n, at, r.init, reg(r.reg), len) };
+        }
+    }
+    true
+}
+
+/// `dst[k] = src[pos[k]]`.
+#[inline(always)]
+unsafe fn read_at(src: *const f64, pos: &[u32], dst: *mut f64) {
+    for (k, &p) in pos.iter().enumerate() {
+        unsafe { *dst.add(k) = *src.add(p as usize) };
+    }
+}
+
+impl ShortScratch {
+    /// Lay out what every run of the group shares: the registers at `regs`
+    /// and the scalars.
+    fn start(&mut self, code: &ShortCode, svals: &[f64], regs: *mut f64) {
+        let n_in = code.inputs.len();
+        self.shared.clear();
+        self.shared.extend(svals.iter().map(|&v| [v; BLOCK]));
+        self.shared.resize(svals.len() + n_in, [0.0; BLOCK]);
+        self.table.clear();
+        self.table.extend((0..code.n_regs).map(|r| At {
+            ptr: regs.wrapping_add(r * SHORT),
+            step: BLOCK,
+        }));
+        self.table.extend(self.shared.iter().map(|b| At {
+            ptr: b.as_ptr(),
+            step: 0,
+        }));
+    }
+}
+
+/// A piece of a run of a group, of at most [`SHORT`] elements.
+struct Run<'a> {
+    /// The run's shifted inputs' offsets.
+    in_off: &'a [i64],
+    /// The box offset of the piece.
+    at: usize,
+    /// How many elements of the run come before it.
+    done: usize,
+    len: usize,
+    bases: &'a [*const f64],
+    outs: &'a [(GroupIx, *mut f64)],
+}
+
+/// Run the micro-ops of `fs` over a piece of a run and store its outputs.
+///
+/// # Safety
+/// The pointers of `run` hold the piece's elements, and `regs` holds `code.n_regs` registers [`SHORT`] elements apart, those of
+/// the inputs that have one filled.
+#[inline(always)]
+unsafe fn run_short(
+    fs: &FusedSpec,
+    code: &ShortCode,
+    scratch: &mut ShortScratch,
+    regs: *mut f64,
+    run: &Run,
+) {
+    let (at, len) = (run.at, run.len);
+    let whole = len.is_multiple_of(BLOCK);
+    let n_scal = scratch.shared.len() - code.inputs.len();
+    let first_in = code.n_regs + n_scal;
+    if !whole {
+        scratch.padded.resize(code.inputs.len() * SHORT, 0.0);
+    }
+    for (i, how) in code.inputs.iter().enumerate() {
+        let shifted = |s: u16| match run.in_off[s as usize] {
+            GHOST_OFF => None,
+            o => Some(unsafe { run.bases[i].offset(o as isize) }),
+        };
+        let ptr = match *how {
+            InputAt::Aligned => Some(unsafe { run.bases[i].add(at) }),
+            InputAt::Shifted(s) => shifted(s).map(|p| unsafe { p.add(run.done) }),
+            InputAt::Register(r) => {
+                scratch.table[first_in + i] = scratch.table[r as usize];
+                continue;
+            }
+            InputAt::ShiftedRegister(s, r) => {
+                if shifted(s).is_some() {
+                    scratch.table[first_in + i] = scratch.table[r as usize];
+                    continue;
+                }
+                None
+            }
+            InputAt::ShiftedOne(s) => {
+                let v = shifted(s).map_or(0.0, |p| unsafe { *p });
+                scratch.shared[n_scal + i] = [v; BLOCK];
+                scratch.table[first_in + i].ptr = scratch.shared[n_scal + i].as_ptr();
+                continue;
+            }
+        };
+        scratch.table[first_in + i] = match ptr {
+            Some(ptr) if whole => At { ptr, step: BLOCK },
+            Some(ptr) => unsafe {
+                let copy = scratch.padded.as_mut_ptr().add(i * SHORT);
+                copy_run(ptr, copy, len);
+                At {
+                    ptr: copy,
+                    step: BLOCK,
+                }
+            },
+            // Outside its source: zero.
+            None => {
+                scratch.shared[n_scal + i] = [0.0; BLOCK];
+                At {
+                    ptr: scratch.shared[n_scal + i].as_ptr(),
+                    step: 0,
+                }
+            }
+        };
+    }
+    let table = scratch.table.as_slice();
+    let ops = &code.ops[..];
+    let straight = |ops: &[ShortOp]| {
+        for op in ops {
+            // SAFETY: every entry of the table holds the run's blocks, and the
+            // destination is a register no operand names, or an output.
+            unsafe {
+                let dst = match op.direct {
+                    k if k != NONE && whole && !run.outs[k as usize].1.is_null() => {
+                        run.outs[k as usize].1.add(at)
+                    }
+                    _ => regs.add(op.out as usize * SHORT),
+                };
+                (op.kernel)(
+                    dst,
+                    len,
+                    table.get_unchecked(op.a as usize),
+                    table.get_unchecked(op.b as usize),
+                    table.get_unchecked(op.c as usize),
+                );
+            }
+        }
+    };
+    // The spans no element of the run takes are stepped over.
+    let mut mi = 0;
+    for k in &fs.skips {
+        let from = k.at as usize;
+        if from < mi || from >= ops.len() {
+            continue;
+        }
+        straight(&ops[mi..from]);
+        mi = from;
+        let cond = match k.cond {
+            MRef::Reg(r) => r as usize,
+            MRef::Scal(i) => code.n_regs + i as usize,
+            MRef::In(i) => first_in + i as usize,
+        };
+        let cond = match table[cond] {
+            At { ptr, step: 0 } => MSrc::C(unsafe { *ptr }),
+            At { ptr, .. } => MSrc::P(ptr),
+        };
+        if !unsafe { chunk_takes(cond, len, k.when) } {
+            mi = ((k.at + k.len) as usize).min(ops.len());
+        }
+    }
+    straight(&ops[mi..]);
+    let mut stored: SmallVec<[u64; 2]> = SmallVec::from_elem(0, run.outs.len().div_ceil(64));
+    if whole {
+        for &(_, k) in &fs.direct {
+            stored[k as usize / 64] |= 1 << (k % 64);
+        }
+    }
+    for (k, &(reg, out)) in run.outs.iter().enumerate() {
+        if !out.is_null() && stored[k / 64] >> (k % 64) & 1 == 0 {
+            unsafe { copy_run(regs.add(reg as usize * SHORT), out.add(at), len) };
+        }
+    }
+}
+
+/// Copy a run's elements, without the call a copy of unknown length makes.
+#[inline(always)]
+unsafe fn copy_run(src: *const f64, dst: *mut f64, len: usize) {
+    let whole = len / BLOCK * BLOCK;
+    for j in (0..whole).step_by(BLOCK) {
+        unsafe {
+            let x: Block = src.add(j).cast::<Block>().read();
+            dst.add(j).cast::<Block>().write(x);
+        }
+    }
+    for k in whole..len {
+        unsafe { *dst.add(k) = *src.add(k) };
+    }
+}

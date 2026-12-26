@@ -695,7 +695,10 @@ impl Zero {
 
 /// Source base offset and strides in output axis order.
 #[inline]
-pub(super) fn gather_strides(plan: &GatherPlan, strides: &[i64]) -> (i64, DimI) {
+pub(in crate::simulate_array::tape) fn gather_strides(
+    plan: &GatherPlan,
+    strides: &[i64],
+) -> (i64, DimI) {
     // 1. Reduce fixed axes: advance the base pointer, keep the rest ascending
     //    (fixed_desc is sorted descending, but we rebuild by skipping).
     let mut base = 0;
