@@ -9,7 +9,7 @@
 #
 # Every owner-bucket collector in the tree-walk build nonetheless tested the
 # SYNTACTIC `eq.lhs isa VarExpr`, so an ARRAY-shaped observed written the indexed
-# way landed in none of them (not the WS4 elementwise fold, not
+# way landed in none of them (not the elementwise definitions, not
 # `_collect_array_inline_vars`, not the bare-alias path, not clip-ring discovery)
 # and fell through to `_partition_variables`' geometry-ring gate as
 # `E_TREEWALK_UNSUPPORTED_SHAPE: w`. `_normalize_indexed_observed_lhs`

@@ -6,10 +6,9 @@
 #
 # `_compile`'s own gate (compile.jl) refuses an unlowered op in every tree it
 # compiles, but the build discards some trees before compiling anything: a DEAD
-# observed is never compiled, and `_fold_elementwise_array_observeds` folds an
-# elementwise array observed into its readers and drops it. This walk runs over the model's
-# equations at the build entry, ahead of every such pass, so the answer is a
-# property of the document rather than of which trees the build kept.
+# observed is never compiled. This walk runs over the model's equations at the
+# build entry, ahead of every such pass, so the answer is a property of the
+# document rather than of which trees the build kept.
 #
 # It gates rewrite-target OPS, not deadness: a dead observed whose body is fully
 # lowered is untouched (CONFORMANCE_SPEC §5.27.3).

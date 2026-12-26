@@ -1,0 +1,94 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "dropped_binding_in_subsystem",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "As dropped_binding_mismatch, in an inline subsystem: Host.Inner.y over [lev] binds the subsystem's own g over [col] to the parameter pick(a, b) = b never reads, so nothing is lifted. Host's g, over [lev], is another variable and is not what the binding names."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Host": {
+      "operators": {
+        "pick": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": "b"
+        }
+      },
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        }
+      },
+      "equations": [],
+      "subsystems": {
+        "Inner": {
+          "variables": {
+            "x": {
+              "type": "parameter",
+              "shape": [
+                "lev"
+              ],
+              "default": [
+                1.5,
+                2.5,
+                3.5
+              ]
+            },
+            "g": {
+              "type": "parameter",
+              "shape": [
+                "col"
+              ],
+              "default": [
+                1.0,
+                2.0
+              ]
+            },
+            "y": {
+              "type": "unknown",
+              "shape": [
+                "lev"
+              ]
+            }
+          },
+          "equations": [
+            {
+              "lhs": "y",
+              "rhs": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "pick",
+                "bindings": {
+                  "a": "g",
+                  "b": "x"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

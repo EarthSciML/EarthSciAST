@@ -1006,6 +1006,42 @@
    ]
   },
   {
+   "id": "compose_translated_definition_with_derivative",
+   "path": "fixtures/compose_translated_definition_with_derivative.esm",
+   "model": "A",
+   "golden": "golden/compose_translated_definition_with_derivative.json",
+   "tags": [
+    "operator-compose",
+    "definition",
+    "esm-libraries-spec-4.7.1"
+   ],
+   "note": "A definition added through `translate` to the derivative of a variable with another name becomes that derivative, and its variable an integrated state.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
    "id": "compose_definition_placeholder",
    "path": "fixtures/compose_definition_placeholder.esm",
    "model": "A",

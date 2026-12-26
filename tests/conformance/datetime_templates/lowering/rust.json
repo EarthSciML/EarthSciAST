@@ -1,0 +1,303 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "day_of_year_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed datetime_day_of_year_template.r_century_1900: const, taped",
+            "observed datetime_day_of_year_template.r_epoch: const, taped",
+            "observed datetime_day_of_year_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_day_of_year_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_day_of_year_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_day_of_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_day_of_year_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_day_of_year_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_day_of_year_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_day_of_year_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_day_of_year_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_day_of_year_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_day_of_year_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_day_of_year_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_day_of_year_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_day_of_year_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_day_of_year_template_t0"
+        ]
+      }
+    ],
+    "day_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed datetime_day_template.r_century_1900: const, taped",
+            "observed datetime_day_template.r_epoch: const, taped",
+            "observed datetime_day_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_day_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_day_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_day_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_day_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_day_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_day_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_day_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_day_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_day_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_day_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_day_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_day_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_day_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_day_template_t0"
+        ]
+      }
+    ],
+    "hour_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16
+          },
+          "rules": [
+            "observed datetime_hour_template.r_century_1900: const, taped",
+            "observed datetime_hour_template.r_epoch: const, taped",
+            "observed datetime_hour_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_hour_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_hour_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_hour_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_hour_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_hour_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_hour_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_hour_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_hour_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_hour_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_hour_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_hour_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_hour_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_hour_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_hour_template_t0"
+        ]
+      }
+    ],
+    "is_leap_year_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 8
+          },
+          "rules": [
+            "observed datetime_is_leap_year_template.r_century_1900: const, taped",
+            "observed datetime_is_leap_year_template.r_epoch: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_is_leap_year_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_is_leap_year_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_is_leap_year_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_is_leap_year_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_is_leap_year_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_is_leap_year_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_is_leap_year_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_is_leap_year_template_t0"
+        ]
+      }
+    ],
+    "julian_day_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 18
+          },
+          "rules": [
+            "observed datetime_julian_day_template.r_century_1900: const, taped",
+            "observed datetime_julian_day_template.r_epoch: const, taped",
+            "observed datetime_julian_day_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_julian_day_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_julian_day_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_julian_day_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_julian_day_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_julian_day_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_julian_day_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_julian_day_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_julian_day_template.r_jd_minus_100000_06_15T18_00: const, taped",
+            "observed datetime_julian_day_template.r_jd_zero: const, taped",
+            "observed datetime_julian_day_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_julian_day_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_julian_day_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_julian_day_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_julian_day_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_julian_day_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_julian_day_template_t0"
+        ]
+      }
+    ],
+    "minute_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed datetime_minute_template.r_century_1900: const, taped",
+            "observed datetime_minute_template.r_epoch: const, taped",
+            "observed datetime_minute_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_minute_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_minute_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_minute_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_minute_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_minute_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_minute_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_minute_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_minute_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_minute_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_minute_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_minute_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_minute_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_minute_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_minute_template_t0"
+        ]
+      }
+    ],
+    "month_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed datetime_month_template.r_century_1900: const, taped",
+            "observed datetime_month_template.r_epoch: const, taped",
+            "observed datetime_month_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_month_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_month_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_month_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_month_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_month_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_month_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_month_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_month_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_month_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_month_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_month_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_month_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_month_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_month_template_t0"
+        ]
+      }
+    ],
+    "second_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed datetime_second_template.r_century_1900: const, taped",
+            "observed datetime_second_template.r_epoch: const, taped",
+            "observed datetime_second_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_second_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_second_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_second_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_second_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_second_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_second_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_second_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_second_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_second_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_second_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_second_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_second_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_second_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_second_template_t0"
+        ]
+      }
+    ],
+    "year_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "call_batching": 1,
+            "kept_reach": 16,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed datetime_year_template.r_century_1900: const, taped",
+            "observed datetime_year_template.r_epoch: const, taped",
+            "observed datetime_year_template.r_frac_epoch_below_ulp: const, taped",
+            "observed datetime_year_template.r_frac_example_86399_9999999: const, taped",
+            "observed datetime_year_template.r_frac_leap_day_end_2000_03_01_at: const, taped",
+            "observed datetime_year_template.r_frac_leap_day_start_2000_02_29_below_ulp: const, taped",
+            "observed datetime_year_template.r_frac_year_0000_below_half: const, taped",
+            "observed datetime_year_template.r_frac_year_10000_above_ulp: const, taped",
+            "observed datetime_year_template.r_frac_year_minus_100000_below_ulp: const, taped",
+            "observed datetime_year_template.r_frac_year_minus_4713_at: const, taped",
+            "observed datetime_year_template.r_leap_2000_feb29: const, taped",
+            "observed datetime_year_template.r_leap_2024_dec31: const, taped",
+            "observed datetime_year_template.r_leap_2400_mar01: const, taped",
+            "observed datetime_year_template.r_not_leap_2100_feb28: const, taped",
+            "observed datetime_year_template.r_pre_epoch_1969: const, taped",
+            "state derivative D(datetime_year_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "datetime_year_template_t0"
+        ]
+      }
+    ]
+  }
+}

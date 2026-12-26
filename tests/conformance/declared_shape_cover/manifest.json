@@ -1829,6 +1829,426 @@
         }
       ],
       "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "definition_operand_of_definition",
+      "path": "fixtures/definition_operand_of_definition.esm",
+      "model": "DefinitionOperandOfDefinition",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "A definition with operands placed by position: an operand that a definition computes repeats as one written in place does (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "E_TREEWALK_UNSUPPORTED_SHAPE",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "definition_operand_chosen",
+      "path": "fixtures/definition_operand_chosen.esm",
+      "model": "DefinitionOperandChosen",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "A definition with operands placed by position: an operand that an `ifelse` chooses, in place or in a definition, repeats as it does alone (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "tendency_operand_fewer_axes",
+      "path": "fixtures/tendency_operand_fewer_axes.esm",
+      "model": "TendencyOperandFewerAxes",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `D(u)` with operands placed by position: an operand that leaves out the trailing axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "tendency_operand_of_definition",
+      "path": "fixtures/tendency_operand_of_definition.esm",
+      "model": "TendencyOperandOfDefinition",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `D(u)` with operands placed by position: an operand that a definition computes repeats as one written in place does (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "tendency_operand_chosen",
+      "path": "fixtures/tendency_operand_chosen.esm",
+      "model": "TendencyOperandChosen",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `D(u)` with operands placed by position: an operand that an `ifelse` chooses, in place or in a definition, repeats as it does alone (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_operand_fewer_axes",
+      "path": "fixtures/initial_condition_operand_fewer_axes.esm",
+      "model": "InitialConditionOperandFewerAxes",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `ic(u)` with operands placed by position: an operand that leaves out the trailing axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_operand_of_definition",
+      "path": "fixtures/initial_condition_operand_of_definition.esm",
+      "model": "InitialConditionOperandOfDefinition",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `ic(u)` with operands placed by position: an operand that a definition computes repeats as one written in place does (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_operand_chosen",
+      "path": "fixtures/initial_condition_operand_chosen.esm",
+      "model": "InitialConditionOperandChosen",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `ic(u)` with operands placed by position: an operand that an `ifelse` chooses, in place or in a definition, repeats as it does alone (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_solved_operand_fewer_axes",
+      "path": "fixtures/initial_condition_solved_operand_fewer_axes.esm",
+      "model": "InitialConditionSolvedOperandFewerAxes",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of an equation of the initialization system with operands placed by position: an operand that leaves out the trailing axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_solved_operand_of_definition",
+      "path": "fixtures/initial_condition_solved_operand_of_definition.esm",
+      "model": "InitialConditionSolvedOperandOfDefinition",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of an equation of the initialization system with operands placed by position: an operand that a definition computes repeats as one written in place does (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_solved_operand_chosen",
+      "path": "fixtures/initial_condition_solved_operand_chosen.esm",
+      "model": "InitialConditionSolvedOperandChosen",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of an equation of the initialization system with operands placed by position: an operand that an `ifelse` chooses, in place or in a definition, repeats as it does alone (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_operand_beside_application",
+      "path": "fixtures/initial_condition_operand_beside_application.esm",
+      "model": "InitialConditionOperandBesideApplication",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `ic(u)` with operands placed by position: an operand beside or inside an elementwise application of a definition is read at the cell (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
     }
   ]
 }

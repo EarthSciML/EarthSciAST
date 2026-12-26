@@ -27,7 +27,7 @@ import { mapChildren } from './expression.js'
 import { unionOrigins } from './flatten-contributions.js'
 import { structuralDerivativeTarget } from './flatten-tendency.js'
 import { isElementwiseNode } from './op-registry.js'
-import { bareApplications, templateOrigin } from './template-origin.js'
+import { bareApplication, templateOrigin, type TemplateOrigin } from './template-origin.js'
 
 /** `array_shape_mismatch` (esm-spec §9.6.11, §4.3.4), for the build to raise. */
 class ElementwiseLiftRefusal extends Error {}
@@ -149,9 +149,8 @@ function visit(
     const literal = Array.isArray((node as { value?: unknown }).value)
     if (here > 0 && (node.op === 'reshape' || literal)) onAnonymous(node)
   } else if (isElementwiseNode(node)) {
-    const bare = bareApplications(node)
     argsOf(node).forEach((a, i) =>
-      visit(a, onRead, onAnonymous, bound, here || (bare?.has(i) ? 1 : 0), seen),
+      visit(a, onRead, onAnonymous, bound, here || (bareApplication(node, i) ? 1 : 0), seen),
     )
   }
 }
@@ -178,7 +177,8 @@ export function shapedReads(
   return found
 }
 
-function readsOf(expr: Expression, owner: object): Read[] {
+/** The reads of `expr`, itself the bare expansion of an application when `origin` is given. */
+function readsOf(expr: Expression, origin: TemplateOrigin | undefined): Read[] {
   const out: Read[] = []
   visit(
     expr,
@@ -187,7 +187,7 @@ function readsOf(expr: Expression, owner: object): Read[] {
       throw new ElementwiseLiftRefusal(`an application reads an anonymous array (\`${node.op}\`)`)
     },
     NONE,
-    bareApplications(owner)?.has('rhs') ? 1 : 0,
+    origin === undefined ? 0 : 1,
   )
   return out
 }
@@ -242,8 +242,16 @@ export function freshLoops(exprs: readonly Expression[], n: number): string[] {
   }
 }
 
-/** `rhs` lifted over `axes`: a `faq` over them of `rhs` read at the cell. */
-function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNode {
+/**
+ * `rhs` lifted over `axes`: a `faq` over them of `rhs` read at the cell. `origin`
+ * is as for {@link readsOf}.
+ */
+function liftOver(
+  rhs: Expression,
+  axes: string[],
+  shapes: Shapes,
+  origin: TemplateOrigin | undefined,
+): ExpressionNode {
   if (new Set(axes).size !== axes.length) {
     throw new ElementwiseLiftRefusal(`the result names one index set twice: ${axes.join(', ')}`)
   }
@@ -260,6 +268,10 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
 
   const gather = (array: Expression, shape: string[]): ExpressionNode =>
     ({ op: 'index', args: [array, ...loopsOf(shape)] }) as ExpressionNode
+
+  // An unread parameter's dropped binding is read at the cell like every
+  // scalar-role one, so its index sets must be among the result's.
+  const checkDead = (of: TemplateOrigin | undefined): void => of?.dead.forEach(loopsOf)
 
   const memo = new Map<ExpressionNode, Map<string, Expression>>()
   const read = (expr: Expression, bound: ReadonlySet<string>, inside: boolean): Expression => {
@@ -286,9 +298,7 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
   ): Expression => {
     const origin = templateOrigin(node)
     const applied = inside || origin !== undefined
-    // An unread parameter's dropped binding is read at the cell like every
-    // scalar-role one, so its index sets must be among the result's.
-    for (const shape of origin?.dead ?? []) loopsOf(shape)
+    checkDead(origin)
 
     const produced = producerAxes(node)
     if (produced !== undefined) return gather(node, produced)
@@ -311,9 +321,14 @@ function liftOver(rhs: Expression, axes: string[], shapes: Shapes): ExpressionNo
       } as ExpressionNode
     }
     if (!isElementwiseNode(node)) return node
-    return { ...node, args: argsOf(node).map((a) => read(a, bound, applied)) } as ExpressionNode
+    const args = argsOf(node).map((a, i) => {
+      checkDead(bareApplication(node, i))
+      return read(a, bound, applied)
+    })
+    return { ...node, args } as ExpressionNode
   }
 
+  checkDead(origin)
   return {
     op: 'faq',
     args: [],
@@ -364,8 +379,8 @@ export function liftElementwiseApplications(flat: FlattenedSystem): void {
   let equations: FlattenedEquation[]
   let ics: Expression[]
   try {
-    const reads = flat.equations.map((eq) => readsOf(eq.rhs, eq))
-    const icReads = flat.fieldIcs.map((ic) => readsOf(ic.expr, ic))
+    const reads = flat.equations.map((eq) => readsOf(eq.rhs, bareApplication(eq, 'rhs')))
+    const icReads = flat.fieldIcs.map((ic) => readsOf(ic.expr, bareApplication(ic, 'expr')))
     const defs = new Map<string, Read[]>()
     flat.equations.forEach((eq, i) => {
       if (typeof eq.lhs !== 'string' || defs.has(eq.lhs)) return
@@ -385,13 +400,13 @@ export function liftElementwiseApplications(flat: FlattenedSystem): void {
           ? (declared.get(eq.lhs)?.shape ?? unionAxes(reads[i]!, shapes))
           : state !== undefined && declared.get(state)?.shape
       if (!axes || axes.length === 0) return eq
-      const rhs = liftOver(eq.rhs, [...axes], shapes)
+      const rhs = liftOver(eq.rhs, [...axes], shapes, bareApplication(eq, 'rhs'))
       return { ...eq, rhs, contributions: [{ expr: rhs, origins: unionOrigins(eq.contributions) }] }
     })
     ics = flat.fieldIcs.map((ic, i) => {
       const axes = declared.get(ic.state)?.shape ?? []
       return axes.length > 0 && isElementwise(icReads[i]!)
-        ? liftOver(ic.expr, [...axes], shapes)
+        ? liftOver(ic.expr, [...axes], shapes, bareApplication(ic, 'expr'))
         : ic.expr
     })
   } catch (error) {

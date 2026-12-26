@@ -1,9 +1,10 @@
 # Regression tests for issue #175 — an ELEMENTWISE-defined array observed that is
 # reached ONLY through an `index(…)` gather inside a `faq` body.
 #
-# `_fold_elementwise_array_observeds` (tree_walk/build_helpers.jl) inlines an
-# array observed whose body is elementwise (`f = 1 + cos(pi*zc)`) into every
-# reader, by NAME substitution. A reader that gathers it therefore becomes
+# `_fold_elementwise_array_observeds` stores an observed whose body is
+# elementwise (`f = 1 + cos(pi*zc)`) as the `faq` over its declared shape it
+# denotes, each array leaf read at the output indices. A gather of an
+# elementwise expression can still be written directly,
 #
 #     index(1 + cos(pi*zc), j)
 #
@@ -19,7 +20,7 @@
 # The two spellings the issue reports as already working — the same body written
 # as an explicit `aggregate(i from lev; … index(zc, i) …)` gather, and the same
 # elementwise body consumed directly in a state RHS rather than through a gather
-# — are pinned here alongside, and must agree with the folded form value-for-value.
+# — are pinned here alongside, and must agree with it value-for-value.
 
 using Test
 using EarthSciAST
@@ -137,7 +138,8 @@ const ESM_EOG = EarthSciAST
             ]
         )
         model = _column_model(body)
-        f!, u0, p, _, vmap = EarthSciAST.Internal.build(model)
+        index_sets = Dict("lev" => ESM_EOG.IndexSet("interval"; size = 4))
+        f!, u0, p, _, vmap = EarthSciAST.Internal.build(model; index_sets)
         du = similar(u0); f!(du, u0, p, 0.0)
         @test du[vmap["M.s"]] ≈ sum(fvals)
     end
@@ -333,10 +335,10 @@ end
     end
 end
 
-# The producer a gather of a folded observed reads (`_lift_elementwise_array_def`)
+# The producer an elementwise definition denotes (`_lift_elementwise_array_def`)
 # is written only for an elementwise definition: `Pre` is a `:control` op but
 # reads the value before an event, not a cell (esm-spec §4.3.4), so
-# `y = Pre(x) * c` is not lifted. And only a full gather, one scalar subscript
+# `y = Pre(x) * c` is refused. And only a full gather, one scalar subscript
 # per axis, reads the producer: a partial gather `index(f, k)` of `f` over
 # `[lev, bin]` keeps the gather of the body, or it would index a two-axis
 # `faq` with one subscript.
@@ -351,8 +353,18 @@ end
         "m" => ModelVariable(ParameterVariable; shape = ["lev"]),
     )
     model = ESM_EOG.Model(vars, Equation[])
-    lift(rhs, shape) = ESM_EOG._lift_elementwise_array_def(rhs, shape, model)
-    @test lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"]) === nothing
+    scope(m) = ESM_EOG._AxisScope(
+        m, Dict{String, ASTExpr}(eq.lhs.name => eq.rhs for eq in m.equations);
+        index_sets = Dict(n => ESM_EOG.IndexSet("interval"; size = k) for (n, k) in ("lev" => 4, "bin" => 3))
+    )
+    lift(rhs, shape, m = model) = ESM_EOG._lift_elementwise_array_def("y", rhs, shape, scope(m))
+    code(f) = try
+        f()
+        nothing
+    catch e
+        e.code
+    end
+    @test code(() -> lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"])) == "E_TREEWALK_UNSUPPORTED_SHAPE"
     @test lift(O("*", ASTExpr[V("x"), V("c")]), ["lev"]) isa O
     p = lift(O("*", ASTExpr[V("rh"), V("c")]), ["lev", "bin"])
     @test p isa O
@@ -363,9 +375,8 @@ end
     @test gather(V("k")).args[1] == V("f")                         # partial
     @test gather(O("+", ASTExpr[V("k"), ESM_EOG.IntExpr(1)]), V("b")).args[1] === p
     @test gather(V("m"), V("b")).args[1] == V("f")                 # array subscript
-    # An operand declared without a `shape` that may hold an array (an
-    # unknown whose bare definition reads `rh` whole) is not lifted: its axes
-    # have no names to align by. A scalar one (`s = c * 2`) is.
+    # An operand declared without a `shape` has the axes of its definition
+    # (`h` spans `[lev]`, `s` is a scalar).
     vars["h"] = ModelVariable(UnknownVariable)
     vars["s"] = ModelVariable(UnknownVariable)
     model = ESM_EOG.Model(
@@ -374,8 +385,26 @@ end
             Equation(V("s"), O("*", ASTExpr[V("c"), ESM_EOG.NumExpr(2.0)])),
         ]
     )
-    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("h"), V("x")]), ["lev"], model) === nothing
-    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model) isa O
+    reads_h = lift(O("+", ASTExpr[V("h"), V("x")]), ["lev", "bin"], model)
+    @test reads_h.expr_body.args[1].args == [V("h"), V(reads_h.output_idx[1])]
+    reads_s = lift(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model)
+    @test reads_s.expr_body.args[1] == V("s")
+    # A literal names no axes: it is read by position, one element repeats.
+    lit(v) = O("const", ASTExpr[]; value = v)
+    at(rhs, shape) = lift(O("+", ASTExpr[rhs, V("c")]), shape, model).expr_body.args[1].args[2:end]
+    @test [x.name for x in at(lit([1.0, 2.0, 3.0, 4.0]), ["lev", "bin"])] == ["__esm_lift_1"]
+    @test at(lit([7.0]), ["lev"]) == [ESM_EOG.IntExpr(1)]
+    @test at(lit([[1.0, 2.0, 3.0]]), ["lev", "bin"]) == [ESM_EOG.IntExpr(1), V("__esm_lift_2")]
+    # What does not fit is refused, and so is a gather that is no element.
+    for (operand, shape) in (
+            (lit([1.0, 2.0, 3.0]), ["lev"]), (lit([1.0, 2.0, 3.0, 4.0, 5.0]), ["lev"]),
+            (lit([[1.0], [2.0], [3.0], [4.0]]), ["lev"]), (V("f"), ["lev"]),
+        )
+        @test code(() -> lift(O("*", ASTExpr[V("c"), operand]), shape)) == "array_shape_mismatch"
+    end
+    for operand in (O("index", ASTExpr[V("f"), ESM_EOG.IntExpr(1)]), O("index", ASTExpr[V("x"), V("m")]))
+        @test code(() -> lift(O("*", ASTExpr[V("c"), operand]), ["lev"])) == "E_TREEWALK_UNSUPPORTED_SHAPE"
+    end
 end
 
 # A gather of an elementwise observed `g = F * 2` over `[cell]` whose operand
