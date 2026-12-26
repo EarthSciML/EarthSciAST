@@ -1,0 +1,434 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "angle_array_element": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 11
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 2,
+            "kept_reach": 15,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed AngleArrayElement.colat: const, taped",
+            "observed AngleArrayElement.cos_lat: const, taped",
+            "observed AngleArrayElement.cos_lat_rad: const, taped",
+            "observed AngleArrayElement.lat: const, taped",
+            "observed AngleArrayElement.lat_rad: const, taped",
+            "observed AngleArrayElement.sin_colat: const, taped",
+            "observed AngleArrayElement.sin_scalar: const, taped",
+            "observed AngleArrayElement.sin_sum: const, taped",
+            "state derivative D(AngleArrayElement.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "angle_array_element_values"
+        ]
+      }
+    ],
+    "angle_nested_fields": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 3,
+            "count_fold": 1,
+            "kept_reach": 7,
+            "shared_constants": 2,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed AngleNestedFields.tl: const, taped",
+            "state derivative D(AngleNestedFields.probe): continuous, taped",
+            "state derivative D(AngleNestedFields.v): continuous, taped"
+          ]
+        },
+        "tests": [
+          "angle_nested_fields_values"
+        ]
+      }
+    ],
+    "boolean_literal_false": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed FalseOp.literal_false: const, taped",
+            "state derivative D(FalseOp.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "literal_false_value"
+        ]
+      }
+    ],
+    "boolean_literal_true": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "observed TrueOp.literal_true: const, taped",
+            "state derivative D(TrueOp.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "literal_true_value"
+        ]
+      }
+    ],
+    "empty_reduction_identities": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "kept_reach": 15
+          },
+          "rules": [
+            "observed Empty.agree: const, taped",
+            "observed Empty.empty_max_product: const, taped",
+            "observed Empty.empty_max_sum: const, taped",
+            "observed Empty.empty_min_sum: const, taped",
+            "observed Empty.empty_sum_product: const, taped",
+            "observed Empty.table: const, taped",
+            "observed Empty.unmatched_max_product: const, taped",
+            "observed Empty.unmatched_max_sum: const, taped",
+            "observed Empty.unmatched_min_sum: const, taped",
+            "observed Empty.unmatched_sum_product: const, taped",
+            "state derivative D(Empty.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "erf_erfc": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 19
+          },
+          "rules": [
+            "observed ErfErfc.complement_sum: const, taped",
+            "observed ErfErfc.erf_half: const, taped",
+            "observed ErfErfc.erf_neg_half: const, taped",
+            "observed ErfErfc.erf_one: const, taped",
+            "observed ErfErfc.erf_thousandth: const, taped",
+            "observed ErfErfc.erf_two: const, taped",
+            "observed ErfErfc.erfc_half: const, taped",
+            "observed ErfErfc.erfc_neg_one: const, taped",
+            "observed ErfErfc.erfc_ten: const, taped",
+            "state derivative D(ErfErfc.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "erf_erfc_values"
+        ]
+      }
+    ],
+    "gamma_loggamma": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 2,
+            "kept_reach": 17,
+            "reroll": 2
+          },
+          "rules": [
+            "observed GammaLogGamma.gamma_five: const, taped",
+            "observed GammaLogGamma.gamma_half: const, taped",
+            "observed GammaLogGamma.gamma_ratio_direct: const, taped",
+            "observed GammaLogGamma.gamma_ratio_log: const, taped",
+            "observed GammaLogGamma.gamma_ten_point_three: const, taped",
+            "observed GammaLogGamma.gamma_thousandth: const, taped",
+            "observed GammaLogGamma.loggamma_half: const, taped",
+            "observed GammaLogGamma.loggamma_one: const, taped",
+            "observed GammaLogGamma.loggamma_two_hundred: const, taped",
+            "state derivative D(GammaLogGamma.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "gamma_loggamma_values"
+        ]
+      }
+    ],
+    "ieee_special_values": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 4,
+            "kept_reach": 37,
+            "power_lowering": 5,
+            "reroll": 1,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed Special.agree: const, taped",
+            "observed Special.cos_inf: const, taped",
+            "observed Special.log10_neg: const, taped",
+            "observed Special.log_neg: const, taped",
+            "observed Special.log_zero: const, taped",
+            "observed Special.pow_neg_half: const, taped",
+            "observed Special.pow_neg_half_lit: const, taped",
+            "observed Special.pow_neg_inf: const, taped",
+            "observed Special.pow_neg_odd: const, taped",
+            "observed Special.pow_negzero_negodd: const, taped",
+            "observed Special.pow_negzero_odd: const, taped",
+            "observed Special.pow_zero_lit: const, taped",
+            "observed Special.pow_zero_neg: const, taped",
+            "observed Special.sin_inf: const, taped",
+            "observed Special.sqrt_neg: const, taped",
+            "observed Special.tan_inf: const, taped",
+            "state derivative D(Special.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nan_extrema": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 33,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed Probe.input_nan: const, taped",
+            "observed Probe.left_max: const, taped",
+            "observed Probe.left_max_nan: const, taped",
+            "observed Probe.left_min: const, taped",
+            "observed Probe.left_min_nan: const, taped",
+            "observed Probe.middle_max: const, taped",
+            "observed Probe.middle_max_nan: const, taped",
+            "observed Probe.middle_min: const, taped",
+            "observed Probe.middle_min_nan: const, taped",
+            "observed Probe.nan_value: const, taped",
+            "observed Probe.right_max: const, taped",
+            "observed Probe.right_max_nan: const, taped",
+            "observed Probe.right_min: const, taped",
+            "observed Probe.right_min_nan: const, taped",
+            "observed Probe.selected_max: const, taped",
+            "observed Probe.selected_max_nan: const, taped"
+          ]
+        },
+        "tests": [
+          "admitted_nan",
+          "finite_inputs",
+          "excluded_nan"
+        ]
+      }
+    ],
+    "nary_fold_order": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "kept_reach": 29
+          },
+          "rules": [
+            "observed Fold.absorb_first: const, taped",
+            "observed Fold.cancel_first: const, taped",
+            "observed Fold.literals: const, taped",
+            "observed Fold.literals_after_variable: const, taped",
+            "observed Fold.minus_absorb_first: const, taped",
+            "observed Fold.minus_cancel_first: const, taped",
+            "observed Fold.minus_literals: const, taped",
+            "observed Fold.nested_left: const, taped",
+            "observed Fold.nested_right: const, taped",
+            "observed Fold.product: const, taped",
+            "observed Fold.tenths: const, taped",
+            "state derivative D(Fold.s_left): continuous, taped",
+            "state derivative D(Fold.s_right): continuous, taped"
+          ]
+        },
+        "tests": [
+          "written_order",
+          "swapped_operands",
+          "integrated_groupings"
+        ]
+      }
+    ],
+    "pow_alias": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 3,
+            "power_lowering": 1
+          },
+          "rules": [
+            "observed PowAlias.pow_power: const, taped",
+            "state derivative D(PowAlias.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "pow_power_value"
+        ]
+      }
+    ],
+    "pre_passthrough": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 1,
+            "kept_reach": 5,
+            "prune": 2
+          },
+          "rules": [
+            "observed PrePassthrough.pre_compound: const, taped",
+            "observed PrePassthrough.pre_param: const, taped",
+            "observed PrePassthrough.pre_state: continuous, taped",
+            "state derivative D(PrePassthrough.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "pre_passthrough_value"
+        ]
+      }
+    ],
+    "scalar_operator_semantics": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 10,
+            "kept_reach": 146,
+            "power_lowering": 1,
+            "prune": 2,
+            "simplification": 3
+          },
+          "rules": [
+            "observed Ops.absolute_value: const, taped",
+            "observed Ops.absolute_value_small: const, taped",
+            "observed Ops.arctangent_quadrant: const, taped",
+            "observed Ops.arctangent_two_argument: const, taped",
+            "observed Ops.caret_power: const, taped",
+            "observed Ops.ceiling_two_two: const, taped",
+            "observed Ops.ceiling_value: const, taped",
+            "observed Ops.conjunction: const, taped",
+            "observed Ops.conjunction_false: const, taped",
+            "observed Ops.conjunction_numeric: const, taped",
+            "observed Ops.conjunction_numeric_false: const, taped",
+            "observed Ops.cosine_at_zero: const, taped",
+            "observed Ops.difference: const, taped",
+            "observed Ops.difference_wide: const, taped",
+            "observed Ops.disjunction: const, taped",
+            "observed Ops.disjunction_numeric: const, taped",
+            "observed Ops.disjunction_numeric_false: const, taped",
+            "observed Ops.equal: const, taped",
+            "observed Ops.equal_wide: const, taped",
+            "observed Ops.exponential_at_one: const, taped",
+            "observed Ops.exponential_at_zero: const, taped",
+            "observed Ops.floor_two_seven: const, taped",
+            "observed Ops.floor_value: const, taped",
+            "observed Ops.greater_equal: const, taped",
+            "observed Ops.greater_equal_equal: const, taped",
+            "observed Ops.greater_than: const, taped",
+            "observed Ops.greater_than_true: const, taped",
+            "observed Ops.ifelse_falsy: const, taped",
+            "observed Ops.ifelse_taken: const, taped",
+            "observed Ops.ifelse_truthy: const, taped",
+            "observed Ops.ifelse_untaken: const, taped",
+            "observed Ops.integer_literal: const, taped",
+            "observed Ops.integer_quotient: const, taped",
+            "observed Ops.integer_sum: const, taped",
+            "observed Ops.integer_times_float: const, taped",
+            "observed Ops.less_equal: const, taped",
+            "observed Ops.less_than: const, taped",
+            "observed Ops.less_than_equal_operands: const, taped",
+            "observed Ops.log10_at_hundred: const, taped",
+            "observed Ops.log10_at_thousand: const, taped",
+            "observed Ops.logarithm_at_e: const, taped",
+            "observed Ops.logarithm_at_one: const, taped",
+            "observed Ops.maximum_of_three: const, taped",
+            "observed Ops.maximum_two: const, taped",
+            "observed Ops.minimum_of_three: const, taped",
+            "observed Ops.minimum_two: const, taped",
+            "observed Ops.negated: const, taped",
+            "observed Ops.negation: const, taped",
+            "observed Ops.negation_of_one: const, taped",
+            "observed Ops.negation_of_zero: const, taped",
+            "observed Ops.not_equal: const, taped",
+            "observed Ops.not_equal_wide: const, taped",
+            "observed Ops.power_ten: const, taped",
+            "observed Ops.product_of_three: const, taped",
+            "observed Ops.quotient: const, taped",
+            "observed Ops.sign_negative: const, taped",
+            "observed Ops.sign_negative_seven: const, taped",
+            "observed Ops.sign_positive: const, taped",
+            "observed Ops.sign_two: const, taped",
+            "observed Ops.sign_zero: const, taped",
+            "observed Ops.sine_at_zero: const, taped",
+            "observed Ops.square_root_of_nine: const, taped",
+            "observed Ops.square_root_of_two: const, taped",
+            "observed Ops.sum_four: const, taped",
+            "observed Ops.sum_of_three: const, taped",
+            "observed Ops.sum_two: const, taped",
+            "observed Ops.tangent_at_quarter_pi: const, taped",
+            "observed Ops.tangent_at_zero: const, taped",
+            "observed Ops.time_value: continuous, taped",
+            "observed Ops.unary_minus: const, taped",
+            "observed Ops.unary_minus_five: const, taped",
+            "state derivative D(Ops.probe): continuous, taped"
+          ]
+        },
+        "tests": [
+          "operator_values",
+          "operator_values_under_overrides"
+        ]
+      }
+    ],
+    "signed_zero_literals": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 19,
+            "reroll": 1,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed Zeros.agree: const, taped",
+            "observed Zeros.element_times_one: const, taped",
+            "observed Zeros.from_neg_element: const, taped",
+            "observed Zeros.from_neg_zero: const, taped",
+            "observed Zeros.from_pos_element: const, taped",
+            "observed Zeros.from_pos_zero: const, taped",
+            "state derivative D(Zeros.count): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}

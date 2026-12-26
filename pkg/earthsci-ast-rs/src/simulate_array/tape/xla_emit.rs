@@ -2967,8 +2967,8 @@ impl<'a> Emitter<'a> {
                     Some(m) => Some(self.operand(&Operand::Slot(*m))?),
                     None => None,
                 };
-                let rows = &self.prog.tables.seg_tables[*table as usize].rows;
-                let v = self.emit_seg_reduce(*op, *init, &terms, mask.as_ref(), rows)?;
+                let table = &self.prog.tables.seg_tables[*table as usize];
+                let v = self.emit_seg_reduce(*op, *init, &terms, mask.as_ref(), table)?;
                 let want = self.out_dims(*out);
                 let d: Vec<i64> = want.iter().map(|&x| x as i64).collect();
                 let v = self.wrap(v.reshape(&d), "segmented reduce: output box")?;
@@ -4173,10 +4173,12 @@ impl<'a> Emitter<'a> {
         init: f64,
         terms: &XlaOp,
         mask: Option<&XlaOp>,
-        rows: &[u32],
+        table: &SegTable,
     ) -> R<XlaOp> {
-        let n_out = rows.len() - 1;
-        let m = rows[n_out] as usize;
+        let (rows, lanes) = (&table.rows, table.lanes as usize);
+        let n_rows = rows.len() - 1;
+        let n_out = n_rows * lanes;
+        let m = rows[n_rows] as usize * lanes;
         let base = {
             let c = self.c(init)?;
             self.wrap(c.broadcast(&[n_out as i64]), "segmented reduce: identity")?
@@ -4194,11 +4196,10 @@ impl<'a> Emitter<'a> {
             }
         };
         let mut cell: Vec<i64> = Vec::with_capacity(m);
-        for c in 0..n_out {
-            cell.extend(std::iter::repeat_n(
-                c as i64,
-                (rows[c + 1] - rows[c]) as usize,
-            ));
+        for q in 0..n_rows {
+            for _ in rows[q]..rows[q + 1] {
+                cell.extend((0..lanes).map(|l| (q * lanes + l) as i64));
+            }
         }
         let cell = self.wrap(
             self.b

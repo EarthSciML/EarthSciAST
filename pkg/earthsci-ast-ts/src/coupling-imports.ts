@@ -25,7 +25,8 @@ import { classifyStdRef, readStdRef } from './stdlib.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import {
   EsmMachineryError,
-  expandDocument,
+  expandTransform,
+  scopedShapes,
   subsystemAt,
   writtenSubsystem,
 } from './lower-expression-templates.js'
@@ -566,18 +567,16 @@ export function expandTransformReferences(
   }
   const owner = edge.to.split('.', 1)[0]!
   const section = file.models && owner in file.models ? 'models' : 'reaction_systems'
-  const operators = file.componentTemplates?.[`${section}.${owner}`] ?? {}
+  const operators = (file.componentTemplates?.[`${section}.${owner}`] ?? {}) as Record<
+    string,
+    unknown
+  >
   const receiver = subsystemAt(
     (file[section]?.[owner] ?? {}) as Record<string, unknown>,
     writtenSubsystem(edge.to),
   )
-  new CapturedNames(operators as Record<string, unknown>).check(
-    edge.transform,
-    declaredNames(receiver),
-    scope,
-  )
-  const bound = { [section]: { [owner]: { operators } }, coupling: [edge] }
-  return expandDocument(bound).coupling[0]!
+  new CapturedNames(operators).check(edge.transform, declaredNames(receiver), scope)
+  return expandTransform(edge, operators, scope, scopedShapes(file))
 }
 
 /**
@@ -665,7 +664,7 @@ export function expandCouplingImports(
         `coupling_import ref '${ref}' failed to load: ${e instanceof Error ? e.message : String(e)}`,
       )
     }
-    for (const expandedEdge of expandOne(lib, ref, bind, file)) out.push(expandedEdge)
+    out.push(...expandOne(lib, ref, bind, file))
   }
   return out
 }

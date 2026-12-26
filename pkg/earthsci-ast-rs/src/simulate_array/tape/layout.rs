@@ -20,23 +20,41 @@
 //! are order-free; a gather, region or table read moves the same element to
 //! the same logical cell; a single-axis reduction or scan folds each output
 //! cell along its own axis in ascending order whichever way the other axes
-//! are stored. The constructs whose ORDER is a logical row-major walk — a
-//! multi-axis reduction, a reshape, a compressed-row reduction's output
-//! cells, a recurrence sweep, a scatter that writes one position twice — keep
-//! the program as lowered, as does an observed read through the runtime map.
+//! are stored. A reduction over several axes lists them in their logical order
+//! and folds in it, and a compressed-row reduction's list is regrouped by lanes
+//! ([`super::lane_lists`]): both then fold whole rows, one term after another,
+//! which pays only where a row is long ([`rows_pay`]), so a program that holds
+//! one is reversed only from a row length on. The other constructs whose ORDER
+//! is a logical row-major walk — a reshape, a recurrence sweep, a scatter that
+//! writes one position twice — keep the program as lowered, as does an observed
+//! read through the runtime map.
 
 use super::super::DimI;
 use super::const_pool::{self, PayloadHashes};
 use super::ir::*;
+use super::lane_lists;
 use smallvec::SmallVec;
 
 /// Rewrite `prog` axis-reversed and set [`TapeProgram::col_major`], when the
 /// state layout gains from it and every instruction keeps its meaning;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
 /// then see an ordinary program.
-pub(super) fn align_state_layout(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
-    if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !reversible(prog) {
+pub(super) fn align_state_layout(
+    prog: &mut TapeProgram,
+    min_row: usize,
+    payloads: &mut PayloadHashes,
+) {
+    if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !each_reversible(prog) {
         return;
+    }
+    if prog.instrs.iter().any(|i| walks_in_order(prog, i)) {
+        if !rows_pay(prog, min_row) {
+            return;
+        }
+        let Some(lists) = lane_lists::plan(prog) else {
+            return;
+        };
+        lane_lists::apply(prog, lists);
     }
     reverse(prog, payloads);
     prog.col_major = true;
@@ -149,9 +167,46 @@ fn src_shape<'a>(prog: &'a TapeProgram, src: &SrcRef) -> &'a [usize] {
     }
 }
 
+/// Whether `ins` folds more than one axis, or cells of more than one axis, in
+/// the logical row-major order.
+fn walks_in_order(prog: &TapeProgram, ins: &Instr) -> bool {
+    match ins {
+        Instr::Reduce { axes, .. } => axes.len() > 1,
+        Instr::SegReduce { out, .. } => !order_free(&prog.tables.slots[*out as usize].shape),
+        _ => false,
+    }
+}
+
+/// Whether the rows of `prog` are long enough for its folds in logical order
+/// ([`walks_in_order`]) to be made row by row. The fold with the most terms at
+/// each call decides: it runs once per term over a row of its result's first
+/// logical axis, the lanes of a lane program, at a fixed cost per row.
+fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
+    let slots = &prog.tables.slots;
+    prog.instrs[prog.section_range(Cadence::Continuous)]
+        .iter()
+        .filter(|i| walks_in_order(prog, i))
+        .filter_map(|i| match i {
+            Instr::Reduce { src_shape, out, .. } => {
+                Some((src_shape.iter().product::<usize>(), *out))
+            }
+            Instr::SegReduce { src, out, .. } => Some((slots[*src as usize].elems(), *out)),
+            _ => None,
+        })
+        .max_by_key(|&(terms, _)| terms)
+        .and_then(|(_, out)| slots[out as usize].shape.first())
+        .is_some_and(|&row| row >= min_row)
+}
+
 /// Whether every instruction means the same thing in reversed coordinates
-/// (see the module docs for what declines).
+/// and none folds in the logical order ([`walks_in_order`]).
 pub(super) fn reversible(prog: &TapeProgram) -> bool {
+    each_reversible(prog) && !prog.instrs.iter().any(|i| walks_in_order(prog, i))
+}
+
+/// Whether every instruction has a form in reversed coordinates (see the
+/// module docs for what declines).
+fn each_reversible(prog: &TapeProgram) -> bool {
     let slot_free = |s: SlotId| order_free(&prog.tables.slots[s as usize].shape);
     prog.instrs.iter().all(|i| match i {
         Instr::Bin { .. }
@@ -178,10 +233,10 @@ pub(super) fn reversible(prog: &TapeProgram) -> bool {
         // The function is laid out in the caller's coordinates when it is
         // finished, and refused there if it cannot be.
         Instr::Call { .. } => true,
-        Instr::Reduce { axes, .. } => axes.len() <= 1,
+        // Folded in its logical order (`walks_in_order`).
+        Instr::Reduce { .. } | Instr::SegReduce { .. } => true,
         // Elementwise in the query; the axis is rank 1, the same either way.
         Instr::Count { .. } => true,
-        Instr::SegReduce { out, .. } => slot_free(*out),
         Instr::Reshape { src, out } => order_free(src_shape(prog, src)) && slot_free(*out),
         Instr::ScalarRead { src, .. } => order_free(src_shape(prog, src)),
         Instr::DyWrite { write } => match &prog.tables.dy_writes[*write as usize].scatter {
@@ -272,6 +327,7 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
                 axes, src_shape, ..
             } => {
                 let n = src_shape.len() as u8;
+                // Still in the logical visiting order.
                 *axes = axes.iter().map(|&a| n - 1 - a).collect();
                 *src_shape = rev(src_shape);
             }
@@ -300,7 +356,8 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             | Instr::DyWrite { .. } => {}
             // A rank-1 axis, the same either way.
             Instr::Count { .. } => {}
-            // An order-free output or source (`reversible`).
+            // An order-free output or source (`each_reversible`), or a list
+            // regrouped for the reversed box (`lane_lists`).
             Instr::SegReduce { .. } | Instr::Reshape { .. } | Instr::ScalarRead { .. } => {}
             // No axes.
             Instr::Fault { .. }
@@ -368,6 +425,7 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             }
         }
         t.src_shape = rev(&t.src_shape);
+        t.run = consecutive_run(&t.pos);
     }
     for w in dy_writes.iter_mut() {
         w.dest_lo = rev(&w.dest_lo);
@@ -391,6 +449,22 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
         sv.shape = rev(&sv.shape);
         sv.origin = rev(&sv.origin);
     }
+}
+
+/// The length of the runs of consecutive positions `pos` consists of, or 1
+/// when they are not all as long as the first, or too short to be worth a copy
+/// each.
+fn consecutive_run(pos: &[u32]) -> u32 {
+    const SHORTEST: usize = 8;
+    let follows = |w: &[u32]| w[0] != GATHER_GHOST && w[0].checked_add(1) == Some(w[1]);
+    let run = 1 + pos.windows(2).take_while(|w| follows(w)).count();
+    let whole = run >= SHORTEST
+        && run < GATHER_GHOST as usize
+        && pos.len().is_multiple_of(run)
+        && pos
+            .chunks_exact(run)
+            .all(|r| r[run - 1] != GATHER_GHOST && r.windows(2).all(follows));
+    if whole { run as u32 } else { 1 }
 }
 
 /// A gather plan in reversed coordinates: source axis `d` of `m` becomes

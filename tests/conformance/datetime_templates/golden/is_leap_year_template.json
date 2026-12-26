@@ -1,6 +1,6 @@
 {
   "fixture": "is_leap_year_template",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

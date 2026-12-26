@@ -1,0 +1,290 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_translated_definition_with_derivative",
+    "description": "esm-libraries-spec §4.7.1: a `translate` adds a definition and a derivative of variables with different names. A defines v[k] and all of z, and B has `D(u[k])` and `D(q)`, with `A.v` mapped to `B.u` and `A.z` to `B.q`. Each merged equation is a derivative, so `A.v` (tendency 2*k + 1) and `A.z` (tendency 3*k + 1) are integrated states although A alone defines them algebraically. They stay in declaration order, before the state `A.w` (tendency k)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3,
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": "k"
+        }
+      ],
+      "tests": [
+        {
+          "id": "tendency",
+          "description": "every element at t = 1, which is its constant tendency",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 5
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 7
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 4
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 7
+            },
+            {
+              "variable": "z",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 10
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 1
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 2
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 3
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "q": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": 1.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ],
+      "translate": {
+        "A.v": {
+          "var": "B.u",
+          "factor": 1.0
+        },
+        "A.z": {
+          "var": "B.q",
+          "factor": 1.0
+        }
+      }
+    }
+  ]
+}

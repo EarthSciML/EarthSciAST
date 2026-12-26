@@ -1,0 +1,160 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "bilinear_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "interp_bilinear_template.x_above_both_clamps_to_corner",
+              "interp_bilinear_template.x_above_y_only_blend_x",
+              "interp_bilinear_template.x_below_both_clamps_to_corner",
+              "interp_bilinear_template.x_below_x_only_blend_y",
+              "interp_bilinear_template.x_blend_x_exact_y_knot",
+              "interp_bilinear_template.x_exact_corner_max",
+              "interp_bilinear_template.x_exact_interior_knot_both_axes",
+              "interp_bilinear_template.x_exact_x_knot_blend_y",
+              "interp_bilinear_template.x_minimal_2x2_grid_center",
+              "interp_bilinear_template.x_non_uniform_axis_y_blend",
+              "interp_bilinear_template.x_quarter_point_in_x_three_quarter_in_y",
+              "interp_bilinear_template.y_above_both_clamps_to_corner",
+              "interp_bilinear_template.y_above_y_only_blend_x",
+              "interp_bilinear_template.y_below_both_clamps_to_corner",
+              "interp_bilinear_template.y_below_x_only_blend_y",
+              "interp_bilinear_template.y_blend_x_exact_y_knot",
+              "interp_bilinear_template.y_exact_corner_max",
+              "interp_bilinear_template.y_exact_interior_knot_both_axes",
+              "interp_bilinear_template.y_exact_x_knot_blend_y",
+              "interp_bilinear_template.y_minimal_2x2_grid_center",
+              "interp_bilinear_template.y_non_uniform_axis_y_blend",
+              "interp_bilinear_template.y_quarter_point_in_x_three_quarter_in_y"
+            ]
+          },
+          "passes": {
+            "interning": 67
+          },
+          "rules": [
+            "equation interp_bilinear_template.s: scalar_codegen",
+            "observed interp_bilinear_template.r_above_both_clamps_to_corner: output_compiled",
+            "observed interp_bilinear_template.r_above_y_only_blend_x: output_compiled",
+            "observed interp_bilinear_template.r_below_both_clamps_to_corner: output_compiled",
+            "observed interp_bilinear_template.r_below_x_only_blend_y: output_compiled",
+            "observed interp_bilinear_template.r_blend_x_exact_y_knot: output_compiled",
+            "observed interp_bilinear_template.r_exact_corner_max: output_compiled",
+            "observed interp_bilinear_template.r_exact_interior_knot_both_axes: output_compiled",
+            "observed interp_bilinear_template.r_exact_x_knot_blend_y: output_compiled",
+            "observed interp_bilinear_template.r_minimal_2x2_grid_center: output_compiled",
+            "observed interp_bilinear_template.r_non_uniform_axis_y_blend: output_compiled",
+            "observed interp_bilinear_template.r_quarter_point_in_x_three_quarter_in_y: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "interp_bilinear_template_t0"
+        ]
+      }
+    ],
+    "linear_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "interp_linear_template.x_above_maximum_clamps",
+              "interp_linear_template.x_below_minimum_clamps",
+              "interp_linear_template.x_exact_at_first_knot",
+              "interp_linear_template.x_exact_at_interior_knot",
+              "interp_linear_template.x_exact_at_last_knot",
+              "interp_linear_template.x_midpoint_first_cell",
+              "interp_linear_template.x_negative_axis_and_table_values",
+              "interp_linear_template.x_non_uniform_axis_blend",
+              "interp_linear_template.x_quarter_point_interior_cell",
+              "interp_linear_template.x_two_point_table_midpoint"
+            ]
+          },
+          "passes": {
+            "interning": 18
+          },
+          "rules": [
+            "equation interp_linear_template.s: scalar_codegen",
+            "observed interp_linear_template.r_above_maximum_clamps: output_compiled",
+            "observed interp_linear_template.r_below_minimum_clamps: output_compiled",
+            "observed interp_linear_template.r_exact_at_first_knot: output_compiled",
+            "observed interp_linear_template.r_exact_at_interior_knot: output_compiled",
+            "observed interp_linear_template.r_exact_at_last_knot: output_compiled",
+            "observed interp_linear_template.r_midpoint_first_cell: output_compiled",
+            "observed interp_linear_template.r_negative_axis_and_table_values: output_compiled",
+            "observed interp_linear_template.r_non_uniform_axis_blend: output_compiled",
+            "observed interp_linear_template.r_quarter_point_interior_cell: output_compiled",
+            "observed interp_linear_template.r_two_point_table_midpoint: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "interp_linear_template_t0"
+        ]
+      }
+    ],
+    "searchsorted_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "interp_searchsorted_template.x_above_maximum",
+              "interp_searchsorted_template.x_below_minimum",
+              "interp_searchsorted_template.x_between_entries",
+              "interp_searchsorted_template.x_duplicates_below_run",
+              "interp_searchsorted_template.x_duplicates_left_bias",
+              "interp_searchsorted_template.x_empty_xs",
+              "interp_searchsorted_template.x_exact_at_last",
+              "interp_searchsorted_template.x_exact_on_boundary",
+              "interp_searchsorted_template.x_non_decreasing_allowed",
+              "interp_searchsorted_template.x_single_element_above"
+            ]
+          },
+          "passes": {
+            "interning": 5
+          },
+          "rules": [
+            "equation interp_searchsorted_template.s: scalar_codegen",
+            "observed interp_searchsorted_template.r_above_maximum: output_compiled",
+            "observed interp_searchsorted_template.r_below_minimum: output_compiled",
+            "observed interp_searchsorted_template.r_between_entries: output_compiled",
+            "observed interp_searchsorted_template.r_duplicates_below_run: output_compiled",
+            "observed interp_searchsorted_template.r_duplicates_left_bias: output_compiled",
+            "observed interp_searchsorted_template.r_empty_xs: output_compiled",
+            "observed interp_searchsorted_template.r_exact_at_last: output_compiled",
+            "observed interp_searchsorted_template.r_exact_on_boundary: output_compiled",
+            "observed interp_searchsorted_template.r_non_decreasing_allowed: output_compiled",
+            "observed interp_searchsorted_template.r_single_element_above: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "interp_searchsorted_template_t0"
+        ]
+      }
+    ]
+  }
+}

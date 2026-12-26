@@ -1,0 +1,219 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "definition_covers": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 19
+          },
+          "rules": [
+            "observed DefinitionCovers.h_assembled: output_compiled",
+            "observed DefinitionCovers.h_descending: output_compiled_once",
+            "observed DefinitionCovers.h_exchanged: output_compiled",
+            "observed DefinitionCovers.h_full: output_compiled",
+            "observed DefinitionCovers.h_inline: output_compiled",
+            "observed DefinitionCovers.h_inline_one: output_compiled",
+            "observed DefinitionCovers.h_lat_one: output_compiled",
+            "observed DefinitionCovers.h_lat_only: output_compiled",
+            "observed DefinitionCovers.h_lev_only: output_compiled",
+            "observed DefinitionCovers.h_literal: output_compiled_once",
+            "observed DefinitionCovers.h_mixed: output_compiled",
+            "observed DefinitionCovers.h_negated: output_compiled",
+            "observed DefinitionCovers.h_one_lev: output_compiled",
+            "observed DefinitionCovers.h_reference: output_compiled",
+            "observed DefinitionCovers.h_stepped: output_compiled_once"
+          ],
+          "structure": {
+            "n_obs_inlined": 14
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_covers": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 13,
+            "codegen_kernel": 13
+          },
+          "kernels": {
+            "box of rank 2": 13
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 15
+          },
+          "rules": [
+            "equation D(InitialConditionCovers.u_assembled)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_exchanged)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_full)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_inline)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_inline_one)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_lat_one)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_lat_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_lev_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_literal)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_mixed)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_negated)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_one_lev)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionCovers.u_reference)[_lp0=4,_lp1=3]: affine",
+            "equation ic(InitialConditionCovers.u_assembled): setup_codegen",
+            "equation ic(InitialConditionCovers.u_exchanged): setup_codegen",
+            "equation ic(InitialConditionCovers.u_full): setup_codegen",
+            "equation ic(InitialConditionCovers.u_inline): setup_codegen",
+            "equation ic(InitialConditionCovers.u_inline_one): setup_codegen",
+            "equation ic(InitialConditionCovers.u_lat_one): setup_codegen",
+            "equation ic(InitialConditionCovers.u_lat_only): setup_codegen",
+            "equation ic(InitialConditionCovers.u_lev_only): setup_codegen",
+            "equation ic(InitialConditionCovers.u_literal): setup_codegen",
+            "equation ic(InitialConditionCovers.u_mixed): setup_codegen",
+            "equation ic(InitialConditionCovers.u_negated): setup_codegen",
+            "equation ic(InitialConditionCovers.u_one_lev): setup_codegen",
+            "equation ic(InitialConditionCovers.u_reference): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 13,
+            "n_classmerge_in": 13
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 7,
+            "codegen_kernel": 7,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 2": 7
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 14
+          },
+          "rules": [
+            "equation D(InitialConditionSolved.u_exchanged)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_lat_one)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_lat_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_lev_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_times_exchanged)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_times_lat)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSolved.u_times_reference)[_lp0=4,_lp1=3]: affine",
+            "equation InitialConditionSolved.s: scalar_codegen",
+            "equation init(InitialConditionSolved.u_exchanged): setup_codegen",
+            "equation init(InitialConditionSolved.u_lat_one): setup_codegen",
+            "equation init(InitialConditionSolved.u_lat_only): setup_codegen",
+            "equation init(InitialConditionSolved.u_lev_only): setup_codegen",
+            "equation init(InitialConditionSolved.u_times_exchanged): setup_codegen",
+            "equation init(InitialConditionSolved.u_times_lat): setup_codegen",
+            "equation init(InitialConditionSolved.u_times_reference): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 7,
+            "n_classmerge_in": 7,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_some_cells": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 5,
+            "codegen_kernel": 5
+          },
+          "kernels": {
+            "box of rank 2": 5
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "equation D(InitialConditionSomeCells.u_assembled)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSomeCells.u_literal)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSomeCells.u_reference)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSomeCells.u_rows)[_lp0=4,_lp1=3]: affine",
+            "equation D(InitialConditionSomeCells.u_two)[_lp0=4,_lp1=3]: affine",
+            "equation init(InitialConditionSomeCells.u_assembled): setup_codegen",
+            "equation init(InitialConditionSomeCells.u_literal): setup_codegen",
+            "equation init(InitialConditionSomeCells.u_reference): setup_codegen",
+            "equation init(InitialConditionSomeCells.u_rows): setup_codegen",
+            "equation init(InitialConditionSomeCells.u_two): setup_codegen",
+            "equation init(InitialConditionSomeCells.u_two): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 5,
+            "n_classmerge_in": 5
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_covers": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 14,
+            "cg_call_fn": 1,
+            "cg_rowfused_group": 2,
+            "cg_shared_nest": 15,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 17
+          },
+          "kernels": {
+            "box of rank 2": 4,
+            "box of rank 2: loop loop x1": 5,
+            "box of rank 2: loop loop x2": 8
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 19
+          },
+          "rules": [
+            "equation D(TendencyCovers.q_assembled)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_descending)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_exchanged)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_full)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_inline)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_inline_one)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_lat_one)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_lat_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_lev_only)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_mixed)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_negated)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_one_lev)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_reference)[_lp0=4,_lp1=3]: affine",
+            "equation D(TendencyCovers.q_stepped)[_lp0=4,_lp1=3]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 17,
+            "n_classmerge_in": 17
+          }
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ]
+  }
+}

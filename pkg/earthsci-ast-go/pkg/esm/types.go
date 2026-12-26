@@ -95,6 +95,8 @@ type ExprNode struct {
 	// reference: the elementwise lift (esm-spec §9.6.11) applies to nothing else.
 	// See template_origin.go.
 	origin *templateOrigin
+	// applied is the same for each operand that is a bare name.
+	applied appliedNames
 }
 
 // Expression represents the union type: number | string | ExprNode
@@ -118,6 +120,10 @@ type Equation struct {
 	// namespacing, flattening) must carry it across explicitly; a fresh
 	// Equation{LHS, RHS} literal would drop it.
 	Comment *string `json:"_comment,omitempty"`
+
+	// applied is load provenance: which of "lhs" and "rhs" is a bare name an
+	// application expanded to. See template_origin.go.
+	applied appliedNames
 }
 
 // AffectEquation represents an equation that affects a variable (for events)
@@ -943,6 +949,13 @@ type VariableMapCoupling struct {
 	Factor      *float64   `json:"factor,omitempty"`
 	Lifting     *string    `json:"lifting,omitempty"`
 	Description *string    `json:"description,omitempty"`
+
+	// applied is load provenance: set when Transform is an application that
+	// expanded to a bare name, an Expression rather than a named kind. See
+	// template_origin.go.
+	applied *templateOrigin
+	// source is the transform as written, when the load expanded it.
+	source *transformSource
 }
 
 func (v VariableMapCoupling) CouplingType() string { return v.Type }
@@ -950,13 +963,20 @@ func (v VariableMapCoupling) CouplingType() string { return v.Type }
 // TransformKind returns the named string transform kind, or "" when the
 // transform is an Expression AST (or absent).
 func (v VariableMapCoupling) TransformKind() string {
+	if v.applied != nil {
+		return ""
+	}
 	s, _ := v.Transform.(string)
 	return s
 }
 
 // TransformIsExpression reports whether the transform is the widened
-// Expression form (an operator node) rather than a named string kind.
+// Expression form (an operator node, or an application that expanded to a bare
+// name) rather than a named string kind.
 func (v VariableMapCoupling) TransformIsExpression() bool {
+	if v.applied != nil {
+		return true
+	}
 	switch v.Transform.(type) {
 	case ExprNode, *ExprNode:
 		return true

@@ -575,6 +575,58 @@
       "outcome": "pass",
       "expected": 30.0,
       "note": "The way out of guard_in_consumer_data: the guard is in the observed's own definition, so the out-of-range read is in a branch node 4 does not take and is never performed."
+    },
+    {
+      "id": "guard_in_consumer_elementwise",
+      "path": "fixtures/guard_in_consumer_elementwise.esm",
+      "model": "M",
+      "test_id": "gather",
+      "base": "named",
+      "index": [
+        5
+      ],
+      "outcome": "error",
+      "error_code": "E_TREEWALK_CONSTARRAY_OOB",
+      "note": "An elementwise definition with a declared shape reads a table out of range at a scalar subscript; its only consumer's guard is false at every node. The definition is evaluated over its whole range, so the read happens and faults (esm-spec §4.3.3)."
+    },
+    {
+      "id": "guard_in_consumer_elementwise_unshaped",
+      "path": "fixtures/guard_in_consumer_elementwise_unshaped.esm",
+      "model": "M",
+      "test_id": "gather",
+      "base": "named",
+      "index": [
+        5
+      ],
+      "outcome": "error",
+      "error_code": "E_TREEWALK_CONSTARRAY_OOB",
+      "note": "As guard_in_consumer_elementwise, with no declared shape."
+    },
+    {
+      "id": "guard_in_consumer_scalar_subscript",
+      "path": "fixtures/guard_in_consumer_scalar_subscript.esm",
+      "model": "M",
+      "test_id": "gather",
+      "base": "named",
+      "index": [
+        5
+      ],
+      "outcome": "error",
+      "error_code": "E_TREEWALK_CONSTARRAY_OOB",
+      "note": "As guard_in_consumer_elementwise, with the definition written as a `faq`."
+    },
+    {
+      "id": "guard_in_consumer_elementwise_in_range",
+      "path": "fixtures/guard_in_consumer_elementwise_in_range.esm",
+      "model": "M",
+      "test_id": "gather",
+      "base": "named",
+      "index": [
+        2
+      ],
+      "outcome": "pass",
+      "expected": 40.0,
+      "note": "guard_in_consumer_elementwise with the subscript in range and the guard true."
     }
   ]
 }
