@@ -7,6 +7,7 @@ import copy
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -255,6 +256,17 @@ def test_the_signature_of_a_document_follows_its_equations(jax) -> None:
     # A parameter's value is an argument of the program, not a part of it.
     assert signature(_decay_document(), p={"M.k": 5.0}) == base
     assert signature(_decay_document(_faq(_index("u", "i"), "i"))) != base
+
+
+def test_jax_problem_module_imports_without_jax() -> None:
+    script = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+        "sys.modules['jax'] = None\n"
+        "import test_jax_problem\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_neutral_package_does_not_import_jax() -> None:

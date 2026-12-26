@@ -36,7 +36,6 @@ from earthsci_ast.cli.compiler_agreement_adapter import (
 from earthsci_ast.compiler import CompilerRefusedRuleError, CompilerUnavailableError
 from earthsci_ast.elementwise_lift import ElementwiseLiftError
 from earthsci_ast.errors import EarthSciAstError, IcReadsStateError
-from earthsci_ast.jax_compiler import problem_build
 from earthsci_ast.problem import EnsembleProblem, initial_rhs
 from earthsci_ast.simulation_common import Solution
 
@@ -247,6 +246,8 @@ def test_a_failed_check_of_an_observed_is_raised_with_its_code(jax) -> None:
 
 @pytest.mark.parametrize("fixture", FAULTING, ids=lambda f: f["id"])
 def test_a_misaligned_document_is_refused_before_lowering(jax, monkeypatch, fixture) -> None:
+    from earthsci_ast.jax_compiler import problem_build
+
     def lowered(*_: object, **__: object) -> None:
         pytest.fail("the document was lowered")
 
