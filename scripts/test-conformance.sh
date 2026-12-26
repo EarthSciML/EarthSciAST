@@ -179,7 +179,9 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           (lowering/<binding>.json, CONFORMANCE_SPEC §5.45.6) of
                           every inline-test tier from <binding>'s own native
                           builds, print what changed, and run nothing else.
-                          <binding> is julia or rust.
+                          <binding> is julia or rust. A compiler change that
+                          moves a recorded form needs this; a new fixture does
+                          not, and is reported as unrecorded until it is run.
   -h, --help              Show this message.
 USAGE
 }
