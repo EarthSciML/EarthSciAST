@@ -1,0 +1,83 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "IEEE special values",
+    "description": "esm-spec §4.2: a pole, an overflow or an operand outside a function's real domain evaluates to the IEEE 754 / C99 Annex F value. Every operand is a parameter; the infinite one is the overflowing product `big * 10`, because JSON has no infinite literal. A finite `expected` cannot equal a NaN or an infinity, so those assertions fail by design; the manifest's `cases` declares each value and verdict (CONFORMANCE_SPEC §5.45.7). `count` integrates the number of values the right-hand side itself reads as declared.",
+    "authors": ["EarthSciML Authors and Contributors"],
+    "tags": ["conformance", "scalar_operator_semantics", "inline-test", "ieee-754", "non-finite", "signed-zero"],
+    "license": "MIT"
+  },
+  "models": {
+    "Special": {
+      "variables": {
+        "m": {"type": "parameter", "units": "1", "default": -1.0},
+        "z": {"type": "parameter", "units": "1", "default": 0.0},
+        "h": {"type": "parameter", "units": "1", "default": 0.5},
+        "nz": {"type": "parameter", "units": "1", "default": -0.0},
+        "big": {"type": "parameter", "units": "1", "default": 1e+308},
+        "log_neg": {"type": "unknown", "units": "1"},
+        "log_zero": {"type": "unknown", "units": "1"},
+        "log10_neg": {"type": "unknown", "units": "1"},
+        "sqrt_neg": {"type": "unknown", "units": "1"},
+        "sin_inf": {"type": "unknown", "units": "1"},
+        "cos_inf": {"type": "unknown", "units": "1"},
+        "tan_inf": {"type": "unknown", "units": "1"},
+        "pow_zero_neg": {"type": "unknown", "units": "1"},
+        "pow_neg_half": {"type": "unknown", "units": "1"},
+        "pow_neg_inf": {"type": "unknown", "units": "1"},
+        "pow_zero_lit": {"type": "unknown", "units": "1"},
+        "pow_negzero_odd": {"type": "unknown", "units": "1"},
+        "pow_negzero_negodd": {"type": "unknown", "units": "1"},
+        "pow_neg_odd": {"type": "unknown", "units": "1"},
+        "pow_neg_half_lit": {"type": "unknown", "units": "1"},
+        "agree": {"type": "unknown", "units": "1"},
+        "count": {"type": "unknown", "units": "1", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": "log_neg", "rhs": {"op": "log", "args": ["m"]}},
+        {"lhs": "log_zero", "rhs": {"op": "log", "args": ["z"]}},
+        {"lhs": "log10_neg", "rhs": {"op": "log10", "args": ["m"]}},
+        {"lhs": "sqrt_neg", "rhs": {"op": "sqrt", "args": ["m"]}},
+        {"lhs": "sin_inf", "rhs": {"op": "sin", "args": [{"op": "*", "args": ["big", 10.0]}]}},
+        {"lhs": "cos_inf", "rhs": {"op": "cos", "args": [{"op": "*", "args": ["big", 10.0]}]}},
+        {"lhs": "tan_inf", "rhs": {"op": "tan", "args": [{"op": "*", "args": ["big", 10.0]}]}},
+        {"lhs": "pow_zero_neg", "rhs": {"op": "^", "args": ["z", "m"]}},
+        {"lhs": "pow_neg_half", "rhs": {"op": "^", "args": ["m", "h"]}},
+        {"lhs": "pow_neg_inf", "rhs": {"op": "^", "args": ["m", {"op": "*", "args": ["big", 10.0]}]}},
+        {"lhs": "pow_zero_lit", "rhs": {"op": "^", "args": ["z", -1]}},
+        {"lhs": "pow_negzero_odd", "rhs": {"op": "^", "args": ["nz", 3]}},
+        {"lhs": "pow_negzero_negodd", "rhs": {"op": "^", "args": ["nz", -3]}},
+        {"lhs": "pow_neg_odd", "rhs": {"op": "^", "args": ["m", 3]}},
+        {"lhs": "pow_neg_half_lit", "rhs": {"op": "^", "args": ["m", 0.5]}},
+        {"lhs": "agree", "rhs": {"op": "+", "args": [{"op": "!=", "args": ["log_neg", "log_neg"]}, {"op": "<", "args": ["log_zero", -1e+308]}, {"op": "!=", "args": ["log10_neg", "log10_neg"]}, {"op": "!=", "args": ["sqrt_neg", "sqrt_neg"]}, {"op": "!=", "args": ["sin_inf", "sin_inf"]}, {"op": "!=", "args": ["cos_inf", "cos_inf"]}, {"op": "!=", "args": ["tan_inf", "tan_inf"]}, {"op": ">", "args": ["pow_zero_neg", 1e+308]}, {"op": "!=", "args": ["pow_neg_half", "pow_neg_half"]}, {"op": "==", "args": ["pow_neg_inf", 1.0]}, {"op": ">", "args": ["pow_zero_lit", 1e+308]}, {"op": "<", "args": [{"op": "/", "args": [1.0, "pow_negzero_odd"]}, 0.0]}, {"op": "<", "args": ["pow_negzero_negodd", -1e+308]}, {"op": "==", "args": ["pow_neg_odd", -1.0]}, {"op": "!=", "args": ["pow_neg_half_lit", "pow_neg_half_lit"]}]}},
+        {"lhs": {"op": "D", "args": ["count"], "wrt": "t"}, "rhs": "agree"}
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {"start": 0.0, "end": 1.0},
+          "tolerance": {"rel": 0.0, "abs": 0.0},
+          "description": "Fifteen edge operands, read at t = 0, and the right-hand side's own count of them.",
+          "assertions": [
+            {"variable": "log_neg", "time": 0.0, "expected": 0.0},
+            {"variable": "log_zero", "time": 0.0, "expected": 0.0},
+            {"variable": "log10_neg", "time": 0.0, "expected": 0.0},
+            {"variable": "sqrt_neg", "time": 0.0, "expected": 0.0},
+            {"variable": "sin_inf", "time": 0.0, "expected": 0.0},
+            {"variable": "cos_inf", "time": 0.0, "expected": 0.0},
+            {"variable": "tan_inf", "time": 0.0, "expected": 0.0},
+            {"variable": "pow_zero_neg", "time": 0.0, "expected": 0.0},
+            {"variable": "pow_neg_half", "time": 0.0, "expected": 0.0},
+            {"variable": "pow_neg_inf", "time": 0.0, "expected": 1.0},
+            {"variable": "pow_zero_lit", "time": 0.0, "expected": 0.0},
+            {"variable": "pow_negzero_odd", "time": 0.0, "expected": -0.0},
+            {"variable": "pow_negzero_negodd", "time": 0.0, "expected": 0.0},
+            {"variable": "pow_neg_odd", "time": 0.0, "expected": -1.0},
+            {"variable": "pow_neg_half_lit", "time": 0.0, "expected": 0.0},
+            {"variable": "count", "time": 1.0, "expected": 15.0, "tolerance": {"rel": 1e-09}}
+          ]
+        }
+      ]
+    }
+  }
+}

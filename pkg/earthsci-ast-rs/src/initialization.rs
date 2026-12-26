@@ -263,41 +263,53 @@ pub(crate) fn mark_coverage(
     size: &dyn Fn(&str) -> Option<usize>,
     mask: &mut [bool],
 ) {
-    let ranges: Vec<(usize, usize)> = match faq_box(rhs, size) {
-        FaqBox::Box(b) if b.len() == ext.len() => b
-            .into_iter()
-            .zip(ext)
-            .map(|((lo, hi), &n)| (lo.min(n), hi.min(n)))
-            .collect(),
-        _ => {
-            mask.fill(true);
-            return;
+    match faq_box(rhs, size) {
+        FaqBox::Box(b) if b.len() == ext.len() => visit_box(&b, ext, &[], |i| mask[i] = true),
+        _ => mask.fill(true),
+    }
+}
+
+/// Visit only the covered cells, first axis fastest.
+fn visit_box(
+    ranges: &[(usize, usize)],
+    ext: &[usize],
+    subscripts: &[Expr],
+    mut visit: impl FnMut(usize),
+) {
+    // A repeated symbol advances all its axes together, adding their strides.
+    let mut axes: Vec<(usize, usize, usize)> = Vec::new();
+    let mut symbols = HashMap::<&str, usize>::new();
+    let mut stride = 1;
+    for (d, (&(lo, hi), &n)) in ranges.iter().zip(ext).enumerate() {
+        let axis = match subscripts.get(d) {
+            Some(Expr::Variable(name)) => *symbols.entry(name).or_insert(axes.len()),
+            _ => axes.len(),
+        };
+        if axis == axes.len() {
+            axes.push((lo, hi.min(n), stride));
+        } else {
+            axes[axis].1 = axes[axis].1.min(n);
+            axes[axis].2 += stride;
         }
-    };
-    if ranges.iter().any(|(lo, hi)| lo >= hi) {
+        stride *= n;
+    }
+    if axes.iter().any(|(lo, hi, _)| lo >= hi) {
         return;
     }
-    let mut cell: Vec<usize> = ranges.iter().map(|r| r.0).collect();
+    let mut cell: Vec<usize> = axes.iter().map(|r| r.0).collect();
     loop {
-        let mut flat_ix = 0usize;
-        let mut stride = 1usize;
-        for (d, &c) in cell.iter().enumerate() {
-            flat_ix += c * stride;
-            stride *= ext[d];
-        }
-        if let Some(m) = mask.get_mut(flat_ix) {
-            *m = true;
-        }
+        let flat_ix = cell.iter().zip(&axes).map(|(c, axis)| c * axis.2).sum();
+        visit(flat_ix);
         let mut d = 0;
         loop {
             if d == cell.len() {
                 return;
             }
             cell[d] += 1;
-            if cell[d] < ranges[d].1 {
+            if cell[d] < axes[d].1 {
                 break;
             }
-            cell[d] = ranges[d].0;
+            cell[d] = axes[d].0;
             d += 1;
         }
     }
@@ -438,6 +450,10 @@ pub(crate) struct SystemEquation {
     /// The right-hand side the build evaluates for the solved form: expanded,
     /// with every `ic(w)` read as `w`.
     eval_rhs: Option<Expr>,
+    /// The cells of `target` the solved form sets, column-major.
+    covers: Vec<usize>,
+    /// Indexed cells of each solved RHS dependency, or None for a whole state.
+    reads: HashMap<String, Option<Vec<usize>>>,
     /// The states whose starting values the expanded equation mentions.
     mentions: BTreeSet<String>,
     /// How many scalar equations it is.
@@ -601,6 +617,51 @@ impl<'f> Expander<'f> {
     }
 }
 
+/// Narrow direct index(ic(w), ...) reads to literal or enclosing FAQ ranges.
+/// A dynamic index or any unindexed use keeps the whole-state dependency.
+fn collect_reads(
+    e: &Expr,
+    frame: Option<&ExpressionNode>,
+    extents: &HashMap<String, Vec<usize>>,
+    size: &dyn Fn(&str) -> Option<usize>,
+    reads: &mut HashMap<String, Option<Vec<usize>>>,
+) {
+    let Expr::Operator(n) = e else { return };
+    if let Some(w) = ic_name(e) {
+        reads.insert(w.to_owned(), None);
+        return;
+    }
+    if n.op == "index"
+        && let Some(w) = n.args.first().and_then(ic_name)
+        && let Some(ext) = extents.get(w)
+        && n.args.len() == ext.len() + 1
+    {
+        let ranges = n.args[1..]
+            .iter()
+            .map(|arg| match arg {
+                Expr::Integer(i) if *i > 0 => Some((*i as usize - 1, *i as usize)),
+                Expr::Variable(i) => range_cells(frame?.ranges.as_ref()?.get(i)?, size),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(b) = ranges {
+            if let Some(cells) = reads
+                .entry(w.to_owned())
+                .or_insert_with(|| Some(Vec::new()))
+            {
+                visit_box(&b, ext, &n.args[1..], |i| cells.push(i));
+            }
+            return;
+        }
+    }
+    let frame = if crate::faq::is_faq_op(&n.op) {
+        Some(n.as_ref())
+    } else {
+        frame
+    };
+    n.for_each_child(&mut |c| collect_reads(c, frame, extents, size, reads));
+}
+
 impl InitSystem {
     /// Analyse the initialization system of `flat`.
     pub(crate) fn of(flat: &FlattenedSystem) -> InitSystem {
@@ -672,6 +733,21 @@ impl InitSystem {
                     .or_else(|| faq_box(&eq.rhs, &size).cells())
                     .unwrap_or_else(|| union_size(flat, &[&eq.lhs, &eq.rhs])),
             };
+            let covers = solved.map_or_else(Vec::new, |(u, _)| {
+                let ext = sys.extents.get(u).map_or(&[][..], Vec::as_slice);
+                match faq_box(raw_value(u), &size) {
+                    FaqBox::Box(b) if b.len() == ext.len() => {
+                        let mut cells = Vec::new();
+                        visit_box(&b, ext, &[], |i| cells.push(i));
+                        cells
+                    }
+                    _ => (0..ext.iter().product()).collect(),
+                }
+            });
+            let mut reads = HashMap::new();
+            if let Some((_, value)) = solved {
+                collect_reads(value, None, &sys.extents, &size, &mut reads);
+            }
             sys.equations.push(SystemEquation {
                 equation: eq.clone(),
                 origin: flat.initialization_origins.get(k).cloned().unwrap_or(
@@ -681,6 +757,8 @@ impl InitSystem {
                 ),
                 eval_rhs: solved.map(|(_, value)| read_ic_as_value(value)),
                 target: solved.map(|(u, _)| u.to_string()),
+                covers,
+                reads,
                 mentions,
                 n_scalar,
             });
@@ -785,25 +863,35 @@ impl InitSystem {
             }
             known.insert(w, mask);
         }
-        // A solved-form equation is explicit in its target only while no cell
-        // of the target is known already (esm-spec §11.4.3).
+        // A solved-form equation is explicit in the cells it covers only while
+        // none of them is known already (esm-spec §11.4.3).
         let target_of = |k: usize| {
-            self.equations[k]
-                .target
+            let e = &self.equations[k];
+            e.target
                 .as_deref()
-                .filter(|t| known.get(t).is_none_or(|m| m.iter().all(|&b| !b)))
+                .filter(|t| known.get(t).is_none_or(|m| e.covers.iter().all(|&i| !m[i])))
         };
-        let targets: HashSet<&str> = (0..self.equations.len()).filter_map(target_of).collect();
+        let mut solved: HashMap<&str, HashSet<usize>> = HashMap::new();
+        for (k, e) in self.equations.iter().enumerate() {
+            if let Some(t) = target_of(k) {
+                solved.entry(t).or_default().extend(&e.covers);
+            }
+        }
         let held = |w: &str| algebraic_stripped && self.algebraic.contains(w);
         // The cells of each mentioned state that are unknowns of the system.
         let unknown_cells: HashMap<&str, Vec<usize>> = vars
             .iter()
             .map(|&w| {
-                let default_known = self.defaulted.contains(w) && !targets.contains(w);
-                let cells = if held(w) || default_known {
+                // A default yields cell by cell, to the equation that covers it.
+                let from_default = |i: &usize| {
+                    self.defaulted.contains(w) && !solved.get(w).is_some_and(|c| c.contains(i))
+                };
+                let cells = if held(w) {
                     Vec::new()
                 } else {
-                    (0..self.extent(w)).filter(|&i| !known[w][i]).collect()
+                    (0..self.extent(w))
+                        .filter(|i| !known[w][*i] && !from_default(i))
+                        .collect()
                 };
                 (w, cells)
             })
@@ -811,24 +899,45 @@ impl InitSystem {
         self.balance(&vars, &unknown_cells, &known_by_supply)?;
 
         // Order the effective solved equations by dependency.
-        let mut done: HashSet<&str> = HashSet::new();
+        // Held cells also block reads, but are absent from the compact unknown list.
+        let mut pending = HashMap::new();
+        for (&w, cells) in &unknown_cells {
+            let mut mask = vec![held(w); self.extent(w)];
+            for &i in cells {
+                mask[i] = true;
+            }
+            let count = if held(w) { mask.len() } else { cells.len() };
+            pending.insert(w, (mask, count));
+        }
         let mut placed = vec![false; self.equations.len()];
         let mut order = Vec::new();
         loop {
             let mut progressed = false;
             for (k, (e, is_placed)) in self.equations.iter().zip(placed.iter_mut()).enumerate() {
                 let Some(me) = target_of(k) else { continue };
-                if *is_placed || done.contains(me) {
+                if *is_placed || e.covers.iter().any(|&i| !pending[me].0[i]) {
                     continue;
                 }
                 let ready = e.mentions.iter().all(|w| {
                     let w = w.as_str();
-                    w == me || done.contains(w) || (!held(w) && unknown_cells[w].is_empty())
+                    if w == me {
+                        return true;
+                    }
+                    let (mask, count) = &pending[w];
+                    if let Some(Some(cells)) = e.reads.get(w) {
+                        cells.iter().all(|&i| !mask[i])
+                    } else {
+                        *count == 0
+                    }
                 });
                 if ready {
                     *is_placed = true;
                     order.push(k);
-                    done.insert(me);
+                    let (mask, count) = pending.get_mut(me).unwrap();
+                    for &i in &e.covers {
+                        mask[i] = false;
+                    }
+                    *count -= e.covers.len();
                     progressed = true;
                 }
             }
@@ -837,12 +946,17 @@ impl InitSystem {
             }
         }
         let removed: Vec<usize> = (0..self.equations.len()).filter(|&k| !placed[k]).collect();
-        let mut unknowns: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for &k in &removed {
-            for w in &self.equations[k].mentions {
-                let cells = &unknown_cells[w.as_str()];
-                if !done.contains(w.as_str()) && !cells.is_empty() {
-                    unknowns.insert(w.clone(), cells.clone());
+        let mentioned: HashSet<&str> = removed
+            .iter()
+            .flat_map(|&k| self.equations[k].mentions.iter().map(String::as_str))
+            .collect();
+        let mut unknowns = BTreeMap::new();
+        for (w, mut cells) in unknown_cells {
+            if mentioned.contains(w) {
+                let (mask, _) = &pending[w];
+                cells.retain(|&i| mask[i]);
+                if !cells.is_empty() {
+                    unknowns.insert(w.to_owned(), cells);
                 }
             }
         }
@@ -1168,6 +1282,59 @@ mod tests {
         let sys = eq(ic("a"), ic("b"));
         assert!(explicit_form(&sys).is_none());
         assert_eq!(ic_subject(&sys), "a");
+    }
+
+    fn partial_system(n: usize, cycle: bool) -> InitSystem {
+        use serde_json::json;
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/ic_system/fixtures/solved_partial_disjoint_reads.esm"
+        ))
+        .unwrap();
+        doc["index_sets"]["lat"]["size"] = json!(n);
+        let equations = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+        let pair = equations.split_off(2);
+        if cycle {
+            for i in 1..=n {
+                for mut e in pair.clone() {
+                    e["rhs"]["ranges"]["i"] = json!([i, i]);
+                    equations.push(e);
+                }
+            }
+        } else {
+            equations.extend(pair);
+            equations[2]["rhs"]["ranges"]["i"] = json!([1, n / 2]);
+            equations[3]["rhs"]["ranges"]["i"] = json!([n / 2 + 1, n]);
+        }
+        let file = crate::load_string(&doc.to_string()).unwrap();
+        InitSystem::of(&crate::flatten(&file).unwrap())
+    }
+
+    #[test]
+    fn disjoint_reads_scale_with_grid_size() {
+        for n in [1024, 65536] {
+            let sys = partial_system(n, false);
+            let plan = sys.plan(&HashMap::new(), false).unwrap();
+            assert_eq!(plan.order, [0, 1]);
+            assert!(plan.unknowns.is_empty());
+        }
+    }
+
+    #[test]
+    fn stripped_cell_cycles_list_each_state_once() {
+        let sys = partial_system(64, true);
+        let plan = sys.plan(&HashMap::new(), false).unwrap();
+        assert_eq!(plan.removed.len(), 128);
+        assert_eq!(plan.unknowns.len(), 2);
+        for cells in plan.unknowns.values() {
+            assert!(cells.iter().copied().eq(0..64));
+        }
+    }
+
+    #[test]
+    fn partial_box_visits_only_covered_columns() {
+        let mut cells = Vec::new();
+        visit_box(&[(1, 3), (2, 4)], &[10000, 10000], &[], |i| cells.push(i));
+        assert_eq!(cells, [20001, 20002, 30001, 30002]);
     }
 
     #[test]

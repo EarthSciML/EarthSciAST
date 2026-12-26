@@ -118,11 +118,11 @@ fn scalar_ic_seeding_precedence() {
 /// esm 2.5.0 (esm-spec §11.4.3, §11.4.4): the old sequential reading of
 /// `faq`-valued initialization equations is gone. Migrated, `u ~ A*i + v` reads
 /// `ic(v)` and `v ~ 3*u` (cells 2..3) reads `ic(u)`: both are in solved form,
-/// so neither default is a known, and the two equations' 6 cells cannot
-/// determine `u` and `v`'s 8, so both compilers refuse the system as
-/// unbalanced rather than seed it in document order.
+/// so the defaults yield at the 6 cells the two cover. The system is balanced,
+/// and each equation needs the other's cells first: both compilers refuse it as
+/// truly implicit rather than seed it in document order.
 #[test]
-fn faq_initialization_equations_reading_each_other_are_unbalanced_on_both_compilers() {
+fn faq_initialization_equations_reading_each_other_are_refused_on_both_compilers() {
     use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
     let faq = |ranges: serde_json::Value, expr: serde_json::Value| {
         serde_json::json!({"op": "faq", "args": [], "output_idx": ["i"],
@@ -157,7 +157,13 @@ fn faq_initialization_equations_reading_each_other_are_unbalanced_on_both_compil
     });
     let file = load_string(&doc.to_string()).expect("document loads");
     for compiler in [Compiler::Native, Compiler::Interpreter] {
-        for u0 in [&[][..], &[("v[1]", 10.0), ("u[3]", -1.0)][..]] {
+        for (u0, code) in [
+            (&[][..], "unsupported_construct"),
+            (
+                &[("v[1]", 10.0), ("u[3]", -1.0)][..],
+                "ic_system_unbalanced",
+            ),
+        ] {
             let err = esm_problem(
                 &file,
                 (0.0, 1.0),
@@ -170,16 +176,12 @@ fn faq_initialization_equations_reading_each_other_are_unbalanced_on_both_compil
             )
             .err()
             .unwrap_or_else(|| panic!("{compiler:?} {u0:?}: the system is refused"));
-            // Without a `u0`, both equations are in solved form, so `u`'s
-            // and `v`'s defaults yield: 6 scalar equations, 8 unknown cells.
-            // With one, each target has a supplied cell, so neither is in
-            // solved form and both defaults are knowns: 6 equations, no
-            // unknown (esm-spec §11.4.3).
-            assert_eq!(
-                err.code(),
-                Some("ic_system_unbalanced"),
-                "{compiler:?} {u0:?}: {err}"
-            );
+            // Without a `u0`, both equations are in solved form, so the
+            // defaults yield at the cells they cover: 6 scalar equations, 6
+            // unknown cells. With one, `u[3]` is known, so `u`'s equation is
+            // not in solved form and `u`'s default is a known: 6 equations, 2
+            // unknown cells of `v` (esm-spec §11.4.3).
+            assert_eq!(err.code(), Some(code), "{compiler:?} {u0:?}: {err}");
         }
     }
 }

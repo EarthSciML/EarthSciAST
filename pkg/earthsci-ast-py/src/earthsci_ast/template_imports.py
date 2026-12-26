@@ -1550,10 +1550,10 @@ def _validate_import_target_schema(raw: Any, ref: str, origin: str) -> None:
     # template_imports is imported from parse.load — avoid a module cycle.
     import jsonschema
 
-    from .parse import _get_schema
+    from .schema_acceptance import require_valid
 
     try:
-        jsonschema.validate(raw, _get_schema())
+        require_valid(raw)
     except jsonschema.ValidationError as e:
         raise ExpressionTemplateError(
             OPERATOR_IMPORT_UNRESOLVED,

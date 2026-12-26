@@ -49,12 +49,14 @@ from typing import Any
 from jsonschema import ValidationError as JsonSchemaValidationError
 
 from .classification import (
+    _equations,
     explicit_initial_condition,
     faq_output_box,
     ic_target,
     index_set_extent,
     is_initial_condition,
     lhs_targets,
+    reading_unchanged_models,
     walk,
 )
 from .error_handling import (
@@ -269,6 +271,7 @@ def _convert_jsonschema_error(error: JsonSchemaValidationError) -> ValidationErr
     )
 
 
+@reading_unchanged_models()
 def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationResult:
     """
     Validate a parsed ESM document against structural and unit requirements.
@@ -757,9 +760,7 @@ def _validate_equation_balance_enhanced(
 
         # Count governing equations only: every equation that mentions `ic` is
         # an initialization equation (esm-spec §4.9.4, §11.4.3) and stays out.
-        governing = [
-            (prefix, eq) for prefix, m in tree for eq in m.equations if not is_initial_condition(eq)
-        ]
+        governing = [(prefix, eq) for prefix, m in tree for eq in _equations(m)]
         num_equations = _balance_equation_count(tree, governing, set(unknown_names))
 
         if num_equations == num_unknowns:
