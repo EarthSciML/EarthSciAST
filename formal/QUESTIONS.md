@@ -1172,6 +1172,24 @@ with a pending question among its own clauses.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
 - Ruling: Reading (b) (2026-12-23). DONE: §9.6.11 lifts `D(x) = rhs` over the index sets `x` declares. All five bindings and Lean write the lifted equation, byte for byte (`tests/conformance/flatten_wire/fixtures/derivative_application.esm`), and `D(u) ~ linear(table, axis, u, n)` builds (`array_expression_forms/derivative_elementwise_application`).
 
+## Q-170 esm-spec.md §4.3.4: does an array without index sets broadcast when it is a whole right-hand side?
+- Clauses: `spec.4.3.4.whole-rhs-broadcasts-by-position`, `spec.4.3.4.indexed-side-foreign-set-refused`
+- Phase: 3
+- Found by: the comparison of array definitions across the evaluators
+- Problem: Rule 2 says that an operand without index sets broadcasts by position, one-element axes repeated and trailing axes padded. It said nothing of the same array as the whole right-hand side. `w ~ faq{i in [3,3]}(i)` on five cells gave 3 in every cell in Python and 3, 4, 5, 6, 7 in Julia, had no value past the first cell in Rust and was refused by the Lean adapter; under `D(w)` Rust left the other cells at a zero tendency.
+- Readings: (a) the rule applies, so `w ~ X` equals `w ~ 1 * X`; (b) such an equation is `array_shape_mismatch`.
+- Recommendation: (a).
+- Ruling: (a), 2026-12-23. DONE: esm-spec §4.3.4 rule 2 says so, for `w ~ …`, `D(w) ~ …` and the cells an indexed left-hand side writes; Julia, Python and Rust under both compilers and the Lean static adapter (`Esm.Expr.broadcastToDims`, with `broadcastToDims_cell` and `broadcastToDims_misfit`); fixtures `whole_rhs_*` and `indexed_rhs_*` of `tests/conformance/broadcast_alignment/`. A `faq` over an index set the left-hand side's axes are not over is refused by rule 1 there too, whatever its size (`indexed_rhs_foreign_*`).
+
+## Q-171 esm-spec.md §4.9.4, §6.3.1: may an evaluator refuse an array defined in pieces?
+- Clauses: `spec.6.3.1.pieces-run-as-one-array`, `spec.6.3.1.pieces-unsupported-form`, `spec.4.9.4.build-checks-piece-cover`, `spec.4.3.1.1.lag-from-the-cell-written`, `conf.5.36.3.pieces-run-or-refused`, `conf.5.36.3.pieces-self-reads-validated`
+- Phase: 3
+- Found by: the comparison of array definitions across the evaluators
+- Problem: §4.9.4 counts an observed array defined by several equations as balanced when they cover it once, but no evaluator ran one in general, and §6.3.1 did not say what one means.
+- Readings: (a) such a definition runs, as the one array the pieces denote; (b) it is refused, and the author writes one `makearray`.
+- Recommendation: none; (b) needed no new code.
+- Ruling: (a), 2026-12-23. DONE: esm-spec §6.3.1 "Running a definition in pieces" (the left-hand sides a piece may have, what its right-hand side means, pieces that read the array as a recurrence) and §4.9.4 "At build" (the cover checked exactly, stepped ranges included); CONFORMANCE_SPEC §5.36.3; Julia, Python and Rust under both compilers, and the Lean static adapter for state-free pieces, those that read the array included (`Adapter/Pieces.lean`, with the cover decided by `Esm.Flatten.Regions.cover`); fixtures `split_definition_*` of `tests/conformance/broadcast_alignment/`, of which `split_definition_offset_first`, `split_definition_offset_last` and `split_definition_interleaved` used to expect a refusal. A piece that reads the array is judged by the cells it writes and reads (esm-spec §4.3.1.1, "Admitted lag"), so a renamed or shifted left-hand side validates in every binding: `split_definition_recurrence_*`, and the refusals `indexed_lhs_*` of `tests/conformance/recurrence/rejections.json`.
+
 ## Q-172 esm-libraries-spec.md §4.7.1: which per-element left-hand sides besides equal ones can `operator_compose` add?
 - Clauses: `conf.7.1.composed-derivatives-same-elements`
 - Phase: 5
