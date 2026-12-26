@@ -120,7 +120,7 @@ class CellProgram(Program):
     def _compiled(self) -> Any:
         import jax
 
-        return jax.jit(self.fragment)
+        return jax.jit(self.fragment, donate_argnums=(0,))
 
     def __call__(
         self,
@@ -144,19 +144,24 @@ class CellProgram(Program):
         held = np.zeros(self.n_states) if du is None else du
         found: Any = _vector("du", held, self.n_states, self.state_type)
         require_jax()
+        import jax
+
         state = (
             _vector("u", u, self.n_states, self.state_type),
             _vector("aux", aux, _length(self.aux_layout), self.aux_type),
         )
         parameters = self.checked_arguments(p, forcing)
         time = np.asarray(t, dtype=np.float64)
+        if not given.shape[1]:
+            return found.copy()
+        # Donate only our own buffer, even when du aliases u on the host.
+        found = jax.device_put(found, may_alias=False)
+        shared = jax.device_put((*state, parameters, time, forcing.buffers))
         for start in range(0, given.shape[1], self.capacity):
             part = given[:, start : start + self.capacity]
             count = part.shape[1]
             batch = np.pad(part, [(0, 0), (0, self.capacity - count)], mode="edge")
-            found, checks = self._compiled(
-                found, *state, parameters, time, forcing.buffers, batch, np.int64(count)
-            )
+            found, checks = self._compiled(found, *shared, batch, np.int64(count))
             fault = self.lanes.fault(checks, batch)
             if fault is not None:
                 raise fault

@@ -154,3 +154,28 @@ def test_cells_that_do_not_fit_are_refused(jax) -> None:
         program(u, aux, p, 0.0, forcing, [[1], [1], [0]])
     with pytest.raises(SimulationError, match="du"):
         program(u, aux, p, 0.0, forcing, [[1], [1], [1]], u[:-1])
+
+
+@pytest.mark.parametrize("size", [4, 16])
+def test_batches_reuse_domain_buffers(jax, size, monkeypatch) -> None:
+    rhs = program_of(chemistry((5, size, 3)))
+    program = esa.cell_program(rhs, CELL, capacity=8)
+    u, aux, p = inputs_of(rhs)
+    before = u.copy()
+    cells = np.indices((5, size, 3)).reshape(3, -1) + 1
+    compiled = program._compiled
+    states = []
+
+    def batch(du, state, *args):
+        states.append(state)
+        result = compiled(du, state, *args)
+        assert du.is_deleted()
+        return result
+
+    monkeypatch.setattr(program, "_compiled", batch)
+    forcing = forced(rhs)
+    found = program(u, aux, p, 0.4, forcing, cells, du=u)
+    assert len(states) == (cells.shape[1] + 7) // 8
+    assert isinstance(states[0], jax.Array) and all(s is states[0] for s in states)
+    np.testing.assert_array_equal(u, before)
+    np.testing.assert_allclose(found, rhs(u, aux, p, 0.4, forcing))

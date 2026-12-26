@@ -294,22 +294,52 @@ def test_a_forcing_set_cannot_change_a_join_key() -> None:
     assert part.baked_forcing == program.baked_forcing
 
 
-def test_an_array_that_decides_a_derived_set_is_refused_by_name() -> None:
-    """``ms`` has a member for each distinct value of ``f``."""
-    distinct = faq(index("f", "i"), [], {"i": "x"}, distinct=True, key=index("f", "i"), id="mem")
+def _binned_problem():
+    """One member per distinct bin of f."""
+    bins = _op("floor", _op("/", index("f", "i"), "width"))
+    distinct = faq(bins, [], {"i": "x"}, distinct=True, key=bins, id="mem")
     shaped = {"type": "parameter", "shape": ["x"], "default": [1, 2, 2, 4, 4, 4]}
     unknowns = {"mem": {"type": "unknown", "shape": ["ms"]}, "count": {"type": "unknown"}}
     count = faq(1.0, [], {"m": "ms"})
     document = _document(
-        parameters={"f": shaped},
-        unknowns={**unknowns, "v": {"type": "unknown", "default": 0.0}},
-        equations=[("mem", distinct), ("count", count), (_d("v"), "count")],
+        parameters={
+            "f": shaped,
+            "width": {"type": "parameter", "default": 1.0},
+            "k": {"type": "parameter", "default": 0.5, "element_type": "Float32"},
+        },
+        unknowns={
+            **unknowns,
+            "v": {"type": "unknown", "default": 0.0},
+            "w": {"type": "unknown", "default": 0.0, "element_type": "Float32"},
+        },
+        equations=[("mem", distinct), ("count", count), (_d("v"), "count"), (_d("w"), "k")],
         index_sets={"ms": {"kind": "derived", "from_faq": "mem"}},
     )
-    problem = _problem(document)
+    return _problem(document)
+
+
+def test_an_array_that_decides_a_derived_set_is_refused_by_name() -> None:
+    problem = _binned_problem()
     assert esa.rhs_program(problem).baked_forcing == {"M.f"}
     with pytest.raises(SimulationError, match=r"'M\.f', which decides the members of a derived"):
         esa.remake(problem, p={"M.f": [1, 2, 3, 4, 4, 4]})
+
+
+def test_scalar_bin_width_is_baked() -> None:
+    program = esa.rhs_program(_binned_problem())
+    assert program.baked_parameters["M.width"] == 1.0
+    with pytest.raises(SimulationError, match=r"M.width.*build a new Problem"):
+        program.checked_arguments(
+            esa.parameter_vector(program, {"M.width": 4.0}), program.source.default_forcing
+        )
+
+
+def test_unbaked_float32_rate_can_change() -> None:
+    program = esa.rhs_program(_binned_problem())
+    assert program.baked_parameters
+    p = esa.parameter_vector(program, {"M.k": 0.1})
+    assert p.dtype == np.float64
+    program.checked_arguments(p, program.source.default_forcing)
 
 
 # --------------------------------------------------------------------------- #

@@ -51,6 +51,7 @@ class ProgramSource:
     default_forcing: ForcingSet
     #: The forcing slots whose data decided the members of a derived index set.
     baked_forcing: frozenset[str] = frozenset()
+    baked_parameters: frozenset[str] = frozenset()
 
 
 class Program:
@@ -118,7 +119,8 @@ class Program:
         """The parameters whose value shaped the program, with that value. Their
         entries of ``p`` must hold it: a fragment does not look."""
         values = self.source.prepared.param_values
-        return {name: values[name] for name in self.program.inputs.baked_parameters}
+        names = self.source.baked_parameters.union(self.program.inputs.baked_parameters)
+        return {name: values[name] for name in names}
 
     @property
     def baked_forcing(self) -> frozenset[str]:
@@ -186,7 +188,9 @@ class Program:
         if not self.baked_parameters:
             return
         for slot, given in zip(self.parameters, p):
-            held = self.baked_parameters.get(slot.name, given)
+            if slot.name not in self.baked_parameters:
+                continue
+            held = self.baked_parameters[slot.name]
             if np.dtype(slot.element_type).type(given) != held:
                 raise SimulationError(
                     f"parameter '{slot.name}' shaped the compiled program, which was built with "
@@ -283,8 +287,10 @@ def rhs_program(prob: Any) -> RhsProgram:
         )
     forcing = default_forcing(program, prepared.input_arrays)
     inputs = prepared.array_parameters.union(fed)
-    baked = read_by_derived_sets(build._flat)[0] & inputs
-    return RhsProgram(program, ProgramSource(prepared, build._compiled, forcing, baked))
+    dependencies = read_by_derived_sets(build._flat)[0]
+    scalars = dependencies.intersection(slot.name for slot in program.inputs.parameters)
+    source = ProgramSource(prepared, build._compiled, forcing, dependencies & inputs, scalars)
+    return RhsProgram(program, source)
 
 
 def _build_of(prob: Any) -> ArrayProblemBuild:

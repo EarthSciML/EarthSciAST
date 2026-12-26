@@ -240,7 +240,16 @@ def _elements(
     index gives the same positions at every cell."""
     keep = np.ones(n_cells, dtype=bool)
     for axis, indices in pinned.items():
-        keep &= np.any([(low <= indices) & (indices <= high) for low, high in read.cells[axis]], 0)
+        ranges = read.cells[axis]
+        if len(ranges) == 1:
+            low, high = ranges[0]
+            keep &= (low <= indices) & (indices <= high)
+        else:
+            # False sentinels at both ends exclude out-of-domain requests.
+            valid = np.zeros(max((high for _, high in ranges), default=0) + 2, dtype=bool)
+            for low, high in ranges:
+                valid[low : high + 1] = True
+            keep &= valid.take(indices, mode="clip")
     if not keep.any():
         return np.zeros(0, dtype=np.int64)
     followers = Counter(axis.axis for axis in read.axes if axis.axis is not None)

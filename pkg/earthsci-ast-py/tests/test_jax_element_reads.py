@@ -253,3 +253,23 @@ def test_no_cells_read_nothing_and_a_list_of_another_shape_is_refused(two_axes):
     assert esa.reads_at_cells(two_axes, ["x"], np.zeros((1, 0), dtype=int)) == {}
     with pytest.raises(esa.SimulationError, match="one row for each"):
         esa.reads_at_cells(two_axes, ["x", "y"], [[1]])
+
+
+@pytest.mark.parametrize("size", [512, 4096])
+def test_fragmented_cell_ranges(size) -> None:
+    import tracemalloc
+
+    from earthsci_ast.jax_compiler.element_reads import AxisRead, ElementRead, ReadRun, _elements
+
+    ranges = tuple((i, i) for i in range(1, size, 2))
+    axis = AxisRead("runs", 0, (ReadRun(1, size, "offset", 0),))
+    read = ElementRead("v", (ranges,), "u", "state", (axis,), True)
+    cells = np.arange(1, size + 1)
+    tracemalloc.start()
+    try:
+        found = _elements(read, (size,), {0: cells}, size)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(found, cells[::2] - 1)
+    assert peak < 1024 * size
