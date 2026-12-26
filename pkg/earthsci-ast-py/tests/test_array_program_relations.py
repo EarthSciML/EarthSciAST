@@ -322,7 +322,9 @@ def test_joined_reverse_scan_folds_from_the_high_end(jax) -> None:
 
 
 @pytest.mark.parametrize(
-    "scale", [1, 2, 0.5, None], ids=["anti_diagonal", "scaled", "half", "one_to_one"]
+    "scale",
+    [1, 2, 0.5, 0.1, 0.10000000000000002, None],
+    ids=["anti_diagonal", "scaled", "half", "decimal", "rounded", "one_to_one"],
 )
 def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
     from earthsci_ast.array_program import relations
@@ -333,9 +335,10 @@ def test_linear_equality_construction(jax, monkeypatch, scale) -> None:
     if scale:
         term = "i" if scale == 1 else op("*", scale, "i")
         condition = op("==", op("+", term, "j"), op("+", n, 1))
-        positions = np.maximum(n + 1 - scale * positions, 0)
-        if scale == 0.5:
-            positions[::2] = 0  # Odd i requires a nonintegral j.
+        scaled = scale * positions
+        positions = np.maximum(np.rint(n + 1 - scaled), 0)
+        # A rounded sum can equal the target even if scaled is nonintegral.
+        positions[scaled + positions != n + 1] = 0
     source = document(
         {"x": n},
         {"s": ["x"]},

@@ -258,6 +258,35 @@ def _key_context(lowering: Lowering) -> EvalContext:
     )
 
 
+def _sum_matches(
+    x: np.ndarray, y: np.ndarray, total: float, op: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match finite keys without rearranging a rounded sum or difference."""
+    order = np.argsort(x)
+    ordered = x[order]
+    combine = np.add if op == "+" else np.subtract
+
+    def bound(inclusive: bool) -> np.ndarray:
+        # For each y, the original expression is monotone in sorted x.
+        # Find both ends of the interval that rounds to total.
+        low = np.zeros(y.size, dtype=np.int64)
+        high = np.full_like(low, x.size)
+        while np.any(low < high):
+            active = low < high
+            mid = (low[active] + high[active]) // 2
+            values = combine(ordered[mid], y[active], dtype=np.float64)
+            before = values <= total if inclusive else values < total
+            low[active] = np.where(before, mid + 1, low[active])
+            high[active] = np.where(before, high[active], mid)
+        return low
+
+    first = bound(False)
+    counts = bound(True) - first
+    rows = np.repeat(np.arange(y.size), counts)
+    within = np.arange(rows.size) - np.repeat(np.cumsum(counts) - counts, counts)
+    return order[first[rows] + within], rows
+
+
 class _Conditions:
     """Collects the relations of one node."""
 
@@ -436,16 +465,19 @@ class _Conditions:
                     # both the original sum and the rearrangement are exact.
                     peaks = [np.max(np.abs(key), initial=0) for key in (x, y)]
                     peak = np.max([abs(total), *peaks])
-                    if not peak < 2**52:
+                    if not np.isfinite(peak):
                         continue
-                    shift = 52 - frexp(peak)[1]
-                    total = ldexp(total, shift)
-                    x, y = (np.ldexp(key, shift, dtype=np.float64) for key in (x, y))
-                    if total.is_integer() and all(
-                        np.all(key == np.trunc(key)) for key in (x, y)
-                    ):
-                        wanted = total - y if pair.op == "+" else total + y
-                        return [(first, x), (second, wanted)]
+                    if peak < 2**52:
+                        shift = 52 - frexp(peak)[1]
+                        scaled = ldexp(total, shift)
+                        u, v = (np.ldexp(key, shift, dtype=np.float64) for key in (x, y))
+                        if scaled.is_integer() and all(
+                            np.all(key == np.trunc(key)) for key in (u, v)
+                        ):
+                            wanted = scaled - v if pair.op == "+" else scaled + v
+                            return [(first, u), (second, wanted)]
+                    i, j = _sum_matches(x, y, total, pair.op)
+                    return [({left: first[left][i]}, j), (second, np.arange(y.size))]
             found = []
             for side, symbols in zip(part.args, sides):
                 columns = self.grid(symbols)
