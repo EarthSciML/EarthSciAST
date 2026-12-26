@@ -1908,6 +1908,28 @@
             "$ref": "#/$defs/Expression"
           }
         },
+        "placeholder": {
+          "type": "object",
+          "description": "Of an operator model: the declaration of the placeholder `_var` (esm 2.8.0; esm-spec 6.4 \"Axes of `_var`\"). A document declaring esm below 2.8.0 that carries it is rejected (`placeholder_version_too_old`).",
+          "required": [
+            "shape"
+          ],
+          "properties": {
+            "shape": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "The index sets of `_var`, in order. A rule whose `where` asks for this shape applies to `_var` itself. The model is composed onto every state that has these axes, whatever others it has; a shaped state that lacks one is refused at flatten with `placeholder_axis_missing`."
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "system_kind": {
           "type": "string",
           "description": "Discriminates the MTK system type this model maps to. Defaults to 'ode' (time-stepping). 'nonlinear' for algebraic-only systems (no time derivative; e.g. aerosol equilibrium, Mogi). 'sde' when any parameter carries a `wiener` update. 'pde' is DEPRECATED (esm 2.4.0 dropped the kind; esm-spec 6.3.1): it stays in the enum so older documents load, a loader warns `deprecated_system_kind` and ignores the value (the model is its derived kind and no `system_kind_mismatch` is reported for it). Spatial derivatives play no part in the derivation. From 1.0.0 this field is a DECLARATION of something the equations and parameter updates already determine: bindings expose a `system_kind` classifier that derives it, use the derivation when this field is absent, and report `system_kind_mismatch` when a present field contradicts it. Derivation order is sde, then nonlinear, then ode (esm-spec 6.3.1).",

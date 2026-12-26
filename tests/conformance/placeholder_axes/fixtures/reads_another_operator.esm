@@ -1,0 +1,319 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "reads_another_operator",
+    "description": "The equation of one operator model reads the intermediate of another by its authored name.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "g": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            1.0,
+            2.0,
+            4.0
+          ],
+          "shape": [
+            "x"
+          ]
+        },
+        "n": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              1.0,
+              10.0
+            ],
+            [
+              2.0,
+              20.0
+            ],
+            [
+              4.0,
+              40.0
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "g"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "g"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "n"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "n"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "Computed by hand.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "Mix.Chem.g.tend",
+              "time": 0.0,
+              "expected": 0.3,
+              "coords": {
+                "x": 1
+              }
+            },
+            {
+              "variable": "Mix.Chem.g.tend",
+              "time": 0.0,
+              "expected": 0.6,
+              "coords": {
+                "x": 2
+              }
+            },
+            {
+              "variable": "Mix.Chem.g.tend",
+              "time": 0.0,
+              "expected": 1.2,
+              "coords": {
+                "x": 3
+              }
+            },
+            {
+              "variable": "Lim.Chem.g.part",
+              "time": 0.0,
+              "expected": 0.15,
+              "coords": {
+                "x": 1
+              }
+            },
+            {
+              "variable": "Lim.Chem.g.part",
+              "time": 0.0,
+              "expected": 0.3,
+              "coords": {
+                "x": 2
+              }
+            },
+            {
+              "variable": "Lim.Chem.g.part",
+              "time": 0.0,
+              "expected": 0.6,
+              "coords": {
+                "x": 3
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 0.15,
+              "coords": {
+                "x": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 1,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 0.3,
+              "coords": {
+                "x": 2,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 2,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 0.6,
+              "coords": {
+                "x": 3,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Lim.Chem.n.part",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 3,
+                "bin": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Mix": {
+      "variables": {
+        "km": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.3
+        },
+        "tend": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "tend"
+        },
+        {
+          "lhs": "tend",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "km",
+              "_var"
+            ]
+          }
+        }
+      ]
+    },
+    "Lim": {
+      "variables": {
+        "part": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "part"
+            ]
+          }
+        },
+        {
+          "lhs": "part",
+          "rhs": {
+            "op": "*",
+            "args": [
+              0.5,
+              "Mix.tend"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Mix"
+      ]
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Lim"
+      ]
+    }
+  ]
+}

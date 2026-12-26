@@ -1,0 +1,108 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "lifted_state_lacks_a_declared_axis",
+    "description": "The scalar state `Chem.s` is lifted onto `[x]` by the operator, whose `_var` is declared on `[x, bin]`.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "s"
+            ]
+          }
+        }
+      ]
+    },
+    "Src": {
+      "placeholder": {
+        "shape": [
+          "x",
+          "bin"
+        ]
+      },
+      "variables": {
+        "rate": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "rate",
+              "_var"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Src"
+      ]
+    }
+  ]
+}

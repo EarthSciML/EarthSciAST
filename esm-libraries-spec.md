@@ -1216,6 +1216,8 @@ text.
 | `operator_compose_ambiguous_bare_name` | The bare-name fallback (§4.7.1 step 3) would unify two STATE variables. Each carries its own initial condition and the merge keeps only one, so the choice decides what the flattened system integrates from — and the document, which bound them on a shared local name alone, has not expressed it. Resolve with a `translate` entry naming the surviving spelling, or by renaming one of the two. A match where only ONE side is a state is not ambiguous: the state owns the quantity |
 | `placeholder_scope_name_taken` | An `operator_compose` entry gives an intermediate of its operator model one instance per state (esm-spec §6.4), and the model has a subsystem whose key is the first segment of the name of a matched state. Raised at flatten |
 | `placeholder_instance_ambiguous` | A reference gives the authored name of an intermediate of an operator model that has several instances (esm-spec §6.4). The message lists them. Raised at flatten |
+| `placeholder_axis_missing` | An `operator_compose` entry matches a state whose shape lacks an index set that its operator model's `placeholder` declares (esm-spec §6.4, "Axes of `_var`"), or a scalar state is lifted onto a grid that lacks one. Names the state and the index set. Raised at flatten |
+| `placeholder_version_too_old` | A document that declares `esm` below 2.8.0 has a model with `placeholder` (esm-spec §6.4). Raised at load |
 | `placeholder_unknown_not_repeated` | An operator model composed onto several states has an unknown that depends on `_var` and is no observed, or an event or update handler that reads or sets an intermediate with several instances (esm-spec §6.4). Raised at flatten |
 | `unresolved_scoped_ref` | Scoped reference (e.g., `"Model.Subsystem.var"`) cannot be resolved — a segment in the system path does not exist or the final variable is not declared. Also raised at flatten for an edge produced by a `coupling_import` expansion whose bound component lacks a referenced variable (esm-spec §10.10.3) |
 | `coupling_import_unresolved` | A `coupling_import` `ref` failed to load or parse (esm-spec §10.11) |
@@ -1499,6 +1501,14 @@ order; the application sequence and the reporting sequence are separate.
      `Advection.flux` becomes `Advection.Chemistry.O3.flux`. Instances are not matched, and
      step 5 neither counts nor reports them. Pinned by
      `tests/conformance/placeholder_instances/`.
+
+     The equations of B for a state with axes B does not use are B's equations evaluated in every
+     cell of those axes, and an intermediate gains them after its own (esm-spec §6.4, "Axes of
+     `_var`"). A reference to the intermediate of another operator model composed onto A reads
+     that model's instance for the same state, also through a `variable_map` into a parameter of
+     B, whatever the order of the entries. A library therefore finds the unknowns that depend on
+     `_var` over all operator models of A at once, with the `variable_map` entries that target
+     their parameters taken into account. Pinned by `tests/conformance/placeholder_axes/`.
 
      While A has no state to match, an equation of B for `_var` stays as authored and takes part
      in the matching under the name `_var`: it merges into an equation of A for `_var`, where A is
