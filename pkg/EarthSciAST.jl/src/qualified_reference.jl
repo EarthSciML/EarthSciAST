@@ -54,6 +54,9 @@ form a path through the subsystem hierarchy.
 - `"SuperFast.O3"` → Variable `O3` in top-level model `SuperFast`
 - `"SuperFast.GasPhase.O3"` → Variable `O3` in subsystem `GasPhase` of model `SuperFast`
 - `"Atmosphere.Chemistry.FastChem.NO2"` → Variable `NO2` in nested subsystems
+- `"Advection.Chemistry.O3.flux"` → Variable `flux` of the operator model
+  `Advection`, which `operator_compose` gives one instance per state of
+  `Chemistry` (esm-spec §6.4)
 
 ## Throws
 - `QualifiedReferenceError` if reference cannot be resolved
@@ -62,6 +65,20 @@ resolve_qualified_reference(esm_file::EsmFile, reference::String)::ReferenceReso
     _resolve_qualified_reference(esm_file, reference, nothing)
 
 function _resolve_qualified_reference(esm_file::EsmFile, reference::String, members)::ReferenceResolution
+    return try
+        _walk_qualified_reference(esm_file, reference, members)
+    catch e
+        e isa QualifiedReferenceError || rethrow()
+        # A name in an instance scope of an operator model, which no
+        # `subsystems` map holds (esm-spec §6.4), resolves to the authored
+        # declaration.
+        authored = get(_possible_instances(esm_file), reference, nothing)
+        authored === nothing && rethrow()
+        _walk_qualified_reference(esm_file, authored, members)
+    end
+end
+
+function _walk_qualified_reference(esm_file::EsmFile, reference::String, members)::ReferenceResolution
     if isempty(reference)
         throw(QualifiedReferenceError("Empty reference string", reference, String[], ERROR_CODES.INVALID_REFERENCE_SYNTAX))
     end

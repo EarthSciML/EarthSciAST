@@ -171,7 +171,8 @@ end
 """
 Resolution preflight for every `variable_map` entry: each endpoint must name a
 state, parameter or observed the COLLECTED system carries, under its FULL dot
-path (esm-spec §4.6). Raises `VariableMapUnresolvedEndpointError` otherwise.
+path (esm-spec §4.6), or be a name an instance of an operator model's
+intermediate can have ([`_possible_instances`](@ref)). Raises `VariableMapUnresolvedEndpointError` otherwise.
 
 Until this existed both halves failed silently: `_substitute_variable_map!`
 rewrites `to` -> `from` whether or not either name binds, and
@@ -200,7 +201,7 @@ function _check_variable_map_endpoints(
         observeds::AbstractDict{String, ModelVariable}
     )
     isempty(file.coupling) && return
-    declared = Set{String}()
+    declared = Set{String}(keys(_possible_instances(file)))
     for tbl in (states, params, observeds)
         for name in keys(tbl)
             push!(declared, name)
@@ -248,9 +249,10 @@ Apply a `CouplingOperatorCompose` entry (esm-libraries-spec §4.7.1): every
 equation of the B systems (`systems[2:end]`) is merged into A's (`systems[1]`)
 equation for the same quantity, `rhs_A + factor * rhs_B` (step 4).
 
-1. Each B `_var` template is cloned once per ODE state of A, in A's
-   declaration order, where it stands (step 3; [`_placeholder_targets`](@ref),
-   [`_expand_placeholders`](@ref)).
+1. B's `_var` templates are already expanded, one clone per ODE state of A
+   where each stood (step 3; [`_expand_placeholders!`](@ref)). `unmatched` holds
+   the names of operator models' intermediates and of their instances, which
+   take no part in what follows (esm-spec §6.4, point 6).
 2. Each B equation is matched to an A equation, in precedence order: DIRECT
    (same dependent variable), then `translate` (keyed by A's names, valued by
    B's, each endpoint qualified against its system and retargeted through the
@@ -275,8 +277,7 @@ equation for the same quantity, `rhs_A + factor * rhs_B` (step 4).
    Unmatched B equations stay where they are.
 
 `components` is the document's component order, and `registry` the merged
-operator registry its references name; `species` holds the flat names of the
-document's reaction-system species. Returns the renames this entry
+operator registry its references name. Returns the renames this entry
 made, for the caller's document-wide record.
 """
 function _apply_operator_compose!(
@@ -287,7 +288,7 @@ function _apply_operator_compose!(
         renames::AbstractDict = OrderedDict{String, String}(),
         components::Vector{String},
         index_sets::AbstractDict = OrderedDict{String, IndexSet}(),
-        registry = nothing, species::AbstractSet{String} = Set{String}()
+        registry = nothing, unmatched::AbstractSet{String} = Set{String}()
     )
     length(entry.systems) >= 2 || return OrderedDict{String, String}()
     a_name = entry.systems[1]
@@ -295,17 +296,14 @@ function _apply_operator_compose!(
     inv_translate = _retarget_translate(
         _inverse_translate(entry.translate, a_name, entry.systems[2]), renames
     )
-    expanded = _expand_placeholders(
-        pool, b_names, _placeholder_targets(pool, states, observeds, species, a_name)
-    )
     shape_of(name) = (v = get(states, name, get(observeds, name, nothing)); v === nothing ? nothing : v.shape)
-    matches, authored, unmatched =
-        _match_compose(expanded, a_name, b_names, inv_translate, shape_of, index_sets, registry)
-    _report_operator_compose_merge(entry, a_name, entry.systems[2], authored, unmatched)
+    matches, authored, left_over =
+        _match_compose(pool, a_name, b_names, inv_translate, shape_of, index_sets, registry, unmatched)
+    _report_operator_compose_merge(entry, a_name, entry.systems[2], authored, left_over)
     # An observed that materializes is in both tables, and has no initial condition.
     is_state(name) = haskey(states, name) && !haskey(observeds, name)
     renames_made, inverted = _compose_renames(matches, is_state, entry, a_name)
-    merged = _merge_matches(expanded, matches, inverted, a_name, components, shape_of)
+    merged = _merge_matches(pool, matches, inverted, a_name, components, shape_of)
     # A merge that gives a definition a derivative makes its observed a state.
     for m in matches
         haskey(observeds, m.target) || continue
@@ -313,13 +311,7 @@ function _apply_operator_compose!(
         states[m.target] = pop!(observeds, m.target)
     end
     if !isempty(renames_made)
-        for (i, fe) in enumerate(merged)
-            renamed = _rewrite_flat_eq(e -> _rename_variables(e, renames_made), fe, false)
-            merged[i] = _FlatEq(
-                Equation(_rename_variables(fe.eq.lhs, renames_made), renamed.eq.rhs; _comment = fe.eq._comment),
-                renamed.contribs, fe.owner
-            )
-        end
+        _rename_in_pool!(merged, renames_made)
         for gone in keys(renames_made)
             delete!(states, gone)
             delete!(observeds, gone)
@@ -363,33 +355,17 @@ function _placeholder_targets(pool::Vector{_FlatEq}, states, observeds, species,
     ]
 end
 
-# esm-libraries-spec §4.7.1 step 3: each `_var` template a B system authored,
-# cloned once per variable of `target_vars` where it stands, with its
-# contributions; a template `ic(_var) ~ e` (a field initial condition) clones
-# with it. Only a template owned by one of this entry's B systems is expanded:
-# another `operator_compose` naming a different operator has its own.
-function _expand_placeholders(pool::Vector{_FlatEq}, b_names::Set{String}, target_vars::Vector{String})
-    out = _FlatEq[]
-    for fe in pool
-        dep = something(lhs_dependent_variable(fe.eq.lhs), _ic_lhs_variable(fe.eq.lhs), Some(nothing))
-        if dep === nothing || !is_placeholder(dep) || !(fe.owner in b_names)
-            push!(out, fe)
-            continue
-        end
-        for var in target_vars
-            cs = Contribution[
-                Contribution(_substitute_placeholder(c.expr, dep, var), c.origins)
-                    for c in fe.contribs
-            ]
-            push!(
-                out, _FlatEq(
-                    _equation_from(fe.eq, cs; lhs = _substitute_placeholder(fe.eq.lhs, dep, var)),
-                    cs, fe.owner
-                )
-            )
-        end
+# Every name `renames` holds rewritten in every equation of `pool`, inside each
+# contribution.
+function _rename_in_pool!(pool::Vector{_FlatEq}, renames::AbstractDict{String, String})
+    for (i, fe) in enumerate(pool)
+        renamed = _rewrite_flat_eq(e -> _rename_variables(e, renames), fe, false)
+        pool[i] = _FlatEq(
+            Equation(_rename_variables(fe.eq.lhs, renames), renamed.eq.rhs; _comment = fe.eq._comment),
+            renamed.contribs, fe.owner
+        )
     end
-    return out
+    return pool
 end
 
 # esm-libraries-spec §4.7.1 step 3: match each B equation of `pool` to an A
@@ -397,16 +373,17 @@ end
 # anything. A's equation for a quantity is its first one that writes the same
 # elements in the same loops (`_same_cells`). Returns the matches, the number of
 # B equations with a dependent variable (`authored`), and the dependent variables
-# of those that matched nothing.
+# of those that matched nothing. An equation for one of `excluded` is passed
+# over on both sides.
 function _match_compose(
         pool::Vector{_FlatEq}, a_name::String, b_names::Set{String}, inv_translate,
-        shape_of, index_sets, registry
+        shape_of, index_sets, registry, excluded
     )
     a_index = Dict{String, Vector{Int}}()
     for (i, fe) in enumerate(pool)
         fe.owner == a_name || continue
         dep = lhs_dependent_variable(fe.eq.lhs)
-        dep === nothing || push!(get!(a_index, dep, Int[]), i)
+        (dep === nothing || dep in excluded) || push!(get!(a_index, dep, Int[]), i)
     end
     # Whole or unresolved sides need the full _same_cells search.
     by_region = Dict{String, Dict{Tuple, Vector{Int}}}()
@@ -431,7 +408,7 @@ function _match_compose(
     for (i, fe) in enumerate(pool)
         fe.owner in b_names || continue
         b_dep = lhs_dependent_variable(fe.eq.lhs)
-        b_dep === nothing && continue
+        (b_dep === nothing || b_dep in excluded) && continue
         authored += 1
         target, factor, bare = b_dep, 1.0, false
         if haskey(a_index, b_dep)
@@ -442,7 +419,7 @@ function _match_compose(
             for a_fe in pool
                 a_fe.owner == a_name || continue
                 a_dep = lhs_dependent_variable(a_fe.eq.lhs)
-                if a_dep !== nothing && endswith(a_dep, "." * short)
+                if a_dep !== nothing && !(a_dep in excluded) && endswith(a_dep, "." * short)
                     target, bare = a_dep, true
                     break
                 end
@@ -912,9 +889,12 @@ function _unresolved_translate_endpoints(
     (entry.translate === nothing || length(entry.systems) < 2) && return out
     a, b = entry.systems[1], entry.systems[2]
     placeholders = (PLACEHOLDER_VAR, string(b, ".", PLACEHOLDER_VAR))
+    instances = _possible_instances(file)
     function check(name, system, is_value)
         q = _qualify_translate_endpoint(name, system)
         is_value && q in placeholders && return
+        # An instance takes no part in the matching (esm-spec §6.4, point 6).
+        haskey(instances, q) && (push!(out, (q, "it is in an instance scope, which is not matched")); return)
         try
             _resolve_qualified_reference(file, q, members)
         catch e
@@ -962,16 +942,19 @@ end
 function _substitute_placeholder(
         expr::ASTExpr,
         placeholder::Union{String, Nothing},
-        target::String
+        target::String,
+        renames::AbstractDict{String, String} = Dict{String, String}()
     )::ASTExpr
     placeholder === nothing && return expr
-    # `placeholder` and `target` are namespaced dependent-variable names, never
-    # node-local binders, so every child field is rewritten.
-    return _rewrite_expr(
-        (x, _) -> (x isa VarExpr && (is_placeholder(x.name) || x.name == placeholder)) ?
-            VarExpr(target) : x,
-        (n, _) -> n, expr
-    )
+    # `placeholder`, `target` and the names in `renames`, rewritten in the same
+    # pass, are namespaced variable names, never node-local binders, so every
+    # child field is rewritten.
+    joins = Dict{String, String}(renames)
+    joins[placeholder] = target
+    leaf(x, _) = !(x isa VarExpr) ? x :
+        (is_placeholder(x.name) || x.name == placeholder) ? VarExpr(target) :
+        haskey(renames, x.name) ? VarExpr(renames[x.name]) : x
+    return _rewrite_expr(leaf, (n, _) -> _rename_join_clauses(n, joins), expr)
 end
 
 # Each definition lives in the existing pool or among the equations waiting

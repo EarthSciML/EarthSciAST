@@ -96,6 +96,7 @@ const GROUPS = [
         "template_time_derivative_test.jl" => :private,
         "term_provenance_test.jl" => :private,
         "operator_compose_merge_conformance_test.jl" => :fixture,
+        "placeholder_instances_conformance_test.jl" => :fixture,
         "merged_rename_reach_conformance_test.jl" => :fixture,
         "unsupported_construct_conformance_test.jl" => :fixture,
         "doubly_defined_state_conformance_test.jl" => :fixture,

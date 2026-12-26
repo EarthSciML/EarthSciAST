@@ -253,6 +253,67 @@ _flatten_message(io::IO, e::OperatorComposeAmbiguousBareNameError) =
     print(io, e.details)
 
 """
+    PlaceholderScopeNameTakenError
+
+Raised when an operator model has both an unknown that depends on `_var` and a
+subsystem whose key is the first segment of a matched state's name, so a path
+below that key could mean the subsystem or an instance scope (esm-spec §6.4,
+"Intermediate equations", point 3).
+
+Fields:
+- `details::String`: the subsystem's path and the unknown.
+"""
+struct PlaceholderScopeNameTakenError <: FlattenError
+    code::String
+    details::String
+end
+PlaceholderScopeNameTakenError(details) = PlaceholderScopeNameTakenError(ERROR_CODES.PLACEHOLDER_SCOPE_NAME_TAKEN, details)
+_flatten_message(io::IO, e::PlaceholderScopeNameTakenError) = print(io, "[$(e.code)] ", e.details)
+
+"""
+    PlaceholderInstanceAmbiguousError
+
+Raised when a reference gives the authored name of an intermediate of an
+operator model that has several instances (esm-spec §6.4, "Intermediate
+equations", point 5).
+
+Fields:
+- `name::String`: the authored name.
+- `instances::Vector{String}`: its instances, in the order of the states.
+- `reader::String`: what gives the name.
+"""
+struct PlaceholderInstanceAmbiguousError <: FlattenError
+    code::String
+    name::String
+    instances::Vector{String}
+    reader::String
+end
+PlaceholderInstanceAmbiguousError(name, instances, reader) =
+    PlaceholderInstanceAmbiguousError(ERROR_CODES.PLACEHOLDER_INSTANCE_AMBIGUOUS, name, instances, reader)
+_flatten_message(io::IO, e::PlaceholderInstanceAmbiguousError) = print(
+    io, "[$(e.code)] $(e.reader) reads '$(e.name)', an intermediate of an operator model that has " *
+        "one instance per matched state (esm-spec §6.4). Name one of them: $(join(e.instances, ", "))."
+)
+
+"""
+    PlaceholderUnknownNotRepeatedError
+
+Raised when an operator model composed onto several states has an unknown that
+depends on `_var` and is no observed, or an event or update handler that reads
+or sets an intermediate with several instances (esm-spec §6.4, "Intermediate
+equations", point 7).
+
+Fields:
+- `details::String`: the unknown, and what is not repeated.
+"""
+struct PlaceholderUnknownNotRepeatedError <: FlattenError
+    code::String
+    details::String
+end
+PlaceholderUnknownNotRepeatedError(details) = PlaceholderUnknownNotRepeatedError(ERROR_CODES.PLACEHOLDER_UNKNOWN_NOT_REPEATED, details)
+_flatten_message(io::IO, e::PlaceholderUnknownNotRepeatedError) = print(io, "[$(e.code)] ", e.details)
+
+"""
     VariableMapUnresolvedEndpointError
 
 Raised when a `variable_map` endpoint names nothing the flattened system

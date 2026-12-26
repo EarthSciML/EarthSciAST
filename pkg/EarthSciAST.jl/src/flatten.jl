@@ -59,6 +59,11 @@ Fields:
   `(from, to, lifting)` in coupling order after `coupling_import` expansion.
   Flatten leaves such an edge's source unreduced, so a build refuses the system
   (`_refuse_reserved_liftings`), from a flattened system as from a document.
+- `placeholder_instances::OrderedDict{String,Vector{String}}`: each intermediate
+  of an operator model that depends on `_var`, by its authored name, with its
+  instances in the order of the matched states (esm-spec §6.4). One with a
+  single instance is also in `merged_variable_renames`: there the authored name
+  names the instance.
 """
 struct FlattenMetadata
     source_systems::Vector{String}
@@ -67,6 +72,7 @@ struct FlattenMetadata
     opaque_coupling_refs::Vector{String}
     merged_variable_renames::OrderedDict{String, String}
     reserved_liftings::Vector{NTuple{3, String}}
+    placeholder_instances::OrderedDict{String, Vector{String}}
 end
 
 FlattenMetadata(
@@ -75,14 +81,16 @@ FlattenMetadata(
     dimension_promotions_applied::Vector{<:NamedTuple} = NamedTuple[],
     opaque_coupling_refs::Vector{String} = String[],
     merged_variable_renames::AbstractDict = OrderedDict{String, String}(),
-    reserved_liftings::AbstractVector = NTuple{3, String}[]
+    reserved_liftings::AbstractVector = NTuple{3, String}[],
+    placeholder_instances::AbstractDict = OrderedDict{String, Vector{String}}()
 ) =
     FlattenMetadata(
     source_systems, coupling_rules_applied,
     NamedTuple[dp for dp in dimension_promotions_applied],
     opaque_coupling_refs,
     OrderedDict{String, String}(merged_variable_renames),
-    NTuple{3, String}[r for r in reserved_liftings]
+    NTuple{3, String}[r for r in reserved_liftings],
+    OrderedDict{String, Vector{String}}(placeholder_instances)
 )
 
 """
@@ -1171,6 +1179,7 @@ mutable struct FlattenState
     coupling_rules_applied::Vector{String}
     opaque_refs::Vector{String}
     guesses::OrderedDict{String, Any}
+    placeholder_instances::OrderedDict{String, Vector{String}}
 end
 
 FlattenState(file::EsmFile, template_registry) = FlattenState(
@@ -1183,6 +1192,7 @@ FlattenState(file::EsmFile, template_registry) = FlattenState(
     OrderedDict{String, IndexSet}(file.index_sets),
     template_registry, LoaderField[], OrderedDict{String, Vector{Int}}(),
     OrderedDict{String, String}(), String[], String[], OrderedDict{String, Any}(),
+    OrderedDict{String, Vector{String}}(),
 )
 
 """
@@ -1320,11 +1330,19 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref, supplied_names)
     return file, records
 end
 
-# Steps 1 and 2: namespace and collect every model, then every reaction system
-# (lowered to ODEs), in document order; check the `variable_map` endpoints
-# against the collected tables, before any coupling consumes a spelling; record
-# the data-fed parameters.
+# Steps 1 and 2: the components collected ([`_collected_state`](@ref)); check the
+# `variable_map` endpoints against the collected tables, before any coupling
+# consumes a spelling; record the data-fed parameters.
 function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
+    st = _collected_state(file)
+    _check_variable_map_endpoints(st.file, st.states, st.params, st.observeds)
+    st.loader_fields = _loader_fields(st.file, st.params, records)
+    return st
+end
+
+# Namespace and collect every model, then every reaction system (lowered to
+# ODEs), in document order.
+function _collected_state(file::EsmFile)
     # The merged template registry (esm-spec §9.6.4 rule 7, §10.7;
     # esm-libraries-spec §4.7.5 step 4). A body's free names are read in the
     # scope of each reference's site (a subsystem's reference reads the
@@ -1377,8 +1395,6 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             )
         end
     end
-    _check_variable_map_endpoints(file, st.states, st.params, st.observeds)
-    st.loader_fields = _loader_fields(file, st.params, records)
     return st
 end
 
@@ -1462,17 +1478,20 @@ function _apply_coupling!(st::FlattenState)
 
     solved_for = collect(keys(st.states))
     species = _species_names(file)
+    unmatched = _unmatched_intermediates(st)
     for entry in file.coupling
-        entry isa CouplingOperatorCompose || continue
-        _compose_renames!(
-            st.merged_renames,
-            _apply_operator_compose!(
-                st.equations, entry, st.states, st.observeds;
-                renames = st.merged_renames, components = st.components,
-                index_sets = file.index_sets, registry = st.template_registry, species = species
-            )
+        (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
+        _expand_placeholders!(st, entry, species)
+        foreach(names -> union!(unmatched, names), values(st.placeholder_instances))
+        merged = _apply_operator_compose!(
+            st.equations, entry, st.states, st.observeds;
+            renames = st.merged_renames, components = st.components,
+            index_sets = file.index_sets, registry = st.template_registry, unmatched = unmatched
         )
+        _compose_renames!(st.merged_renames, merged)
+        _rename_instance_scopes!(st, merged)
     end
+    _name_single_instances!(st)
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge
     # made a state takes its declared place.
     issubset(keys(st.states), solved_for) || _declared_order!(st.states, st.declared_unknowns)
@@ -1485,6 +1504,7 @@ function _apply_coupling!(st::FlattenState)
             e -> _rename_variables(e, renames), st; targets = n -> get(renames, n, n)
         )
     end
+    _check_instance_references(st)
 
     # A coupling entry's origin index is its 0-based position in the expanded
     # coupling sequence, whatever its kind.
@@ -1645,6 +1665,7 @@ function _finish_flatten(st::FlattenState, pointwise)
         opaque_coupling_refs = st.opaque_refs,
         merged_variable_renames = st.merged_renames,
         reserved_liftings = _reserved_liftings(st.file.coupling),
+        placeholder_instances = st.placeholder_instances,
     )
     # The §6.3.1 subsets, every membership decided by the classification
     # accessors run over the flattened form (esm-spec §6.3.1: "the ONLY
