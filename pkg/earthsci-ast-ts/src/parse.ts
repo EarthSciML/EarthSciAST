@@ -29,7 +29,6 @@ import {
   needsEmitVersionFloor,
   receivedTransformRefs,
   rejectExpressionTemplatesPreV04,
-  rememberTransformSources,
 } from './lower-expression-templates.js'
 import {
   applyScopeInjections,
@@ -53,7 +52,7 @@ import {
 import { rejectVariableBoundsTooNew } from './variable-bounds.js'
 import { schema } from './embedded-schema.js'
 import { readFileSyncNode, dirnameOf, decodeDocument, documentFormatOf } from './path-utils.js'
-import { deepClone } from './object-utils.js'
+import { deepClone, setHidden } from './object-utils.js'
 import { pointerToken } from './json-pointer.js'
 import {
   deprecatedFieldWarning,
@@ -736,29 +735,19 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
   // codegen runner sees only `const` — `evaluateExpression()` rejects
   // any leftover `enum` op as an unlowered file.
   const loweredData = lowerEnums(typedData)
-  rememberTransformSources(loweredData.coupling, (loweredTemplates as EsmFile).coupling)
 
   // Attach the captured Option-B registries (NON-SCHEMA, loader-populated —
   // see `EsmFile.componentTemplates` in `types.ts`). Omitted entirely when the
   // document declares no per-component block, which is the common case, so a
   // normal load carries no extra key.
   //
-  // NON-ENUMERABLE deliberately. The field is a loader sidecar, not a document
-  // field, and the conformance round-trip asserts
-  // `loadString(toJson(loadString(f)))` deep-equals `loadString(f)`. An
-  // enumerable sidecar breaks that identity for every template-bearing fixture:
-  // `toJson` cannot emit it (the schema has no such key), so the reloaded file
-  // has no per-component `operators` left to recapture. Hiding it
-  // from enumeration keeps `JSON.stringify`, `Object.keys`, and structural
+  // NON-ENUMERABLE deliberately: the field is a loader sidecar, not a document
+  // field (`toJson` writes it as each component's `operators`). Hiding it from
+  // enumeration keeps `JSON.stringify`, `Object.keys`, and structural
   // equality seeing exactly the document — while `file.componentTemplates` still
   // reads normally for `flatten`.
   if (Object.keys(componentTemplates).length > 0) {
-    Object.defineProperty(loweredData, 'componentTemplates', {
-      value: componentTemplates,
-      enumerable: false,
-      writable: true,
-      configurable: true,
-    })
+    setHidden(loweredData, 'componentTemplates', componentTemplates)
   }
   // The components `resolveSubsystemRefs` lowers again with the content they
   // mount, as they stood before this load applied their definitions. Same

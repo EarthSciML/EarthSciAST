@@ -78,7 +78,7 @@
 
 import { pointerToken } from './json-pointer.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
-import { deepClone, isObject } from './object-utils.js'
+import { deepClone, isObject, setOwn } from './object-utils.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { lowerEnumOpsForFile } from './lower-enums.js'
 import { wireOldSpellings } from './old-spellings.js'
@@ -89,8 +89,9 @@ import {
   carryTemplateOrigin,
   markBareApplication,
   markTemplateOrigin,
+  markLiteralApplications,
+  type LiteralApplication,
   type TemplateOrigin,
-  rememberTransformSource,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
 import type { Expression } from './types.js'
@@ -781,6 +782,44 @@ function originOf(
   return { dead }
 }
 
+const snapshots = new WeakMap<object, Json>()
+
+/**
+ * A copy of the reference form `value`, which the document an expansion lands in
+ * shares no object with, so that no edit of one reaches the other. Equal objects
+ * have one copy.
+ */
+function snapshot<T extends Json>(value: T): T {
+  if (!isObject(value) && !Array.isArray(value)) return value
+  const known = snapshots.get(value)
+  if (known !== undefined) return known as T
+  const out: Record<string, unknown> | unknown[] = Array.isArray(value) ? [] : {}
+  for (const [k, v] of Object.entries(value)) {
+    setOwn(out as Record<string, unknown>, k, snapshot(v as Json))
+  }
+  snapshots.set(value, out)
+  return out as T
+}
+
+/** The applications directly in `node` that are a name or a number in its expansion `out`. */
+function expandedLiterals(
+  node: Record<string, unknown>,
+  out: Record<string, unknown>,
+  registry: Templates,
+): LiteralApplication[] {
+  const found: LiteralApplication[] = []
+  const visit = (from: unknown, to: unknown, path: (string | number)[]): void => {
+    if (from === to) return
+    if (Array.isArray(from) && Array.isArray(to)) {
+      from.forEach((v, i) => visit(v, to[i], [...path, i]))
+    } else if (isObject(from) && from.op === APPLY_OP && !isObject(to) && !Array.isArray(to)) {
+      found.push({ path, application: { call: snapshot(from), registry } })
+    }
+  }
+  for (const k of Object.keys(node)) visit(node[k], out[k], [k])
+  return found
+}
+
 /**
  * Fully expand EVERY `apply_operator` node in `node` by pure
  * substitution to a fixpoint (innermost-first: bindings are expanded before the
@@ -825,7 +864,8 @@ function expandAllNode(
       res = expandAllNode(body, templates, scope, shapeEnv, memo)
       if (shapeEnv !== undefined) {
         const origin = originOf(newnode, templates, shapeEnv)
-        if (isObject(res)) res = markTemplateOrigin(res, origin)
+        if (isObject(res))
+          res = markTemplateOrigin(res, origin, { call: snapshot(node), registry: templates })
         else if (typeof res === 'string') {
           const inner = isObject(body) ? (bareApplication(body, 'expr')?.dead ?? []) : []
           markBareApplication(node, 'expr', { dead: [...inner, ...origin.dead] })
@@ -850,6 +890,7 @@ function expandAllNode(
           const { args } = out
           node.args.forEach((a, i) => mark(i, a, args[i]))
         }
+        markLiteralApplications(out, expandedLiterals(node, out, templates))
       }
     }
     memo.set(node, res)
@@ -2512,7 +2553,7 @@ export function lowerExpressionTemplates<T extends object>(
 // `Expand` — the public full-expansion function (esm-spec §9.6.4 rule 2)
 // ===========================================================================
 
-const COMP_KINDS = ['models', 'reaction_systems'] as const
+export const COMP_KINDS = ['models', 'reaction_systems'] as const
 
 /** Collect the named registry of one component (match + match-less templates). */
 function namedRegistry(comp: Record<string, unknown>): Templates {
@@ -2622,18 +2663,16 @@ export function expandTransform<T extends object>(
 }
 
 /**
- * Keep, for a save, the reference form of each transform in `coupling` that the
- * load expanded; `references` is the same coupling before the expansion.
+ * The reference `call` expanded against `registry` and marked as
+ * {@link expandLoadedDocument} does it. `memo` holds what earlier calls against
+ * the same registry expanded.
  */
-export function rememberTransformSources(coupling: unknown, references: unknown): void {
-  if (!Array.isArray(coupling) || !Array.isArray(references)) return
-  coupling.forEach((entry: Json, i) => {
-    const call = (references[i] as { transform?: Json } | undefined)?.transform
-    if (!isObject(entry) || entry.type !== 'variable_map' || !isObject(call)) return
-    if (collectApplyNames(call, []).length === 0) return
-    if (collectApplyNames(entry.transform as Json, [], new Set()).length > 0) return // awaits a mount
-    rememberTransformSource(entry, call)
-  })
+export function expandApplication(
+  call: Record<string, unknown>,
+  registry: Record<string, unknown>,
+  memo: Map<object, unknown>,
+): unknown {
+  return expandAllNode(call, registry as Templates, '', {}, memo as Map<object, Json>)
 }
 
 /** The declared shape of each shaped variable of `document`, by its scoped name. */

@@ -146,7 +146,7 @@ function lowerExprUncached(expr: object, enums: EnumsMap, memo: Map<object, unkn
           `enum op requires args = [enum_name, member_name] (two strings); got ${JSON.stringify(args)}`,
         )
       }
-      return lowerEnumReference(args[0], args[1], enums)
+      return carryTemplateOrigin(node, lowerEnumReference(args[0], args[1], enums))
     }
     // Generic op: recurse into every expression-bearing child field. Descent
     // uses `EXPRESSION_CHILD_KEYS` — the SAME single source of truth the shared
@@ -178,7 +178,7 @@ function lowerExprUncached(expr: object, enums: EnumsMap, memo: Map<object, unkn
     if (lv !== v) changed = true
     out[key] = lv
   }
-  return changed ? out : node
+  return changed ? carryTemplateOrigin(node, out) : node
 }
 
 /**
@@ -195,6 +195,11 @@ export function lowerEnums(file: EsmFile): EsmFile {
     return lowerExpr(file, {} as EnumsMap, new Map()) as EsmFile
   }
   return lowerExpr(file, enums, new Map()) as EsmFile
+}
+
+/** The expression `expr` with its `enum` ops lowered against the block `enums`, as {@link lowerEnums} does it. */
+export function lowerEnumOps(expr: unknown, enums: unknown): unknown {
+  return lowerExpr(expr, (enums ?? {}) as EnumsMap, new Map())
 }
 
 /**

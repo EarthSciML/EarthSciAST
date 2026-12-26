@@ -49,3 +49,8 @@ export function deepClone<T>(v: T): T {
 export function setOwn(obj: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
 }
+
+/** Set `obj[key] = value` as an own property that enumeration, and so a spread or a save, skips. */
+export function setHidden(obj: object, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, writable: true, enumerable: false, configurable: true })
+}

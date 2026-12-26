@@ -39,6 +39,7 @@
 import type { EsmFile } from './types.js'
 import { LAST_V1_VERSION, SCHEMA_VERSION, findRemovedConstruct } from './parse.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { keepDefinitions } from './saved-calls.js'
 
 /**
  * Error thrown when migration fails. `code` is `removed_op` when a 1.x document
@@ -171,5 +172,5 @@ export function migrate(file: EsmFile, targetVersion: string): EsmFile {
     if (removed !== null) throw new MigrationError(removed.message, ERROR_CODES.REMOVED_OP)
   }
 
-  return { ...file, esm: targetVersion }
+  return keepDefinitions({ ...file, esm: targetVersion }, file)
 }
