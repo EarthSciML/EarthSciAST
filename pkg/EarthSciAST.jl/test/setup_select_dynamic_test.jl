@@ -322,3 +322,23 @@ end
         @test rhs!(zeros(2), again, rhs_workspace(again), [1.0, 1.0], Float64[], p, 0.0, default_forcing_set(again)) == 2 .* du()
     end
 end
+
+# `D(n_pairs)` is the size of a derived index set: the pairs of cells that share
+# a bin of width `dx`, found when the program is built.
+@testset "another value of a parameter that sized a derived index set is refused" begin
+    fixture = joinpath(
+        @__DIR__, "..", "..", "..", "tests", "conformance", "value_invention_geometry",
+        "fixtures", "bin_skolem_count_ode.esm"
+    )
+    for compiler in (:native, :interpreter), (built, other, pairs) in ((1.0, 2.0, 5.0), (2.0, 1.0, 9.0))
+        prob = esm_problem(fixture, (0.0, 1.0); compiler, p = Dict("BinSkolemCountODE.dx" => built))
+        prog = rhs_program(prob)
+        ws, fs = rhs_workspace(prog), default_forcing_set(prog)
+        p = Float64[s.name == "BinSkolemCountODE.dx" ? built : s.default for s in parameters(prog)]
+        @test rhs!(zeros(1), prog, ws, [0.0], Float64[], p, 0.0, fs) == [pairs]
+        p[findfirst(s -> s.name == "BinSkolemCountODE.dx", parameters(prog))] = other
+        @test_throws "'BinSkolemCountODE.dx' the value $other, but this program was built with $built" rhs!(
+            zeros(1), prog, ws, [0.0], Float64[], p, 0.0, fs
+        )
+    end
+end
