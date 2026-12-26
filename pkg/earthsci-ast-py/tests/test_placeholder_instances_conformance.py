@@ -335,3 +335,70 @@ def test_a_test_reads_the_authored_name_when_it_has_one_instance(name):
     row = _asserted(_document("several_states"), "Adv", {"variable": name})
     assert row.actual is None
     assert "placeholder_instance_ambiguous" in row.message
+
+
+def test_no_instances_after_the_only_state_is_merged_away():
+    document = _document("state_merged_away_after")
+    del document["models"]["Diag"]
+    chem = document["models"]["Chem"]
+    del chem["variables"]["b"], chem["equations"][1]
+    document["coupling"].reverse()
+    document["coupling"][1]["require_match"] = False
+    flat = _flat(document)
+    assert list(flat.observed_variables) == ["Adv.twice"]
+    assert len(flat.equations) == 2
+    assert "_var" not in json.dumps(_equations(flat))
+
+
+@pytest.mark.parametrize(
+    "owner, ref, error",
+    [
+        ("Chem", "Adv.flux", PlaceholderInstanceAmbiguousError),
+        ("Adv", "flux", PlaceholderUnknownNotRepeatedError),
+    ],
+)
+def test_conversion_reads_an_intermediate(owner, ref, error):
+    def updating(case):
+        document = _document(case)
+        document["data_sources"] = {
+            "load": {"kind": "static", "source": {"url_template": "file:///unused.nc"}}
+        }
+        document["models"][owner]["variables"]["held"] = {
+            "type": "parameter",
+            "units": "1/s",
+            "update": {
+                "kind": "data",
+                "source": "load",
+                "from": {
+                    "file_variable": "held",
+                    "unit_conversion": {"op": "*", "args": ["held", ref]},
+                },
+            },
+        }
+        return _flat(document)
+
+    with pytest.raises(error, match="Adv.flux"):
+        updating("several_states")
+    rule = updating("one_state").parameters[f"{owner}.held"].update
+    assert list(rule.from_source.unit_conversion.args) == ["held", "Adv.Chem.a.flux"]
+
+
+def test_long_dependency_chain_preserves_declaration_order():
+    document = _document("several_states")
+    adv = document["models"]["Adv"]
+    for i in reversed(range(100)):
+        name = f"step{i}"
+        adv["variables"][name] = {"type": "unknown", "units": "1"}
+        adv["equations"].append({"lhs": name, "rhs": f"step{i - 1}" if i else "_var"})
+    flat = _flat(document)
+    assert list(flat.observed_variables)[-200:] == [
+        f"Adv.Chem.{state}.step{i}" for i in reversed(range(100)) for state in "ab"
+    ]
+
+
+def test_ambiguity_reports_first_declared_matching_intermediate():
+    document = _document("several_states")
+    document["models"]["Chem"]["guesses"] = {"a": {"op": "+", "args": ["Adv.slope", "Adv.flux"]}}
+    with pytest.raises(PlaceholderInstanceAmbiguousError) as caught:
+        _flat(document)
+    assert caught.value.name == "Adv.flux"

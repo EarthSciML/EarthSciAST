@@ -1806,30 +1806,37 @@ def _namespace_variable_update(
 ) -> Any:
     """Namespace the expression-bearing slots of a variable's ``update`` rules.
 
-    Only ``when`` (the ``condition`` / ``crossing`` trigger) and ``expression``
-    (the value form) name variables. ``source``, ``hook``, ``from`` and
-    ``handler`` name a data source, a remesh hook, a source binding or a
-    registered function — different namespaces, left alone. Returns ``update``
-    itself when nothing changed, so a document with no update rules allocates
-    nothing. Mirrors Julia ``namespacing.jl::_namespace_variable_update``.
+    The conversion's file variable denotes the incoming data.
     """
+
+    def ns(expr: Expr, bound: frozenset[str]) -> Expr:
+        return _namespace_expr(expr, prefix, leave_alone, subsystem_keys, locals_, bound)
+
+    return _map_update_expressions(update, ns)
+
+
+def _map_update_expressions(update: Any, transform: Callable[[Expr, frozenset[str]], Expr]):
+    """Map component references in triggers, values and source conversions."""
     if update is None:
         return update
     rules = update if isinstance(update, list) else [update]
-
-    def ns(expr: Expr) -> Expr:
-        return _namespace_expr(expr, prefix, leave_alone, subsystem_keys, locals_)
-
+    empty: frozenset[str] = frozenset()
     out = []
     changed = False
     for rule in rules:
         when = getattr(rule, "when", None)
         expression = getattr(rule, "expression", None)
-        new_when = ns(when) if when is not None else None
-        new_expression = ns(expression) if expression is not None else None
-        if new_when is not when or new_expression is not expression:
+        source = getattr(rule, "from_source", None)
+        new_when = transform(when, empty) if when is not None else None
+        new_expression = transform(expression, empty) if expression is not None else None
+        new_source = source
+        if source is not None and source.unit_conversion is not None:
+            conversion = transform(source.unit_conversion, frozenset({source.file_variable}))
+            if conversion is not source.unit_conversion:
+                new_source = replace(source, unit_conversion=conversion)
+        if new_when is not when or new_expression is not expression or new_source is not source:
             changed = True
-            rule = replace(rule, when=new_when, expression=new_expression)
+            rule = replace(rule, when=new_when, expression=new_expression, from_source=new_source)
         out.append(rule)
     if not changed:
         return update
@@ -3150,32 +3157,17 @@ def _retarget_merged_names(
 
 
 def _rename_variable_updates(var: FlattenedVariable, renames: dict[str, str]):
-    """A variable's ``update`` rules, off the names a merge deleted.
-
-    Only the two EXPRESSION slots of :class:`~.esm_types.ParameterUpdate` can
-    name a variable: ``when`` (the ``condition`` / ``crossing`` trigger) and
-    ``expression`` (the value form). ``source``, ``hook``, ``from_source`` and
-    ``handler`` name a data source, a remesh hook or a registered function, none
-    of which lives in the variable namespace. Returns ``var`` itself when
-    nothing changed, so the common path allocates nothing.
-    """
+    """A variable's ``update`` rules, off the names a merge deleted."""
     if not renames or var.update is None:
         return var
-    rules = var.update if isinstance(var.update, list) else [var.update]
-    out = []
-    changed = False
-    for rule in rules:
-        when = getattr(rule, "when", None)
-        expression = getattr(rule, "expression", None)
-        new_when = rename_names(when, renames) if when is not None else None
-        new_expression = rename_names(expression, renames) if expression is not None else None
-        if new_when is not when or new_expression is not expression:
-            changed = True
-            rule = replace(rule, when=new_when, expression=new_expression)
-        out.append(rule)
-    if not changed:
-        return var
-    return replace(var, update=out if isinstance(var.update, list) else out[0])
+
+    def rename(expr: Expr, bound: frozenset[str]) -> Expr:
+        if any(name in renames for name in bound):
+            return rename_names(expr, {k: v for k, v in renames.items() if k not in bound})
+        return rename_names(expr, renames)
+
+    update = _map_update_expressions(var.update, rename)
+    return var if update is var.update else replace(var, update=update)
 
 
 def _add_exprs(left: Expr, right: Expr) -> Expr:
@@ -3877,7 +3869,7 @@ def _apply_couplings(
     for oc in operator_compose_entries:
         _refuse_translated_unknown(oc, chain.from_iterable(dependent.values()))
     for oc in operator_compose_entries:
-        made = _expand_operator_compose_placeholders(esm_file, components, oc)
+        made = _expand_operator_compose_placeholders(esm_file, components, oc, dependent)
         instances.update(made)
         unmatched.update(chain.from_iterable(made.values()))
         merged = _apply_operator_compose(
@@ -5241,20 +5233,24 @@ def _placeholder_unknowns(b: _ComponentSystem) -> list[str]:
     unknowns = [n for n in b.declaration_order if n in b.state_vars or n in b.observed]
     defined = {_lhs_dependent_var(eq.lhs) for eq in b.equations}
     algebraic = {n for n in unknowns if n not in defined}
-    reads: dict[str, set[str]] = {name: set() for name in unknowns}
+    declared = set(unknowns)
+    readers: dict[str, set[str]] = {}
     for eq in b.equations:
         if is_initial_condition(eq):
             continue
         names = _names_read(eq.lhs, eq.rhs)
         dep = _lhs_dependent_var(eq.lhs)
-        for target in names & algebraic if dep is None else {dep} & reads.keys():
-            reads[target] |= names
-    found: set[str] = {PLACEHOLDER_VAR}
-    grew = True
-    while grew:
-        fresh = {n for n, names in reads.items() if n not in found and names & found}
-        grew = bool(fresh)
-        found |= fresh
+        targets = names & algebraic if dep is None else {dep} & declared
+        if targets:
+            for name in names:
+                readers.setdefault(name, set()).update(targets)
+    found = {PLACEHOLDER_VAR}
+    pending = [PLACEHOLDER_VAR]
+    while pending:
+        for target in readers.get(pending.pop(), ()):
+            if target not in found:
+                found.add(target)
+                pending.append(target)
     return [n for n in unknowns if n in found]
 
 
@@ -5321,6 +5317,7 @@ def _expand_operator_compose_placeholders(
     esm_file: EsmFile,
     components: OrderedDict[str, _ComponentSystem],
     entry: OperatorComposeCoupling,
+    dependencies: Mapping[str, list[str]],
 ) -> dict[str, list[str]]:
     """Expand ``_var`` placeholders in B's equations against A's ODE states.
 
@@ -5336,10 +5333,9 @@ def _expand_operator_compose_placeholders(
     if pair is None:
         return {}
     a, b = pair
-    dependent = _placeholder_unknowns(b)
+    # An earlier expansion may already have replaced the authored names.
+    dependent = [n for n in dependencies.get(b.name, ()) if n in b.observed or n in b.state_vars]
     states = _placeholder_targets(components, a)
-    if not states:
-        return {}
 
     repeated = {name for name in dependent if name in b.observed}
     if dependent:
@@ -5513,9 +5509,20 @@ def _rename_instance_scopes(
     return moved
 
 
-def _several_instances(instances: Mapping[str, list[str]]) -> dict[str, list[str]]:
-    """The intermediates that have more than one instance."""
-    return {name: names for name, names in instances.items() if len(names) > 1}
+_SeveralInstances = dict[str, tuple[int, list[str]]]
+
+
+def _several_instances(instances: Mapping[str, list[str]]) -> _SeveralInstances:
+    """Keep declaration order for diagnostics without scanning every name per read."""
+    return {name: (i, names) for i, (name, names) in enumerate(instances.items()) if len(names) > 1}
+
+
+def _first_ambiguous(names: Iterable[str | None], several: _SeveralInstances) -> str | None:
+    return min(
+        (n for n in names if n is not None and n in several),
+        key=lambda n: several[n][0],
+        default=None,
+    )
 
 
 def _check_instance_references(
@@ -5537,9 +5544,8 @@ def _check_instance_references(
     known = set(chain.from_iterable(instances.values())) | renames.keys()
 
     def check(names: Iterable[str | None], where: str) -> None:
-        for name in several:
-            if name in names:
-                raise PlaceholderInstanceAmbiguousError(name, several[name], where)
+        if (name := _first_ambiguous(names, several)) is not None:
+            raise PlaceholderInstanceAmbiguousError(name, several[name][1], where)
         for name in sorted(n for n in names if n and n not in known and in_instance_scope(n)):
             raise _unresolved_instance(name, where)
 
@@ -5555,8 +5561,7 @@ def _check_instance_references(
             for rule in var.update if isinstance(var.update, list) else [var.update]:
                 if rule is not None:
                     where = f"the update of {name!r}"
-                    _refuse_ambiguous_in_update(name, var, rule, several)
-                    check(_names_read(rule.when, rule.expression), where)
+                    check(_refuse_ambiguous_in_update(name, var, rule, several), where)
         for name, value in comp.guesses.items():
             check({name} | _names_read(value), f"the guess for {name!r}")
     for index, entry in enumerate(coupling_entries):
@@ -5595,18 +5600,24 @@ def _in_component(path: str, name: str) -> bool:
 
 
 def _refuse_ambiguous_in_update(
-    name: str, var: FlattenedVariable, rule: Any, several: Mapping[str, list[str]]
-) -> None:
+    name: str, var: FlattenedVariable, rule: Any, several: _SeveralInstances
+) -> set[str]:
     """:func:`_check_instance_references` for one ``update`` rule of the
     parameter ``name``. A rule of the operator model itself is refused as not
     repeated (esm-spec §6.4, point 7)."""
     owner = var.source_system or ""
     names = _names_read(rule.when, rule.expression)
+    if rule.from_source is not None:
+        source = rule.from_source
+        names |= _names_read(source.unit_conversion) - {source.file_variable}
+    expressions = names
     if rule.handler is not None:
+        names = names.copy()
         # The handler's names stay as authored, local to the component.
         for read in rule.handler.read_vars or ():
             names |= {read, f"{owner}.{read}"}
     _refuse_reader(names, owner, f"the update of {name!r}", several)
+    return expressions
 
 
 def _event_names(event: Any, scope: Mapping[str, str]) -> set[str]:
@@ -5621,14 +5632,11 @@ def _event_names(event: Any, scope: Mapping[str, str]) -> set[str]:
     return {scope.get(n, n) for n in names}
 
 
-def _refuse_reader(
-    names: set[str], path: str, reader: str, several: Mapping[str, list[str]]
-) -> None:
+def _refuse_reader(names: set[str], path: str, reader: str, several: _SeveralInstances) -> None:
     """Refuse ``reader``, of the component at ``path``, when ``names`` holds the
     authored name of an intermediate with several instances."""
-    for name, instances in several.items():
-        if name not in names:
-            continue
+    if (name := _first_ambiguous(names, several)) is not None:
+        _, instances = several[name]
         if not _in_component(path, name):
             raise PlaceholderInstanceAmbiguousError(name, instances, reader)
         raise PlaceholderUnknownNotRepeatedError(
