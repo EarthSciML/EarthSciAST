@@ -338,9 +338,20 @@ lookups. If each authored body reference strictly decreases a rank, fuel
 greater than the rank of each input reference suffices, and every successful
 result is reference-free. This fuel bounds typed reference expansion. The
 JSON rewrite adapter checks its separate 64-pass rewrite budget against the
-shared fixtures. General confluence needs a scope-aware rule for declaration
-preprocessing. For example, eagerly inlining `inner()` with free name `p`
-into `outer(p)` can capture that name when `outer` is later instantiated.
+shared fixtures.
+
+`Esm/Expr/ExpansionOrder.lean` proves that the order of expansion does not
+matter (§9.6.4 rule 2). A step replaces one reference anywhere in the
+document's own tree, including inside another reference's bindings. If the
+body-reference graph is acyclic, every sequence of steps terminates. If also
+every reference names a known definition, covers its parameters exactly, and
+binds no reference to a parameter that fills a scalar field, every maximal
+sequence ends in the one reference-free tree `expandRefs` returns. The last
+condition is needed: a reference bound to a range's `from` gives different
+trees in different orders, and §9.6.1 requires a literal there. The theorem
+does not cover inlining into a stored definition body, which is not
+order-independent: inlining `inner()` with free name `p` into `outer(p)`
+captures that name when `outer` is later instantiated.
 
 ## Flattening conformance
 
