@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // marshalCanonical pre-processes v with canonicalizeForJSON so every float
@@ -21,10 +22,68 @@ func marshalCanonical(v any, indent bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if file, ok := v.(*ESMFile); ok {
+		if err := restoreTransforms(canonical, file); err != nil {
+			return nil, err
+		}
+	}
 	if indent {
 		return json.MarshalIndent(canonical, "", "  ")
 	}
 	return json.Marshal(canonical)
+}
+
+// restoreTransforms writes each `variable_map` transform the load expanded back
+// as the call it was, with the definitions the call uses on the component that
+// receives it (esm-spec §10.4). The expansion alone would lose the application,
+// which Flatten lifts per cell, and the bindings the definition does not read.
+func restoreTransforms(canonical any, file *ESMFile) error {
+	root, _ := canonical.(map[string]any)
+	coupling, _ := root["coupling"].([]any)
+	for i, entry := range file.Coupling {
+		vm, ok := entry.(VariableMapCoupling)
+		if !ok || i >= len(coupling) {
+			continue
+		}
+		transform, fromCall := vm.savedTransform()
+		out, ok := coupling[i].(map[string]any)
+		if transform == nil || !ok {
+			continue
+		}
+		if fromCall {
+			owner, _, _ := strings.Cut(vm.To, ".")
+			kind := "models"
+			if _, isModel := file.Models[owner]; !isModel {
+				kind = "reaction_systems"
+			}
+			comps, _ := root[kind].(map[string]any)
+			comp, ok := comps[owner].(map[string]any)
+			block := file.componentTemplates[kind+"."+owner]
+			if !ok || block == nil {
+				continue
+			}
+			var call any
+			if err := json.Unmarshal(vm.source.call, &call); err != nil {
+				return err
+			}
+			var refs []string
+			collectApplyNames(&refs, call)
+			used, _ := comp["operators"].(map[string]any)
+			if used == nil {
+				used = map[string]any{}
+			}
+			names := map[string]bool{}
+			for _, n := range refs {
+				names[n] = true
+			}
+			for n := range refClosure(names, block.m) {
+				used[n] = block.get(n)
+			}
+			comp["operators"] = used
+		}
+		out["transform"] = transform
+	}
+	return nil
 }
 
 // restoreUnresolvedTopLevelMounts writes an UNRESOLVED top-level `models.<k>`

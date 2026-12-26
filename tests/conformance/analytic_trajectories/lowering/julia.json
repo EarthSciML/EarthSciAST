@@ -1,0 +1,136 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "autocatalysis": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Autocatalysis.k"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation Autocatalysis.A: scalar_codegen",
+            "equation Autocatalysis.B: scalar_codegen"
+          ],
+          "structure": {
+            "n_cse_occurrences": 2,
+            "n_cse_slots": 1,
+            "n_dynamic_slots": 1,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "k_1",
+          "k_2"
+        ]
+      }
+    ],
+    "decay": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Decay.k"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "equation Decay.A: scalar_codegen",
+            "equation Decay.B: scalar_codegen"
+          ],
+          "structure": {
+            "n_cse_occurrences": 2,
+            "n_cse_slots": 1,
+            "n_dynamic_slots": 1,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "k_0.1",
+          "k_0.5"
+        ]
+      }
+    ],
+    "reversible": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Reversible.kf",
+              "Reversible.kr"
+            ]
+          },
+          "passes": {
+            "interning": 3
+          },
+          "rules": [
+            "equation Reversible.A: scalar_codegen",
+            "equation Reversible.B: scalar_codegen"
+          ],
+          "structure": {
+            "n_cse_occurrences": 6,
+            "n_cse_slots": 3,
+            "n_dynamic_slots": 3,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "closed_form"
+        ]
+      }
+    ],
+    "robertson": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Robertson.kb",
+              "Robertson.kf",
+              "Robertson.kr"
+            ]
+          },
+          "passes": {
+            "interning": 3
+          },
+          "rules": [
+            "equation Robertson.A: scalar_codegen",
+            "equation Robertson.B: scalar_codegen",
+            "equation Robertson.C: scalar_codegen"
+          ],
+          "structure": {
+            "n_cse_occurrences": 6,
+            "n_cse_slots": 3,
+            "n_dynamic_slots": 3,
+            "n_scalar_entries": 3
+          }
+        },
+        "tests": [
+          "hairer_wanner"
+        ]
+      }
+    ]
+  }
+}

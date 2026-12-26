@@ -1,0 +1,149 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "transform_into_subsystem",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "The equation a variable_map expression transform writes is the last of the top-level component that contains its target, and that component owns it (esm-libraries-spec §4.7.5 Ordering). Parent.offset and Parent.Child.gain, fed by transforms, come after the equations of Parent, of Child and of its sibling Later; After follows."
+  },
+  "models": {
+    "Source": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "default": 1.0
+        }
+      },
+      "equations": []
+    },
+    "Parent": {
+      "variables": {
+        "p": {
+          "type": "unknown",
+          "default": 0.0
+        },
+        "offset": {
+          "type": "parameter",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "p"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2.0,
+              "offset"
+            ]
+          }
+        }
+      ],
+      "subsystems": {
+        "Child": {
+          "variables": {
+            "q": {
+              "type": "unknown",
+              "default": 0.0
+            },
+            "gain": {
+              "type": "parameter",
+              "default": 0.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "q"
+                ],
+                "wrt": "t"
+              },
+              "rhs": {
+                "op": "*",
+                "args": [
+                  3.0,
+                  "gain"
+                ]
+              }
+            }
+          ]
+        },
+        "Later": {
+          "variables": {
+            "r": {
+              "type": "unknown",
+              "default": 0.0
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "r"
+                ],
+                "wrt": "t"
+              },
+              "rhs": 4.0
+            }
+          ]
+        }
+      }
+    },
+    "After": {
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 5.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Source.x",
+      "to": "Parent.offset",
+      "transform": {
+        "op": "-",
+        "args": [
+          "Source.x",
+          1.0
+        ]
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "Source.x",
+      "to": "Parent.Child.gain",
+      "transform": {
+        "op": "+",
+        "args": [
+          "Source.x",
+          1.0
+        ]
+      }
+    }
+  ]
+}

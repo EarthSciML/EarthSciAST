@@ -1,0 +1,771 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "angle_array_element": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "AngleArrayElement.lat",
+              "AngleArrayElement.lat_rad"
+            ],
+            "numeric": [
+              "AngleArrayElement.latitude"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "interning": 1
+          },
+          "rules": [
+            "equation AngleArrayElement.probe: scalar_codegen",
+            "observed AngleArrayElement.cos_lat: output_compiled",
+            "observed AngleArrayElement.cos_lat_rad: output_compiled",
+            "observed AngleArrayElement.sin_colat: output_compiled",
+            "observed AngleArrayElement.sin_scalar: output_compiled",
+            "observed AngleArrayElement.sin_sum: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 5,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "angle_array_element_values"
+        ]
+      }
+    ],
+    "angle_nested_fields": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 2,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2,
+            "gather_in_range": 16,
+            "scalar_codegen": 1,
+            "share_subtrees": 26
+          },
+          "kernels": {
+            "box of rank 1": 2
+          },
+          "parameters": {
+            "numeric": [
+              "AngleNestedFields.latitude"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "interning": 3,
+            "taken_branch": 8
+          },
+          "rules": [
+            "equation AngleNestedFields.probe: scalar_codegen",
+            "equation D(AngleNestedFields.v)[_lp0=3]: affine",
+            "observed AngleNestedFields.tl: output_compiled"
+          ],
+          "structure": {
+            "n_acc_inv_slots": 4,
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_const_slots": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "angle_nested_fields_values"
+        ]
+      }
+    ],
+    "boolean_literal_false": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 1
+          },
+          "rules": [
+            "equation FalseOp.probe: scalar_codegen",
+            "observed FalseOp.literal_false: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "literal_false_value"
+        ]
+      }
+    ],
+    "boolean_literal_true": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 1
+          },
+          "rules": [
+            "equation TrueOp.probe: scalar_codegen",
+            "observed TrueOp.literal_true: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "literal_true_value"
+        ]
+      }
+    ],
+    "empty_reduction_identities": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 9,
+            "interning": 3
+          },
+          "rules": [
+            "equation Empty.count: scalar_codegen",
+            "observed Empty.empty_max_product: output_compiled",
+            "observed Empty.empty_max_sum: output_compiled",
+            "observed Empty.empty_min_sum: output_compiled",
+            "observed Empty.empty_sum_product: output_compiled",
+            "observed Empty.unmatched_max_product: output_compiled",
+            "observed Empty.unmatched_max_sum: output_compiled",
+            "observed Empty.unmatched_min_sum: output_compiled",
+            "observed Empty.unmatched_sum_product: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 9,
+            "n_obs_slots": 9,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "erf_erfc": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "ErfErfc.half",
+              "ErfErfc.neg_one",
+              "ErfErfc.one",
+              "ErfErfc.ten",
+              "ErfErfc.thousandth",
+              "ErfErfc.two"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1
+          },
+          "rules": [
+            "equation ErfErfc.probe: scalar_codegen",
+            "observed ErfErfc.complement_sum: output_compiled",
+            "observed ErfErfc.erf_half: output_compiled",
+            "observed ErfErfc.erf_neg_half: output_compiled",
+            "observed ErfErfc.erf_one: output_compiled",
+            "observed ErfErfc.erf_thousandth: output_compiled",
+            "observed ErfErfc.erf_two: output_compiled",
+            "observed ErfErfc.erfc_half: output_compiled",
+            "observed ErfErfc.erfc_neg_one: output_compiled",
+            "observed ErfErfc.erfc_ten: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 8,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "erf_erfc_values"
+        ]
+      }
+    ],
+    "gamma_loggamma": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "GammaLogGamma.five",
+              "GammaLogGamma.half",
+              "GammaLogGamma.one",
+              "GammaLogGamma.ten_point_three",
+              "GammaLogGamma.thousandth",
+              "GammaLogGamma.two_hundred",
+              "GammaLogGamma.two_point_five"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "interning": 2
+          },
+          "rules": [
+            "equation GammaLogGamma.probe: scalar_codegen",
+            "observed GammaLogGamma.gamma_five: output_compiled",
+            "observed GammaLogGamma.gamma_half: output_compiled",
+            "observed GammaLogGamma.gamma_ratio_direct: output_compiled",
+            "observed GammaLogGamma.gamma_ratio_log: output_compiled",
+            "observed GammaLogGamma.gamma_ten_point_three: output_compiled",
+            "observed GammaLogGamma.gamma_thousandth: output_compiled",
+            "observed GammaLogGamma.loggamma_half: output_compiled",
+            "observed GammaLogGamma.loggamma_one: output_compiled",
+            "observed GammaLogGamma.loggamma_two_hundred: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 8,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "gamma_loggamma_values"
+        ]
+      }
+    ],
+    "ieee_special_values": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Special.big",
+              "Special.h",
+              "Special.m",
+              "Special.nz",
+              "Special.z"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 18,
+            "interning": 4,
+            "power_lowering": 5
+          },
+          "rules": [
+            "equation Special.count: scalar_codegen",
+            "observed Special.cos_inf: output_compiled",
+            "observed Special.log10_neg: output_compiled",
+            "observed Special.log_neg: output_compiled",
+            "observed Special.log_zero: output_compiled",
+            "observed Special.pow_neg_half: output_compiled",
+            "observed Special.pow_neg_half_lit: output_compiled",
+            "observed Special.pow_neg_inf: output_compiled",
+            "observed Special.pow_neg_odd: output_compiled",
+            "observed Special.pow_negzero_negodd: output_compiled",
+            "observed Special.pow_negzero_odd: output_compiled",
+            "observed Special.pow_zero_lit: output_compiled",
+            "observed Special.pow_zero_neg: output_compiled",
+            "observed Special.sin_inf: output_compiled",
+            "observed Special.sqrt_neg: output_compiled",
+            "observed Special.tan_inf: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 18,
+            "n_cse_occurrences": 9,
+            "n_cse_slots": 3,
+            "n_obs_slots": 16,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nan_extrema": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Probe.a",
+              "Probe.b",
+              "Probe.cut",
+              "Probe.d",
+              "Probe.n"
+            ]
+          },
+          "passes": {},
+          "rules": [
+            "observed Probe.input_nan: output_compiled",
+            "observed Probe.left_max_nan: output_compiled",
+            "observed Probe.left_min_nan: output_compiled",
+            "observed Probe.middle_max_nan: output_compiled",
+            "observed Probe.middle_min_nan: output_compiled",
+            "observed Probe.right_max_nan: output_compiled",
+            "observed Probe.right_min_nan: output_compiled",
+            "observed Probe.selected_max_nan: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 16
+          }
+        },
+        "tests": [
+          "admitted_nan",
+          "finite_inputs",
+          "excluded_nan"
+        ]
+      }
+    ],
+    "nary_fold_order": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Fold.a_one",
+              "Fold.b_nbig",
+              "Fold.c_big",
+              "Fold.j_three_tenths",
+              "Fold.k_three",
+              "Fold.m_tenth",
+              "Fold.u_three_tenths",
+              "Fold.v_fifth",
+              "Fold.w_tenth"
+            ]
+          },
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "equation Fold.s_left: scalar_codegen",
+            "equation Fold.s_right: scalar_codegen",
+            "observed Fold.absorb_first: output_compiled",
+            "observed Fold.cancel_first: output_compiled",
+            "observed Fold.literals: output_compiled",
+            "observed Fold.literals_after_variable: output_compiled",
+            "observed Fold.minus_absorb_first: output_compiled",
+            "observed Fold.minus_cancel_first: output_compiled",
+            "observed Fold.minus_literals: output_compiled",
+            "observed Fold.nested_left: output_compiled",
+            "observed Fold.nested_right: output_compiled",
+            "observed Fold.product: output_compiled",
+            "observed Fold.tenths: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "written_order"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Fold.a_one",
+              "Fold.b_nbig",
+              "Fold.c_big",
+              "Fold.j_three_tenths",
+              "Fold.k_three",
+              "Fold.m_tenth",
+              "Fold.u_three_tenths",
+              "Fold.v_fifth",
+              "Fold.w_tenth"
+            ]
+          },
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "equation Fold.s_left: scalar_codegen",
+            "equation Fold.s_right: scalar_codegen",
+            "observed Fold.product: output_compiled",
+            "observed Fold.tenths: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "swapped_operands"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Fold.a_one",
+              "Fold.b_nbig",
+              "Fold.c_big",
+              "Fold.j_three_tenths",
+              "Fold.k_three",
+              "Fold.m_tenth",
+              "Fold.u_three_tenths",
+              "Fold.v_fifth",
+              "Fold.w_tenth"
+            ]
+          },
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "equation Fold.s_left: scalar_codegen",
+            "equation Fold.s_right: scalar_codegen"
+          ],
+          "structure": {
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 2
+          }
+        },
+        "tests": [
+          "integrated_groupings"
+        ]
+      }
+    ],
+    "pow_alias": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "PowAlias.two"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "power_lowering": 1
+          },
+          "rules": [
+            "equation PowAlias.probe: scalar_codegen",
+            "observed PowAlias.pow_power: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "pow_power_value"
+        ]
+      }
+    ],
+    "pre_passthrough": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "PrePassthrough.three",
+              "PrePassthrough.two"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1
+          },
+          "rules": [
+            "equation PrePassthrough.probe: scalar_codegen",
+            "observed PrePassthrough.pre_compound: output_compiled",
+            "observed PrePassthrough.pre_param: output_compiled",
+            "observed PrePassthrough.pre_state: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 2,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "pre_passthrough_value"
+        ]
+      }
+    ],
+    "scalar_operator_semantics": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Ops.eight",
+              "Ops.euler",
+              "Ops.five",
+              "Ops.forty_two",
+              "Ops.forty_two_ref",
+              "Ops.four",
+              "Ops.hundred",
+              "Ops.minus_seven",
+              "Ops.minus_seven_half",
+              "Ops.minus_three",
+              "Ops.minus_three_half",
+              "Ops.nine",
+              "Ops.ninety_nine",
+              "Ops.one",
+              "Ops.one_point_seven",
+              "Ops.one_point_three",
+              "Ops.quarter_pi",
+              "Ops.seven",
+              "Ops.ten",
+              "Ops.thousand",
+              "Ops.three",
+              "Ops.twenty",
+              "Ops.two",
+              "Ops.two_point_seven",
+              "Ops.two_point_two",
+              "Ops.zero"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "interning": 8,
+            "power_lowering": 1,
+            "simplification": 3
+          },
+          "rules": [
+            "equation Ops.probe: scalar_codegen",
+            "observed Ops.absolute_value: output_compiled",
+            "observed Ops.absolute_value_small: output_compiled",
+            "observed Ops.arctangent_quadrant: output_compiled",
+            "observed Ops.arctangent_two_argument: output_compiled",
+            "observed Ops.caret_power: output_compiled",
+            "observed Ops.ceiling_two_two: output_compiled",
+            "observed Ops.ceiling_value: output_compiled",
+            "observed Ops.conjunction: output_compiled",
+            "observed Ops.conjunction_false: output_compiled",
+            "observed Ops.conjunction_numeric: output_compiled",
+            "observed Ops.conjunction_numeric_false: output_compiled",
+            "observed Ops.cosine_at_zero: output_compiled",
+            "observed Ops.difference: output_compiled",
+            "observed Ops.difference_wide: output_compiled",
+            "observed Ops.disjunction: output_compiled",
+            "observed Ops.disjunction_numeric: output_compiled",
+            "observed Ops.disjunction_numeric_false: output_compiled",
+            "observed Ops.equal: output_compiled",
+            "observed Ops.equal_wide: output_compiled",
+            "observed Ops.exponential_at_one: output_compiled",
+            "observed Ops.exponential_at_zero: output_compiled",
+            "observed Ops.floor_two_seven: output_compiled",
+            "observed Ops.floor_value: output_compiled",
+            "observed Ops.greater_equal: output_compiled",
+            "observed Ops.greater_equal_equal: output_compiled",
+            "observed Ops.greater_than: output_compiled",
+            "observed Ops.greater_than_true: output_compiled",
+            "observed Ops.ifelse_falsy: output_compiled",
+            "observed Ops.ifelse_taken: output_compiled",
+            "observed Ops.ifelse_truthy: output_compiled",
+            "observed Ops.ifelse_untaken: output_compiled",
+            "observed Ops.integer_literal: output_compiled",
+            "observed Ops.integer_quotient: output_compiled",
+            "observed Ops.integer_sum: output_compiled",
+            "observed Ops.integer_times_float: output_compiled",
+            "observed Ops.less_equal: output_compiled",
+            "observed Ops.less_than: output_compiled",
+            "observed Ops.less_than_equal_operands: output_compiled",
+            "observed Ops.log10_at_hundred: output_compiled",
+            "observed Ops.log10_at_thousand: output_compiled",
+            "observed Ops.logarithm_at_e: output_compiled",
+            "observed Ops.logarithm_at_one: output_compiled",
+            "observed Ops.maximum_of_three: output_compiled",
+            "observed Ops.maximum_two: output_compiled",
+            "observed Ops.minimum_of_three: output_compiled",
+            "observed Ops.minimum_two: output_compiled",
+            "observed Ops.negated: output_compiled",
+            "observed Ops.negation: output_compiled",
+            "observed Ops.negation_of_one: output_compiled",
+            "observed Ops.negation_of_zero: output_compiled",
+            "observed Ops.not_equal: output_compiled",
+            "observed Ops.not_equal_wide: output_compiled",
+            "observed Ops.power_ten: output_compiled",
+            "observed Ops.product_of_three: output_compiled",
+            "observed Ops.quotient: output_compiled",
+            "observed Ops.sign_negative: output_compiled",
+            "observed Ops.sign_negative_seven: output_compiled",
+            "observed Ops.sign_positive: output_compiled",
+            "observed Ops.sign_two: output_compiled",
+            "observed Ops.sign_zero: output_compiled",
+            "observed Ops.sine_at_zero: output_compiled",
+            "observed Ops.square_root_of_nine: output_compiled",
+            "observed Ops.square_root_of_two: output_compiled",
+            "observed Ops.sum_four: output_compiled",
+            "observed Ops.sum_of_three: output_compiled",
+            "observed Ops.sum_two: output_compiled",
+            "observed Ops.tangent_at_quarter_pi: output_compiled",
+            "observed Ops.tangent_at_zero: output_compiled",
+            "observed Ops.time_value: output_compiled",
+            "observed Ops.unary_minus: output_compiled",
+            "observed Ops.unary_minus_five: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 70,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "operator_values"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Ops.eight",
+              "Ops.euler",
+              "Ops.five",
+              "Ops.forty_two",
+              "Ops.forty_two_ref",
+              "Ops.four",
+              "Ops.hundred",
+              "Ops.minus_seven",
+              "Ops.minus_seven_half",
+              "Ops.minus_three",
+              "Ops.minus_three_half",
+              "Ops.nine",
+              "Ops.ninety_nine",
+              "Ops.one",
+              "Ops.one_point_seven",
+              "Ops.one_point_three",
+              "Ops.quarter_pi",
+              "Ops.seven",
+              "Ops.ten",
+              "Ops.thousand",
+              "Ops.three",
+              "Ops.twenty",
+              "Ops.two",
+              "Ops.two_point_seven",
+              "Ops.two_point_two",
+              "Ops.zero"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "interning": 8,
+            "power_lowering": 1,
+            "simplification": 3
+          },
+          "rules": [
+            "equation Ops.probe: scalar_codegen",
+            "observed Ops.caret_power: output_compiled",
+            "observed Ops.difference: output_compiled",
+            "observed Ops.ifelse_taken: output_compiled",
+            "observed Ops.less_equal: output_compiled",
+            "observed Ops.less_than: output_compiled",
+            "observed Ops.maximum_of_three: output_compiled",
+            "observed Ops.minimum_of_three: output_compiled",
+            "observed Ops.negated: output_compiled",
+            "observed Ops.product_of_three: output_compiled",
+            "observed Ops.quotient: output_compiled",
+            "observed Ops.sum_of_three: output_compiled",
+            "observed Ops.unary_minus: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 70,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "operator_values_under_overrides"
+        ]
+      }
+    ],
+    "signed_zero_literals": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Zeros.one",
+              "Zeros.p"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 6
+          },
+          "rules": [
+            "equation Zeros.count: scalar_codegen",
+            "observed Zeros.element_times_one: output_compiled",
+            "observed Zeros.from_neg_element: output_compiled",
+            "observed Zeros.from_neg_zero: output_compiled",
+            "observed Zeros.from_pos_element: output_compiled",
+            "observed Zeros.from_pos_zero: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 6,
+            "n_obs_slots": 6,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}
