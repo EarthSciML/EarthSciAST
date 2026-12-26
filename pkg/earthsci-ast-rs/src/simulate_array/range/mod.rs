@@ -1526,7 +1526,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[])
+        lanes::build(self, &kind, capacity, false, &[], &[])
     }
 
     /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
@@ -1542,7 +1542,28 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays)
+        lanes::build(self, &kind, capacity, false, arrays, &[])
+    }
+
+    /// [`Self::lanes`] whose lanes may belong to columns that differ in the
+    /// forcing slots and scalar parameters `inputs`. The lane program reads
+    /// none of them, nor a state-free observed of them, directly: each lane has
+    /// its own values, gathered with the whole program's parameters and
+    /// forcing set of its column ([`LaneProgram::gather_lane_inputs`]) and
+    /// brought together by [`LaneProgram::copy_lane_inputs`]. A named array may
+    /// run over the lane's sets: a lane then holds its own cell of it, whole
+    /// along the other axes where a rule reads more than one element. What is
+    /// not named is shared by all lanes of a call.
+    pub fn lanes_with_inputs(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        inputs: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, &[], inputs)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).

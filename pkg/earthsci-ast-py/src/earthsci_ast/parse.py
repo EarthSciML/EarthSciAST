@@ -39,7 +39,6 @@ if TYPE_CHECKING:
     from .esm_types import DataSource, RegisteredFunction
 
 import jsonschema
-from jsonschema import validate
 
 from . import op_registry
 from .error_handling import (
@@ -116,6 +115,7 @@ from .esm_types import (
 )
 from .ic_migration import check_ic_arguments, migrate_initialization_equations
 from .json_walk import (
+    APPLY_OP,
     ExpressionTemplateError,
     decode_document,
     expand_ref_env,
@@ -131,6 +131,8 @@ from .mount_lift import (
     refuse_sibling_reads,
 )
 from .precision import _omitted_precision
+from .schema_acceptance import require_valid, schema_errors
+from .sharing import Vocabulary, share_expressions, sharing_is_on, vocabulary
 from .template_imports import NestedAxisEdge, rename_advice, rename_example
 
 
@@ -332,6 +334,13 @@ SCHEMA_VERSION: str = _bundled_schema_version()
 _CURRENT_VERSION = tuple(int(part) for part in SCHEMA_VERSION.split("."))
 
 
+#: The identity memo of the document being parsed, when its raw expressions are
+#: shared across the whole of it.
+_DOCUMENT_NODES: contextvars.ContextVar[dict[int, tuple[dict, Any]] | None] = (
+    contextvars.ContextVar("document_nodes", default=None)
+)
+
+
 def _parse_expression(
     expr_data: int | float | str | dict[str, Any],
     _memo: dict[int, tuple[dict, Any]] | None = None,
@@ -339,7 +348,8 @@ def _parse_expression(
     """Parse an expression from JSON data.
 
     ``_memo`` (id(raw dict) -> (raw dict, ExprNode)) is an identity memo scoped
-    to one top-level expression: template expansion splices subtrees by
+    to one top-level expression, or to one document whose expressions are shared
+    (:func:`_parse_esm_data`): template expansion splices subtrees by
     reference (see ``lower_expression_templates._substitute``), so the raw JSON
     is a shared DAG and the typed IR must mirror that sharing — one ExprNode per
     unique raw node — or a nested-template chain rematerializes exponentially
@@ -350,7 +360,9 @@ def _parse_expression(
     if isinstance(expr_data, (int, float, str)):
         return expr_data
     if isinstance(expr_data, dict):
-        memo = {} if _memo is None else _memo
+        memo = _DOCUMENT_NODES.get() if _memo is None else _memo
+        if memo is None:
+            memo = {}
         hit = memo.get(id(expr_data))
         if hit is not None:
             return hit[1]
@@ -1361,7 +1373,17 @@ def _validate_domain(domain: Domain) -> None:
 
 
 def _parse_esm_data(data: dict[str, Any]) -> EsmFile:
-    """Parse ESM data from validated JSON."""
+    """Parse ESM data from validated JSON. Under
+    :func:`~.sharing.sharing_expressions` a raw node that occurs in several
+    expressions is one typed node in all of them."""
+    token = _DOCUMENT_NODES.set({} if sharing_is_on() else None)
+    try:
+        return _parse_esm_document(data)
+    finally:
+        _DOCUMENT_NODES.reset(token)
+
+
+def _parse_esm_document(data: dict[str, Any]) -> EsmFile:
     # Parse metadata
     metadata = _parse_metadata(data["metadata"])
 
@@ -1872,7 +1894,7 @@ def _load_ref_data(
     # A REFERENCED document is a document: same wire boundary as the root
     # (docs/content/rfcs/faq-node-rename.md §5.2). Without this a removed op in
     # a child would survive a `{ref}` all the way into `emit`.
-    prepare_document_ops(ref_data)
+    ref_data = _at_wire_boundary(ref_data, copy_input=False)
 
     # Determine the new base_path for nested refs (and template imports): a
     # relative ref inside a URL-loaded document joined onto its URL directory.
@@ -1906,9 +1928,8 @@ def _load_ref_data(
         )
 
     # Validate the referenced file against the schema.
-    schema = _get_schema()
     try:
-        validate(ref_data, schema)
+        require_valid(ref_data)
     except jsonschema.ValidationError as e:
         _check_lift_edge_schema(ref_data)
         raise SubsystemRefError(
@@ -3927,17 +3948,13 @@ def load_document(
     Args:
         document: The already-parsed document.
     """
-    # DEEP-copy: the top-level ``data.pop(...)`` of the schema-forbidden
-    # ``continuous_events`` / ``discrete_events`` keys below needs only a
-    # shallow copy, but ``prepare_document_ops`` rewrites ``op`` values on
-    # NESTED nodes, which a shallow copy still shares with the caller. Rust, Go
-    # and Julia all hand the pipeline their own copy; this makes the five agree.
     base_path = os.fspath(base_path) if base_path is not None else None
     esm_file = _load_data(
-        copy.deepcopy(document),
+        document,
         base_path if base_path is not None else os.getcwd(),
         metaparameters,
         None,
+        copy_input=True,
     )
     _warn_deprecated_records_per_sample(esm_file)
     # esm-spec §10.10 / §4.7: an explicit base anchors relative `coupling_import`
@@ -3987,11 +4004,35 @@ def _reject_file_version_gates(data: object) -> None:
     reject_variable_bounds_too_old(data)
 
 
+def _at_wire_boundary(document: Any, *, copy_input: bool) -> Any:
+    """``document`` after :func:`prepare_document_ops`, in containers the load
+    may edit: a deep copy with ``copy_input``, else ``document`` itself.
+
+    Under :func:`~.sharing.sharing_expressions` the equal expression nodes of
+    the result are one object, unless a pass would treat two occurrences of a
+    node differently: a respelling names each site it rewrote, and an operator
+    reference is resolved in the scope that holds it. Such a document is shared
+    once its references are expanded, in :func:`_load_data`.
+    """
+    if sharing_is_on():
+        shared = share_expressions(document)
+        words = vocabulary(shared)
+        if not (_respelled(words) or words.keys & _REFERENCE_KEYS or APPLY_OP in words.ops):
+            prepare_document_ops(shared, words)
+            return shared
+    if copy_input:
+        document = copy.deepcopy(document)
+    prepare_document_ops(document)
+    return document
+
+
 def _load_data(
     data: dict,
     base_path: str,
     metaparameters: dict[str, int] | None,
     file_path: Path | None,
+    *,
+    copy_input: bool = False,
 ) -> EsmFile:
     """The pipeline shared by :func:`load_path`, :func:`load_string` and
     :func:`load_document`.
@@ -4002,12 +4043,15 @@ def _load_data(
     TypeScript and Rust, and here it depended on the filesystem — so the same
     program could change meaning when a file appeared or vanished. The three
     entry points above say which they are.
+
+    The pipeline edits ``data`` in place, at any depth. ``copy_input`` says that
+    it belongs to the caller, and the edits go to a copy.
     """
 
     # Reject removed op spellings (`aggregate`, `arrayop`, the esm 2.0.0 ops)
     # and fields at the wire boundary, ahead of every other pass, so none of
     # them reaches the version gates, the schema or the open rewrite-target tier.
-    prepare_document_ops(data)
+    data = _at_wire_boundary(data, copy_input=copy_input)
 
     # Strip top-level events (not allowed by schema, but accepted for tooling roundtrip)
     top_continuous_events = data.pop("continuous_events", None) if isinstance(data, dict) else None
@@ -4069,11 +4113,8 @@ def _load_data(
     # the first) and carry them on the raised error, so `validation.validate` can
     # surface one structured `schema_error` per offending node — a JSON-Pointer
     # path + the failing JSON-Schema keyword — instead of collapsing them into a
-    # single opaque blob at the document root (CONFORMANCE_SPEC §7.1.2). The
-    # schema declares Draft 2020-12 (`esm-schema.json`'s `$schema`), so the
-    # validator is pinned to that draft rather than left to auto-detection.
-    schema = _get_schema()
-    _schema_errors = list(jsonschema.Draft202012Validator(schema).iter_errors(data))
+    # single opaque blob at the document root (CONFORMANCE_SPEC §7.1.2).
+    _schema_errors = schema_errors(data)
     if _schema_errors:
         _check_lift_edge_schema(data)
         # The schema refuses a dotted or empty walked key and a dotted
@@ -4266,6 +4307,8 @@ def _load_data(
     # travels only into emit (§9.6.4 rule 5, `emit_document`).
     with marking_template_origins():
         data = expand_document(data)
+    if sharing_is_on():
+        data = share_expressions(data)
 
     # Parse into ESM objects
     esm_file = _parse_esm_data(data)
@@ -4802,25 +4845,8 @@ def _warn_old_spellings(
 
 
 def _has_old_spellings(x: object) -> bool:
-    if isinstance(x, dict):
-        if (
-            "expression_templates" in x
-            or "expression_template_imports" in x
-            or "initialization_equations" in x
-        ):
-            return True
-        op = x.get("op")
-        if isinstance(op, str):
-            if op == _OLD_APPLY_OP or op in _PARTIAL_SPELLINGS:
-                return True
-            if op == "D":
-                w = x.get("wrt")
-                if w is not None and w != "t":
-                    return True
-        return any(_has_old_spellings(v) for v in x.values() if isinstance(v, (dict, list)))
-    if isinstance(x, list):
-        return any(_has_old_spellings(v) for v in x if isinstance(v, (dict, list)))
-    return False
+    words = vocabulary(x)
+    return _spells_old(words) or "initialization_equations" in words.keys
 
 
 def wire_old_spellings(raw: Any) -> Any:
@@ -4930,7 +4956,30 @@ def _warn_deprecated_system_kind(sites: list[str]) -> None:
     )
 
 
-def prepare_document_ops(data: object) -> None:
+#: Keys whose value a load resolves in the scope of the component holding them.
+_REFERENCE_KEYS = frozenset({"operators", "operator_imports"})
+
+
+def _spells_old(words: Vocabulary) -> bool:
+    """Whether :func:`rewrite_old_spellings` could find something to rewrite."""
+    return (
+        words.derivative_off_time
+        or not words.ops.isdisjoint({_OLD_APPLY_OP, *_PARTIAL_SPELLINGS})
+        or not words.keys.isdisjoint(old for old, _new in _DEPRECATED_FIELDS)
+    )
+
+
+def _spells_deprecated_op(words: Vocabulary) -> bool:
+    """Whether :func:`rewrite_deprecated_ops` could find something to rewrite."""
+    return words.broadcasts_neg or not words.ops.isdisjoint(op_registry.DEPRECATED_OPS)
+
+
+def _respelled(words: Vocabulary) -> bool:
+    """Whether the wire boundary could write to an expression node."""
+    return _spells_old(words) or _spells_deprecated_op(words)
+
+
+def prepare_document_ops(data: object, words: Vocabulary | None = None) -> None:
     """The wire boundary for expression-node ``op`` spellings, applied to EVERY
     document — root, ``{ref}``-loaded child, template library, coupling library.
 
@@ -4963,28 +5012,42 @@ def prepare_document_ops(data: object) -> None:
     It also issues the one ``deprecated_system_kind`` warning for a document
     whose models declare ``system_kind: "pde"`` (deprecated at esm 2.4.0).
 
+    ``words`` is the document's :func:`~.sharing.vocabulary`, read here when
+    not given. Each step walks the document for its exact sites only when the
+    vocabulary holds a spelling the step looks for.
+
     See ``docs/content/rfcs/faq-node-rename.md``.
     """
-    reject_removed_constructs(data)
-    fsites, osites = rewrite_old_spellings(data)
+    if words is None:
+        words = vocabulary(data)
+    if (
+        "arrayop" in words.ops
+        or "function_tables" in words.keys
+        or not words.ops.isdisjoint(_REMOVED_OPS_2_0_0)
+    ):
+        reject_removed_constructs(data)
+    fsites, osites = rewrite_old_spellings(data) if _spells_old(words) else ([], [])
     # esm 2.5.0 (esm-spec §11.4.4): a deprecated `initialization_equations`
     # block is rewritten into `ic` equations (or `guesses`), after the op
     # spellings so a spatial `D` is already `partial`.
     isites = migrate_initialization_equations(data)
     _warn_old_spellings(fsites, osites, isites)
-    check_ic_arguments(data)
-    _warn_deprecated_ops(rewrite_deprecated_ops(data))
+    if "ic" in words.ops or isites:
+        check_ic_arguments(data)
+    if _spells_deprecated_op(words):
+        _warn_deprecated_ops(rewrite_deprecated_ops(data))
     _warn_deprecated_system_kind(deprecated_system_kind_sites(data))
-    faq_at = _find_op(data, "faq")
-    if faq_at is not None and _version_below_v11(data):
+    if "faq" in words.ops and _version_below_v11(data):
+        faq_at = _find_op(data, "faq")
         declared = data.get("esm") if isinstance(data, dict) else None
         raise ParseError(
             f"faq_version_too_old at {faq_at}: the `faq` op arrives at esm 1.1.0; file "
             f"declares {declared}. Raise the declared version. "
             "See docs/content/rfcs/faq-node-rename.md."
         )
-    special_at = _find_special_function(data)
-    if special_at is not None and _declares_below(data, (2, 6)):
+    if not words.ops.isdisjoint(SPECIAL_FUNCTION_OPS) and _declares_below(data, (2, 6)):
+        special_at = _find_special_function(data)
+        assert special_at is not None
         path, op = special_at
         declared = data.get("esm") if isinstance(data, dict) else None
         error = ParseError(
