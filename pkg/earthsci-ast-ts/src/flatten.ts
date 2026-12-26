@@ -1851,9 +1851,32 @@ function buildTranslateMap(entry: CouplingEntry): Record<string, [string, number
 }
 
 /**
- * Expand `_var` placeholders in B's equations against A's state variables
+ * The states of `a` that `_var` stands for: its ODE states (esm-spec §6.3.1,
+ * §6.4), in document order. An equation of another component may be the one that
+ * differentiates a state.
+ */
+function placeholderTargets(
+  components: Record<string, ComponentSystem>,
+  a: ComponentSystem,
+): string[] {
+  const differentiated = new Set<string | undefined>()
+  for (const { equations } of Object.values(components)) {
+    for (const { lhs } of equations) {
+      if (derivativeNode(lhs) !== undefined) differentiated.add(lhsDependentVar(lhs))
+    }
+  }
+  return Object.entries(a.stateVars)
+    .filter(
+      ([name, v]) =>
+        !Object.hasOwn(a.observed, name) && (v.type === 'species' || differentiated.has(name)),
+    )
+    .map(([name]) => name)
+}
+
+/**
+ * Expand `_var` placeholders in B's equations against A's ODE states
  * (esm-spec §4.7.1): an equation like `D(_var, t) = -u·D(_var, wrt: x)` is cloned once
- * per state variable of A, with `_var` substituted for the namespaced name.
+ * per ODE state of A, with `_var` substituted for the namespaced name.
  */
 function expandOperatorComposePlaceholders(
   components: Record<string, ComponentSystem>,
@@ -1865,7 +1888,7 @@ function expandOperatorComposePlaceholders(
   const b = components[systems[1]]
   if (a === undefined || b === undefined) return
 
-  const aStates = Object.keys(a.stateVars)
+  const aStates = placeholderTargets(components, a)
   if (aStates.length === 0) return
 
   const next: FlattenedEquation[] = []
