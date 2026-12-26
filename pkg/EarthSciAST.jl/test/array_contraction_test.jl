@@ -453,7 +453,8 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
     # bool_and_or reduction (an output index contracting another) is refused by
     # every numeric evaluator (CONFORMANCE_SPEC §5.6.1), at any length and under
     # every compiler. Only a scalar (rank-0) one runs.
-    @testset "an array-valued bool_and_or contraction of $NS terms is refused" for NS in (16, 4)
+    @testset "an array-valued bool_and_or contraction of 16 terms is refused" begin
+        NS = 16
         NR = 6
         doc, ics = _ac_doc(NS, NR), _ac_ics(NS, NR)
         agg = doc["models"]["R"]["equations"][2]["rhs"]

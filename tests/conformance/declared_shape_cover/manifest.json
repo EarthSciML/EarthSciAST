@@ -672,6 +672,36 @@
       }
     },
     {
+      "id": "definition_applied_literal_short",
+      "path": "fixtures/definition_applied_literal_short.esm",
+      "model": "DefinitionAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "tendency_short",
       "path": "fixtures/tendency_short.esm",
       "model": "TendencyShort",
@@ -1171,6 +1201,36 @@
       }
     },
     {
+      "id": "tendency_applied_literal_short",
+      "path": "fixtures/tendency_applied_literal_short.esm",
+      "model": "TendencyAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "initial_condition_long",
       "path": "fixtures/initial_condition_long.esm",
       "model": "InitialConditionLong",
@@ -1484,6 +1544,36 @@
       }
     },
     {
+      "id": "initial_condition_applied_literal_short",
+      "path": "fixtures/initial_condition_applied_literal_short.esm",
+      "model": "InitialConditionAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "initial_condition_foreign_derived_set",
       "path": "fixtures/initial_condition_foreign_derived_set.esm",
       "model": "InitialConditionForeignDerivedSet",
@@ -1578,6 +1668,111 @@
           "native"
         ]
       }
+    },
+    {
+      "id": "tendency_operand_repeats",
+      "path": "fixtures/tendency_operand_repeats.esm",
+      "model": "TendencyOperandRepeats",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `D(u)` with operands placed by position: an operand with one element on an axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_operand_repeats",
+      "path": "fixtures/initial_condition_operand_repeats.esm",
+      "model": "InitialConditionOperandRepeats",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of `ic(u)` with operands placed by position: an operand with one element on an axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+    },
+    {
+      "id": "initial_condition_solved_operand_repeats",
+      "path": "fixtures/initial_condition_solved_operand_repeats.esm",
+      "model": "InitialConditionSolvedOperandRepeats",
+      "golden": null,
+      "tags": [
+        "array-level",
+        "declared-shape",
+        "issue-1184"
+      ],
+      "note": "The right-hand side of an equation of the initialization system with operands placed by position: an operand with one element on an axis repeats along it (esm-spec §4.3.4 rule 2).",
+      "required": {
+        "julia": [],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "julia",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "code": "unevaluable_operator",
+          "reason": "Julia does not evaluate a literal array as an operand here (#1184)."
+        }
+      ],
+      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array as an operand in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
     }
   ]
 }

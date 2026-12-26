@@ -39,7 +39,9 @@ from typing import Any
 import numpy as np
 
 from .classification import (
+    box_offsets,
     cells_set,
+    faq_range_bounds,
     equation_shape,
     ic_as_values,
     ic_target,
@@ -49,7 +51,7 @@ from .classification import (
 from .error_handling import IC_SYSTEM_UNBALANCED
 from .errors import IcReadsStateError, SimulationError
 from .esm_types import Expr, ExprNode
-from .expr_walk import map_children
+from .expr_walk import iter_children, map_children
 
 __all__ = [
     "IcSystemUnbalancedError",
@@ -385,19 +387,12 @@ def plan_initialization(
     caller_cells -= hard_known | solved_cells
     known = hard_known | (defaulted - solved_cells) | caller_cells
 
-    unknown_cells: dict[str, set[int]] = {}
-    edges: list[set[str]] = []
-    for e in eqs:
-        mine: set[str] = set()
-        for v, c in ([(e.target, set(e.cells))] if e.target else []) + [
-            (w, cells_of(w)) for w in e.reads
-        ]:
-            free = c - known
-            if free:
-                unknown_cells.setdefault(v, set()).update(free)
-                mine.add(v)
-        edges.append(mine)
-    caps = {v: len(c) for v, c in unknown_cells.items()}
+    # Include uncovered target cells, but enumerate each mentioned state only once.
+    mentions = [e.reads | ({e.target} if e.target else set()) for e in eqs]
+    mentioned = set().union(*mentions)
+    unknown_cells = {v: cells_of(v) - known for v in mentioned}
+    caps = {v: len(c) for v, c in unknown_cells.items() if c}
+    edges = [names & caps.keys() for names in mentions]
     n_eq = sum(e.size for e in eqs)
     n_unk = sum(caps.values())
     flow, eq_flow, var_flow = _max_flow(eqs, caps, edges)
@@ -411,7 +406,6 @@ def plan_initialization(
         )
         left_unknowns = sorted(v for v in caps if var_flow[v] < caps[v])
         left_eqs = [_describe(e.eq) for i, e in enumerate(eqs) if eq_flow[i] < e.size]
-        mentioned = {v for e in eqs for v in ({e.target} if e.target else set()) | e.reads}
         by_supply = sorted(v for v in supplied if v in mentioned and supplied[v])
         msg = (
             f"{IC_SYSTEM_UNBALANCED}: the initialization system is {direction}: {n_eq} scalar "
@@ -435,6 +429,43 @@ def plan_initialization(
     # in solved form whose reads are all determined. A caller's value never
     # is, so an equation that reads one stays in the implicit part.
     determined = known - caller_cells
+
+    def ready(expr: Expr, ranges: dict[str, tuple[int, int]]) -> bool:
+        """Only direct, statically bounded index reads narrow a dependency."""
+        if not isinstance(expr, ExprNode):
+            return True
+        name = ic_target(expr)
+        if name is not None:
+            sl = state_layout[name]
+            return all(i in determined for i in range(sl.start, sl.stop))
+        if expr.op == "index" and expr.args:
+            name = ic_target(expr.args[0])
+            if name is not None:
+                box = []
+                for arg in expr.args[1:]:
+                    if isinstance(arg, int):
+                        box.append((arg, arg))
+                    elif isinstance(arg, str) and arg in ranges:
+                        box.append(ranges[arg])
+                    else:
+                        break
+                else:
+                    try:
+                        offsets = box_offsets(box, shapes.get(name, ()), expr.args[1:])
+                    except ValueError:
+                        pass  # Keep the whole-state check for nonconforming indices.
+                    else:
+                        start = state_layout[name].start
+                        return all(start + i in determined for i in offsets)
+        if expr.op == "faq":
+            ranges = {}
+            for idx, spec in (expr.ranges or {}).items():
+                try:
+                    ranges[idx] = faq_range_bounds(idx, spec, index_sets)
+                except ValueError:
+                    continue  # Dynamic indices retain whole-state dependencies.
+        return all(ready(child, ranges) for child in iter_children(expr))
+
     done: set[int] = set()
     order: list[int] = []
     changed = True
@@ -443,10 +474,11 @@ def plan_initialization(
         for i, e in enumerate(eqs):
             if i in done or e.target is None:
                 continue
-            if all(cells_of(w) <= determined for w in e.reads):
+            # A second write cannot substitute for an uncovered cell.
+            if determined.isdisjoint(e.cells) and ready(e.rhs, {}):
                 done.add(i)
                 order.append(i)
-                determined |= set(e.cells)
+                determined.update(e.cells)
                 changed = True
     plan = InitPlan(steps=[(eqs[i].target, eqs[i].rhs, eqs[i].cells) for i in order])
     if len(done) == len(eqs):

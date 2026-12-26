@@ -30,6 +30,7 @@ from earthsci_ast.validation import validate
 
 _ROOT = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "ic_system"
 _MANIFEST = json.loads((_ROOT / "manifest.json").read_text())
+_PARTIAL_CASES = json.loads((_ROOT / "partial_cases.json").read_text())
 _TOL = _MANIFEST["tolerances"]
 
 
@@ -155,7 +156,7 @@ def _check_case(case: dict, compiler: str | None = None) -> None:
             assert _close(first[name], float(value)), f"{cid}: solve starts {name} at {first[name]}"
 
 
-@pytest.mark.parametrize("case", _MANIFEST["cases"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", _MANIFEST["cases"] + _PARTIAL_CASES, ids=lambda c: c["id"])
 def test_case(case: dict) -> None:
     _check_case(case)
 
@@ -243,3 +244,21 @@ def test_remake_reruns_the_triangular_part() -> None:
     again = remake(prob, p={"M.total": 20.0})
     assert is_stripped(again)
     assert _initial_state(again)["M.w"] == 7.0
+
+
+def test_partial_pair_enumerates_target_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from earthsci_ast import init_system
+
+    # Count full 4 × 3 target scans during planning, independent of machine speed.
+    scans = 0
+
+    def counted_range(*args: int) -> range:
+        nonlocal scans
+        result = range(*args)
+        if len(result) == 12:
+            scans += 1
+        return result
+
+    monkeypatch.setattr(init_system, "range", counted_range, raising=False)
+    _build(next(c for c in _MANIFEST["cases"] if c["id"] == "solved_partial_pair"))
+    assert scans <= 1

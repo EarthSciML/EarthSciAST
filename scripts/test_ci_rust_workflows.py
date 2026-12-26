@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, jq, and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -286,25 +286,6 @@ class RustWorkflows(unittest.TestCase):
         self.assertIn("wasm", features.get("default", []))
         self.assertIn("earthsci-ast/wasm", features["wasm"])
 
-    def test_browser_dependency_check_refuses_mismatched_integrator(self):
-        check = ROOT / "scripts" / "check-browser-wasm-deps.sh"
-        subprocess.run([str(check)], check=True, capture_output=True, text=True)
-        result = subprocess.run(
-            [str(check), "--features", "integrator"], capture_output=True, text=True
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Browser planner and runner must both use", result.stderr)
-
-    def test_cli_release_omits_the_integrator_feature(self):
-        manifest = ROOT / "pkg/earthsci-ast-rs/cli/Cargo.toml"
-        metadata = subprocess.check_output(
-            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
-        )
-        cli = next(p for p in json.loads(metadata)["packages"] if p["name"] == "earthsci-ast-cli")
-        self.assertNotIn("integrator", cli["features"])
-        lint = yaml.safe_load((WORKFLOWS / "lint.yml").read_text())["jobs"]["lint"]
-        self.assertNotIn("--features integrator", lint["with"]["rust-clippy"])
-
     def test_wasm_function_size_limit(self):
         # Import f, then define kernel (function index 1) with 50,000 i32 locals.
         header = (
@@ -333,6 +314,21 @@ class RustWorkflows(unittest.TestCase):
                     self.assertIn("bytes: kernel", result.stdout)
                     if status:
                         self.assertIn("kernel has 50000 locals", result.stderr)
+
+    def test_cli_integrator_is_required_off_msrv(self):
+        workflow = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())
+        job = workflow["jobs"]["rust-tests"]
+        setup = next(step for step in job["steps"] if "FEATURES_ALL=" in step.get("run", ""))
+        self.assertEqual(setup["if"], "matrix.rust != '1.89.0'")
+        self.assertNotIn("integrator", job["env"]["FEATURES"])
+        with tempfile.NamedTemporaryFile() as env_file:
+            subprocess.run(
+                ["bash", "-ec", setup["run"]],
+                env={**os.environ, **job["env"], "GITHUB_ENV": env_file.name},
+                check=True,
+            )
+            features = env_file.read().decode().strip().removeprefix("FEATURES_ALL=")
+            self.assertIn("earthsci-ast-cli/integrator", features.split(","))
 
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
