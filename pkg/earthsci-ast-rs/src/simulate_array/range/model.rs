@@ -38,6 +38,7 @@ pub(in crate::simulate_array) struct ProgramModel {
     pub(in crate::simulate_array) declared_forcing_shapes: IndexMap<String, Option<Vec<usize>>>,
     pub(in crate::simulate_array) forcing_defaults: HashMap<String, Option<(Vec<usize>, Vec<f64>)>>,
     pub(in crate::simulate_array) unvalued_shaped_params: Vec<String>,
+    pub(in crate::simulate_array) invention_params: Vec<String>,
 }
 
 impl ArrayCompiled {
@@ -89,6 +90,7 @@ impl ArrayCompiled {
             declared_forcing_shapes: self.declared_forcing_shapes.clone(),
             forcing_defaults: self.forcing_defaults.clone(),
             unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+            invention_params: self.invention_params.clone(),
             unread_broadcasts: self.unread_broadcasts.clone(),
             held_at_ic: self.held_at_ic.clone(),
             tape_cache: crate::simulate_array::tape::TapeCache::new(),
@@ -121,6 +123,7 @@ impl ProgramModel {
             declared_forcing_shapes: c.declared_forcing_shapes,
             forcing_defaults: c.forcing_defaults,
             unvalued_shaped_params: c.unvalued_shaped_params,
+            invention_params: c.invention_params,
         }
     }
 
@@ -164,6 +167,7 @@ impl ProgramModel {
             declared_forcing_shapes: self.declared_forcing_shapes.clone(),
             forcing_defaults: self.forcing_defaults.clone(),
             unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+            invention_params: self.invention_params.clone(),
         }
     }
 
@@ -254,6 +258,7 @@ impl ProgramModel {
             declared_forcing_shapes: self.declared_forcing_shapes.clone(),
             forcing_defaults: self.forcing_defaults.clone(),
             unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+            invention_params: self.invention_params.clone(),
             unread_broadcasts: Vec::new(),
             held_at_ic: held,
             tape_cache: crate::simulate_array::tape::TapeCache::new(),

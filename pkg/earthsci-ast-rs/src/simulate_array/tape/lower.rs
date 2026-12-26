@@ -4478,7 +4478,9 @@ impl<'m> TapeBuilder<'m> {
 /// `compiled` reads, directly or through observeds
 /// ([`crate::join::join_key_cone`]), at their baked values (their defaults,
 /// which the build set from the caller's `p`).
-fn baked_join_key_params(compiled: &ArrayCompiled) -> FxHashMap<String, f64> {
+pub(in crate::simulate_array) fn baked_join_key_params(
+    compiled: &ArrayCompiled,
+) -> FxHashMap<String, f64> {
     let bodies: FxHashMap<&str, &Expr> = compiled
         .observed_rules
         .iter()

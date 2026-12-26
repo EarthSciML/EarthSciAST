@@ -150,6 +150,7 @@ pub(crate) use ir::*;
 #[doc(hidden)]
 pub use lower::MAX_PROMOTED_ELEMS;
 pub(crate) use lower::StandaloneError;
+pub(in crate::simulate_array) use lower::baked_join_key_params;
 use lower::build_tape_program;
 #[cfg(test)]
 pub(in crate::simulate_array) use lower::take_sub_box_key_comparisons;

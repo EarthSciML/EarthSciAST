@@ -50,7 +50,7 @@ struct TileInner {
     layout: TileLayout,
     default_set: ForcingSet,
     slot_of: Vec<u32>,
-    n_params: usize,
+    params: super::ParamRule,
     inputs: InputPrecisions,
     declared: Arc<HashSet<String>>,
     precision: crate::precision::Precision,
@@ -131,7 +131,7 @@ impl TileProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
-        check_lengths(&inner.blocks, u, aux, du, p, inner.n_params)?;
+        check_lengths(&inner.blocks, u, aux, du, p, &inner.params)?;
         check_owner(ws, inner.id)?;
         check_forcing(forcing, inner.default_set.signature())?;
         let nu = inner.blocks.u_len;
@@ -870,7 +870,7 @@ pub(super) fn build(
             blocks: layout,
             default_set: prog.default_forcing(),
             slot_of,
-            n_params: compiled.param_names.len(),
+            params: prog.inner.param_rule.clone(),
             inputs,
             declared: Arc::clone(&prog.inner.declared),
             precision,

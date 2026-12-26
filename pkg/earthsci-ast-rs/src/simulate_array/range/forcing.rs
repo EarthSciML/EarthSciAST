@@ -45,6 +45,11 @@ pub enum RhsError {
     /// and why. The lane program evaluates a batch whose lanes' times are
     /// all equal.
     MixedTimes { detail: String },
+    /// `p` gives `parameter` another value than the one the program was built
+    /// with, and the build used that value: a join's key column or `overlap`
+    /// envelope factor reads it, or a derived index set was sized with it. A
+    /// new value needs a new Problem. `detail` gives the two values.
+    FixedParameter { parameter: String, detail: String },
     /// The runtime a compiled program runs on failed to evaluate the call
     /// (under `xla`: the execution, the result's size, or the copy back to
     /// the host). No fault of the model; `du` is unspecified. `compiler` is
@@ -92,6 +97,12 @@ impl std::fmt::Display for RhsError {
                 "lanes at different times: this lane program evaluates a batch only when its \
                  lanes' times are all equal, because an observed that depends on `t` has no \
                  per-lane form ({detail})"
+            ),
+            RhsError::FixedParameter { parameter, detail } => write!(
+                f,
+                "parameter `{parameter}` is fixed: {detail}. A join key, an overlap envelope or \
+                 a derived index set was computed from it when the program was built; build a \
+                 new EsmProblem"
             ),
             RhsError::Runtime { compiler, detail } => write!(
                 f,

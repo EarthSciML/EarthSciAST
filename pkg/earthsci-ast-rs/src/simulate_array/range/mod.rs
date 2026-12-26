@@ -612,6 +612,7 @@ struct ProgramInner {
     document_precision_source: PrecisionSource,
     inputs: InputPrecisions,
     params: Vec<ParamSlot>,
+    param_rule: ParamRule,
     slots: Arc<[ForcingSlot]>,
     /// The Problem's forcing when the program was built.
     default_set: ForcingSet,
@@ -1080,6 +1081,13 @@ impl RhsProgram {
         if let Some(xla) = compiled.xla_passes.get() {
             pass_records.extend(xla.iter().copied());
         }
+        let param_rule = ParamRule::new(
+            &compiled,
+            match &forcing {
+                ForcingSource::Parent(p) => Some(&p.param_rule),
+                ForcingSource::Problem(_) => None,
+            },
+        );
         let model = ProgramModel::from_compiled(compiled);
         let array_params: HashSet<String> = if runtime_array_parameters.any() {
             model
@@ -1204,6 +1212,7 @@ impl RhsProgram {
                 document_precision_source,
                 inputs,
                 params,
+                param_rule,
                 slots,
                 default_set,
                 scatter,
@@ -1672,7 +1681,7 @@ impl RhsProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
-        check_lengths(&inner.blocks, u, aux, du, p, inner.params.len())?;
+        check_lengths(&inner.blocks, u, aux, du, p, &inner.param_rule)?;
         check_owner(ws, inner.id)?;
         check_forcing(forcing, inner.default_set.signature())?;
         let _precision = inner.model.precision.enter();
@@ -1784,6 +1793,7 @@ impl RhsProgram {
                 document_precision_source: PrecisionSource::Declared(c.precision.document),
                 inputs: InputPrecisions::default(),
                 params: Vec::new(),
+                param_rule: ParamRule::default(),
                 slots: Arc::from(Vec::new()),
                 default_set: ForcingSet::for_slots(Arc::from([]), Arc::from([]), Vec::new())
                     .expect("an empty set"),
@@ -2107,7 +2117,7 @@ fn check_lengths<T>(
     aux: &[f64],
     du: &[T],
     p: &[f64],
-    n_params: usize,
+    params: &ParamRule,
 ) -> Result<(), RhsError> {
     if u.len() != layout.u_len {
         return Err(forcing::shape("u", layout.u_len, u.len()));
@@ -2118,10 +2128,55 @@ fn check_lengths<T>(
     if aux.len() != layout.aux_len {
         return Err(forcing::shape("aux", layout.aux_len, aux.len()));
     }
-    if p.len() != n_params {
-        return Err(forcing::shape("p", n_params, p.len()));
+    params.check(p)
+}
+
+/// What a parameter vector must be to serve a program: its length, and the
+/// values the build used up.
+#[derive(Clone, Default)]
+struct ParamRule {
+    n: usize,
+    /// The parameters a join's match set or a derived index set was computed
+    /// from ([`RhsError::FixedParameter`]): position in `p`, name, and the
+    /// value of the build. Empty for most programs.
+    fixed: Arc<[(usize, String, f64)]>,
+}
+
+impl ParamRule {
+    /// The rule of the program built from `compiled`; a selection also keeps
+    /// what its `parent` holds fixed, since it may drop the rule that read it.
+    fn new(compiled: &ArrayCompiled, parent: Option<&ParamRule>) -> ParamRule {
+        let joined = super::tape::baked_join_key_params(compiled);
+        let fixed = (compiled.param_names.iter().zip(&compiled.param_defaults))
+            .enumerate()
+            .filter(|(_, (name, _))| {
+                joined.contains_key(*name)
+                    || compiled.invention_params.contains(name)
+                    || parent.is_some_and(|p| p.fixed.iter().any(|(_, n, _)| n == *name))
+            })
+            .filter_map(|(i, (name, value))| value.map(|v| (i, name.clone(), v)))
+            .collect();
+        ParamRule {
+            n: compiled.param_names.len(),
+            fixed,
+        }
     }
-    Ok(())
+
+    fn check(&self, p: &[f64]) -> Result<(), RhsError> {
+        if p.len() != self.n {
+            return Err(forcing::shape("p", self.n, p.len()));
+        }
+        for (i, parameter, built) in self.fixed.iter() {
+            let got = p[*i];
+            if got != *built && !(got.is_nan() && built.is_nan()) {
+                return Err(RhsError::FixedParameter {
+                    parameter: parameter.clone(),
+                    detail: format!("the program was built with {built}, `p` holds {got}"),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The index-set name of each axis of each compiled state ([`axis_set_names`]

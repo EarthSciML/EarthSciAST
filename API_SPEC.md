@@ -1417,6 +1417,7 @@ pub enum RhsError {
     NotGathered,
     StatePrecision { variable: String, declared: Precision },
     MixedTimes { detail: String },
+    FixedParameter { parameter: String, detail: String },
     Runtime { compiler: &'static str, detail: String },
 }
 ```
@@ -1595,6 +1596,13 @@ precision on the calling thread for the duration of the evaluation.
   override key that names no parameter, is an error naming it. Rust's lenient
   resolution stays behind the hidden `SolveRhs` handle. Rust's `parameter_names` and
   `default_parameters` are folded into `parameters()`.
+  A scalar parameter whose value the build used up (one a join's key column or
+  `overlap` envelope factor reads, or one a derived index set was sized with,
+  directly or through observeds) stays in `p`, but `p` MUST hold the value the
+  program was built with. Rust refuses another value, in every evaluation and
+  in `gather_lane_inputs`, with `RhsError::FixedParameter` naming the
+  parameter, as `remake` refuses it: the match set and the set's size are
+  computed once, so the program cannot answer for a new value.
 - Derived programs (`select`, `tile`, `lanes`) have the parent's `parameters`
   and the parent's `forcing_slots`, in the same order, so one `p` and one
   forcing set serve a whole decomposition.

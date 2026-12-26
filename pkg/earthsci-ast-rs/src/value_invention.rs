@@ -315,6 +315,60 @@ fn vi_detect(model: &Model) -> Detection<'_> {
     det
 }
 
+/// The scalar parameters value invention reads for the derived sets of
+/// `index_sets`, directly, through a join column or through an observed,
+/// sorted. Their values decide how many members a set has, which the build
+/// fixes.
+pub(crate) fn invention_parameters(
+    model: &Model,
+    index_sets: &HashMap<String, IndexSet>,
+    ops: &crate::operator_refs::Instances,
+) -> Vec<String> {
+    let named: HashSet<&str> = index_sets
+        .values()
+        .filter(|is| is.kind == "derived")
+        .filter_map(|is| is.from_faq.as_deref())
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let det = vi_detect(model);
+    let producers = det
+        .producers
+        .iter()
+        .filter(|(_, node)| node.id.as_deref().is_some_and(|id| named.contains(id)))
+        .map(|&(rhs, _)| rhs.clone());
+    let columns = (det.columns.iter()).map(|&(_, node)| Expr::Operator(Arc::new(node.clone())));
+    let mut frontier: Vec<Expr> = producers.chain(columns).collect();
+    let definitions = crate::classification::observed_definitions(model);
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some(expr) = frontier.pop() {
+        // A reference reads what its instance's body reads. One that names no
+        // instance was refused when the set was invented.
+        let instances = ops.reachable([&expr]).unwrap_or_default();
+        for body in std::iter::once(&expr).chain(instances.iter().map(|i| &i.body)) {
+            for name in crate::dependency::Reads::of(body).all() {
+                if seen.insert(name.clone())
+                    && let Some(definition) = definitions.get(name)
+                {
+                    frontier.push(definition.clone());
+                }
+            }
+        }
+    }
+    let mut out: Vec<String> = seen
+        .into_iter()
+        .filter(|n| {
+            model.variables.get(n).is_some_and(|v| {
+                v.var_type == VariableType::Parameter
+                    && v.shape.as_ref().is_none_or(|s| s.is_empty())
+            })
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 // --------------------------------------------------------------------------- //
 // Build-time evaluation context (mirror of _ViCtx)
 // --------------------------------------------------------------------------- //
