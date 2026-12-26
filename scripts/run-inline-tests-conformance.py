@@ -880,8 +880,11 @@ def compare_fixture(
             # records. An adapter error says nothing about the document, so it
             # stays red.
             if not (
-                status == "refused" and code == ex.get("code")
-                or not code and outcome is not None and outcome == ex.get("outcome")
+                status == "refused"
+                and code == ex.get("code")
+                or not code
+                and outcome is not None
+                and outcome == ex.get("outcome")
             ):
                 return {
                     "status": "fail",
