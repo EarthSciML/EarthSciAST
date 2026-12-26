@@ -43,14 +43,18 @@ once.
 struct _CalledBodies
     named::AbstractDict
     owner::String
+    fields_only::Bool
     bodies::Dict{String, _CalledReads}
 end
-_CalledBodies(named::AbstractDict, owner) =
-    _CalledBodies(named, String(owner), Dict{String, _CalledReads}())
+_CalledBodies(named::AbstractDict, owner; fields_only = false) =
+    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}())
 
 # Refuse a call in the body of any definition, called or not, that is bound to a
 # parameter which fills a scalar field.
-_check_definition_bodies(c::_CalledBodies) = foreach(name -> _body_reads(c, string(name)), keys(c.named))
+function _check_definition_bodies(c::_CalledBodies)
+    fields = _CalledBodies(c.named, c.owner; fields_only = true)
+    foreach(name -> _body_reads(fields, string(name)), keys(c.named))
+end
 
 """
     _check_called_bodies(c, tree, declared, scope)
@@ -91,6 +95,7 @@ function _body_reads(c::_CalledBodies, name::String)
         view = _BodyView(Set{String}(decl.params), Dict{String, Any}(), Dict{String, String}())
         reads = _called_reads(c, decl.body, view, "$(c.owner).operators.$name")
         _structural_walk!(reads.fields, decl.body, view.params, true; dense_bounds = false)
+        c.fields_only && return reads
         for n in _raw_free_leaves!(Set{String}(), decl.body, _NO_LOOPS)
             n in view.params || occursin('.', n) || (reads.free[n] = name)
         end

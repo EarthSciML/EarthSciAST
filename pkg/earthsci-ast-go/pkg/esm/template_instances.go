@@ -209,12 +209,16 @@ func structuralWalk(out map[string]struct{}, x any, P map[string]struct{}, opera
 	case map[string]any:
 		op, _ := v["op"].(string)
 		for k, c := range v {
-			ranges, isRanges := c.(map[string]any)
+			entries, isMap := c.(map[string]any)
 			switch {
 			case k == "op" || (k == "name" && op == applyExpressionTemplateOp):
 				continue
-			case k == "ranges" && isRanges && !denseBounds:
-				for _, entry := range ranges {
+			case k == "attrs" && isMap:
+				for _, value := range entries {
+					structuralWalk(out, value, P, false, denseBounds)
+				}
+			case k == "ranges" && isMap && !denseBounds:
+				for _, entry := range entries {
 					_, dense := entry.([]any)
 					structuralWalk(out, entry, P, dense, denseBounds)
 				}

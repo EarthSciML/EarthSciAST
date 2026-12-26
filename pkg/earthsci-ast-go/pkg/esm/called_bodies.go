@@ -49,6 +49,7 @@ func (r *calledReads) refuse(err error) {
 type calledBodies struct {
 	definitions map[string]any
 	owner       string
+	fieldsOnly  bool
 	bodies      map[string]*calledReads
 }
 
@@ -59,9 +60,11 @@ func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
 // checkDefinitions refuses a call in the body of any definition, called or not,
 // that is bound to a parameter which fills a scalar field.
 func (c *calledBodies) checkDefinitions() error {
+	fields := newCalledBodies(c.definitions, c.owner)
+	fields.fieldsOnly = true
 	for _, name := range sortedKeys(c.definitions) {
 		if decl, ok := c.definitions[name].(map[string]any); ok {
-			if err := c.body(name, decl).refused; err != nil {
+			if err := fields.body(name, decl).refused; err != nil {
 				return err
 			}
 		}
@@ -128,11 +131,13 @@ func (c *calledBodies) body(name string, decl map[string]any) *calledReads {
 	}
 	r := c.scan(decl["body"], &bodyView{params: params}, c.owner+".operators."+name)
 	structuralWalk(r.fields, decl["body"], params, true, false)
-	leaves := map[string]bool{}
-	tplFreeLeaves(decl["body"], map[string]bool{}, leaves)
-	for n := range leaves {
-		if _, isParam := params[n]; !isParam && !strings.Contains(n, ".") {
-			r.free[n] = name
+	if !c.fieldsOnly {
+		leaves := map[string]bool{}
+		tplFreeLeaves(decl["body"], map[string]bool{}, leaves)
+		for n := range leaves {
+			if _, isParam := params[n]; !isParam && !strings.Contains(n, ".") {
+				r.free[n] = name
+			}
 		}
 	}
 	c.bodies[name] = r

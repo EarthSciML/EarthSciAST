@@ -1223,6 +1223,8 @@ export function structuralParams(
         if (k === 'op' || (k === 'name' && ops === APPLY_OP)) continue
         if (k === 'bindings' && ops === APPLY_OP && isObject(v)) {
           for (const bvv of Object.values(v)) walk(bvv, true)
+        } else if (k === 'attrs' && isObject(v)) {
+          for (const value of Object.values(v)) walk(value, false)
         } else if (k === 'ranges' && !denseBounds && isObject(v)) {
           for (const entry of Object.values(v)) walk(entry, Array.isArray(entry))
         } else {

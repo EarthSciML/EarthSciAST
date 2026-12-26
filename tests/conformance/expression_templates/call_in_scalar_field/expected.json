@@ -2,6 +2,7 @@
   "code": "operator_field_bound_to_call",
   "load_refuses": [
     "argument_by_operator.esm",
+    "attribute.esm",
     "by_name.esm",
     "by_operator.esm",
     "definition_body.esm",

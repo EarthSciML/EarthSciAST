@@ -111,6 +111,10 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool; d
                 for (_, bvv) in pairs(v)
                     _structural_walk!(out, bvv, P, true; dense_bounds)
                 end
+            elseif ks == "attrs" && _is_object(v)
+                for (_, value) in pairs(v)
+                    _structural_walk!(out, value, P, false; dense_bounds)
+                end
             elseif ks == "ranges" && !dense_bounds && _is_object(v)
                 for (_, entry) in pairs(v)
                     _structural_walk!(out, entry, P, _is_array(entry); dense_bounds)

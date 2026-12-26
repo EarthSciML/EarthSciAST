@@ -37,6 +37,7 @@ struct CalledReads {
 /// resolves.
 pub(super) struct CalledBodies<'a> {
     named: &'a Named,
+    fields_only: bool,
     owner: &'a str,
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
@@ -48,15 +49,17 @@ impl<'a> CalledBodies<'a> {
             named,
             owner,
             bodies: HashMap::new(),
+            fields_only: false,
         }
     }
 
     /// Refuse a call in the body of any definition, called or not, that is
     /// bound to a parameter which fills a scalar field.
     pub(super) fn check_definitions(&mut self) -> Result<(), ExpressionTemplateError> {
-        let named = self.named;
-        for name in named.keys() {
-            if let Some(refused) = self.body(name).and_then(|reads| reads.refused.clone()) {
+        let mut fields = Self::new(self.named, self.owner);
+        fields.fields_only = true;
+        for name in self.named.keys() {
+            if let Some(refused) = fields.body(name).and_then(|reads| reads.refused.clone()) {
                 return Err(refused);
             }
         }
@@ -145,11 +148,13 @@ impl<'a> CalledBodies<'a> {
             let scope = format!("{}.operators.{name}", self.owner);
             reads = self.scan(body, Some(&view), &scope);
             structural_walk(&mut reads.fields, body, &view.params, true, false);
-            let mut spelled = HashSet::new();
-            free_leaves(body, &HashSet::new(), &mut spelled);
-            for n in spelled {
-                if !view.params.contains(&n) && !n.contains('.') {
-                    reads.free.insert(n, name.clone());
+            if !self.fields_only {
+                let mut spelled = HashSet::new();
+                free_leaves(body, &HashSet::new(), &mut spelled);
+                for n in spelled {
+                    if !view.params.contains(&n) && !n.contains('.') {
+                        reads.free.insert(n, name.clone());
+                    }
                 }
             }
         }

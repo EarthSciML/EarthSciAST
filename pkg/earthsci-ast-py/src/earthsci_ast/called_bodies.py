@@ -51,7 +51,8 @@ class CalledBodies:
     """Checks the calls that ``definitions``, the registry of the component
     ``owner``, resolve. What a definition's body reads is computed once."""
 
-    def __init__(self, definitions: dict[str, Any], owner: str) -> None:
+    def __init__(self, definitions: dict[str, Any], owner: str, *, fields_only: bool = False) -> None:
+        self._fields_only = fields_only
         self._definitions = definitions
         self._owner = owner
         self._bodies: dict[str, _Reads] = {}
@@ -59,8 +60,9 @@ class CalledBodies:
     def check_definitions(self) -> None:
         """Refuse a call in the body of any definition, called or not, that is
         bound to a parameter which fills a scalar field."""
+        fields = CalledBodies(self._definitions, self._owner, fields_only=True)
         for name in self._definitions:
-            self._body(name)
+            fields._body(name)
 
     def check(self, tree: Any, declared: Collection[str], scope: str) -> None:
         """Refuse ``tree``, an expression or a field of a component that
@@ -85,9 +87,10 @@ class CalledBodies:
             params = frozenset(decl.get("params", ()))
             reads = self._scan(decl.get("body"), params, f"{self._owner}.operators.{name}")
             reads.fields |= _structural_params(decl.get("body"), params, dense_bounds=False)
-            for n in _tpl_free_leaves(decl.get("body")):
-                if n not in params and "." not in n:
-                    reads.free[n] = name
+            if not self._fields_only:
+                for n in _tpl_free_leaves(decl.get("body")):
+                    if n not in params and "." not in n:
+                        reads.free[n] = name
             self._bodies[name] = reads
         return reads
 

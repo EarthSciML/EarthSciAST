@@ -86,6 +86,9 @@ def _structural_params(body: Any, params: Iterable[str], dense_bounds: bool = Tr
                 if k == "bindings" and _is_apply(x) and _is_object(v):
                     for bvv in v.values():
                         walk(bvv, True)
+                elif k == "attrs" and _is_object(v):
+                    for value in v.values():
+                        walk(value, False)
                 elif k == "ranges" and not dense_bounds and _is_object(v):
                     for entry in v.values():
                         walk(entry, _is_array(entry))

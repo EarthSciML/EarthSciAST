@@ -188,6 +188,7 @@ private partial def fieldNames : Json → List String
       let isEnum := entries.lookup "op" matches some (.str "enum")
       if key == "op" || referenceNameField entries key then [] else
       match key, value with
+      | "attrs", .obj attrs => attrs.flatMap (texts ·.2)
       | "ranges", .obj ranges => ranges.flatMap fun (_, range) =>
           match range with
           | .arr _ => fieldNames range

@@ -190,6 +190,12 @@ pub(super) fn structural_walk(
                     for (_, bv) in b {
                         structural_walk(out, bv, p, true, dense_bounds);
                     }
+                } else if k == "attrs"
+                    && let SNode::Obj(attrs) = &**v
+                {
+                    for (_, value) in attrs {
+                        structural_walk(out, value, p, false, dense_bounds);
+                    }
                 } else if k == "ranges"
                     && !dense_bounds
                     && let SNode::Obj(entries) = &**v

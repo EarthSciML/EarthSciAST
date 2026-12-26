@@ -45,6 +45,7 @@ export class CalledBodies {
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
+    private readonly fieldsOnly = false,
   ) {}
 
   /**
@@ -52,8 +53,9 @@ export class CalledBodies {
    * a parameter which fills a scalar field.
    */
   checkDefinitions(): void {
+    const fields = new CalledBodies(this.definitions, this.owner, true)
     for (const [name, decl] of Object.entries(this.definitions)) {
-      if (isObject(decl)) this.body(name, decl)
+      if (isObject(decl)) fields.body(name, decl)
     }
   }
 
@@ -82,9 +84,11 @@ export class CalledBodies {
     const params = new Set((decl.params as string[] | undefined) ?? [])
     const reads = this.scan(decl.body, params, `${this.owner}.operators.${name}`)
     for (const p of structuralParams(decl.body, params, false)) reads.fields.add(p)
-    const leaves = new Set<string>()
-    freeLeaves(decl.body, NO_LOOPS, leaves)
-    for (const n of leaves) if (!params.has(n) && !n.includes('.')) reads.free.set(n, name)
+    if (!this.fieldsOnly) {
+      const leaves = new Set<string>()
+      freeLeaves(decl.body, NO_LOOPS, leaves)
+      for (const n of leaves) if (!params.has(n) && !n.includes('.')) reads.free.set(n, name)
+    }
     this.bodies.set(name, reads)
     return reads
   }
