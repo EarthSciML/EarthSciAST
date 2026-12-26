@@ -69,6 +69,15 @@ end
     for c in M.cases
         @testset "$(c.id)" begin
             prob, tspan = _pfc_problem(M, c)
+            if c.id == "discrete_at_tspan_start"
+                before = PFC.Internal.lowering_summary(prob)["rules"]
+                field = PFC._assertion_observed(
+                    prob, prob.build.products, PFC.load_path(joinpath(_PFC_DIR, M.document)),
+                    "Fed", "E", PFC._obs_ctx(prob), prob.u0, first(tspan), prob.var_map
+                )
+                @test first(field) == [0.125, 0.25, 0.375, 0.5, 0.625, 0.75]
+                @test PFC.Internal.lowering_summary(prob)["rules"] == before
+            end
             prog = PFC.rhs_program(prob)
             slots = PFC.forcing_slots(prog)
             @test slots == [

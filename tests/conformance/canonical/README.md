@@ -12,14 +12,24 @@ Each fixture is a JSON document with:
   exclusive with `expect_error`.
 - `expect_error` — OPTIONAL. When present (and used *instead of* `expected`),
   the fixture is a fail-closed case: `canonical_json(input)` must RAISE with
-  this error code rather than produce output. The only value currently used is
-  `"E_CANONICAL_UNSUPPORTED_FIELD"`.
+  this error code rather than produce output: `"E_CANONICAL_UNSUPPORTED_FIELD"`
+  or `"E_CANONICAL_DIVBY_ZERO"`.
 - `cases` — OPTIONAL, documentation only: the unit-spelling fixtures list each
   input `units` string with its canonical spelling (esm-spec §4.8.2). Bindings
   ignore it; `expected` is what they check.
 - `tags` — categorization (`integer`, `float`, `subnormal`, `flatten`,
   `zero_elim`, `ordering`, `nonleaf`, `signed_zero`, `fail_closed`,
   `supported`, ...).
+
+## The expected values are Lean's
+
+`expected` and `expect_error` are what the executable Lean model of the
+canonicalizer answers for `input` (`reference_binding: "lean"` in the manifest;
+`formal/Esm/Expr/Canonical/`). The formal workflow runs `scripts/formal-audit.py
+fixtures`, which fails when a committed value differs. To regenerate them,
+printing every value that changes, run `python3 scripts/run-canonical-lean.py
+--write` after `(cd formal && lake build)`. A new fixture states `"expected":
+null`, or an empty `expect_error`, and is filled the same way.
 
 Bindings load each fixture, parse `input` per their wire form, and branch on
 which output field the fixture carries:
@@ -41,13 +51,6 @@ which output field the fixture carries:
 `E_CANONICAL_UNSUPPORTED_FIELD`. The `*_unsupported` fixtures exercise this;
 `bc_fn_supported` is the positive control proving an emissible sidecar field
 (`fn`) still round-trips.
-
-## TypeScript exception
-
-The TypeScript binding cannot distinguish integer from float literals until
-gt-ca2u (rep refactor) lands. Fixtures whose `expected` contains a
-JSON-integer token (no `.`, no `e`) are skipped for TypeScript and tracked
-under gt-z8k0's TS follow-up bead.
 
 ## Unit spelling
 

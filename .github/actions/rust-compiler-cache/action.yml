@@ -26,6 +26,13 @@ runs:
     - uses: taiki-e/install-action@v2
       with:
         tool: sccache
+    # A job may restore a second scope once it has saved the first. The sccache
+    # server keeps the directory it started with, and a snapshot must hold only
+    # its own scope's entries, so each restore starts from neither.
+    - shell: bash
+      run: |
+        sccache --stop-server || true
+        rm -rf "$RUNNER_TEMP/earthsci-sccache"
     - id: key
       shell: bash
       env:

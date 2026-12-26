@@ -74,10 +74,11 @@ python3 ../earthsci.dev/tools/api_docs/extract_lean.py --repo-root .
 The reference under `content/generated/api/` is generated from the five
 bindings' own docstrings and from runnable example programs by the tooling in
 earthsci.dev (`tools/api_docs/`, documented in its README). Inputs kept here:
-`docs/api/config.toml`, `api-surface.json`, `docs/api/groups.toml`,
-`docs/api/examples/` and `docs/api/guides/`.
+`docs/api/config.toml`, `docs/api/groups.toml`, `docs/api/examples/` and
+`docs/api/guides/`. The list of names, `api-surface.json`, is generated.
 
 ```bash
+python3 scripts/gen-api-surface.py
 # With ../earthsci.dev checked out
 ../earthsci.dev/tools/api_docs/python.sh --repo-root .   # likewise julia, typescript, rust, go
 python3 ../earthsci.dev/tools/api_docs/render.py --repo-root .

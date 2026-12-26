@@ -19,7 +19,7 @@
 //!                                   "variable":…,"passed":…,"actual":…,
 //!                                   "message":…}],
 //!                    "builds":[{"test_id":…,"rhs":{<element>:…},
-//!                               "allocated_bytes":…}]}}}
+//!                               "allocated_bytes":…,"lowering":{…}}]}}}
 //! ```
 //!
 //! A compiler that cannot evaluate a document answers that fixture's

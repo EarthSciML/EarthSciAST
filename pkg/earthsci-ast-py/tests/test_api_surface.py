@@ -1,114 +1,37 @@
-"""The Python binding's public surface must equal the API manifest.
+"""The Python binding's public surface: ``__all__`` is sound, and the API manifest sees it.
 
-`api-surface.json` at the repo root is the cross-language record of what every
-binding exports (see API_SPEC.md). This test pins the Python half of it: a name
-in ``earthsci_ast.__all__`` but not in the manifest fails, and a name in the
-manifest but not in ``__all__`` fails too.
-
-If this test fails you have changed the public API. That is allowed -- but the
-manifest has to change with it, in the same commit:
-
-    python3 scripts/gen-api-surface.py
-
-and then say in API_SPEC.md which tier the new symbol lands in.
+``scripts/gen-api-surface.py`` builds that manifest (API_SPEC.md §9) by reading
+``__all__`` as text and inferring each kind from the spelling. These tests hold
+both assumptions against the imported package.
 """
 
 from __future__ import annotations
 
-import json
+import importlib.util
+import inspect
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 import earthsci_ast
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-MANIFEST_PATH = REPO_ROOT / "api-surface.json"
-
-# ---------------------------------------------------------------------------
-# Phase 4 (esm-libraries-spec §2.5 / API_SPEC §5.8) has landed in Julia, Python
-# and Rust, and `python3 scripts/gen-api-surface.py` has run for the merged
-# phase, so the manifest now describes the current Python surface directly and
-# these two deltas are empty.
-#
-# They stay here as the mechanism for the NEXT such interval: when a
-# multi-binding change lands in Python before the manifest is regenerated, list
-# the delta here so the surface stays pinned rather than un-asserted, and empty
-# both sets again at the regeneration. A non-empty set is a claim that the
-# manifest is stale.
-# ---------------------------------------------------------------------------
-
-#: Exported by the Python binding now; not yet in the manifest.
-PENDING_ADDED: set[str] = set()
-
-#: Still in the manifest; deleted from the Python binding.
-PENDING_REMOVED: set[str] = set()
-
-
-def _spellings(entry: object) -> list[str]:
-    """A binding entry is a string, or a list when it exports aliases."""
-    if isinstance(entry, str):
-        return [entry]
-    return list(entry)
 
 
 @pytest.fixture(scope="module")
-def manifest() -> dict:
-    assert MANIFEST_PATH.is_file(), f"api-surface.json not found at {MANIFEST_PATH}"
-    return json.loads(MANIFEST_PATH.read_text())
+def generator() -> ModuleType:
+    path = REPO_ROOT / "scripts" / "gen-api-surface.py"
+    spec = importlib.util.spec_from_file_location("gen_api_surface", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-@pytest.fixture(scope="module")
-def declared(manifest: dict) -> set[str]:
-    names: set[str] = set()
-    for sym in manifest["symbols"]:
-        entry = sym["bindings"].get("python")
-        if entry is not None:
-            names.update(_spellings(entry))
-    return names
-
-
-def test_all_is_a_set(declared: set[str]) -> None:
+def test_all_is_a_set() -> None:
     """__all__ must not repeat a name -- duplicates hide surface changes."""
     dupes = sorted({n for n in earthsci_ast.__all__ if earthsci_ast.__all__.count(n) > 1})
     assert not dupes, f"duplicate entries in __all__: {dupes}"
-
-
-def test_no_undeclared_exports(declared: set[str]) -> None:
-    """Every name in __all__ must be in the manifest (nothing leaks out)."""
-    extra = sorted(set(earthsci_ast.__all__) - declared - PENDING_ADDED)
-    assert not extra, (
-        "exported by earthsci_ast but absent from api-surface.json:\n  "
-        + "\n  ".join(extra)
-        + "\nAdd them by re-running `python3 scripts/gen-api-surface.py`, then "
-        "assign each a tier in API_SPEC.md."
-    )
-
-
-def test_no_missing_exports(declared: set[str]) -> None:
-    """Every Python name in the manifest must be in __all__ (nothing vanishes)."""
-    missing = sorted(declared - set(earthsci_ast.__all__) - PENDING_REMOVED)
-    assert not missing, (
-        "declared for python in api-surface.json but not in earthsci_ast.__all__:\n  "
-        + "\n  ".join(missing)
-        + "\nEither restore the export or drop it from the manifest -- dropping a "
-        "`stable` symbol is a major-version break (API_SPEC.md §3)."
-    )
-
-
-def test_pending_sets_are_disjoint_from_the_live_surface() -> None:
-    """The delta above must describe reality: everything PENDING_ADDED names is
-    actually exported, and nothing PENDING_REMOVED names still is. Without this
-    the two allowances could silently outlive the change they cover."""
-    exported = set(earthsci_ast.__all__)
-    assert not (PENDING_ADDED - exported), (
-        "PENDING_ADDED names symbols the binding does not export: "
-        f"{sorted(PENDING_ADDED - exported)}"
-    )
-    assert not (PENDING_REMOVED & exported), (
-        "PENDING_REMOVED names symbols the binding still exports: "
-        f"{sorted(PENDING_REMOVED & exported)}"
-    )
 
 
 def test_every_exported_name_resolves() -> None:
@@ -117,27 +40,25 @@ def test_every_exported_name_resolves() -> None:
     assert not unresolved, f"__all__ names unresolvable attributes: {unresolved}"
 
 
-def test_manifest_kinds_match_python_objects(manifest: dict) -> None:
-    """A symbol the manifest calls a type must be a type in Python, and so on."""
-    import inspect
+def test_generator_reads_every_exported_name(generator: ModuleType) -> None:
+    """A name added to __all__ in a form the generator cannot read as text would
+    be missing from the API reference."""
+    unread = sorted(set(earthsci_ast.__all__) - set(generator._ex.extract_python()))
+    assert not unread, f"scripts/extract-api-surface.py does not find: {unread}"
 
+
+def test_inferred_kinds_match_python_objects(generator: ModuleType) -> None:
+    """A symbol the manifest calls a type must be a type in Python, and so on.
+    A name that breaks the spelling rule belongs in the generator's KIND_OVERRIDES."""
     mismatches = []
-    for sym in manifest["symbols"]:
-        entry = sym["bindings"].get("python")
-        if entry is None:
-            continue
-        for name in _spellings(entry):
-            obj = getattr(earthsci_ast, name, None)
-            if obj is None:
-                continue
-            if sym["kind"] == "error":
-                if not (inspect.isclass(obj) and issubclass(obj, BaseException)):
-                    mismatches.append(f"{name}: manifest says error, is {type(obj).__name__}")
-            elif sym["kind"] == "type":
-                # A manifest `type` may be a class, a typing alias, or an enum.
-                if inspect.isfunction(obj) or inspect.isbuiltin(obj):
-                    mismatches.append(f"{name}: manifest says type, is a function")
-            elif sym["kind"] == "function":
-                if inspect.isclass(obj):
-                    mismatches.append(f"{name}: manifest says function, is a class")
-    assert not mismatches, "kind mismatches vs api-surface.json:\n  " + "\n  ".join(mismatches)
+    for name in earthsci_ast.__all__:
+        obj = getattr(earthsci_ast, name, None)
+        kind = generator.KIND_OVERRIDES.get(("python", name)) or generator.kind_of(name)
+        is_error = inspect.isclass(obj) and issubclass(obj, BaseException)
+        if kind == "error" and not is_error:
+            mismatches.append(f"{name}: inferred error, is {type(obj).__name__}")
+        elif kind == "type" and (is_error or inspect.isroutine(obj)):
+            mismatches.append(f"{name}: inferred type, is {type(obj).__name__}")
+        elif kind == "function" and inspect.isclass(obj):
+            mismatches.append(f"{name}: inferred function, is a class")
+    assert not mismatches, "\n  ".join(["wrong kinds:", *mismatches])

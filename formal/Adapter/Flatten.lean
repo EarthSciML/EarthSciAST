@@ -309,9 +309,7 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) (tree : Json)
     if name == "const" then
       unless args.isEmpty && (get tree "value").isSome do throw (invalid "const requires a value and no args")
       return tree
-    if name == Rewrite.unreadOp then
-      return set tree "args" (.arr (← args.mapM (mapExpr f context · bound)))
-    if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
+    if !(name == Rewrite.appliedNameOp || Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
     -- §11.4.3: an initialization equation may read a starting value anywhere.
     if name == "ic" && context == .initialization then
       let [.str target] := args | throw (unsupported "ic requires a scalar variable")
@@ -351,10 +349,12 @@ private partial def mapExpr (f : NameMap) (context : ExprContext) (tree : Json)
         return (key, .arr (← clauses.mapM (mapJoin f own)))
       -- An application's arguments are read at its site, and may be written over
       -- its body's loop symbols (§4.2, `argmin`).
-      if key == Rewrite.valueArgumentsField then
-        let .arr items := value | throw (invalid s!"{name}: {key} must be an array")
+      if key == Rewrite.applicationField then
+        let .obj roles := value | throw (invalid s!"{name}: {key} must be an object")
         let bound := loopsIn (.obj (fields.filter (·.1 != key))) ++ bound
-        return (key, .arr (← items.mapM (mapExpr f context · bound)))
+        return (key, .obj (← roles.mapM fun (role, arguments) => do
+          let .arr items := arguments | throw (invalid s!"{name}: {role} must be an array")
+          return (role, .arr (← items.mapM (mapExpr f context · bound)))))
       return (key, value)
     return .obj mapped
   | _ => throw (unsupported "non-scalar expression")
@@ -729,6 +729,8 @@ private def readEquations (names : Esm.Flatten.Registry) (component : Component)
   component.payload.equations.mapM fun equation => do
     let some lhs := get equation "lhs" | throw (invalid s!"{owner}: missing equation lhs")
     let some rhs := get equation "rhs" | throw (invalid s!"{owner}: missing equation rhs")
+    -- A left-hand side is a value only in `rhs ~ ic(x)`.
+    let lhs := if opName rhs == some "ic" then lhs else Rewrite.appliedName lhs
     let equation : Equation :=
       ⟨owner, rootOf owner, lhs, rhs, [(rhs, [.obj [("component", .str owner)]])], none⟩
     unless equation.mentionsIc do
@@ -807,7 +809,7 @@ private def adoptShape (flat : Flat) (source : String) (target : Variable) : Exc
   return { flat with decls := flat.decls.map fun var =>
     if var.name == source then { var with declaration } else var }
 
-private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks : Std.HashMap String Nat)
+private def applyVariableMap (names : Std.HashSet String) (rootRanks : Std.HashMap String Nat)
     (time : String) (index : Nat) (flat : Flat)
     (entry authored : Json) : Except Failure Flat := do
   let nonPointwise ← nonPointwise index entry
@@ -834,14 +836,13 @@ private def applyVariableMap (names : Std.HashSet String) (rootRanks ownerRanks 
     let declaration := ["update", "distribution", "default"].foldl remove targetVariable.declaration
     let declaration := set declaration "type" (.str "unknown")
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
-    let equation : Equation := ⟨targetVariable.owner, rootOf targetVariable.owner, .str target, body,
+    -- The receiving component is the top-level one that contains the target, and
+    -- the equation is its last (esm-libraries-spec §4.7.5 "Ordering").
+    let receiver := rootOf targetVariable.owner
+    let equation : Equation := ⟨receiver, receiver, .str target, body,
       [(body, [.obj [("coupling", int index)]])], none⟩
-    let ownerRank := ownerRanks[equation.owner]?.getD ownerRanks.size
-    let rootRank := rootRanks[equation.slot]?.getD rootRanks.size
-    let (before, after) := flat.equations.span fun old =>
-      if old.slot == equation.slot then
-        rootOf old.owner == old.slot && ownerRanks[old.owner]?.getD ownerRanks.size ≤ ownerRank
-      else rootRanks[old.slot]?.getD rootRanks.size < rootRank
+    let rank (slot : String) := rootRanks[slot]?.getD rootRanks.size
+    let (before, after) := flat.equations.span fun old => rank old.slot ≤ rank receiver
     let equations := before ++ equation :: after
     let couplingRules :=
       flat.couplingRules ++ [(index, s!"variable_map({authoredSource} -> {authoredTarget}, transform=expression)")]
@@ -1518,6 +1519,7 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
   let targets := equations.map fun equation => scalarTarget equation.lhs "D"
   let shapes := { shapes with
     applications := true
+    unread := true
     shapes := lift.grids.foldl (init := shapes.shapes) fun shapes (name, grid) => shapes.insert name (some grid.axes)
     definitions := Std.HashMap.ofList (lifted.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)) }
   -- §9.6.11: a lift refused on any right-hand side leaves every one as written,
@@ -1543,6 +1545,7 @@ private def encode (document : Json) (roots reactionOwners : List String) (flat 
     let equation ← match grid with
       | none => pure equation
       | some grid => do
+        -- The contributions collapse into the one `faq` (§9.6.11).
         let body ← (Lift.cell shapes grid false [] equation.rhs).run' {}
         pure (equation.withTerms [(grid.wrap body, unionOrigins equation.contributions [])])
     -- A declared scalar's equation is never lifted, so an application in it stands (§9.6.11).
@@ -1656,9 +1659,8 @@ private def flattenChecked (document authored : Json) : Except Failure (Json × 
   let flat ← entries.foldlM (init := flat) fun flat ((entry, _), index) =>
     if kind entry == "couple" then applyCouple names roots time index flat entry else pure flat
   let rootRanks := Std.HashMap.ofList roots.zipIdx
-  let ownerRanks := Std.HashMap.ofList (components.map (·.owner)).zipIdx
   let flat ← entries.foldlM (init := flat) fun flat ((entry, authoredEntry), index) =>
-    if kind entry == "variable_map" then applyVariableMap names rootRanks ownerRanks time index flat entry authoredEntry
+    if kind entry == "variable_map" then applyVariableMap names rootRanks time index flat entry authoredEntry
     else pure flat
   -- §6.4: a placeholder no operator_compose expanded names no state.
   for equation in flat.equations do

@@ -212,14 +212,6 @@ theorem LexP.cons {t : Tok} {ts : List Tok} {P₁ P₂ : List Char → Prop} (h�
     (h₂ : LexP ts P₂) (hc : ∀ rest, P₂ rest → P₁ (renderToks ts ++ rest)) :
     LexP (t :: ts) P₂ := h₁.append h₂ hc
 
-theorem ident_ne {c : Char} (h : isIdent c = true) (d : Char) (hd : isIdent d = false) : c ≠ d := by
-  rintro rfl; rw [h] at hd; exact Bool.noConfusion hd
-
-theorem isSpace_of_ident {c : Char} (h : isIdent c = true) : isSpace c = false := by
-  unfold isSpace
-  simp [ident_ne h ' ' (by decide), ident_ne h '\t' (by decide), ident_ne h '\n' (by decide),
-    ident_ne h '\r' (by decide)]
-
 theorem isIdent_of_digit {c : Char} (h : isDigitC c = true) : isIdent c = true := by
   simp [isIdent, h]
 

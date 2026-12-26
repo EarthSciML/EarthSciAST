@@ -1,0 +1,52 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "semiring_identity_authored",
+    "description": "INVALID: a `faq` node that writes its semiring's identity (`identity`). The identities belong to the closed semiring registry and are never written in a file (CONFORMANCE_SPEC §5.6); the schema closes ExpressionNode, so the document is schema-invalid.",
+    "authors": [
+      "EarthSciAST"
+    ],
+    "tags": [
+      "faq",
+      "semiring",
+      "invalid",
+      "schema"
+    ]
+  },
+  "models": {
+    "BadSemiring": {
+      "variables": {
+        "u": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "expr": {
+              "op": "D",
+              "args": [{ "op": "index", "args": ["u", "i"] }],
+              "wrt": "t"
+            },
+            "ranges": { "i": [1, 3] }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "semiring": "sum_product",
+            "identity": 0,
+            "expr": {
+              "op": "-",
+              "args": [{ "op": "index", "args": ["u", "i"] }]
+            },
+            "ranges": { "i": [1, 3] }
+          }
+        }
+      ]
+    }
+  }
+}

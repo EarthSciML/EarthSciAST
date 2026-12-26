@@ -1,7 +1,7 @@
 # API reference configuration, read by the shared tooling in
 # EarthSciML/earthsci.dev (tools/api_docs; schema in its README.md).
 
-manifest = "api-surface.json"
+manifest = "api-surface.json"            # written by scripts/gen-api-surface.py; not committed
 examples = "docs/api/examples"
 groups = "docs/api/groups.toml"
 guides = "docs/api/guides"

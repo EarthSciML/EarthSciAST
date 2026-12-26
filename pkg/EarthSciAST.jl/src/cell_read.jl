@@ -189,12 +189,15 @@ function _index_wrap_producer(
     )
 end
 
-_array_shape_mismatch_text(v::VarExpr, shape, axes, s) =
-    "Operand '$(v.name)' of an array-level expression is declared over " *
+_operand_name(v::VarExpr) = "'$(v.name)'"
+_operand_name(v::OpExpr) = "(a `$(v.op)`)"
+
+_array_shape_mismatch_text(v::ASTExpr, shape, axes, s) =
+    "Operand $(_operand_name(v)) of an array-level expression is declared over " *
     "index set '$(s)' (shape $(shape)), which the result shape " *
     "$(axes) is not shaped over (esm-spec §4.3.4)"
 
-_throw_array_shape_mismatch(v::VarExpr, shape, axes, s) = throw(
+_throw_array_shape_mismatch(v::ASTExpr, shape, axes, s) = throw(
     TreeWalkError("E_TREEWALK_ARRAY_SHAPE_MISMATCH", _array_shape_mismatch_text(v, shape, axes, s))
 )
 

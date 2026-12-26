@@ -1,0 +1,163 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "argmin_template": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 43
+          },
+          "rules": [
+            "equation relational_argmin_template.s: scalar_codegen",
+            "observed relational_argmin_template.r_all_equal: output_compiled",
+            "observed relational_argmin_template.r_all_nan: output_compiled",
+            "observed relational_argmin_template.r_all_pos_inf: output_compiled",
+            "observed relational_argmin_template.r_distinct_minimum: output_compiled",
+            "observed relational_argmin_template.r_equidistant_generators: output_compiled",
+            "observed relational_argmin_template.r_first_is_extreme: output_compiled",
+            "observed relational_argmin_template.r_last_is_extreme: output_compiled",
+            "observed relational_argmin_template.r_max_all_equal: output_compiled",
+            "observed relational_argmin_template.r_max_all_neg_inf: output_compiled",
+            "observed relational_argmin_template.r_max_distinct: output_compiled",
+            "observed relational_argmin_template.r_max_farthest_tie: output_compiled",
+            "observed relational_argmin_template.r_max_last: output_compiled",
+            "observed relational_argmin_template.r_max_nan_and_pos_inf: output_compiled",
+            "observed relational_argmin_template.r_max_nan_first: output_compiled",
+            "observed relational_argmin_template.r_max_nan_middle: output_compiled",
+            "observed relational_argmin_template.r_max_pos_inf_tie: output_compiled",
+            "observed relational_argmin_template.r_max_signed_zero_tie: output_compiled",
+            "observed relational_argmin_template.r_max_single_candidate: output_compiled",
+            "observed relational_argmin_template.r_max_tie: output_compiled",
+            "observed relational_argmin_template.r_nan_and_neg_inf: output_compiled",
+            "observed relational_argmin_template.r_nan_first: output_compiled",
+            "observed relational_argmin_template.r_nan_last: output_compiled",
+            "observed relational_argmin_template.r_nan_middle: output_compiled",
+            "observed relational_argmin_template.r_neg_inf_tie: output_compiled",
+            "observed relational_argmin_template.r_negative_values: output_compiled",
+            "observed relational_argmin_template.r_pos_inf_candidate: output_compiled",
+            "observed relational_argmin_template.r_signed_zero_tie: output_compiled",
+            "observed relational_argmin_template.r_signed_zero_tie_reversed: output_compiled",
+            "observed relational_argmin_template.r_single_candidate: output_compiled",
+            "observed relational_argmin_template.r_subnormal_tie: output_compiled",
+            "observed relational_argmin_template.r_tie_first_last: output_compiled",
+            "observed relational_argmin_template.r_tie_two: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 32,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "relational_argmin_template_t0"
+        ]
+      }
+    ],
+    "bin_skolem_count_ode_template": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "classmerge_round1_merge": 2,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "structural": [
+              "BinSkolemCountODE.dx",
+              "BinSkolemCountODE.dy"
+            ]
+          },
+          "passes": {
+            "class_merge": 2,
+            "interning": 1
+          },
+          "rules": [
+            "equation BinSkolemCountODE.n_pairs: scalar_codegen",
+            "equation D(BinSkolemCountODE.src_bin_c1)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.src_bin_c2)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.tgt_bin_c1)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.tgt_bin_c2)[_mo0=4]: affine"
+          ],
+          "structure": {
+            "n_mat_array_cells": 16,
+            "n_mat_array_obs": 4,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "bin_skolem_count_ode"
+        ]
+      }
+    ],
+    "edge_enumeration_ode_template": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 1,
+            "scalar_codegen": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation D(EdgeEnumerationODE.area_eff)[i=2]: array_contraction_codegen",
+            "equation EdgeEnumerationODE.n_edges: scalar_codegen"
+          ],
+          "structure": {
+            "n_array_contractions": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "edge_enumeration_ode"
+        ]
+      }
+    ],
+    "nearest_generator_template_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 2,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 24,
+            "geo_kernel": 1,
+            "share_subtrees": 78
+          },
+          "kernels": {
+            "listed cells: const box x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 3,
+            "interning": 6,
+            "taken_branch": 6
+          },
+          "rules": [
+            "equation D(NearestGeneratorTemplateODE.w)[i=4]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 4
+          }
+        },
+        "tests": [
+          "nearest_generator_template_ode"
+        ]
+      }
+    ]
+  }
+}

@@ -25,11 +25,49 @@ func TestFlattenWireConformance(t *testing.T) {
 		}
 	}
 	var corpus struct {
-		Cases []struct{ Name, Fixture, Golden string }
+		Cases []struct {
+			Name, Fixture, Golden string
+			Reloads               bool
+		}
 	}
 	readJSON("cases.json", &corpus)
 	if len(corpus.Cases) == 0 {
 		t.Fatal("no flatten_wire cases")
+	}
+
+	check := func(t *testing.T, file *ESMFile, golden string) {
+		t.Helper()
+		flat, err := Flatten(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equations, ics, shapes := []any{}, []any{}, map[string]any{}
+		for _, eq := range flat.Equations {
+			equations = append(equations, map[string]any{"lhs": eq.LHS, "rhs": eq.RHS})
+		}
+		for _, ic := range flat.FieldICs {
+			ics = append(ics, map[string]any{"target": ic.State, "rhs": ic.Expr})
+		}
+		for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.Parameters, flat.ObservedVariables} {
+			for _, v := range group {
+				shapes[v.Name] = v.Shape
+			}
+		}
+		encoded, err := json.Marshal(decodedValue(map[string]any{
+			"equations": equations, "field_ics": ics, "shapes": shapes,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		readJSON(golden, &want)
+		if !reflect.DeepEqual(got, want) {
+			wanted, _ := json.Marshal(want)
+			t.Errorf("flattened form differs\n got: %s\nwant: %s", encoded, wanted)
+		}
 	}
 
 	for _, c := range corpus.Cases {
@@ -38,37 +76,18 @@ func TestFlattenWireConformance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			flat, err := Flatten(file)
+			check(t, file, c.Golden)
+			if !c.Reloads {
+				return
+			}
+			saved, err := ToJSON(file)
 			if err != nil {
 				t.Fatal(err)
 			}
-			equations, ics, shapes := []any{}, []any{}, map[string]any{}
-			for _, eq := range flat.Equations {
-				equations = append(equations, map[string]any{"lhs": eq.LHS, "rhs": eq.RHS})
-			}
-			for _, ic := range flat.FieldICs {
-				ics = append(ics, map[string]any{"target": ic.State, "rhs": ic.Expr})
-			}
-			for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.Parameters, flat.ObservedVariables} {
-				for _, v := range group {
-					shapes[v.Name] = v.Shape
-				}
-			}
-			encoded, err := json.Marshal(decodedValue(map[string]any{
-				"equations": equations, "field_ics": ics, "shapes": shapes,
-			}))
-			if err != nil {
+			if file, err = LoadString(saved); err != nil {
 				t.Fatal(err)
 			}
-			var got, want any
-			if err := json.Unmarshal(encoded, &got); err != nil {
-				t.Fatal(err)
-			}
-			readJSON(c.Golden, &want)
-			if !reflect.DeepEqual(got, want) {
-				wanted, _ := json.Marshal(want)
-				t.Errorf("flattened form differs\n got: %s\nwant: %s", encoded, wanted)
-			}
+			check(t, file, c.Golden)
 		})
 	}
 }

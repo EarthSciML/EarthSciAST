@@ -21,6 +21,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { isSubsystemRef } from './classification.js'
 import { loadString } from './parse.js'
 import { fixturesDir } from './test-helpers.js'
 
@@ -72,7 +73,9 @@ describe('conformance: assertion_nonfinite (scope)', () => {
       // one no case declares. A fixture of nothing but failures would be
       // satisfied by a binding that failed every assertion.
       const mustFailNonFinite = fx.cases.filter((c) => typeof c.actual === 'string' && !c.passed)
-      const tests = file.models?.[fx.model]?.tests ?? []
+      const model = file.models?.[fx.model]
+      if (!model || isSubsystemRef(model)) throw new Error(`Expected an inline model for ${fx.model}`)
+      const tests = model.tests ?? []
       const assertions = tests.flatMap((t) => t.assertions)
       expect(mustFailNonFinite.length).toBeGreaterThan(0)
       expect(assertions.length).toBeGreaterThan(fx.cases.length)

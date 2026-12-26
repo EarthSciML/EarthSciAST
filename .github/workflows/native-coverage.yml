@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Julia the compiler-agreement and conformance jobs run at.
+  # Julia's long-term-support release, the older of the two CI tests.
   JULIA_VERSION: 'lts'
   # Every Julia process here reads the CI preferences in .github/julia-ci: the
   # leading colon keeps the default load path in front of that directory.

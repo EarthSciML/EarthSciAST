@@ -9,9 +9,8 @@ carries three coordinated bodies of change:
   build and a `solve` you run, in Julia, Python and Rust.
 - **The tidy-and-lock pass** — the reconciliations recorded in
   `API_SPEC.md` §8, plus Rust's encapsulation (H-3), Python's layering (H-4)
-  and the one-CLI rule (H-5). After it, `api-surface.json` is the enforced
-  contract: six tests, one per binding, assert the declared surface against it
-  in both directions.
+  and the one-CLI rule (H-5). After it, CI
+  compares every pull request's public surface with its base's (`API_SPEC.md` §9).
 
 It also carries changes to the **`.esm` document format** itself, which
 affect your documents rather than your code: the **esm 2.0.0** break, which
@@ -32,7 +31,7 @@ Every row in this guide carries a kind:
 | Kind | Meaning |
 |---|---|
 | `deleted` | The old spelling is **gone**. Your code stops compiling (or raises `AttributeError` / `MethodError` / `NameError`). The row gives the expression that replaces it. |
-| `alias` | Renamed, with the old spelling kept as a **deprecated alias for one minor release** (`API_SPEC.md` §10). It still works today and is removed at the next major. Both spellings are in `api-surface.json` and both are asserted by the surface tests, so neither can vanish silently. |
+| `alias` | Renamed, with the old spelling kept as a **deprecated alias for one minor release** (`API_SPEC.md` §10). It still works today and is removed at the next major. CI reports the removal of either spelling, so neither can vanish silently. |
 | `semantics` | **Same name, different behaviour.** Nothing fails to compile. These are the dangerous ones. |
 | `packaging` | Affects how you install, depend on or import — not what the symbols are called. |
 | `format` | Affects `.esm` **documents**, in every binding at once. |
@@ -2008,10 +2007,10 @@ new `to ~ e` for an unknown with none (which makes it an observed).
 
 ## Where the contract lives
 
-- `API_SPEC.md` §6 — the full `stable` surface; §8 — the reconciliation ledger;
+- `API_SPEC.md` §8 — the reconciliation ledger;
   §10 — the change policy (what an alias means and how long it lives).
-- `api-surface.json` — the machine-checked manifest. A symbol carrying two
-  spellings for one binding is a live deprecation alias, and both spellings are
-  asserted.
-- `python3 scripts/extract-api-surface.py --check` — asserts all six bindings
-  against the manifest, in both directions.
+- `python3 scripts/gen-api-surface.py` — writes `api-surface.json`, every name each
+  binding exports. A symbol carrying two spellings for one binding is a live
+  deprecation alias.
+- `python3 scripts/check-api-surface.py --base <ref>` — lists what changed since
+  `<ref>`, and fails when a `stable` name broke without a mention in this file.

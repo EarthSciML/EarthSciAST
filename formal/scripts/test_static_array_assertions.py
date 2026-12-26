@@ -529,6 +529,7 @@ class StaticArrayAssertions(unittest.TestCase):
         axis = {"from": "x"}
         ranges = {"i": axis, "j": axis}
         contribution = node("index", "signal", "j")
+        fault = node("index", node("const", value=[0]), 2)
         expressions = {
             "signal": node("const", value=[1e16, 1, -1e16, 1]),
             "mask": node("const", value=[1, 0, 0, 0]),
@@ -557,7 +558,7 @@ class StaticArrayAssertions(unittest.TestCase):
             ),
             "strided": faq(["i"], "i", ranges={"i": [1, 2, 5]}),
             "implicit_filtered": faq([], contribution, filter=node("<", "j", 1)),
-            "faulting_observed": node("index", node("const", value=[0]), 2),
+            "faulting_observed": node("ifelse", 0, fault, 1),
             "implicit_guarded": faq(
                 [], node("index", "faulting_observed", "j"), filter=node("<", "j", 1)
             ),
@@ -605,9 +606,17 @@ class StaticArrayAssertions(unittest.TestCase):
             directory = Path(temp)
             path = directory / "faq.esm"
             path.write_text(json.dumps(doc))
-            self.check_passes(
-                directory / "manifest.json", {"id": "faq", "path": path.name, "model": "M"}
-            )
+            fixture = {"id": "faq", "path": path.name, "model": "M"}
+            self.check_passes(directory / "manifest.json", fixture)
+
+            # A filter skips its own term, but cannot guard a separate definition (§4.3.3).
+            equations = doc["models"]["M"]["equations"]
+            observed = next(eq for eq in equations if eq["lhs"] == "faulting_observed")
+            observed["rhs"] = fault
+            path.write_text(json.dumps(doc))
+            result = ADAPTER.run_fixture(directory / "manifest.json", fixture)
+            self.assertEqual(result.get("status"), "refused", result)
+            self.assertEqual(result.get("code"), "E_TREEWALK_CONSTARRAY_OOB", result)
 
     def test_array_default_without_shape(self):
         doc = {

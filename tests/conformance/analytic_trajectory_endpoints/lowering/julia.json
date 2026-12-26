@@ -1,0 +1,40 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "robertson_endpoint": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "Robertson.kb",
+              "Robertson.kf",
+              "Robertson.kr"
+            ]
+          },
+          "passes": {
+            "interning": 3
+          },
+          "rules": [
+            "equation Robertson.A: scalar_codegen",
+            "equation Robertson.B: scalar_codegen",
+            "equation Robertson.C: scalar_codegen"
+          ],
+          "structure": {
+            "n_cse_occurrences": 6,
+            "n_cse_slots": 3,
+            "n_dynamic_slots": 3,
+            "n_scalar_entries": 3
+          }
+        },
+        "tests": [
+          "long_horizon"
+        ]
+      }
+    ]
+  }
+}

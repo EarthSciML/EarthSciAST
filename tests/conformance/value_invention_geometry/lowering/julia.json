@@ -1,0 +1,279 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "bin_skolem_count_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "classmerge_round1_merge": 2,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "structural": [
+              "BinSkolemCountODE.dx",
+              "BinSkolemCountODE.dy"
+            ]
+          },
+          "passes": {
+            "class_merge": 2,
+            "interning": 1
+          },
+          "rules": [
+            "equation BinSkolemCountODE.n_pairs: scalar_codegen",
+            "equation D(BinSkolemCountODE.src_bin_c1)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.src_bin_c2)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.tgt_bin_c1)[_mo0=4]: affine",
+            "equation D(BinSkolemCountODE.tgt_bin_c2)[_mo0=4]: affine"
+          ],
+          "structure": {
+            "n_mat_array_cells": 16,
+            "n_mat_array_obs": 4,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "bin_skolem_count_ode"
+        ]
+      }
+    ],
+    "edge_enumeration_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 1,
+            "scalar_codegen": 1,
+            "share_subtrees": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation D(EdgeEnumerationODE.area_eff)[i=2]: array_contraction_codegen",
+            "equation EdgeEnumerationODE.n_edges: scalar_codegen"
+          ],
+          "structure": {
+            "n_array_contractions": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "edge_enumeration_ode"
+        ]
+      }
+    ],
+    "nearest_generator_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 2,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 24,
+            "geo_kernel": 1,
+            "share_subtrees": 78
+          },
+          "kernels": {
+            "listed cells: const box x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 3,
+            "interning": 6,
+            "taken_branch": 6
+          },
+          "rules": [
+            "equation D(NearestGeneratorODE.w)[i=4]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 4
+          }
+        },
+        "tests": [
+          "nearest_generator_ode"
+        ]
+      }
+    ],
+    "overlap_gated_regrid_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 28,
+            "cg_call_shared": 428,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 240,
+            "geo_kernel": 3,
+            "share_subtrees": 336
+          },
+          "kernels": {
+            "listed cells: const box x1": 1
+          },
+          "parameters": {
+            "structural": [
+              "OverlapGatedRegrid.atol"
+            ]
+          },
+          "passes": {
+            "class_merge": 1,
+            "interning": 4,
+            "taken_branch": 110
+          },
+          "rules": [
+            "equation D(OverlapGatedRegrid.area_state)[_lp0=2]: affine",
+            "equation D(OverlapGatedRegrid.regrid_state)[_lp0=2]: affine",
+            "observed OverlapGatedRegrid.A_ij: output_compiled_once"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_gated_regrid_ring_params_ode": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 28,
+            "cg_call_shared": 428,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 240,
+            "geo_kernel": 5,
+            "share_subtrees": 336
+          },
+          "kernels": {
+            "listed cells: const box x1": 1
+          },
+          "parameters": {
+            "structural": [
+              "OverlapGatedRegridRingParams.atol",
+              "OverlapGatedRegridRingParams.src_dx",
+              "OverlapGatedRegridRingParams.src_dy",
+              "OverlapGatedRegridRingParams.src_x0",
+              "OverlapGatedRegridRingParams.src_y0",
+              "OverlapGatedRegridRingParams.tgt_dx",
+              "OverlapGatedRegridRingParams.tgt_dy",
+              "OverlapGatedRegridRingParams.tgt_x0",
+              "OverlapGatedRegridRingParams.tgt_y0"
+            ]
+          },
+          "passes": {
+            "class_merge": 1,
+            "interning": 21,
+            "taken_branch": 110
+          },
+          "rules": [
+            "equation D(OverlapGatedRegridRingParams.area_state)[_lp0=9]: affine",
+            "equation D(OverlapGatedRegridRingParams.regrid_state)[_lp0=9]: affine",
+            "observed OverlapGatedRegridRingParams.A_ij: output_compiled_once"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_intersection_area_padded_ring": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 28,
+            "cg_call_shared": 744,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 336,
+            "scalar_codegen": 1,
+            "share_subtrees": 540
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 1,
+            "class_merge": 1,
+            "taken_branch": 166
+          },
+          "rules": [
+            "equation D(PolygonIntersectionAreaPaddedRing.src_poly_stack)[_mo0=1,_mo1=5,_mo2=2]: affine",
+            "equation D(PolygonIntersectionAreaPaddedRing.tgt_poly_stack)[_mo0=1,_mo1=6,_mo2=2]: affine",
+            "equation PolygonIntersectionAreaPaddedRing.area_state: scalar_codegen"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_mat_array_cells": 22,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "padded_ring_overlap_area"
+        ]
+      }
+    ],
+    "polygon_intersection_area_planar": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 22,
+            "cg_call_shared": 402,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 180,
+            "scalar_codegen": 1,
+            "share_subtrees": 316
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "cadence_tiers": 1,
+            "class_merge": 1,
+            "taken_branch": 90
+          },
+          "rules": [
+            "equation D(PolygonIntersectionAreaPlanar.src_poly_stack)[_mo0=1,_mo1=4,_mo2=2]: affine",
+            "equation D(PolygonIntersectionAreaPlanar.tgt_poly_stack)[_mo0=1,_mo1=4,_mo2=2]: affine",
+            "equation PolygonIntersectionAreaPlanar.area_state: scalar_codegen"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_mat_array_cells": 16,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "planar_overlap_area"
+        ]
+      }
+    ]
+  }
+}

@@ -272,12 +272,15 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
     # The other walks a shared DAG reaches.
     # ================================================================
 
-    @testset "small-depth probe: the array trigger reaches the WS4 fold" begin
+    @testset "small-depth probe: the array trigger reaches the elementwise lift" begin
         # The regression below is only meaningful if the model actually routes
-        # through `_fold_elementwise_array_observeds` — pin that directly.
+        # through `_fold_elementwise_array_observeds`, which stores both
+        # definitions as the producers they denote.
         model = _elemwise_array_chain_model(3)
-        _eqs2, folded = ESM._fold_elementwise_array_observeds(model.equations, model)
-        @test folded == Set(["a", "b"])
+        eqs2, folded = ESM._fold_elementwise_array_observeds(model.equations, model)
+        @test isempty(folded)
+        lifted = [eq.lhs.name for eq in eqs2 if eq.lhs isa VarExpr && eq.rhs isa OpExpr && eq.rhs.op == "faq"]
+        @test issetequal(lifted, ["a", "b"])
         f!, u0, p, _t, vmap = EarthSciAST.Internal.build(
             model;
             index_sets = _CHAIN_INDEX_SETS, initial_conditions = _CHAIN_ICS

@@ -1,0 +1,107 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "scalar_bool_and_or": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "codegen_kernel": 1,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "interning": 3
+          },
+          "rules": [
+            "equation D(scalar_bool_and_or.u)[i=5]: affine",
+            "equation scalar_bool_and_or.hot_count: scalar_codegen",
+            "observed scalar_bool_and_or.any_hot: output_compiled",
+            "observed scalar_bool_and_or.never: output_compiled",
+            "observed scalar_bool_and_or.spread: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_dynamic_slots": 2,
+            "n_obs_inlined": 1,
+            "n_obs_slots": 2,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "scalar_bool_and_or_t0",
+          "scalar_bool_and_or_t1"
+        ]
+      }
+    ],
+    "static_bool_and_or": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "StaticBooleanReduction.cutoff"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "taken_branch": 18
+          },
+          "rules": [
+            "equation StaticBooleanReduction.probe: scalar_codegen",
+            "observed StaticBooleanReduction.all_zero: output_compiled",
+            "observed StaticBooleanReduction.empty: output_compiled",
+            "observed StaticBooleanReduction.has_negative: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 2,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "default_cutoff"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "StaticBooleanReduction.cutoff"
+            ]
+          },
+          "passes": {
+            "cadence_tiers": 1,
+            "taken_branch": 18
+          },
+          "rules": [
+            "equation StaticBooleanReduction.probe: scalar_codegen",
+            "observed StaticBooleanReduction.has_negative: output_compiled"
+          ],
+          "structure": {
+            "n_const_slots": 1,
+            "n_obs_inlined": 2,
+            "n_obs_slots": 1,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "all_terms_excluded"
+        ]
+      }
+    ]
+  }
+}

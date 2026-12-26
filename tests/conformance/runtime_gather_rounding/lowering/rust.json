@@ -1,0 +1,41 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "runtime_gather_rounding": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "prune": 11,
+            "reroll": 1,
+            "shared_constants": 1
+          },
+          "rules": [
+            "observed M.c_25: continuous, taped",
+            "observed M.g_05: continuous, taped",
+            "observed M.g_15: continuous, taped",
+            "observed M.g_25: continuous, taped",
+            "observed M.g_45: continuous, taped",
+            "observed M.g_nan: continuous, taped",
+            "observed M.g_neg_inf: continuous, taped",
+            "observed M.g_pos_inf: continuous, taped",
+            "state derivative D(M.rate_45): continuous, taped",
+            "state derivative D(M.rate_nan): continuous, taped",
+            "state derivative D(M.rate_neg_inf): continuous, taped",
+            "state derivative D(M.rate_pos_inf): continuous, taped",
+            "state derivative D(M.s05): continuous, taped",
+            "state derivative D(M.s15): continuous, taped",
+            "state derivative D(M.s25): continuous, taped",
+            "state derivative D(M.s45): continuous, taped",
+            "state derivative D(M.v): continuous, taped",
+            "state derivative D(M.zero): continuous, taped"
+          ]
+        },
+        "tests": [
+          "gathers"
+        ]
+      }
+    ]
+  }
+}

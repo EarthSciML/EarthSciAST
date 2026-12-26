@@ -11,7 +11,8 @@ needs one value. §9.6.11 gives the application its elementwise meaning: it is
 evaluated once per element of the array argument.
 
 This binding expands every template reference at load and marks the root of
-each expansion with its template's name (``ExprNode.template_origin``). The
+each expansion with its template's name (``ExprNode.template_origin``, or an
+``AppliedName`` where the expansion is a bare name). The
 rule applies to those marked applications only: an equation ``x = rhs`` whose
 right-hand side holds, in elementwise position, an application whose expansion
 reads an array in a value position (an operand of an elementwise operator, the
@@ -35,16 +36,18 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable
 
-from .esm_types import Expr, ExprNode
+from .esm_types import AppliedName, Expr, ExprNode
 from .expr_walk import fresh_loops
 from .flatten import (
     Contribution,
     FlattenedEquation,
     FlattenedSystem,
     _derivative_target,
+    _index_set_extents,
     _union_origins,
 )
 from .op_registry import resolve_alias, scalar_fn_names
+from .shape_cover import positional_extents
 
 
 class ElementwiseLiftError(ValueError):
@@ -100,8 +103,8 @@ def _visit(
 ) -> None:
     """Visit every value position of ``expr`` (esm-spec §9.6.11). Outside a
     template application those are the operands of elementwise operators, the
-    positions the per-cell reading commutes with. Inside one (a node carrying
-    ``template_origin``, and everything below it) they are also the body and
+    positions the per-cell reading commutes with. Inside one (an ``AppliedName``,
+    or a node carrying ``template_origin`` and everything below it) they are also the body and
     filter of a reduction ``faq`` and the subscripts of an ``index``, where the
     template reads its scalar-role parameters. ``depth`` is 0 outside, 1 inside,
     and 2 below such a reduction or subscript, where only one value fits.
@@ -111,14 +114,16 @@ def _visit(
     operand if it is an array: every name inside one, but an array-valued
     ``faq`` only at depth 2, since at depth 1 the body may have written it
     itself, over an array it reads whole. ``on_anonymous(node)`` is called for
-    an anonymous array (a ``const`` array literal, a ``reshape`` result) in a
-    value position inside an application. An ``index`` base and every operand an
+    an anonymous array (a ``const`` array literal, a ``reshape`` result) that an
+    argument puts in a value position inside an application, and for one of the
+    body's own where only one value fits; elsewhere the body's own stands for
+    what it is, an operand placed by position. An ``index`` base and every operand an
     op consumes whole are array positions, not visited. Each node is visited
     once per ``(depth, bound)``: expansions share their subtrees, so a tree walk
     would be exponential in the template depth."""
     if isinstance(expr, str):
         if expr not in bound:
-            on_read(expr, depth > 0)
+            on_read(expr, depth > 0 or isinstance(expr, AppliedName))
         return
     if not isinstance(expr, ExprNode):
         return
@@ -148,7 +153,8 @@ def _visit(
                 if b is not None:
                     rec(b, inner, 2)
     elif op in ("const", "reshape"):
-        if depth and (op == "reshape" or isinstance(expr.value, list)):
+        anonymous = op == "reshape" or isinstance(expr.value, list)
+        if anonymous and (depth == 2 or (depth and expr.template_argument)):
             on_anonymous(expr)
     elif _is_elementwise(expr):
         for a in expr.args:
@@ -193,11 +199,19 @@ def _union_axes(reads: Iterable[tuple[Operand, bool]], shapes: Shapes) -> list[s
 class _Cell:
     """A right-hand side read at one cell of a lift's grid."""
 
-    def __init__(self, target: str, axes: list[str], loops: list[str], shapes: Shapes) -> None:
+    def __init__(
+        self,
+        target: str,
+        axes: list[str],
+        loops: list[str],
+        shapes: Shapes,
+        sizes: dict[str, int],
+    ) -> None:
         self.target = target
         self.axes = axes
         self.loops = loops
         self.shapes = shapes
+        self.sizes = sizes
         self.memo: dict[tuple[int, bool, frozenset[str]], Expr] = {}
 
     def _loops_of(self, shape: list[str], what: str) -> list[Expr]:
@@ -216,11 +230,31 @@ class _Cell:
     def _gather(self, array: Expr, shape: list[str], what: str) -> Expr:
         return ExprNode(op="index", args=[array, *self._loops_of(shape, what)])
 
+    def _gather_by_position(self, array: ExprNode, extents: list[int | None]) -> Expr:
+        """``array``, which names no axes, read at the cell by position: at its
+        one element on an axis of extent 1, and without a subscript for a trailing
+        axis it leaves out (esm-spec §4.3.4 rule 2)."""
+        sizes = [self.sizes.get(axis) for axis in self.axes]
+        if len(extents) > len(sizes) or any(
+            n not in (None, 1) and size not in (None, n)
+            for n, size in zip(extents, sizes, strict=False)
+        ):
+            raise ElementwiseLiftError(
+                f"array_shape_mismatch: '{self.target}': an array of extents {extents} is an "
+                f"operand of a result over {self.axes} (esm-spec §4.3.4)"
+            )
+        subscripts: list[Expr] = [
+            1 if n == 1 else loop for n, loop in zip(extents, self.loops, strict=False)
+        ]
+        return ExprNode(op="index", args=[array, *subscripts])
+
     def read(self, expr: Expr, bound: frozenset[str] = frozenset(), inside: bool = False) -> Expr:
         """``expr`` with every array :func:`_visit` reports gathered at the
         loops its index sets name. A subtree an expansion shares is rewritten
         once, and shared by the rewrite too."""
         if isinstance(expr, str):
+            if isinstance(expr, AppliedName):
+                self._check_dead_shapes(expr)
             shape = self.shapes.get(expr)
             if expr in bound or not shape:
                 return expr
@@ -232,21 +266,26 @@ class _Cell:
             self.memo[key] = self._read_node(expr, bound, inside)
         return self.memo[key]
 
-    def _read_node(self, expr: ExprNode, bound: frozenset[str], inside: bool) -> Expr:
-        inside = inside or expr.template_origin is not None
-        # An unread parameter's binding, which the expansion dropped, is read at
-        # the cell like every scalar-role binding, so its index sets must be among
-        # the result's (esm-spec §9.6.11).
-        for name, shape in expr.template_dead_shapes or ():
+    def _check_dead_shapes(self, root: ExprNode | AppliedName) -> None:
+        """An unread parameter's binding, which the expansion ``root`` dropped, is
+        read at the cell like every scalar-role binding, so its index sets must be
+        among the result's (esm-spec §9.6.11)."""
+        for name, shape in root.template_dead_shapes or ():
             self._loops_of(
                 shape,
-                f"'{name}', bound to a parameter that '{expr.template_origin}' never reads,",
+                f"'{name}', bound to a parameter that '{root.template_origin}' never reads,",
             )
 
+    def _read_node(self, expr: ExprNode, bound: frozenset[str], inside: bool) -> Expr:
+        inside = inside or expr.template_origin is not None
+        self._check_dead_shapes(expr)
         op = expr.op
         produced = _producer_axes(expr)
         if produced is not None:
             return self._gather(expr, produced, "a `faq` operand")
+        extents = positional_extents(expr, self.sizes)
+        if extents is not None:
+            return self._gather_by_position(expr, extents)
         if op == "index":
             if not inside:
                 return expr
@@ -266,7 +305,9 @@ class _Cell:
         return expr
 
 
-def _lifted_rhs(rhs: Expr, target: str, axes: list[str], shapes: Shapes) -> ExprNode:
+def _lifted_rhs(
+    rhs: Expr, target: str, axes: list[str], shapes: Shapes, sizes: dict[str, int]
+) -> ExprNode:
     """``rhs`` lifted over ``axes``: a ``faq`` over them of ``rhs`` read at the
     cell."""
     if len(set(axes)) != len(axes):
@@ -280,19 +321,31 @@ def _lifted_rhs(rhs: Expr, target: str, axes: list[str], shapes: Shapes) -> Expr
         args=[],
         output_idx=list(loops),
         ranges={loop: {"from": axis} for loop, axis in zip(loops, axes)},
-        expr=_Cell(target, axes, loops, shapes).read(rhs),
+        expr=_Cell(target, axes, loops, shapes, sizes).read(rhs),
     )
 
 
 def _holds_application(expr: Expr, seen: set[int]) -> bool:
     """Whether a template application sits in a position :func:`_visit`
     descends through from the root of ``expr``."""
+    if isinstance(expr, AppliedName):
+        return True
     if not isinstance(expr, ExprNode) or id(expr) in seen:
         return False
     seen.add(id(expr))
     if expr.template_origin is not None:
         return True
     return _is_elementwise(expr) and any(_holds_application(a, seen) for a in expr.args)
+
+
+def _refuse_literal_arguments(equations: list[FlattenedEquation]) -> None:
+    """The refusal :func:`_reads` makes, for the equations of the initialization
+    system. They are solved over whole arrays, so nothing in them is lifted, but
+    an application means the same there."""
+    for eq in equations:
+        for side, other in ((eq.rhs, eq.lhs), (eq.lhs, eq.rhs)):
+            if _holds_application(side, set()):
+                _reads(side, _lhs_name(other))
 
 
 def _lift(
@@ -306,11 +359,13 @@ def _lift(
     variable declared without a ``shape`` is resolved after the definitions it
     reads, so the answer does not depend on the order of the equations.
     """
+    _refuse_literal_arguments(flat.initialization_equations)
     seen: set[int] = set()
     sides = [*(eq.rhs for eq in flat.equations), *(rhs for _, rhs in flat.field_ics)]
     if not any(_holds_application(rhs, seen) for rhs in sides):
         return None
 
+    sizes = _index_set_extents(flat)
     variables = {**flat.parameters, **flat.state_variables, **flat.observed_variables}
     shapes: Shapes = {n: list(v.shape) for n, v in variables.items() if v.shape}
     reads = [_reads(eq.rhs, _lhs_name(eq.lhs)) for eq in flat.equations]
@@ -338,13 +393,13 @@ def _lift(
             continue
         if axes is None:
             axes = lifted[target] = _union_axes(operands, shapes)
-        rhs = _lifted_rhs(eq.rhs, target, axes, shapes)
+        rhs = _lifted_rhs(eq.rhs, target, axes, shapes, sizes)
         origins = _union_origins(eq.contributions)
         equations.append(
             dataclasses.replace(eq, rhs=rhs, contributions=[Contribution(rhs, origins)])
         )
     field_ics = [
-        (name, _lifted_rhs(rhs, f"ic({name})", axes, shapes))
+        (name, _lifted_rhs(rhs, f"ic({name})", axes, shapes, sizes))
         if (axes := _declared_shape(variables, name)) and applied(operands)
         else (name, rhs)
         for (name, rhs), operands in zip(flat.field_ics, ic_reads)

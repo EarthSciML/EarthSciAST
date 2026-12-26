@@ -569,6 +569,10 @@ type LoaderField struct {
 type FieldIC struct {
 	State string
 	Expr  Expression
+
+	// applied is load provenance: set when Expr is a bare name an application
+	// expanded to. See template_origin.go.
+	applied *templateOrigin
 }
 
 // FlattenedIndexSet is one entry of the flattened system's document-scoped
@@ -618,6 +622,9 @@ type FlattenedEquation struct {
 	SourceSystem  string
 	Contributions []Contribution
 	Lifted        bool
+
+	// applied is load provenance, as Equation's is.
+	applied appliedNames
 }
 
 // LHSString shows the equation's left-hand side as Typst math under its own
@@ -1281,17 +1288,6 @@ var arrayOps = map[string]struct{}{
 	"reshape": {}, "transpose": {},
 }
 
-// addExprs sums two expressions, normalizing the trivial zero cases.
-func addExprs(left, right Expression) Expression {
-	if isNumericZero(left) {
-		return right
-	}
-	if isNumericZero(right) {
-		return left
-	}
-	return ExprNode{Op: "+", Args: []any{left, right}}
-}
-
 // multiplyExprs multiplies two expressions, normalizing the trivial 0/1 cases.
 func multiplyExprs(left, right Expression) Expression {
 	if isNumericOne(left) {
@@ -1489,6 +1485,10 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 		lhs := namespaceLHS(eq.LHS, eq.RHS, prefix, leaveAlone, subsystemKeys, locals)
 		bound := withNames(leftHandLoopSymbols(eq.LHS), stencilLoops(eq.RHS, locals))
 		rhs := inLeftHandFrame(lhs, namespaceExprBound(eq.RHS, prefix, leaveAlone, subsystemKeys, locals, bound))
+		applied := eq.applied
+		if _, bare := rhs.(string); !bare {
+			applied = appliedSides(applied["lhs"], nil)
+		}
 		c.equations = append(c.equations, FlattenedEquation{
 			LHS:          lhs,
 			RHS:          rhs,
@@ -1496,7 +1496,10 @@ func (c *componentSystem) namespaceEquations(equations []Equation, prefix string
 			// §4.7.5 steps 1-2: one contribution, authored by this component (a
 			// reaction system's derived ODEs included). prefix is the full dotted
 			// path, so it is both the slot owner and the origin.
-			Contributions: []Contribution{{Expr: rhs, Origins: []TermOrigin{componentOrigin(prefix)}}},
+			Contributions: []Contribution{{
+				Expr: rhs, Origins: []TermOrigin{componentOrigin(prefix)}, applied: applied["rhs"],
+			}},
+			applied: applied,
 		})
 	}
 }
@@ -2465,13 +2468,11 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 		bIn := bEq.contributionList()
 		bContribs := make([]Contribution, len(bIn))
 		for k, c := range bIn {
-			bContribs[k] = Contribution{Expr: substituteExpr(c.Expr, rename), Origins: c.Origins}
+			c.Expr = substituteExpr(c.Expr, rename)
+			bContribs[k] = c
 		}
 		if factor != 1.0 {
-			bContribs = []Contribution{{
-				Expr:    ExprNode{Op: "*", Args: []any{factor, foldContributions(bContribs)}},
-				Origins: unionOrigins(bContribs),
-			}}
+			bContribs = []Contribution{scaleContributions(factor, bContribs)}
 		}
 		merged := append(append([]Contribution(nil), aEq.contributionList()...), bContribs...)
 		a.equations[i] = equationFrom(aEq, merged, mergedLHS(aSide, bSide, targetDep, shape))
@@ -2791,6 +2792,9 @@ func reattributeMergedEquations(components map[string]*componentSystem, aName st
 				if root, _, found := strings.Cut(dep, "."); found {
 					owner = root
 				}
+				if _, isDerivative := derivativeNode(eq.LHS); isDerivative && components[owner] != nil {
+					components[owner].makeState(dep)
+				}
 			}
 		}
 		if _, ok := components[owner]; owner == "" || owner == aName || !ok {
@@ -2805,6 +2809,21 @@ func reattributeMergedEquations(components map[string]*componentSystem, aName st
 	a.equations = kept
 	for _, m := range moved {
 		components[m.owner].equations = append(components[m.owner].equations, m.eq)
+	}
+}
+
+// makeState files an observed as a state, at its declared place
+// (esm-libraries-spec §4.7.5 step 4): a merge gave its definition a derivative.
+func (c *componentSystem) makeState(name string) {
+	v, ok := c.observed.remove(name)
+	if !ok {
+		return
+	}
+	v.Role = "state"
+	isNew := !c.stateVars.has(name)
+	c.stateVars.set(v)
+	if isNew {
+		c.stateVars.keys = orderedKeys(c.stateVars.m, c.declaredUnknowns)
 	}
 }
 
@@ -3396,10 +3415,13 @@ func applyVariableMapExpression(components map[string]*componentSystem, order []
 	targetComp.observed.set(observed)
 	// The coupling entry authored this definition (§4.7.5 provenance table).
 	targetComp.equations = append(targetComp.equations, FlattenedEquation{
-		LHS:           entry.To,
-		RHS:           entry.Transform,
-		SourceSystem:  targetComp.name,
-		Contributions: []Contribution{{Expr: entry.Transform, Origins: []TermOrigin{couplingOrigin(index)}}},
+		LHS:          entry.To,
+		RHS:          entry.Transform,
+		SourceSystem: targetComp.name,
+		Contributions: []Contribution{{
+			Expr: entry.Transform, Origins: []TermOrigin{couplingOrigin(index)}, applied: entry.applied,
+		}},
+		applied: appliedSides(nil, entry.applied),
 	})
 	return nil
 }
@@ -4297,11 +4319,15 @@ func collectFieldICs(flat *FlattenedSystem, lookup shapeLookup) error {
 			continue
 		}
 		if target, value, ok := explicitInitialCondition(eq.LHS, eq.RHS); ok {
+			side := "rhs"
+			if u, isIC := icTarget(eq.RHS); isIC && u == target {
+				side = "lhs"
+			}
 			value, err := lookup.placeInitialValue(target, value)
 			if err != nil {
 				return err
 			}
-			ics = append(ics, FieldIC{State: target, Expr: value})
+			ics = append(ics, FieldIC{State: target, Expr: value, applied: eq.applied[side]})
 		} else {
 			// The other side of a solved form (`ic(u) ~ e`, `e` reading starting
 			// values) is put in `u`'s frame too.

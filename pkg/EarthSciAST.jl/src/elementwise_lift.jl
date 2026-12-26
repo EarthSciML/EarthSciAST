@@ -151,8 +151,9 @@ function _application_operands(expr::OpExpr, shapes, ctx)::Vector{ASTExpr}
 end
 
 # `expr` read at the current cell of `loops`: every shaped read `_ew_visit`
-# reports gathered at the loops its index sets name; a template reference keeps
-# its reference, its bindings read at the cell by role (`_ew_ref_at_cell`).
+# reports, and every array `faq` over named index sets in a value position,
+# gathered at the loops its index sets name; a template reference keeps its
+# reference, its bindings read at the cell by role (`_ew_ref_at_cell`).
 #
 # Memoized by node identity and `(bound, inside)`, as `_ew_visit` is: a subtree
 # an expansion shares is rewritten once, and the rewrite shares it too, rather
@@ -196,6 +197,12 @@ function _ew_at_cell_op(
             expr; args = ASTExpr[expr.args[1], (rec(a, bound, true) for a in expr.args[2:end])...]
         )
     elseif op in _ARRAY_PRODUCER_OPS
+        sets = _producer_index_sets(expr)
+        if sets !== nothing && !isempty(sets)
+            # An array over named index sets, read like a variable declared over them.
+            r = _gather_by_name(expr, sets, align.axes, loops)
+            return r isa OpExpr ? r : on_foreign(expr, sets, align.axes, last(r))
+        end
         (inside && _is_rank0_faq(expr)) || return expr
         inner = _faq_bound(expr, bound)
         return reconstruct(

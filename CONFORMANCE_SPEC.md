@@ -436,8 +436,8 @@ been no "at least two succeeded, carry on" clause since the harness audit.
 
 By default this re-runs each binding's own test suite before generating that
 binding's conformance outputs, which is what you want on a laptop: one command,
-everything checked. Where the suites have ALREADY been run and passed — CI holds
-this job behind all five per-language jobs via `needs:` — skip the duplicate:
+everything checked. Where the suites are run anyway — in CI, each binding's job
+runs its suite before its fixtures — skip the duplicate:
 
 ```bash
 ./scripts/test-conformance.sh --skip-binding-suites
@@ -445,7 +445,7 @@ this job behind all five per-language jobs via `needs:` — skip the duplicate:
 
 That skips only the suite invocation. Every conformance producer still runs, and
 a producer that fails still fails the run. Do not pass it anywhere the suites
-have not actually been run: it removes a duplicate of the gate, not the gate.
+are not also run: it removes a duplicate of the gate, not the gate.
 
 The run is the harness self-tests, then each binding's stages, then the
 comparison of what the bindings wrote. The parts can be run separately, on
@@ -463,6 +463,8 @@ verdict on that binding by itself. `--compare-only` runs the harness self-tests
 and the two gates that compare bindings. The bindings it names MUST have
 outputs; any other binding without them is reported as not run, in the analysis
 (`not_run`) and in the HTML report, and does not fail the run.
+
+CI is divided this way: §6.1.
 
 `--jobs <n>` runs up to `<n>` of a binding's stages at once. It changes neither
 which stages run nor how they are graded.
@@ -839,13 +841,17 @@ arrays** — including adversarial inputs designed to break order-dependence:
 order**. All such variants MUST collapse to the identical canonical output.
 
 This is implemented by `scripts/run-determinism-conformance.py` against the
-golden example in `tests/conformance/determinism/manifest.json`, in two layers:
+golden example in `tests/conformance/determinism/manifest.json`, in three layers:
 
-- **The reference layer** (`--self-test`, always on): asserts the contract
-  against an embedded reference implementation of the primitives — byte-identity
-  to the committed golden, adversarial-variant collapse, rank base-pin
-  round-trip, and negative controls (it must *reject* unsorted output and float
-  keys). Wired into `scripts/test-conformance.sh`.
+- **The reference** is the executable Lean model of this specification
+  (`formal/Esm/Determinism.lean`, whose ordering, ranks and variant-independence
+  are proven). It computes every `expected` block (`--write-golden --bindings
+  lean`), and `scripts/formal-audit.py fixtures` fails when a committed block, or
+  its answer for any adversarial variant, differs.
+- **The self-test** (`--self-test`, always on, no producer needed): each golden
+  is coherent, the rank base-pin round-trips, and the negative controls hold (it
+  must *reject* unsorted output and float keys). Wired into
+  `scripts/test-conformance.sh`.
 - **The per-binding producer layer** (live — the M2 value-equality joins and the
   M3 relational engine have landed): each binding ships a thin adapter
   (discovered via `$EARTHSCI_DETERMINISM_ADAPTER_<BINDING>` or as
@@ -912,7 +918,7 @@ drop it for a cell that did. The motivating shape is a staggered-grid average
 whose boundary cells are switched off by the guard,
 `ifelse(i <= 1, 0, ifelse(i > N, 0, 0.5 (c[i] + c[i-1])))`.
 
-The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
+The guard is the one in the read's own expression. An arrayed observed is evaluated over its whole range (esm-spec §4.3.3), so a read in its definition is performed for every element, and a guard in a consumer of that observed does not mask it: the run raises `E_TREEWALK_CONSTARRAY_OOB` for an out-of-range read in the observed's definition even when no consumer reads the element (`guard_in_consumer_data`, `guard_in_consumer_shifted`, and `guard_in_consumer_elementwise` and its siblings for a definition written elementwise; `guard_in_definition_data` is the same document with the guard in the definition, which does not fault).
 
 Cross-binding conformance: the `guarded_*` fixtures of
 `tests/conformance/const_array_gather_bounds/` (an `ifelse` branch and a `faq`
@@ -6919,7 +6925,7 @@ first. Today:
 
 | Compiler | Where it is gated |
 |---|---|
-| `interpreter`, `native` | the default run of `scripts/test-conformance.sh` (`.github/workflows/conformance-testing.yml`) |
+| `interpreter`, `native` | the default run of `scripts/test-conformance.sh`, which `.github/workflows/conformance-testing.yml` divides among the bindings' jobs (§6.1) |
 | `mtk` | `.github/workflows/mtk-compiler.yml`, same triggers as the conformance workflow, with its own Julia depot cache keyed on `pkg/EarthSciAST.jl/scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, after it fetches the `xla_extension` release and exports `XLA_EXTENSION_DIR`. Julia is `bindings_optional` there; its producer needs `pkg/EarthSciAST.jl/scripts/compiler_agreement_reactant_env`, and runs meanwhile as `python3 scripts/run-compiler-agreement-conformance.py --bindings julia --compiler xla` |
 | `sympy` | not yet wired |
@@ -7057,8 +7063,16 @@ Nothing here inspects an emitted program. Agreement is numerical, exactly as
 
 #### 5.45.2 The reference
 
-The reference is the **Julia `interpreter`**, and `--write-golden` refuses to
-mint from any other binding or any other compiler. It is the same reference
+The reference is an **`interpreter`**: Julia's, or that of the executable Lean
+model of this specification (`formal/`) where the manifest's
+`reference_binding` is `lean`. A fixture may name its own `reference_binding`,
+so a tier can have both. `--write-golden` mints only the goldens of the
+fixtures whose reference is the binding it is given, and refuses any other
+compiler. Lean is the reference where it computes the value exactly or with the
+document's own once-rounded operations; a document that integrates in time, or
+whose values come from a platform's math library, keeps the Julia interpreter.
+Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
+fixtures`). The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has
@@ -7236,7 +7250,9 @@ one rejected, by the gate and by `--write-golden`; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
-manifest excludes that property by name.
+manifest excludes that property by name; that a build with no recorded lowering
+is reported and not RED; and that every committed lowering snapshot is
+well-formed.
 
 The producer stages in `scripts/test-conformance.sh` are one per tier per
 binding per compiler, named `inline-tests <tier> <compiler> producer
@@ -7301,6 +7317,7 @@ equation derives is not visible from outside it.
 | `whole_model_rhs` | the build succeeds and its right-hand side evaluates, for every test the document declares |
 | `rhs_agreement` | that right-hand side has the same state elements as the same binding's `interpreter`'s, and every element agrees within the tier's class of §5.38.2 |
 | `rhs_zero_allocation` | a call of the in-place right-hand side allocates no heap memory once warm: the least of five calls after three |
+| `lowering_snapshot` | the compiled form the build chose is the one the binding's reviewed snapshot records, where it records one for that build |
 
 `rhs_agreement` is §5.44's question, whether two compilers of one binding agree,
 asked of every inline fixture at the one state where no integrator stands
@@ -7320,6 +7337,7 @@ the map leaves out is reported as `not_required`:
 | `whole_model_rhs` | every required one | Julia, Rust, Python |
 | `rhs_agreement` | every required one but `interpreter`, where `interpreter` is required too | Julia, Rust, Python |
 | `rhs_zero_allocation` | `native` | Julia, Rust |
+| `lowering_snapshot` | `native` | Julia, Rust |
 
 A binding is gated from the day its adapter reports `builds`; the runner's
 `PROPERTIES` table holds the same list, and the report names each property a
@@ -7331,20 +7349,66 @@ every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
-name to number (a non-finite one in §5.45.7's spelling), and `allocated_bytes` where the adapter measures it. A build it
+name to number (a non-finite one in §5.45.7's spelling), `allocated_bytes` where
+the adapter measures it, and `lowering` where the binding has a snapshot. A build it
 could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
 reads no exclusion.
 
+**The lowering snapshot.** The other properties say a compiled right-hand side is
+right; this one says which compiled form it took: the tier each rule landed on
+and the tiers that declined it, how many kernels of which shape the build made,
+which rewrites fired, what was folded. A change that sends a fused contraction
+back to an unrolled one leaves every value alone and is visible here. The
+summary is each binding's own, in the vocabulary of its public compiler report,
+and is never compared between bindings. It also holds the form of an observed
+that is compiled when an assertion reads it, so an adapter whose binding does
+that (Julia's) takes the summary once the test's assertions have been read:
+
+| Binding | Summary |
+|---|---|
+| Julia | `Internal.lowering_summary`: `rules`, `counts`, `structure`, `kernels`, `passes`, `parameters` |
+| Rust | `EsmProblem::compiler_report`: `rules`, `fusion`, `passes` |
+
+A summary MUST be a function of the document and the compiler alone: the same on
+every platform, at every thread count and on every supported release of the
+language. It holds names, counts and closed vocabularies, and no address, time,
+byte size, hash order or free text.
+
+The snapshot is `lowering/<binding>.json` beside the tier's manifest. Per
+fixture it lists the distinct summaries, each with the tests whose build has it.
+
+* A build the snapshot records has to have the recorded form.
+* A build it does not record (no file, no entry for the fixture, or an entry
+  that does not name the test) is reported as `unrecorded`, which is neither a
+  pass nor a failure. It still has to report its form.
+* A record of no build the property gates (a fixture or test that is gone, is a
+  fault or a refusal, does not require `native`, or is in a tier that
+  scope-excludes the binding) is `stale` and fails nothing.
+
+The report counts all three for each binding and, where the last two are not
+zero, names the command below. Adding, renaming or removing a fixture therefore
+needs no regeneration.
+
+A snapshot is not an oracle. It says that the compiled form did not change
+unnoticed, not that the form is the right one. A difference fails with a diff of
+the fixture's entry. A deliberate change is accepted by regenerating the
+binding's snapshots, `./scripts/test-conformance.sh --write-lowering <binding>`,
+and committing the result with the change that caused it, so that the pull
+request shows the new form beside its cause and a reviewer accepts both. The
+command records every build and drops every stale record, and with the last one
+the file. It writes nothing for a tier where a build could not be described.
+
 **Never a silent skip.** A missing `builds`, a missing test, a missing or
 malformed value, and an `error` row are each a FAILURE of every property that
-needed them. Two outcomes are not failures, and the report counts each
+needed them. Three outcomes are not failures, and the report counts each
 separately so that neither reads as evidence:
 
 * a fixture the compiler declines has no build. Its properties are reported as
   `refused`; whether the refusal conforms is §5.45.3's question, already gated;
 * a document with no state has a right-hand side of zero elements, over which
   the properties hold trivially. What such a document computes is its observeds,
-  which §5.45.1 already gates against the interpreter's golden.
+  which §5.45.1 already gates against the interpreter's golden;
+* a build with no recorded lowering is `unrecorded` under `lowering_snapshot`.
 
 **Exclusions.** A fixture that cannot satisfy a property is excluded from it by
 name, in the convention of `named_exclusions`: its optional
@@ -7871,13 +7935,12 @@ follows and names each binding's test file.
    `RhsProgram`, `TileProgram` and `LaneProgram` after warm-up, including calls
    that alternate two forcing sets and two parameter vectors. Julia ≥ 1.12:
    `@allocated rhs!(…)` is zero after warm-up under the same alternation.
-8. **Surface.** `api-surface.json` carries the new names (Julia `forcing_set`,
+8. **Surface.** The API manifest carries the new names (Julia `forcing_set`,
    `default_forcing_set`, `replace_forcing`, `forcing_epoch`, `forcing_slots`,
    `parameter_vector`, `n_states`, `state_layout`, `ForcingSet`, `ForcingSlot`,
    `ParamSlot`, `StateBlock`; Rust `ForcingSet`, `ForcingSlot`, `SlotKind`,
    `ParamSlot`, `StateBlock`, `RhsError`; Python `forcing_set`,
-   `default_forcing_set`), and each binding's surface test checks both
-   directions.
+   `default_forcing_set`).
 
 Beside these, each binding tests what no document pins:
 
@@ -8462,11 +8525,26 @@ emit-idempotency property of §9.6.7.
 
 The `.github/workflows/conformance-testing.yml` workflow:
 
-1. **Individual Tests**: Runs each language's test suite independently
-2. **Conformance Tests**: Cross-language comparison (only if individual tests pass)
-3. **Results Upload**: Stores conformance results as artifacts
-4. **PR Comments**: Posts conformance status on pull requests
-5. **Failure Detection**: Fails if critical divergences detected
+1. **Individual Tests**: Each binding's job runs that binding's own test suite
+2. **Shared Fixtures**: The same job then runs every shared fixture once
+   (`--binding-only`, §4.5), grades it against its golden or pin, and uploads the
+   outputs as the artifact `binding-conformance-<binding>`
+3. **Comparison**: `standard-conformance-testing` downloads those artifacts, runs
+   the harness self-tests, and compares the bindings (`--compare-only`)
+4. **PR Comments**: Posts conformance status on pull requests, naming any binding
+   that was not run
+5. **Failure Detection**: Fails if critical divergences are detected, or if any
+   binding's own job failed or was cancelled
+
+The shared fixtures run on one version per binding:
+
+| Binding | Job | Version |
+|---|---|---|
+| Julia | `julia-checks` | the current release |
+| TypeScript | `typescript-tests` | the newest long-term-support Node |
+| Python | `python-tests` | the newest Python 3 |
+| Rust | `rust-tests` | `stable` |
+| Go | `go-tests` | `stable` |
 
 ### 6.2 Triggering
 
@@ -8478,11 +8556,15 @@ Conformance tests run automatically on:
 ### 6.3 Workflow Dependencies
 
 ```yaml
-conformance-testing:
-  needs: [julia-tests, typescript-tests, python-tests, rust-tests]
+standard-conformance-testing:
+  needs: [changes, julia-checks, julia-tests, typescript-tests, python-tests, rust-tests, go-tests]
+  if: ${{ always() && needs.changes.result == 'success' }}
 ```
 
-Only runs cross-language tests if individual language tests pass.
+A pull request that changes files of only some bindings runs only their jobs. The
+comparison still runs, over the bindings that ran, and reports the others as not
+run. It fails when any of the binding jobs it needs failed or was cancelled,
+whatever the outputs say: the numerical tiers are graded only in those jobs.
 
 ## 7. Error Handling and Reporting
 

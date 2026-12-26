@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .esm_types import (
+    AppliedName,
     Equation,
     Expr,
     ExprNode,
@@ -103,7 +104,8 @@ def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
         return None
     if isinstance(expr, str):
         # String is a variable name - substitute if binding exists
-        return bindings.get(expr, expr)
+        value = bindings.get(expr, expr)
+        return expr.carry_to(value) if isinstance(expr, AppliedName) else value
     if isinstance(expr, (int, float)):
         # Numbers are unchanged
         return expr

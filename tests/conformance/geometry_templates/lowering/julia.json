@@ -1,0 +1,105 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "nested_overlap_regrid": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 1,
+            "cg_call_fn": 68,
+            "cg_call_shared": 856,
+            "cg_split_by_value": 1,
+            "gather_in_range": 480,
+            "geo_kernel": 3,
+            "share_subtrees": 673
+          },
+          "kernels": {},
+          "parameters": {
+            "structural": [
+              "NestedOverlapRegrid.atol"
+            ]
+          },
+          "passes": {
+            "interning": 3,
+            "taken_branch": 221
+          },
+          "rules": [
+            "equation D(NestedOverlapRegrid.E)[_lp0=4]: array_contraction_codegen",
+            "observed NestedOverlapRegrid.A_dense: output_compiled_once",
+            "observed NestedOverlapRegrid.A_ij: output_compiled_once",
+            "observed NestedOverlapRegrid.A_j: output_compiled_once"
+          ],
+          "structure": {
+            "n_array_contractions": 1
+          }
+        },
+        "tests": [
+          "nested_overlap_regrid"
+        ]
+      }
+    ],
+    "planar_overlap": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 56,
+            "cg_call_shared": 1752,
+            "gather_in_range": 736,
+            "geo_kernel": 3,
+            "scalar_codegen": 1,
+            "share_subtrees": 1248
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 3,
+            "taken_branch": 380
+          },
+          "rules": [
+            "equation GeometryPlanarOverlapTemplate.s: scalar_codegen",
+            "observed GeometryPlanarOverlapTemplate.A_gated: output_compiled_once",
+            "observed GeometryPlanarOverlapTemplate.A_leaf: output_compiled_once",
+            "observed GeometryPlanarOverlapTemplate.A_template: output_compiled_once"
+          ],
+          "structure": {
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "planar_overlap_t0"
+        ]
+      }
+    ],
+    "spherical_fan": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 34,
+            "cg_call_shared": 486,
+            "gather_in_range": 380,
+            "geo_kernel": 4,
+            "scalar_codegen": 1,
+            "share_subtrees": 364
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "taken_branch": 122
+          },
+          "rules": [
+            "equation GeometrySphericalFanTemplate.s: scalar_codegen",
+            "observed GeometrySphericalFanTemplate.A_j: output_compiled_once",
+            "observed GeometrySphericalFanTemplate.A_template: output_compiled_once"
+          ],
+          "structure": {
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "spherical_fan_t0"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "mounted_transform_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Applications in the transforms a mounted component receives (esm-spec §9.6.11, §10.4). Leaf.same = id(A.x) and Leaf.picked = pick(A.g, A.x), whose first argument the definition never reads, are lifted as for a component written in place."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "g": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            7.0,
+            8.0,
+            9.0
+          ]
+        }
+      },
+      "equations": []
+    },
+    "Leaf": {
+      "ref": "./mounted_transform_leaf.esm"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "Leaf.same",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "id",
+        "bindings": {
+          "p": "A.x"
+        }
+      }
+    },
+    {
+      "type": "variable_map",
+      "from": "A.x",
+      "to": "Leaf.picked",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "pick",
+        "bindings": {
+          "a": "A.g",
+          "b": "A.x"
+        }
+      }
+    }
+  ]
+}

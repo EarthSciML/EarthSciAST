@@ -1,0 +1,777 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "captured_argument": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "fuse": 6,
+            "kept_reach": 36,
+            "shared_constants": 2,
+            "value_numbering": 7
+          },
+          "rules": [
+            "observed CapturedArgument.cells: const, taped",
+            "observed CapturedArgument.clash: const, taped",
+            "observed CapturedArgument.computed: const, taped",
+            "observed CapturedArgument.element: const, taped",
+            "observed CapturedArgument.forwarded: const, taped",
+            "observed CapturedArgument.gathered: const, taped",
+            "observed CapturedArgument.in_body: const, taped",
+            "observed CapturedArgument.mixed: const, taped",
+            "observed CapturedArgument.plain: const, taped",
+            "observed CapturedArgument.table: const, taped",
+            "observed CapturedArgument.y: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "conditional_gather_control": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 9
+          },
+          "rules": [
+            "observed ConditionalGatherControl.active: const, taped",
+            "observed ConditionalGatherControl.chosen: const, taped",
+            "observed ConditionalGatherControl.last: const, taped",
+            "observed ConditionalGatherControl.selected: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "const_subscript_maps_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 12
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 21,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 13
+          },
+          "rules": [
+            "observed ConstSubscriptMaps.clamp_inline: const, taped",
+            "observed ConstSubscriptMaps.clamp_low: const, taped",
+            "observed ConstSubscriptMaps.off_inline: const, taped",
+            "observed ConstSubscriptMaps.off_param: const, taped",
+            "observed ConstSubscriptMaps.p: const, taped",
+            "observed ConstSubscriptMaps.rev_inline: const, taped",
+            "observed ConstSubscriptMaps.rev_named: const, taped",
+            "observed ConstSubscriptMaps.rev_param: const, taped",
+            "observed ConstSubscriptMaps.tbl: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 16
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 38,
+            "shared_constants": 3,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed DataDependentGather.b: const, taped",
+            "observed DataDependentGather.fld: const, taped",
+            "observed DataDependentGather.hit: const, taped",
+            "observed DataDependentGather.idx_c: const, taped",
+            "observed DataDependentGather.ix: const, taped",
+            "observed DataDependentGather.j: const, taped",
+            "observed DataDependentGather.jp: const, taped",
+            "observed DataDependentGather.layer: const, taped",
+            "observed DataDependentGather.out_ix: const, taped",
+            "observed DataDependentGather.out_layer: const, taped",
+            "observed DataDependentGather.out_xy: const, taped",
+            "observed DataDependentGather.sel: const, taped",
+            "observed DataDependentGather.tbl: const, taped",
+            "observed DataDependentGather.xs: const, taped",
+            "observed DataDependentGather.y_inline: const, taped",
+            "observed DataDependentGather.y_named: const, taped",
+            "observed DataDependentGather.ys: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "elementwise_observed_gather": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 8
+          },
+          "rules": [
+            "observed StaticElementwiseObservedGather.explicit: const, taped",
+            "observed StaticElementwiseObservedGather.gathered: const, taped",
+            "observed StaticElementwiseObservedGather.w: const, taped",
+            "observed StaticElementwiseObservedGather.whole: const, taped",
+            "observed StaticElementwiseObservedGather.z: const, taped"
+          ]
+        },
+        "tests": [
+          "gathers"
+        ]
+      }
+    ],
+    "join_on_computed_key_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 34,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed JoinOnComputedKey.count7: const, taped",
+            "observed JoinOnComputedKey.row_key: const, taped",
+            "observed JoinOnComputedKey.tbl_month: const, taped",
+            "observed JoinOnComputedKey.total7: const, taped",
+            "observed JoinOnComputedKey.total: const, taped",
+            "observed JoinOnComputedKey.val: const, taped",
+            "observed JoinOnComputedKey.want7: const, taped",
+            "observed JoinOnComputedKey.want: const, taped",
+            "observed JoinOnComputedKey.wsum: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_parameter_key_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 18
+          },
+          "rules": [
+            "observed JoinOnParameterKey.tbl_year: const, taped",
+            "observed JoinOnParameterKey.total: const, taped",
+            "observed JoinOnParameterKey.val: const, taped",
+            "observed JoinOnParameterKey.want: const, taped",
+            "observed JoinOnParameterKey.wsum: const, taped"
+          ]
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 1,
+            "kept_reach": 18,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed MakearrayPrefixScan.F_bottom: const, taped",
+            "observed MakearrayPrefixScan.F_top: const, taped",
+            "observed MakearrayPrefixScan.G_top: const, taped",
+            "observed MakearrayPrefixScan.dz: const, taped",
+            "observed MakearrayPrefixScan.f: const, taped",
+            "observed MakearrayPrefixScan.g: const, taped",
+            "observed MakearrayPrefixScan.ze: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "member_factor_join_key": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 23,
+            "shared_constants": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed Probe.E: const, taped",
+            "observed Probe.N: const, taped",
+            "observed Probe.S: const, taped",
+            "observed Probe.W: const, taped",
+            "observed Probe.X: const, taped",
+            "observed Probe.Y: const, taped",
+            "observed Probe.filtered: const, taped",
+            "observed Probe.matched: const, taped",
+            "observed Probe.src_cell_of_ppl: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 12,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed ModFloorUnflatten.X: const, taped",
+            "observed ModFloorUnflatten.q: const, taped",
+            "observed ModFloorUnflatten.y_const: const, taped",
+            "observed ModFloorUnflatten.y_obs: const, taped",
+            "observed ModFloorUnflatten.y_param: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 3,
+            "kept_reach": 17
+          },
+          "rules": [
+            "observed NestedScalarReduction.below: const, taped",
+            "observed NestedScalarReduction.frac: const, taped",
+            "observed NestedScalarReduction.p: const, taped",
+            "observed NestedScalarReduction.q2: const, taped",
+            "observed NestedScalarReduction.x: const, taped",
+            "observed NestedScalarReduction.y: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 9
+          },
+          "rules": [
+            "observed NestedWindowReduction.W: const, taped",
+            "observed NestedWindowReduction.Wc: const, taped",
+            "observed NestedWindowReduction.g: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "one_cell_elementwise_operands": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 2,
+            "kept_reach": 21
+          },
+          "rules": [
+            "observed OneCell.a: const, taped",
+            "observed OneCell.b: const, taped",
+            "observed OneCell.flat: const, taped",
+            "observed OneCell.p: const, taped",
+            "observed OneCell.picked: const, taped",
+            "observed OneCell.pointer: const, taped",
+            "observed OneCell.q: const, taped",
+            "observed OneCell.ratio: const, taped",
+            "observed OneCell.total: const, taped",
+            "observed OneCell.turned: const, taped"
+          ]
+        },
+        "tests": [
+          "one_cell_results"
+        ]
+      }
+    ],
+    "overlap_distinct_point_rect": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 25
+          },
+          "rules": [
+            "observed Probe.E: const, taped",
+            "observed Probe.N: const, taped",
+            "observed Probe.S: const, taped",
+            "observed Probe.W: const, taped",
+            "observed Probe.X: const, taped",
+            "observed Probe.Y: const, taped",
+            "observed Probe.count: const, taped",
+            "observed Probe.member_1: const, taped",
+            "observed Probe.member_2: const, taped",
+            "observed Probe.member_3: const, taped",
+            "observed Probe.member_4: const, taped",
+            "observed Probe.src_cell_of_ppl: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_column_join_key": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 17,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed Probe.filtered: const, taped",
+            "observed Probe.lengths: const, taped",
+            "observed Probe.slot_keys: const, taped",
+            "observed Probe.values: const, taped",
+            "observed Probe.weighted: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 33,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RaggedContraction.F: const, taped",
+            "observed RaggedContraction.areaCell: const, taped",
+            "observed RaggedContraction.div: const, taped",
+            "observed RaggedContraction.dvEdge: const, taped",
+            "observed RaggedContraction.edgeSignOnCell: const, taped",
+            "observed RaggedContraction.edgesOnCell: const, taped",
+            "observed RaggedContraction.nEdgesOnCell: const, taped",
+            "observed RaggedContraction.rowsum: const, taped",
+            "observed RaggedContraction.tend: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_distinct_extent": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 7
+          },
+          "rules": [
+            "observed RaggedDistinctStatic.lengths: const, taped",
+            "observed RaggedDistinctStatic.members: const, taped",
+            "observed RaggedDistinctStatic.num_found: const, taped"
+          ]
+        },
+        "tests": [
+          "ragged_distinct"
+        ]
+      }
+    ],
+    "shaped_parameter_defaults": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 6
+          },
+          "rules": [
+            "observed ShapedParameterDefaults.copied: const, taped",
+            "observed ShapedParameterDefaults.ramp: const, taped",
+            "observed ShapedParameterDefaults.scale: const, taped",
+            "observed ShapedParameterDefaults.weighted: const, taped"
+          ]
+        },
+        "tests": [
+          "scalar_default",
+          "scalar_override"
+        ]
+      },
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7
+          },
+          "rules": [
+            "observed ShapedParameterDefaults.copied: const, taped",
+            "observed ShapedParameterDefaults.ramp: const, taped",
+            "observed ShapedParameterDefaults.scale: const, taped",
+            "observed ShapedParameterDefaults.weighted: const, taped"
+          ]
+        },
+        "tests": [
+          "array_override"
+        ]
+      },
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 5
+          },
+          "rules": [
+            "observed ShapedParameterDefaults.copied: const, taped",
+            "observed ShapedParameterDefaults.ramp: const, taped",
+            "observed ShapedParameterDefaults.scale: const, taped",
+            "observed ShapedParameterDefaults.weighted: const, taped"
+          ]
+        },
+        "tests": [
+          "override_array_default"
+        ]
+      }
+    ],
+    "static_empty_output_axis": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 13
+          },
+          "rules": [
+            "observed StaticEmptyOutputAxis.none: const, taped",
+            "observed StaticEmptyOutputAxis.plane: const, taped",
+            "observed StaticEmptyOutputAxis.plane_total: const, taped",
+            "observed StaticEmptyOutputAxis.rows: const, taped",
+            "observed StaticEmptyOutputAxis.total: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "static_join_categorical": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 5,
+            "shared_constants": 4
+          },
+          "rules": [
+            "observed CategoricalJoin.matched: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_composite": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 5,
+            "instructions": 18
+          },
+          "passes": {
+            "fuse": 5,
+            "kept_reach": 49,
+            "shared_constants": 1
+          },
+          "rules": [
+            "observed CompositeJoin.filtered: const, taped",
+            "observed CompositeJoin.left_bucket: const, taped",
+            "observed CompositeJoin.left_group: const, taped",
+            "observed CompositeJoin.matched: const, taped",
+            "observed CompositeJoin.ordered: const, taped",
+            "observed CompositeJoin.payload: const, taped",
+            "observed CompositeJoin.reordered: const, taped",
+            "observed CompositeJoin.right_bucket: const, taped",
+            "observed CompositeJoin.right_group: const, taped",
+            "observed CompositeJoin.split: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_extra_range": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 26
+          },
+          "rules": [
+            "observed ExtraJoinRange.count: const, taped",
+            "observed ExtraJoinRange.left_bucket: const, taped",
+            "observed ExtraJoinRange.left_group: const, taped",
+            "observed ExtraJoinRange.ordered: const, taped",
+            "observed ExtraJoinRange.payload: const, taped",
+            "observed ExtraJoinRange.right_bucket: const, taped",
+            "observed ExtraJoinRange.right_group: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_self": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 18
+          },
+          "rules": [
+            "observed StaticSelfJoin.default_sum: const, taped",
+            "observed StaticSelfJoin.id: const, taped",
+            "observed StaticSelfJoin.payload: const, taped",
+            "observed StaticSelfJoin.predecessor: const, taped",
+            "observed StaticSelfJoin.prior: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_join_single_axis": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 14
+          },
+          "rules": [
+            "observed SingleAxisJoin.id: const, taped",
+            "observed SingleAxisJoin.payload: const, taped",
+            "observed SingleAxisJoin.prior: const, taped",
+            "observed SingleAxisJoin.selected: const, taped",
+            "observed SingleAxisJoin.selected_key: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_overlap_points_and_rectangles": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 13
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 40,
+            "shared_constants": 6
+          },
+          "rules": [
+            "observed Probe.diagonal_map: const, taped",
+            "observed Probe.diagonal_total: const, taped",
+            "observed Probe.diagonal_x: const, taped",
+            "observed Probe.east: const, taped",
+            "observed Probe.north: const, taped",
+            "observed Probe.point_by_source: const, taped",
+            "observed Probe.point_exact: const, taped",
+            "observed Probe.point_inflated: const, taped",
+            "observed Probe.point_pairs: const, taped",
+            "observed Probe.point_total: const, taped",
+            "observed Probe.px: const, taped",
+            "observed Probe.py: const, taped",
+            "observed Probe.south: const, taped",
+            "observed Probe.weights: const, taped",
+            "observed Probe.west: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_overlap_ring_stacks": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 13,
+            "shared_constants": 6
+          },
+          "rules": [
+            "observed Probe.ring_by_source: const, taped",
+            "observed Probe.ring_by_target: const, taped",
+            "observed Probe.ring_total: const, taped",
+            "observed Probe.source_rings: const, taped",
+            "observed Probe.target_rings: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_rank2_elementwise_gather": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 1,
+            "kept_reach": 9
+          },
+          "rules": [
+            "observed RankTwoElementwiseGather.direct: const, taped",
+            "observed RankTwoElementwiseGather.explicit: const, taped",
+            "observed RankTwoElementwiseGather.gathered: const, taped",
+            "observed RankTwoElementwiseGather.left: const, taped",
+            "observed RankTwoElementwiseGather.right: const, taped",
+            "observed RankTwoElementwiseGather.whole: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ],
+    "static_rank2_indexed_lhs": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 8
+          },
+          "rules": [
+            "observed RankTwoIndexedLhs.bare: const, taped",
+            "observed RankTwoIndexedLhs.shelled: const, taped"
+          ]
+        },
+        "tests": [
+          "probe"
+        ]
+      }
+    ]
+  }
+}

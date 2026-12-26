@@ -1,0 +1,106 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableBesideMakearrayBinder",
+    "description": "`D(y)` is a makearray over three regions whose values are `faq{k}(u[k + i])`, `k` and `i`. The makearray binds `i` (`output_idx`), which its values may read. The faq binds `k` inside itself only (esm-spec §4.3.1), so the second value names an undeclared variable."
+  },
+  "index_sets": {
+    "c": {
+      "kind": "interval",
+      "size": 3
+    },
+    "wide": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "c"
+          ]
+        },
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1.0,
+          "shape": [
+            "wide"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "regions": [
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  2
+                ]
+              ],
+              [
+                [
+                  3,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [
+                  "u"
+                ],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "c"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    {
+                      "op": "+",
+                      "args": [
+                        "k",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "k",
+              "i"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

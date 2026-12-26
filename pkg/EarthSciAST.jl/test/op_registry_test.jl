@@ -19,21 +19,6 @@ const ESM = EarthSciAST
 
 @testset "op registry pins" begin
 
-    @testset "_WS4_FOLDABLE_ELEMENTWISE_OPS membership (pre-registry literal)" begin
-        @test ESM._WS4_FOLDABLE_ELEMENTWISE_OPS == Set{String}(
-            [
-                "+", "-", "*", "/", "^", "neg", "pow",
-                "sqrt", "abs", "sign",
-                "exp", "log", "log10",
-                "sin", "cos", "tan", "asin", "acos", "atan",
-                "sinh", "cosh", "tanh",
-                "max", "min", "floor", "ceil",
-                "ifelse",
-            ]
-        )
-        @test ESM._WS4_FOLDABLE_ELEMENTWISE_OPS isa Set{String}
-    end
-
     @testset "_CSE_OPAQUE_OPS membership (pre-registry literal)" begin
         # grad/div/laplacian are NOT here (esm-spec §4.2): they carry no
         # bespoke registry flag at all. What routes a rewrite-target op through

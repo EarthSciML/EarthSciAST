@@ -19,9 +19,16 @@ _as_type(::Type{T}, x) where {T} = _dynamic(convert, T, x)::T
 
 # Defines `_new_typed(T, fields...)`, `new` with each field through `_as_type`: a
 # constructor inferred with `Any` arguments then keeps no backedge into `convert`.
-function _def_new_typed(T::DataType)
+function _def_new_typed(T::DataType; specialize = true)
     xs = [Symbol(:x, i) for i in 1:fieldcount(T)]
     new = Expr(:new, T, (:(_as_type($(fieldtype(T, i)), $(xs[i]))) for i in eachindex(xs))...)
+    if !specialize
+        # Keep program-specific field types out of the generated constructor too.
+        return @eval Base.@nospecializeinfer function _new_typed(::Type{$T}, $(xs...))
+            @nospecialize
+            return $new
+        end
+    end
     return @eval _new_typed(::Type{$T}, $(xs...)) = $new
 end
 

@@ -1,0 +1,140 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "argmin_template": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "fuse": 31,
+            "kept_reach": 63,
+            "shared_constants": 124,
+            "value_numbering": 155
+          },
+          "rules": [
+            "observed relational_argmin_template.r_all_equal: const, taped",
+            "observed relational_argmin_template.r_all_nan: const, taped",
+            "observed relational_argmin_template.r_all_pos_inf: const, taped",
+            "observed relational_argmin_template.r_distinct_minimum: const, taped",
+            "observed relational_argmin_template.r_equidistant_generators: const, taped",
+            "observed relational_argmin_template.r_first_is_extreme: const, taped",
+            "observed relational_argmin_template.r_last_is_extreme: const, taped",
+            "observed relational_argmin_template.r_max_all_equal: const, taped",
+            "observed relational_argmin_template.r_max_all_neg_inf: const, taped",
+            "observed relational_argmin_template.r_max_distinct: const, taped",
+            "observed relational_argmin_template.r_max_farthest_tie: const, taped",
+            "observed relational_argmin_template.r_max_last: const, taped",
+            "observed relational_argmin_template.r_max_nan_and_pos_inf: const, taped",
+            "observed relational_argmin_template.r_max_nan_first: const, taped",
+            "observed relational_argmin_template.r_max_nan_middle: const, taped",
+            "observed relational_argmin_template.r_max_pos_inf_tie: const, taped",
+            "observed relational_argmin_template.r_max_signed_zero_tie: const, taped",
+            "observed relational_argmin_template.r_max_single_candidate: const, taped",
+            "observed relational_argmin_template.r_max_tie: const, taped",
+            "observed relational_argmin_template.r_nan_and_neg_inf: const, taped",
+            "observed relational_argmin_template.r_nan_first: const, taped",
+            "observed relational_argmin_template.r_nan_last: const, taped",
+            "observed relational_argmin_template.r_nan_middle: const, taped",
+            "observed relational_argmin_template.r_neg_inf_tie: const, taped",
+            "observed relational_argmin_template.r_negative_values: const, taped",
+            "observed relational_argmin_template.r_pos_inf_candidate: const, taped",
+            "observed relational_argmin_template.r_signed_zero_tie: const, taped",
+            "observed relational_argmin_template.r_signed_zero_tie_reversed: const, taped",
+            "observed relational_argmin_template.r_single_candidate: const, taped",
+            "observed relational_argmin_template.r_subnormal_tie: const, taped",
+            "observed relational_argmin_template.r_tie_first_last: const, taped",
+            "observed relational_argmin_template.r_tie_two: const, taped",
+            "state derivative D(relational_argmin_template.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "relational_argmin_template_t0"
+        ]
+      }
+    ],
+    "bin_skolem_count_ode_template": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 1,
+            "kept_reach": 14,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed BinSkolemCountODE.src_bin_c1: const, taped",
+            "observed BinSkolemCountODE.src_bin_c2: const, taped",
+            "observed BinSkolemCountODE.src_lat: const, taped",
+            "observed BinSkolemCountODE.src_lon: const, taped",
+            "observed BinSkolemCountODE.tgt_bin_c1: const, taped",
+            "observed BinSkolemCountODE.tgt_bin_c2: const, taped",
+            "observed BinSkolemCountODE.tgt_lat: const, taped",
+            "observed BinSkolemCountODE.tgt_lon: const, taped",
+            "state derivative D(BinSkolemCountODE.n_pairs): continuous, taped"
+          ]
+        },
+        "tests": [
+          "bin_skolem_count_ode"
+        ]
+      }
+    ],
+    "edge_enumeration_ode_template": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 18,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed EdgeEnumerationODE.dc: const, taped",
+            "observed EdgeEnumerationODE.dv: const, taped",
+            "observed EdgeEnumerationODE.edges_on_cell: const, taped",
+            "observed EdgeEnumerationODE.n_edges_on_cell: const, taped",
+            "observed EdgeEnumerationODE.n_verts_on_face: const, taped",
+            "observed EdgeEnumerationODE.verts_on_face: const, taped",
+            "state derivative D(EdgeEnumerationODE.area_eff): continuous, taped",
+            "state derivative D(EdgeEnumerationODE.n_edges): continuous, taped"
+          ]
+        },
+        "tests": [
+          "edge_enumeration_ode"
+        ]
+      }
+    ],
+    "nearest_generator_template_ode": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "fuse": 2,
+            "kept_reach": 12,
+            "shared_constants": 4,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed NearestGeneratorTemplateODE.assign: const, taped",
+            "observed NearestGeneratorTemplateODE.gx: const, taped",
+            "observed NearestGeneratorTemplateODE.gy: const, taped",
+            "observed NearestGeneratorTemplateODE.px: const, taped",
+            "observed NearestGeneratorTemplateODE.py: const, taped",
+            "state derivative D(NearestGeneratorTemplateODE.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "nearest_generator_template_ode"
+        ]
+      }
+    ]
+  }
+}

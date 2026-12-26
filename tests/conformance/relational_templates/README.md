@@ -21,8 +21,13 @@ return those indices.
 | `argmin_template` | every scenario of `scenarios.json` (32: distinct extremes at the first, middle and last candidate, ties of two and of all, one candidate, signed-zero ties, a subnormal tie, the nearest-generator tie, ±Inf candidates and ties, NaN first, middle and last, NaN against ±Inf, all NaN; for both templates). Candidate `k` is `num[k] / den[k]` over two `const` arrays, so 0/0, 1/0 and -1/0 write the non-finite candidates. Each index is asserted at t = 0 with tolerance 0. |
 | `nearest_generator_template_ode` | the nearest-generator document of `value_invention_geometry` (`fixtures/nearest_generator_ode.esm`) with its arg-witness written as the `argmin` template (loop symbol `k_argmin_1`, n = 3). Its golden is bit-identical to that document's. |
 
-`generate.py` writes `scenarios.json` and both fixtures. The goldens are the
-Julia interpreter's (`scripts/run-inline-tests-conformance.py --write-golden`).
+`generate.py` writes `scenarios.json` and both fixtures. The golden of
+`argmin_template` is computed by the executable Lean model of the specification
+(its `reference_binding` is `lean`), which also checks every index of
+`scenarios.json` through that document; `formal/README.md` ("Expected outputs
+Lean owns") says how to regenerate it. The other goldens integrate in time and
+are the Julia interpreter's (`scripts/run-inline-tests-conformance.py
+--write-golden`).
 
 ## Binding harnesses
 
