@@ -5,7 +5,7 @@
 
 use earthsci_ast::{
     Compiler, EsmProblem, LaneKind, ProblemOptions, Rhs, RhsError, RhsProgram, RhsSelection,
-    esm_problem, rhs_program,
+    TermOrigin, esm_problem, rhs_program,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -192,16 +192,22 @@ fn a_changed_parameter_of_an_invented_index_set_is_refused() {
 #[test]
 fn selection_keeps_a_dropped_joins_fixed_parameter() {
     let mut doc = joined();
-    let model = &mut doc["models"]["M"];
-    model["variables"]["other"] = json!({"type": "unknown", "units": "1", "default": 0});
-    model["equations"].as_array_mut().unwrap().push(json!({
-        "lhs": {"op": "D", "args": ["other"], "wrt": "t"}, "rhs": "scale"
-    }));
+    doc["models"]["Other"] = json!({
+        "variables": {
+            "other": {"type": "unknown", "units": "1", "default": 0},
+            "rate": {"type": "parameter", "units": "1", "default": 1}
+        },
+        "equations": [
+            {"lhs": {"op": "D", "args": ["other"], "wrt": "t"}, "rhs": "rate"}
+        ]
+    });
     let prob = esm_problem(&doc, (0.0, 1.0), options(Compiler::Native, &[])).unwrap();
     let selected = program(&prob)
         .select(&RhsSelection {
-            writes: Some(vec!["M.other".into()]),
-            terms: None,
+            writes: Some(vec!["Other.other".into()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "Other".into(),
+            }]),
         })
         .unwrap();
     refused(
@@ -210,7 +216,7 @@ fn selection_keeps_a_dropped_joins_fixed_parameter() {
         (1.0, 0.0),
     );
     assert_eq!(
-        whole(&selected, &with(&selected, "scale", 3.0)).unwrap(),
+        whole(&selected, &with(&selected, "rate", 3.0)).unwrap(),
         [3.0]
     );
 }
