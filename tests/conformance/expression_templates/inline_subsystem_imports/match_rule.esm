@@ -1,0 +1,127 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "match_rule",
+    "description": "esm-spec \u00a79.6.3 constraint 4, \u00a79.7.2: a `match` rule an inline subsystem imports fires in that subsystem and nowhere else. In Squares `square_it(F)` is F * (2 * F), the rule's body calling the operator `twice` of the same file; in Halves it is the subsystem's own F / 2. `grid_sum_rule` applies to a field over `cells`, which it reads from the declarations of Squares: the enclosing model also declares a `u`, over no index set."
+  },
+  "models": {
+    "Asm": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "u": {
+          "type": "parameter",
+          "units": "1",
+          "default": 7.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Squares": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "q": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "u": {
+              "type": "parameter",
+              "units": "1",
+              "default": 1.5,
+              "shape": [
+                "cells"
+              ]
+            },
+            "s": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/scaling.esm",
+              "bindings": {
+                "N": 2
+              }
+            }
+          ],
+          "equations": [
+            {
+              "lhs": "q",
+              "rhs": {
+                "op": "square_it",
+                "args": [
+                  "F"
+                ]
+              }
+            },
+            {
+              "lhs": "s",
+              "rhs": {
+                "op": "grid_sum",
+                "args": [
+                  "u"
+                ]
+              }
+            }
+          ]
+        },
+        "Halves": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "q": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "operators": {
+            "half_rule": {
+              "params": [
+                "x"
+              ],
+              "match": {
+                "op": "square_it",
+                "args": [
+                  "x"
+                ]
+              },
+              "body": {
+                "op": "/",
+                "args": [
+                  "x",
+                  2
+                ]
+              }
+            }
+          },
+          "equations": [
+            {
+              "lhs": "q",
+              "rhs": {
+                "op": "square_it",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "nested",
+    "description": "`outer` calls `f`, which reads the array `z`. The loop over `z` is around the call of `outer` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_free_name_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 1.0,
+          "description": "An array over cells"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "z"
+            ],
+            "ranges": {
+              "z": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "outer",
+              "args": [
+                "s"
+              ]
+            }
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "z",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "f",
+                "args": [
+                  "q"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

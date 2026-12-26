@@ -1,0 +1,118 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "declaration_order",
+    "description": "esm-spec \u00a79.6.3 constraint 2: the last tie is broken by declaration order in the component that declares the definitions, whatever names the other components use. In A, `tw` comes before the rule `r` for the same call, so u is 2 * F. In S, `first`, a definition of `tw`, comes before the entry named `tw`, so u is 5 * F."
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "tw",
+            "args": [
+              "F"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "tw": {
+          "params": [
+            "x"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "x"
+            ]
+          }
+        },
+        "r": {
+          "params": [
+            "x"
+          ],
+          "match": {
+            "op": "tw",
+            "args": [
+              "x"
+            ]
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              3,
+              "x"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "F": {
+              "type": "parameter",
+              "units": "1",
+              "default": 3.0
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "tw",
+                "args": [
+                  "F"
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "first": {
+              "params": [
+                "x"
+              ],
+              "defines": "tw",
+              "body": {
+                "op": "*",
+                "args": [
+                  5,
+                  "x"
+                ]
+              }
+            },
+            "tw": {
+              "params": [
+                "x"
+              ],
+              "body": {
+                "op": "*",
+                "args": [
+                  7,
+                  "x"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

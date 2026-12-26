@@ -40,6 +40,21 @@ include("threaded_checks.jl")
 
 const ESM = EarthSciAST
 
+@testset "Cell detection short-circuits without collecting keys" begin
+    ics = Dict("x[$i]" => 1.0 for i in 1:4096)
+    @test ESM._ics_may_name_cells(ics)
+    @test (@allocated ESM._ics_may_name_cells(ics)) < sizeof(Ptr{String}) * length(ics)
+end
+
+@testset "Ragged factor lookup allocates only for matches" begin
+    sets = Dict("edges" => ESM.IndexSet("ragged"; of = ["cells"], offsets = "noc", values = "eoc"))
+    vars = Dict("model.x$i" => i for i in 1:4096)
+    vars["model.noc"] = 1
+    vars["model.eoc"] = 2
+    @test ESM._ragged_factor_scope(sets, vars) == Dict("noc" => "model.noc", "eoc" => "model.eoc")
+    @test (@allocated ESM._ragged_factor_scope(sets, vars)) < sizeof(Ptr{String}) * length(vars)
+end
+
 # D(y[i]) = Σ_{k=1..M} A[i,k]·x[k] (sum_product) — exercises the VK_REDUCE axis
 # fold + CONSTVEC (A[i,k]) + GATHER (x[k]).
 function _contraction_model(M)

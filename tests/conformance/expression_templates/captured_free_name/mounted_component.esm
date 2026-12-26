@@ -1,0 +1,56 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_component",
+    "description": "M defines `f`, which reads `z`. L, mounted in M from a file, declares `z` and calls `f` inside a loop over it (esm-spec §9.6.3 constraint 5). MUST be refused with operator_free_name_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "A scalar"
+        }
+      },
+      "equations": [],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "sin",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "z",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./mounted_caller.esm"
+        }
+      }
+    }
+  }
+}

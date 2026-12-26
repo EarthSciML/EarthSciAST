@@ -1,0 +1,40 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "library",
+    "description": "The coupling library of transform_library.esm."
+  },
+  "coupling_roles": {
+    "A": {
+      "description": "The source"
+    },
+    "B": {
+      "description": "The receiver"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "A.g",
+      "to": "B.f_in",
+      "transform": {
+        "op": "faq",
+        "args": [],
+        "output_idx": [],
+        "ranges": {
+          "z": {
+            "from": "cells"
+          }
+        },
+        "expr": {
+          "op": "apply_operator",
+          "args": [],
+          "name": "f",
+          "bindings": {
+            "p": "A.g"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "bare_array_operand_beside_left_hand_loop",
+    "description": "`faq{k}(index(w, k)) ~ k * u` with `u` over [x]: the right-hand side reads the loop `k`, so it is read at one cell, and an array beside it is read through `index(u, k)` (esm-spec §4.3, §4.3.1). Expected structural error: faq_bare_array_operand."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "u": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            },
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "u"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

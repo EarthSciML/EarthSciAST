@@ -74,7 +74,7 @@ pub enum FlattenError {
     /// equation with no `operator_compose` rule to merge them, or a state has
     /// more than one initial condition `ic(x)` (esm-libraries-spec §4.7.5
     /// step 4). `species` names the states; `message` says which conflict.
-    #[error("{message}")]
+    #[error("[conflicting_derivative] {message}")]
     ConflictingDerivative {
         species: Vec<String>,
         message: String,
@@ -851,14 +851,13 @@ impl FlattenedSystem {
     /// inherit the axes of a shaped input through an algebraic chain. Its
     /// declaration still carries only the authored shape.
     pub fn observed_named_axes(&self) -> IndexMap<String, Vec<String>> {
+        let operators = crate::operator_refs::Instances::new(self.operators());
         let mut definitions = bare_definitions(&self.equations);
         for equation in &self.equations {
-            if let Some((name, frame)) = indexed_observed_frame(equation) {
+            if let Some((name, frame)) = indexed_observed_frame(equation, &operators) {
                 definitions.entry(name).or_insert(frame);
             }
         }
-        let references =
-            crate::operator_refs::OperatorRegistry::from_json(self.template_registry.iter());
         // Recorded lifts keep the host-visible shapes on the cells after
         // flattening removes their temporary parameter declarations.
         let lifted = self
@@ -874,7 +873,7 @@ impl FlattenedSystem {
             &definitions,
             &lifted,
             None,
-            &references,
+            operators.registry(),
         );
         self.observed_variables
             .keys()
@@ -1359,6 +1358,98 @@ pub(crate) fn check_flattened_balance(
     Ok(())
 }
 
+/// Refuse an `output_idx` that names a symbol twice (esm-spec §4.3.1), and a
+/// definition, a `D(u)` right-hand side or an explicit initial condition that
+/// does not cover the declared shape ([`crate::shape_cover`]).
+///
+/// Reads the equations as they stand before [`lift_elementwise_applications`]:
+/// a lifted right-hand side is a `faq` over the declared shape whatever its
+/// body holds, so an array of another extent inside it would go unseen.
+fn check_shape_cover(
+    parts: &AssembledParts,
+    registry: &IndexMap<String, serde_json::Value>,
+    index_sets: &IndexMap<String, IndexSet>,
+) -> Result<(), FlattenError> {
+    use crate::shape_cover::{Target, mismatch, repeated_message, repeated_output_index};
+    use crate::validate::StructuralErrorCode;
+    let refusal = |code, message, details| {
+        FlattenError::Structural(Box::new(crate::validate::StructuralError {
+            path: String::new(),
+            code,
+            message,
+            details,
+        }))
+    };
+    let instances = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+    );
+    let repeated = |site: &dyn Fn() -> String, e: &Expr| match repeated_output_index(e) {
+        None => Ok(()),
+        Some((outputs, symbol)) => Err(refusal(
+            StructuralErrorCode::RepeatedOutputIndex,
+            format!("{}: {}", site(), repeated_message(&outputs, &symbol)),
+            serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+        )),
+    };
+    let equations = || parts.equations.iter().map(|fe| &fe.eq);
+    for eq in equations().chain(&parts.initialization_equations) {
+        let site = || match crate::region_cover::lhs_target(&eq.lhs) {
+            Some((name, _)) => format!("the equation of {name}"),
+            None => format!("the equation of {}", eq.lhs),
+        };
+        for e in [&eq.lhs, &eq.rhs] {
+            repeated(&site, e)?;
+        }
+    }
+    for (name, e) in &parts.field_ics {
+        repeated(&|| format!("the initial condition of {name}"), e)?;
+    }
+    for (name, d) in instances.registry().iter() {
+        if let Some(body) = &d.body {
+            repeated(&|| format!("the definition `{name}`"), body)?;
+        }
+    }
+    let size = |set: &str| index_set_extent(index_sets, set);
+    let whole = equations().filter_map(|eq| match crate::region_cover::lhs_target(&eq.lhs) {
+        Some((name, false)) => Some((name, &eq.rhs, Target::Whole)),
+        _ => None,
+    });
+    let initial = parts
+        .field_ics
+        .iter()
+        .map(|(name, e)| (name.as_str(), e, Target::Initial));
+    // An equation of the initialization system in solved form gives its
+    // unknown's starting value too.
+    let solved = parts.initialization_equations.iter().filter_map(|eq| {
+        [(&eq.lhs, &eq.rhs), (&eq.rhs, &eq.lhs)]
+            .into_iter()
+            .find_map(|(side, e)| Some((crate::initialization::ic_name(side)?, e, Target::Initial)))
+    });
+    for (name, rhs, target) in whole.chain(initial).chain(solved) {
+        let Some(shape) = parts
+            .state_variables
+            .get(name)
+            .or_else(|| parts.observed_variables.get(name))
+            .and_then(|v| v.shape.as_deref())
+        else {
+            continue;
+        };
+        if let Some(found) = mismatch(rhs, shape, target, &size, &instances) {
+            return Err(refusal(
+                StructuralErrorCode::ArrayShapeMismatch,
+                found.message(name, shape, target),
+                serde_json::json!({
+                    "variable": name,
+                    "result_shape": shape,
+                    "declared_extents": found.declared,
+                    "covered": found.covered,
+                }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// An `equation_count_mismatch` refusal of the whole flattened system.
 fn balance_refusal(message: String, details: serde_json::Value) -> FlattenError {
     FlattenError::Structural(Box::new(crate::validate::StructuralError {
@@ -1367,6 +1458,14 @@ fn balance_refusal(message: String, details: serde_json::Value) -> FlattenError 
         message,
         details,
     }))
+}
+
+/// The size of the declared `interval` index set `set`.
+fn interval_size(index_sets: &IndexMap<String, crate::types::IndexSet>, set: &str) -> Option<i64> {
+    index_sets
+        .get(set)
+        .filter(|s| s.kind == "interval")
+        .and_then(|s| s.size)
 }
 
 /// Refuse a gap or an overlap in the regions the equations writing the
@@ -1378,12 +1477,7 @@ fn check_region_cover<'e>(
     equations: impl Iterator<Item = &'e Equation>,
 ) -> Result<(), FlattenError> {
     use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
-    let interval_size = |set: &str| {
-        flat.index_sets
-            .get(set)
-            .filter(|s| s.kind == "interval")
-            .and_then(|s| s.size)
-    };
+    let interval_size = |set: &str| interval_size(&flat.index_sets, set);
     let regions: Vec<_> = equations
         .map(|eq| lhs_region(&eq.lhs, &interval_size))
         .collect();
@@ -1574,7 +1668,14 @@ pub(crate) fn flatten_with_original_maps(
         merged_variable_renames,
         coupling_rewritten_names,
         bound_inputs,
-    } = apply_coupling_entries(file, &mut per_system, &parameter_sources)?;
+    } = apply_coupling_entries(
+        file,
+        &mut per_system,
+        &parameter_sources,
+        &crate::operator_refs::Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+            flat_reg.registry.iter(),
+        )),
+    )?;
 
     // Phase 4: conflict detection after coupling.
     detect_conflicts(file, &per_system)?;
@@ -1590,6 +1691,9 @@ pub(crate) fn flatten_with_original_maps(
         &merged_variable_renames,
         &parameter_sources,
     )?;
+    // An expression transform appended an observed to the table; it belongs at
+    // the end of its component's (§4.7.5 step 4).
+    parts.sort_observed_by_component();
 
     // The document-scoped index-set registry, which the pointwise lift extends
     // with any `_liftdim<d>_<extent>` set it has to name.
@@ -1616,6 +1720,7 @@ pub(crate) fn flatten_with_original_maps(
     // `field_ics` (esm-libraries-spec §4.7.5 step 4). After 5b′, so an
     // `ic(y) ~ D(x, t)` reaches `field_ics` as `x`'s resolved tendency (step
     // 3a), and before 5c, so classification never sees an `ic` equation.
+    place_initial_references(&mut parts, &index_sets, &mut flat_reg.registry)?;
     extract_field_ics(&mut parts, &index_sets)?;
 
     // No phase writes a shape inferred for an unshaped mixed-rank `ifelse`
@@ -1648,6 +1753,10 @@ pub(crate) fn flatten_with_original_maps(
     // (esm-spec §4.8.3, issue #409). See [`normalize_angle_arguments`].
     normalize_angle_arguments(&mut parts);
 
+    // Decided here, on the equations as they are written, and reported after
+    // the balance below.
+    let shape_cover = check_shape_cover(&parts, &flat_reg.registry, &index_sets);
+
     // Phase 5h: write each elementwise template application (esm-spec
     // §9.6.11) as its per-cell `faq`. See [`lift_elementwise_applications`].
     lift_elementwise_applications(&mut parts, &mut flat_reg.registry);
@@ -1670,6 +1779,7 @@ pub(crate) fn flatten_with_original_maps(
         initialization_origins,
         guesses,
         equations,
+        block_ends: _,
         continuous_events,
         discrete_events,
         lifted_shapes,
@@ -1739,6 +1849,8 @@ pub(crate) fn flatten_with_original_maps(
     if !BALANCE_DEFERRED.with(Cell::get) {
         check_flattened_balance(file, &flat)?;
     }
+    // Never deferred: a build would read a short array outside its range.
+    shape_cover?;
     Ok(flat)
 }
 
@@ -1784,7 +1896,7 @@ fn lift_elementwise_applications(
     flat: &mut AssembledParts,
     registry: &mut IndexMap<String, serde_json::Value>,
 ) {
-    let holds = crate::operator_refs::has_reference;
+    let holds = crate::elementwise_lift::holds_application;
     if !flat.equations.iter().any(|fe| holds(&fe.eq.rhs))
         && !flat.field_ics.iter().any(|(_, rhs)| holds(rhs))
     {
@@ -2806,9 +2918,10 @@ fn collect_component_systems(
 ) -> Result<(Vec<String>, Vec<SystemBlock>), FlattenError> {
     let mut source_systems = Vec::new();
     let mut per_system: Vec<SystemBlock> = Vec::new();
-    let implicit = ImplicitNames {
+    let names = DocumentNames {
         independent: crate::structural::independent_variable(file),
         coordinates: crate::structural::document_coordinate_names(file),
+        dotted: crate::classification::DottedTargets::of(file.models.as_ref()),
     };
 
     // Models first (spec §4.7.5 step 2), in the order the DOCUMENT declares
@@ -2820,7 +2933,7 @@ fn collect_component_systems(
                 name,
                 model,
                 flat_reg.component(&format!("models.{name}")),
-                &implicit,
+                &names,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -2834,7 +2947,7 @@ fn collect_component_systems(
                 name,
                 rs,
                 flat_reg.component(&format!("reaction_systems.{name}")),
-                &implicit,
+                &names,
             )?;
             source_systems.push(name.clone());
             per_system.push(block);
@@ -2867,6 +2980,7 @@ fn apply_coupling_entries(
     file: &EsmFile,
     per_system: &mut Vec<SystemBlock>,
     parameter_sources: &IndexMap<String, ParameterSource>,
+    operators: &crate::operator_refs::Instances,
 ) -> Result<CouplingOutcome, FlattenError> {
     let mut outcome = CouplingOutcome::default();
     let Some(entries) = &file.coupling else {
@@ -2892,6 +3006,8 @@ fn apply_coupling_entries(
     };
     let mut descriptions: Vec<Option<String>> = vec![None; entries.len()];
     let independent = crate::structural::independent_variable(file);
+    let no_index_sets = IndexMap::new();
+    let index_sets = file.index_sets.as_ref().unwrap_or(&no_index_sets);
     for rank in 0..=2 {
         for (i, entry) in entries.iter().enumerate() {
             if kind_rank(entry) != rank {
@@ -2905,6 +3021,8 @@ fn apply_coupling_entries(
                 &mut one,
                 &mut outcome,
                 parameter_sources,
+                index_sets,
+                operators,
                 &independent,
             )?;
             descriptions[i] = one.into_iter().next();
@@ -3148,12 +3266,40 @@ struct AssembledParts {
     initialization_origins: Vec<TermOrigin>,
     guesses: IndexMap<String, Expr>,
     equations: Vec<FlatEq>,
+    /// Each block's name and the end of its equations in `equations`, as
+    /// assembled.
+    block_ends: Vec<(String, usize)>,
     continuous_events: Vec<ContinuousEvent>,
     discrete_events: Vec<DiscreteEvent>,
     lifted_shapes: IndexMap<String, Vec<i64>>,
 }
 
 impl AssembledParts {
+    /// Order the observed variables by component, keeping each component's order.
+    fn sort_observed_by_component(&mut self) {
+        let blocks = &self.block_ends;
+        let rank = |name: &str| {
+            let root = name.split('.').next().unwrap_or(name);
+            blocks.iter().position(|(block, _)| block == root)
+        };
+        self.observed_variables
+            .sort_by_cached_key(|name, _| rank(name));
+    }
+
+    /// Insert `equation` after the last equation of the component that
+    /// declares `variable`.
+    fn push_to_component(&mut self, variable: &str, equation: FlatEq) {
+        let root = variable.split('.').next().unwrap_or(variable);
+        let Some(k) = self.block_ends.iter().position(|(name, _)| name == root) else {
+            self.equations.push(equation);
+            return;
+        };
+        self.equations.insert(self.block_ends[k].1, equation);
+        for (_, end) in &mut self.block_ends[k..] {
+            *end += 1;
+        }
+    }
+
     /// Rewrite every expression site of the system under construction through
     /// `f`: the initialization equations, the field initial conditions, every
     /// event's conditions, trigger and affect right-hand sides, and every
@@ -3225,6 +3371,7 @@ fn assemble_output(per_system: Vec<SystemBlock>) -> AssembledParts {
         initialization_origins: Vec::new(),
         guesses: IndexMap::new(),
         equations: Vec::new(),
+        block_ends: Vec::new(),
         continuous_events: Vec::new(),
         discrete_events: Vec::new(),
         lifted_shapes: IndexMap::new(),
@@ -3241,11 +3388,139 @@ fn assemble_output(per_system: Vec<SystemBlock>) -> AssembledParts {
             parts.observed_variables.insert(name, var);
         }
         parts.equations.extend(block.equations);
+        parts.block_ends.push((block.name, parts.equations.len()));
         parts.guesses.extend(block.guesses);
         parts.continuous_events.extend(block.continuous_events);
         parts.discrete_events.extend(block.discrete_events);
     }
     parts
+}
+
+/// The number of elements of the index set `name`, where it has one.
+fn index_set_extent(index_sets: &IndexMap<String, IndexSet>, name: &str) -> Option<i64> {
+    let size = crate::initialization::index_set_size(index_sets.get(name)?)?;
+    i64::try_from(size).ok()
+}
+
+/// The value `value` of an initial condition of `name` with its aggregations in
+/// `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
+/// sets name, and repeated along the others and along singletons, as in an
+/// equation's right-hand side. An array written out in place that is shorter
+/// than `name` becomes an aggregation over the cells it sets. Done here, so
+/// that every reader of the flattened system sees one box per axis.
+fn place_initial_value(
+    variables: &IndexMap<String, ModelVariable>,
+    index_sets: &IndexMap<String, IndexSet>,
+    name: &str,
+    value: &Expr,
+) -> Result<Expr, FlattenError> {
+    let shape = variables.get(name).and_then(|v| v.shape.as_deref());
+    let Some(shape) = shape.filter(|s| !s.is_empty()) else {
+        return Ok(value.clone());
+    };
+    let size = |set: &str| index_set_extent(index_sets, set);
+    if let Some(cells) = crate::shape_cover::cells_set(value, shape, &size) {
+        return Ok(cells);
+    }
+    match crate::shape_cover::place_in_frame(value, shape) {
+        Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
+        Err(foreign) => Err(FlattenError::Structural(Box::new(
+            crate::validate::StructuralError {
+                path: String::new(),
+                code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
+                message: format!(
+                    "the initial condition of '{name}' holds an aggregation over [{}], and \
+                     '{name}', declared over [{}], has no index set '{}' (esm-spec §4.3.4)",
+                    foreign.sets.join(", "),
+                    shape.join(", "),
+                    foreign.set
+                ),
+                details: serde_json::json!({
+                    "variable": name,
+                    "result_shape": shape,
+                    "missing_index_set": foreign.set,
+                }),
+            },
+        ))),
+    }
+}
+
+/// Put each operator reference in the value of an initial condition in the
+/// frame of its unknown, as the build does for an equation's right-hand side
+/// ([`crate::elementwise_lift::place_misaligned_references`]): the arrays it
+/// computes are read by their index sets' names, and one that covers some of
+/// the unknown's cells by position sets those.
+fn place_initial_references(
+    parts: &mut AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
+    registry: &mut IndexMap<String, serde_json::Value>,
+) -> Result<(), FlattenError> {
+    // Each such equation, its unknown, and whether its value is on the left.
+    let mut found: Vec<(usize, String, bool)> = Vec::new();
+    for (k, fe) in parts.equations.iter().enumerate() {
+        for (target, value, on_left) in [
+            (&fe.eq.lhs, &fe.eq.rhs, false),
+            (&fe.eq.rhs, &fe.eq.lhs, true),
+        ] {
+            if let Some(u) = crate::initialization::ic_name(target)
+                && crate::operator_refs::has_reference(value)
+            {
+                found.push((k, u.to_string(), on_left));
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let instances = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+    );
+    // One over a stepped range stays as written: the build refuses it.
+    found.retain(|(k, _, on_left)| {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        crate::shape_cover::stepped_output(value, &instances).is_none()
+    });
+    let mut model = shapes_model(parts);
+    model
+        .equations
+        .retain(|eq| !crate::initialization::is_initialization_equation(eq));
+    let first = model.equations.len();
+    let size = |set: &str| index_set_extent(index_sets, set);
+    for (k, u, on_left) in &found {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        let shape = model.variables.get(u).and_then(|v| v.shape.as_deref());
+        let cells = shape.and_then(|shape| {
+            crate::shape_cover::cells_set_by_reference(value, shape, &size, &instances)
+        });
+        model.equations.push(Equation {
+            lhs: Expr::operator(ExpressionNode {
+                op: "ic".to_string(),
+                args: vec![Expr::Variable(u.clone())],
+                ..Default::default()
+            }),
+            rhs: cells.unwrap_or_else(|| value.clone()),
+            ..Default::default()
+        });
+    }
+    let sets = index_sets.clone().into_iter().collect();
+    crate::elementwise_lift::place_references_from(first, &mut model, &sets, registry).map_err(
+        |message| {
+            FlattenError::Structural(Box::new(crate::validate::StructuralError {
+                path: String::new(),
+                code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
+                message,
+                details: serde_json::Value::Null,
+            }))
+        },
+    )?;
+    for ((k, _, on_left), placed) in found.into_iter().zip(model.equations.drain(first..)) {
+        let eq = &mut parts.equations[k].eq;
+        *(if on_left { &mut eq.lhs } else { &mut eq.rhs }) = placed.rhs;
+    }
+    Ok(())
 }
 
 /// Phase 5b″ of [`flatten`]: classify scoped-reference / array `ic` equations
@@ -3271,7 +3546,8 @@ fn extract_field_ics(
         if let Some((u, e)) = crate::initialization::explicit_form(&fe.eq)
             && !parts.observed_variables.contains_key(u)
         {
-            parts.field_ics.push((u.to_string(), e.clone()));
+            let placed = place_initial_value(&parts.state_variables, index_sets, u, e)?;
+            parts.field_ics.push((u.to_string(), placed));
             continue;
         }
         let origin = fe
@@ -3282,7 +3558,26 @@ fn extract_field_ics(
             .unwrap_or(TermOrigin::Component {
                 component: String::new(),
             });
-        parts.initialization_equations.push(fe.eq);
+        let mut eq = fe.eq;
+        // The other side of a solved form (`ic(u) ~ e`, `e` reading starting
+        // values) gives `u`'s starting value too.
+        let sides = [(&eq.lhs, &eq.rhs), (&eq.rhs, &eq.lhs)];
+        let solved = sides
+            .into_iter()
+            .position(|(side, _)| crate::initialization::ic_name(side).is_some());
+        if let Some(k) = solved
+            && let (side, value) = sides[k]
+            && let Some(u) = crate::initialization::ic_name(side)
+        {
+            let variables = if parts.observed_variables.contains_key(u) {
+                &parts.observed_variables
+            } else {
+                &parts.state_variables
+            };
+            let placed = place_initial_value(variables, index_sets, u, value)?;
+            *(if k == 0 { &mut eq.rhs } else { &mut eq.lhs }) = placed;
+        }
+        parts.initialization_equations.push(eq);
         parts.initialization_origins.push(origin);
     }
     parts.equations = kept;
@@ -3471,14 +3766,15 @@ fn apply_variable_map_removals(
                         .collect();
                     let rhs = rename_names(&Expr::operator(node.clone()), &subs, merged_renames);
                     // The coupling entry wrote this definition itself.
-                    parts.equations.push(FlatEq::authored(
+                    let definition = FlatEq::authored(
                         Equation {
                             comment: None,
                             lhs: Expr::Variable(to.clone()),
                             rhs,
                         },
                         TermOrigin::Coupling { coupling: index },
-                    ));
+                    );
+                    parts.push_to_component(to, definition);
                 }
                 VariableMapTransform::Named(_) => {
                     parts.parameters.shift_remove(to);
@@ -3956,20 +4252,22 @@ struct SystemBlock {
 }
 
 /// The names every component reads without declaring them (esm-spec §4.9.1).
-struct ImplicitNames {
+struct DocumentNames {
     /// `domain.independent_variable`, or `t`.
     independent: String,
     /// The document's coordinate names, clauses (i) and (ii).
     coordinates: HashSet<String>,
+    /// The unknowns an equation targets by a dotted name.
+    dotted: crate::classification::DottedTargets,
 }
 
 fn build_model_block(
     system_name: &str,
     model: &Model,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    implicit: &ImplicitNames,
+    names: &DocumentNames,
 ) -> Result<SystemBlock, FlattenError> {
-    let independent = implicit.independent.as_str();
+    let independent = names.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut observed_vars = IndexMap::new();
@@ -4043,8 +4341,12 @@ fn build_model_block(
             //     `state_variables` did before 45fa534a0.
             VariableType::Unknown => {
                 declared_unknowns.insert(namespaced.clone());
-                if class.is_observed(var_name) {
-                    if !class.is_inlined(var_name) {
+                let dotted =
+                    !class.is_ode_state(var_name) && names.dotted.defined.contains(&namespaced);
+                if (class.is_observed(var_name) || dotted)
+                    && !names.dotted.differentiated.contains(&namespaced)
+                {
+                    if !class.is_inlined(var_name) && !names.dotted.bare.contains(&namespaced) {
                         state_vars.insert(namespaced.clone(), cloned.clone());
                     }
                     observed_vars.insert(namespaced, cloned);
@@ -4064,7 +4366,7 @@ fn build_model_block(
     }
 
     let equations: Vec<FlatEq> = ns
-        .equations(&model.equations, &implicit.coordinates)
+        .equations(&model.equations, &names.coordinates)
         .into_iter()
         .map(|eq| {
             FlatEq::authored(
@@ -4130,12 +4432,8 @@ fn build_model_block(
     // A `{ "ref": … }` entry is not a subsystem to lower: reference resolution
     // runs before flattening, so one still unresolved contributes nothing.
     for (sub_name, sub_model) in model.inline_subsystems() {
-        let sub_block = build_model_block(
-            &format!("{system_name}.{sub_name}"),
-            sub_model,
-            refs,
-            implicit,
-        )?;
+        let sub_block =
+            build_model_block(&format!("{system_name}.{sub_name}"), sub_model, refs, names)?;
         block.state_vars.extend(sub_block.state_vars);
         block.declared_unknowns.extend(sub_block.declared_unknowns);
         block.parameters.extend(sub_block.parameters);
@@ -4153,9 +4451,9 @@ fn build_reaction_block(
     system_name: &str,
     rs: &ReactionSystem,
     refs: Option<&crate::flatten_refs::ComponentRefs>,
-    implicit: &ImplicitNames,
+    names: &DocumentNames,
 ) -> Result<SystemBlock, FlattenError> {
-    let independent = implicit.independent.as_str();
+    let independent = names.independent.as_str();
     let mut state_vars = IndexMap::new();
     let mut parameters = IndexMap::new();
     let mut declared_unknowns = indexmap::IndexSet::new();
@@ -4234,7 +4532,7 @@ fn build_reaction_block(
         lowered
             .iter()
             .chain(rs.constraint_equations.iter().flatten()),
-        &implicit.coordinates,
+        &names.coordinates,
     );
 
     let mut observed_vars = IndexMap::new();
@@ -4303,7 +4601,7 @@ fn build_reaction_block(
             &format!("{system_name}.{sub_name}"),
             sub_system,
             refs,
-            implicit,
+            names,
         )?;
         block.state_vars.extend(sub_block.state_vars);
         block.declared_unknowns.extend(sub_block.declared_unknowns);
@@ -4446,9 +4744,14 @@ impl<'a> Namespacer<'a> {
             if crate::initialization::is_initialization_equation(eq) {
                 self.root = self.extend_scope(0, conventional.clone());
             }
+            // A right-hand side that reads the loops of an indexed left-hand
+            // side is written out in them (esm-libraries-spec §4.7.5 step 2),
+            // so that a later step may move it to another equation.
+            let lhs = self.lhs(&eq.lhs, &eq.rhs);
+            let rhs = self.rhs(&eq.lhs, &eq.rhs);
             out.push(Equation {
-                lhs: self.lhs(&eq.lhs, &eq.rhs),
-                rhs: self.rhs(&eq.lhs, &eq.rhs),
+                rhs: crate::binders::in_left_hand_frame(&lhs, &rhs).into_owned(),
+                lhs,
                 comment: eq.comment.clone(),
             });
             self.root = 0;
@@ -4470,8 +4773,8 @@ impl<'a> Namespacer<'a> {
     /// `index(V, k…) ~ faq{k…}(…)` the right-hand side's `output_idx` binds
     /// the subscripts (esm-spec §6.3.1), so they are loop symbols and stay as
     /// written; `V` is a variable whatever its name. A right-hand side that
-    /// is a reference binds what its definition's body binds, and a subscript
-    /// name the component does not declare can only be a loop symbol.
+    /// is a reference binds what its expansion binds (§9.6.4 rule 2), and a
+    /// subscript name the component does not declare can only be a loop symbol.
     fn lhs(&mut self, lhs: &Expr, rhs: &Expr) -> Expr {
         let Expr::Operator(node) = lhs else {
             return self.expr(lhs);
@@ -4480,17 +4783,14 @@ impl<'a> Namespacer<'a> {
             return self.expr(lhs);
         }
         let mut symbols: Vec<String> = Vec::new();
-        if let Expr::Operator(body) = rhs {
-            if crate::faq::is_faq_op(&body.op) {
-                body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
-            } else if let Some(bound) = self
-                .refs
-                .zip(body.name.as_ref())
-                .and_then(|(r, n)| r.captures.get(n))
-                && body.op == crate::operator_refs::APPLY_OP
-            {
-                symbols.extend(bound.iter().cloned());
-            }
+        let array = match self.refs {
+            Some(refs) => refs.operators.expanded_root(rhs),
+            None => std::borrow::Cow::Borrowed(rhs),
+        };
+        if let Expr::Operator(body) = array.as_ref()
+            && crate::faq::is_faq_op(&body.op)
+        {
+            body.for_each_binder(Binders::OUTPUT_IDX, |n| symbols.push(n.to_string()));
         }
         for_each_symbol_position(node, &HashMap::new(), &mut |n| {
             if !self.locals.contains(n) {
@@ -4603,6 +4903,62 @@ impl<'a> Namespacer<'a> {
         out
     }
 
+    /// The root of the expansion of `node`, when `node` is a reference that no
+    /// one spelling of a name it binds could stand for (esm-spec §9.6.4 rule
+    /// 2). The body may read that name both as its own loop symbol and as the
+    /// site's variable (esm-spec §4.3, "Shadowing"), or in a field that stays as
+    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand.
+    fn apart_from_reference(&self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
+        let refs = self.refs?;
+        let r = crate::operator_refs::reference_node(node)?;
+        let ops = &refs.operators;
+        let instance = ops.instance(&r).ok()?;
+        let field_only = |p: &String| {
+            refs.literal
+                .get(r.name)
+                .is_some_and(|ps| ps.contains_key(p))
+        };
+        let renamed =
+            |n: &str| !n.contains('.') && n != VAR_PLACEHOLDER && !self.scopes[scope].contains(n);
+        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
+            Some(Expr::Variable(n)) => renamed(n) && !field_only(p),
+            _ => false,
+        });
+        let captures: HashSet<&str> = refs
+            .captures
+            .get(r.name)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|n| renamed(n) && self.locals.contains(*n))
+            .collect();
+        // Without a captured name the instance's reads are not needed: they
+        // take an instance of every reference below it.
+        let in_part = || {
+            let (reads, binders) = instance.reads_with_captures(ops);
+            reads.free.iter().any(|n| captures.contains(n.as_str()))
+                || binders.iter().any(|(p, everywhere)| {
+                    let mut found = false;
+                    if let Some(value) = r.binding(p) {
+                        crate::flatten_refs::for_each_bare_name(value, &mut |n| {
+                            found |= captures.contains(n) && !everywhere.contains(n);
+                        });
+                    }
+                    found
+                })
+        };
+        (in_field || (!captures.is_empty() && in_part())).then(|| {
+            let mut root = ops
+                .expanded_root(&Expr::operator(node.clone()))
+                .into_owned();
+            // Still an application to the elementwise lift (esm-spec §9.6.11).
+            if let Expr::Operator(n) = &mut root {
+                std::sync::Arc::make_mut(n).template_origin = Some(r.name.to_string());
+            }
+            root
+        })
+    }
+
     fn node(&mut self, node: &ExpressionNode, scope: usize) -> Expr {
         let system_name = self.system_name;
         let locals = self.locals;
@@ -4610,6 +4966,9 @@ impl<'a> Namespacer<'a> {
         // names here, so the namespacing below scopes them to this site
         // (esm-spec §9.6.4 rule 7).
         let refs = self.refs;
+        if let Some(expanded) = self.apart_from_reference(node, scope) {
+            return self.scoped(&expanded, scope);
+        }
         let bound_owned;
         let node = match refs.and_then(|r| r.bind_added(node)) {
             Some(n) => {
@@ -4642,25 +5001,9 @@ impl<'a> Namespacer<'a> {
         // and so keeps every structural and metadata field.
         let mut out = node.map_children(&mut |c| self.scoped(c, child));
 
-        // `wrt` is a differentiation-variable *string*, not a child `Expr`.
-        // A SPATIAL `wrt` names a document-scoped AXIS (esm-libraries-spec
-        // §4.7.6 harvests it as an independent variable), so it is prefixed
-        // only when it names one of this component's own locals — the same
-        // rule `namespace_join_names` applies to a plain string that may be a
-        // document-scoped index set.
-        let child_bound = &self.scopes[child];
-        out.wrt = node.wrt.as_ref().map(|w| {
-            if w.contains('.')
-                || w == "t"
-                || w == VAR_PLACEHOLDER
-                || child_bound.contains(w)
-                || !locals.contains(w)
-            {
-                w.clone()
-            } else {
-                format!("{system_name}.{w}")
-            }
-        });
+        // `wrt`, `dim` and an `integral`'s `var` name axes, not variables, so
+        // they stay as written (esm-spec §4.7 "Transitivity").
+        //
         // `join` carries variable references as plain strings (§5.5.6); the
         // names inside it follow the registry they resolve against. The
         // binder set is THIS node's own loop symbols, not the enclosing
@@ -4675,18 +5018,18 @@ impl<'a> Namespacer<'a> {
             }
         }
         // A bare name bound to a parameter the body spells only in a scalar
-        // field is scoped as that field scopes it: only a local of this site
-        // takes the prefix (an axis name, `t`, stays as written).
+        // field stays as written: it names an axis or an index set there. One
+        // bound to a parameter nothing reads takes the prefix of a local.
         if out.op == crate::operator_refs::APPLY_OP
             && let Some(lit) = refs
                 .zip(node.name.as_ref())
                 .and_then(|(r, n)| r.literal.get(n))
             && let (Some(ob), Some(b)) = (node.bindings.as_ref(), out.bindings.as_mut())
         {
-            for p in lit {
+            for (p, spelled) in lit {
                 if let Some(Expr::Variable(v)) = ob.get(p)
                     && !v.contains('.')
-                    && !locals.contains(v)
+                    && (*spelled || !locals.contains(v))
                 {
                     b.insert(p.clone(), Expr::Variable(v.clone()));
                 }
@@ -5109,6 +5452,7 @@ pub(crate) fn unscoped_coupling_names(expr: &Expr, independent: &str) -> Vec<Str
     names.into_iter().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_coupling_entry(
     entry: &CouplingEntry,
     index: usize,
@@ -5116,6 +5460,8 @@ fn apply_coupling_entry(
     coupling_rules_applied: &mut Vec<String>,
     outcome: &mut CouplingOutcome,
     parameter_sources: &IndexMap<String, ParameterSource>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
     independent: &str,
 ) -> Result<(), FlattenError> {
     let merged_renames = &mut outcome.merged_variable_renames;
@@ -5133,6 +5479,8 @@ fn apply_coupling_entry(
                 *require_match,
                 per_system,
                 merged_renames,
+                index_sets,
+                operators,
             )?;
             compose_renames(merged_renames, made);
             coupling_rules_applied.push(
@@ -5276,24 +5624,96 @@ fn apply_coupling_entry(
     Ok(())
 }
 
-/// The dependent variable an equation defines, for `operator_compose` matching
-/// (esm-libraries-spec §4.7.1 step 1).
-///
-/// `D(x, t)` yields `x`; a bare-variable LHS yields itself; the `index` /
-/// `faq` shells peel to the variable they write. An LHS that is a
-/// composite expression (an algebraic constraint, an `ic` seed) defines no
-/// single variable and yields `None`, so it never participates in a match and
-/// is preserved unchanged by step 5.
-///
-/// Delegates to the crate's canonical [`crate::classification::lhs_form`]
-/// rather than re-deriving the shapes, matching the oracle's
-/// `_lhs_dependent_var`.
-fn compose_dependent(lhs: &Expr) -> Option<String> {
-    match crate::classification::lhs_form(lhs) {
-        crate::classification::LhsForm::Derivative(name)
-        | crate::classification::LhsForm::Bare(name) => Some(name),
-        crate::classification::LhsForm::Expression => None,
+/// The variable an equation's left-hand side defines or differentiates, for
+/// `operator_compose` matching (esm-libraries-spec §4.7.1 step 1): `x` for `x`
+/// and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either written
+/// per element, `faq{k}(…)`. An algebraic constraint or an `ic` seed defines no
+/// single variable, never takes part in a match, and is preserved by step 5.
+fn compose_dependent(lhs: &Expr) -> Option<&str> {
+    match lhs {
+        Expr::Variable(name) => Some(name),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            compose_dependent(node.expr.as_deref()?)
+        }
+        Expr::Operator(node) if matches!(node.op.as_str(), "D" | "index") => {
+            compose_dependent(node.args.first()?)
+        }
+        _ => None,
     }
+}
+
+/// The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
+/// form `faq{k}(D(x[k]))`; `None` for any other left-hand side.
+fn derivative_node(lhs: &Expr) -> Option<&ExpressionNode> {
+    match lhs {
+        Expr::Operator(node) if node.op == "D" => Some(node),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            derivative_node(node.expr.as_deref()?)
+        }
+        _ => None,
+    }
+}
+
+/// The one of A's equations at `positions`, all for the variable of `b_lhs`,
+/// that B's equation is added to (esm-libraries-spec §4.7.1 step 3): the last
+/// that writes the same elements in the same loops. Its position and the two
+/// left-hand sides, each with its own loops.
+fn sides_writing_the_same_cells(
+    a_equations: &[FlatEq],
+    positions: &[usize],
+    b_side: Option<std::borrow::Cow<'_, Expr>>,
+    shape: Option<&[String]>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
+) -> Option<(usize, Expr, Expr)> {
+    use crate::region_cover::{same_cells, with_own_loops};
+    let size = |set: &str| interval_size(index_sets, set);
+    let b_side = b_side?;
+    positions.iter().rev().find_map(|&i| {
+        let a = &a_equations[i].eq;
+        let a_side = with_own_loops(&a.lhs, &a.rhs, operators)?;
+        same_cells(&a_side, &b_side, shape, &size)
+            .then(|| (i, a_side.into_owned(), b_side.clone().into_owned()))
+    })
+}
+
+/// The left-hand side of two merged equations for `target` (esm-libraries-spec
+/// §4.7.1 step 4): the derivative one if there is one, A's when both or neither
+/// are. When one of them is for a whole variable that declares a shape, so is the
+/// merged one, `D(target)` or `target`: the other covers the same elements.
+fn merged_lhs(a_lhs: Expr, b_lhs: Expr, target: &str, shaped: bool) -> Expr {
+    use crate::region_cover::writes_whole_variable;
+    let whole = shaped && (writes_whole_variable(&a_lhs) || writes_whole_variable(&b_lhs));
+    let lhs = if derivative_node(&a_lhs).is_none() && derivative_node(&b_lhs).is_some() {
+        b_lhs
+    } else {
+        a_lhs
+    };
+    if !whole {
+        return lhs;
+    }
+    let target = Expr::Variable(target.to_string());
+    match derivative_node(&lhs) {
+        Some(derivative) => Expr::operator(ExpressionNode {
+            args: vec![target],
+            ..derivative.clone()
+        }),
+        None => target,
+    }
+}
+
+/// The shape a component declares for `name`, when it declares one.
+fn declared_shape(per_system: &[SystemBlock], name: &str) -> Option<Vec<String>> {
+    per_system
+        .iter()
+        .find_map(|block| {
+            [&block.state_vars, &block.observed_vars, &block.parameters]
+                .into_iter()
+                .find_map(|table| table.get(name))
+        })?
+        .shape
+        .clone()
+        .filter(|shape| !shape.is_empty())
 }
 
 /// Normalize an `operator_compose` `translate` map, **INVERTED** for matching
@@ -5463,6 +5883,8 @@ fn apply_operator_compose(
     require_match: Option<bool>,
     per_system: &mut [SystemBlock],
     renames: &IndexMap<String, String>,
+    index_sets: &IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::Instances,
 ) -> Result<IndexMap<String, String>, FlattenError> {
     if systems.len() < 2 {
         return Ok(IndexMap::new());
@@ -5499,12 +5921,34 @@ fn apply_operator_compose(
             })
             .collect();
 
-    // Step 1: A's equations, indexed by dependent variable.
-    let mut a_index: IndexMap<String, usize> = IndexMap::new();
+    // Step 1: A's equations, indexed by dependent variable. A variable written
+    // region by region has several.
+    let mut a_index: IndexMap<String, Vec<usize>> = IndexMap::new();
     for (i, FlatEq { eq, .. }) in per_system[a_idx].equations.iter().enumerate() {
         if let Some(dep) = compose_dependent(&eq.lhs) {
-            a_index.insert(dep, i);
+            a_index.entry(dep.to_string()).or_default().push(i);
         }
+    }
+    // Whole or unresolved sides need the full same_cells search.
+    use crate::region_cover::{Region, lhs_region, with_own_loops};
+    let size = |set: &str| interval_size(index_sets, set);
+    let mut by_region = HashMap::new();
+    'variable: for (dep, positions) in &a_index {
+        if positions.len() < 2 {
+            continue;
+        }
+        let mut buckets = HashMap::new();
+        for &i in positions {
+            let eq = &per_system[a_idx].equations[i].eq;
+            let Some(lhs) = with_own_loops(&eq.lhs, &eq.rhs, operators) else {
+                continue 'variable;
+            };
+            let Region::Box(region) = lhs_region(&lhs, &size) else {
+                continue 'variable;
+            };
+            buckets.entry(region).or_insert_with(Vec::new).push(i);
+        }
+        by_region.insert(dep, buckets);
     }
 
     let b_equations = std::mem::take(&mut per_system[b_idx].equations);
@@ -5528,7 +5972,7 @@ fn apply_operator_compose(
     let mut authored = 0_usize;
     let mut unmatched: Vec<String> = Vec::new();
     for b_fe in b_equations {
-        let Some(b_dep) = compose_dependent(&b_fe.eq.lhs) else {
+        let Some(b_dep) = compose_dependent(&b_fe.eq.lhs).map(str::to_string) else {
             surviving.push(b_fe);
             continue;
         };
@@ -5554,10 +5998,43 @@ fn apply_operator_compose(
         }
 
         // Step 5: no counterpart in A, so the equation stays in B untouched.
-        let Some(&i) = a_index.get(&target) else {
+        let Some(positions) = a_index.get(&target) else {
             unmatched.push(b_dep);
             surviving.push(b_fe);
             continue;
+        };
+
+        // Step 3, "Per-cell equations": the equation of A that writes the same
+        // elements in the same loops.
+        let subs: HashMap<String, Expr> =
+            std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
+        let b_lhs = crate::substitute::substitute(&b_fe.eq.lhs, &subs);
+        let b_side = with_own_loops(&b_lhs, &b_fe.eq.rhs, operators);
+        let mut positions = positions.as_slice();
+        if let (Some(buckets), Some(side)) = (by_region.get(&target), &b_side)
+            && let Region::Box(region) = lhs_region(side, &size)
+        {
+            positions = buckets.get(&region).map_or(&[], Vec::as_slice);
+        }
+        let shape = declared_shape(per_system, &target);
+        let Some((i, a_side, b_side)) = sides_writing_the_same_cells(
+            &per_system[a_idx].equations,
+            positions,
+            b_side,
+            shape.as_deref(),
+            index_sets,
+            operators,
+        ) else {
+            return Err(FlattenError::ConflictingDerivative {
+                message: format!(
+                    "operator_compose({} + {}): the equations of {} and {} for '{target}' are \
+                     over different index ranges, so their right-hand sides cannot be added \
+                     cell by cell (esm-libraries-spec §4.7.1). Write both over the same ranges, \
+                     in the same axis order.",
+                    systems[0], systems[1], systems[0], systems[1]
+                ),
+                species: vec![target],
+            });
         };
 
         // Step 4. B's dependent variable is rewritten to A's target throughout
@@ -5575,11 +6052,8 @@ fn apply_operator_compose(
         // contribution; when B already carries several, they collapse into ONE
         // `factor * (b1 + b2 + …)` whose origins are the union: indivisible,
         // because distributing the factor would change the arithmetic.
-        let b_eq = b_fe.eq;
         let mut b_contributions = b_fe.contributions;
         if target != b_dep {
-            let subs: HashMap<String, Expr> =
-                std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
             for c in &mut b_contributions {
                 c.expr = crate::substitute::substitute(&c.expr, &subs);
             }
@@ -5599,21 +6073,10 @@ fn apply_operator_compose(
         merged.extend(b_contributions);
         a_fe.set_contributions(merged);
         // Step 4: "the final equation for variable x has the original LHS:
-        // D(x, t)". Where A defines the quantity by a bare equation and B
-        // gives it a tendency, the merged equation is that tendency, spelled
-        // in A's name (which the ownership rule below may still retarget).
-        let a_lhs = &per_system[a_idx].equations[i].eq.lhs;
-        if !matches!(
-            crate::classification::lhs_form(a_lhs),
-            crate::classification::LhsForm::Derivative(_)
-        ) && matches!(
-            crate::classification::lhs_form(&b_eq.lhs),
-            crate::classification::LhsForm::Derivative(_)
-        ) {
-            let subs: HashMap<String, Expr> =
-                std::iter::once((b_dep.clone(), Expr::Variable(target.clone()))).collect();
-            per_system[a_idx].equations[i].eq.lhs = crate::substitute::substitute(&b_eq.lhs, &subs);
-        }
+        // D(x, t)", spelled in A's name (which the ownership rule below may
+        // still retarget).
+        per_system[a_idx].equations[i].eq.lhs =
+            merged_lhs(a_side, b_side, &target, shape.is_some());
         merged_positions.insert(i);
         if target != b_dep {
             if is_bare_match {
@@ -5747,7 +6210,7 @@ fn is_state_var(per_system: &[SystemBlock], dep: &str) -> bool {
     per_system
         .iter()
         .find(|b| b.name == root)
-        .is_some_and(|b| b.state_vars.contains_key(dep))
+        .is_some_and(|b| b.state_vars.contains_key(dep) && !b.observed_vars.contains_key(dep))
 }
 
 /// Which spelling owns the quantity a bare-name match unified?
@@ -5937,8 +6400,8 @@ fn reattribute_merged_equations(
         let owner = if merged_positions.contains(&i) {
             compose_dependent(&eq.eq.lhs).map(|dep| {
                 dep.split_once('.')
-                    .map(|(root, _)| root.to_string())
-                    .unwrap_or(dep)
+                    .map_or(dep, |(root, _)| root)
+                    .to_string()
             })
         } else {
             None
@@ -7195,7 +7658,10 @@ fn lift_rhs_to_cell(
         },
         Expr::Variable(_) | Expr::Number(_) | Expr::Integer(_) => Ok(expr.clone()),
         Expr::Operator(node) => {
-            if node.op == crate::operator_refs::APPLY_OP {
+            if node.op == "makearray" {
+                return Ok(index_makearray(node, grid.loops));
+            }
+            if node.op == crate::operator_refs::APPLY_OP || node.template_origin.is_some() {
                 // An operator written as a reference denotes its
                 // `makearray`: read per cell like one, and it stays a
                 // reference. Any other reference is read at the cell as the
@@ -7219,9 +7685,6 @@ fn lift_rhs_to_cell(
                     .map_err(|message| FlattenError::DimensionPromotion {
                         message: format!("pointwise lift: {message}"),
                     });
-            }
-            if node.op == "makearray" {
-                return Ok(index_makearray(node, grid.loops));
             }
             if matches!(node.op.as_str(), "index" | "faq") {
                 return Ok(expr.clone());
@@ -7428,9 +7891,12 @@ fn bare_definitions<'a>(
 }
 
 /// The frame that gives a whole-array indexed definition its axes (esm-spec
-/// §6.3.1). A bare index takes its frame from the right-hand `faq`. A
-/// `faq`-wrapped index takes it from the left.
-fn indexed_observed_frame(equation: &Equation) -> Option<(&str, &Expr)> {
+/// §6.3.1). A bare index takes its frame from the right-hand `faq`, read
+/// through references. A `faq`-wrapped index takes it from the left.
+fn indexed_observed_frame<'e>(
+    equation: &'e Equation,
+    operators: &crate::operator_refs::Instances,
+) -> Option<(&'e str, &'e Expr)> {
     let Expr::Operator(lhs) = &equation.lhs else {
         return None;
     };
@@ -7444,7 +7910,8 @@ fn indexed_observed_frame(equation: &Equation) -> Option<(&str, &Expr)> {
         }
         _ => return None,
     };
-    let Expr::Operator(faq) = frame else {
+    let array = operators.expanded_root(frame);
+    let Expr::Operator(faq) = array.as_ref() else {
         return None;
     };
     if index.op != "index" || faq.op != "faq" {

@@ -146,7 +146,7 @@ func LoadPath(path string, opts ...LoadOption) (*ESMFile, error) {
 	data = []byte(prepared)
 
 	var rootMetaEnv map[string]int64
-	var staged map[string]IndexSet
+	var staged *indexSetRegistry
 	var mountOpts []LoadOption
 	var lifted map[string]bool
 	if rootView != nil {
@@ -431,8 +431,9 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		}
 	}
 
-	// First, validate against JSON schema
-	result, err := validateJSONSchema(jsonStr)
+	// First, validate against JSON schema. A resolved mount carries a private
+	// mark until its component is lowered, below.
+	result, err := validateJSONSchema(withoutMountedKeys(jsonStr))
 	if err != nil {
 		return nil, fmt.Errorf("schema validation failed: %w", err)
 	}
@@ -503,7 +504,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	authoredTemplateRHS := authoredTemplateApplications(view)
 
 	expanded, componentTemplates, loweredUnits, err := resolveAndLowerJSONCapturingUnits(jsonStr, o.basePath, o.metaparameters,
-		authoredMountDeclared, o.authoredKeyOrders, true)
+		authoredMountDeclared, authoredOrders, true)
 	if err != nil {
 		return nil, err
 	}

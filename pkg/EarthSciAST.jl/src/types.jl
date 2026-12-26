@@ -40,6 +40,41 @@ function _allof(f::F, xs) where {F}
     return true
 end
 
+# `foreach(f, xs)` as a loop: over a document value, which inference knows only
+# as `Any`, `foreach` is inferred through every package's own method of it.
+function _each(f::F, xs) where {F}
+    for x in xs
+        f(x)
+    end
+    return nothing
+end
+
+# The keys of a document dictionary as strings, in its order (`_key_names`) or
+# sorted (`_str_keys`), and its entries in a vector of their own, for a caller
+# that changes the dictionary as it goes. Loops: over a dictionary of unknown
+# type, `keys(d)`, `collect(d)` and a comprehension are inferred through
+# `keys(::Base.Pairs)`, which SciMLBase extends for its own pairs.
+function _key_names(d)
+    out = String[]
+    for (k, _) in pairs(d)
+        push!(out, string(k))
+    end
+    return out
+end
+_str_keys(d) = sort!(_key_names(d))
+function _dict_entries(d)
+    out = Pair{Any, Any}[]
+    for (k, v) in pairs(d)
+        push!(out, k => v)
+    end
+    return out
+end
+
+# `hasproperty(x, name)` and `Array{Float64}(x)` (a dense copy) of a value of
+# unknown type, through a dynamic call (`_dynamic`).
+_has_property(x, name::Symbol) = _dynamic(hasproperty, x, name)::Bool
+_float64_array(x) = _dynamic(Array{Float64}, x)::Array{Float64}
+
 """
     _as_int64(x::Real) -> Union{Int64, Nothing}
 
@@ -1524,23 +1559,20 @@ struct SubsystemRef <: SubsystemNode
     url_substitutions::Any
     lift_over::Union{Nothing, Vector{String}}
 end
+_def_new_typed(SubsystemRef)
 
 SubsystemRef(
     ref::AbstractString, bindings::AbstractDict, injected::AbstractVector,
     index_set_rename::Union{Nothing, AbstractDict}, url_substitutions = nothing
-) = SubsystemRef(
-    String(ref), Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
+) = _new_typed(
+    SubsystemRef, String(ref), Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
     Any[e for e in injected],
     index_set_rename === nothing ? nothing : OrderedDict{String, String}(index_set_rename),
     url_substitutions, nothing
 )
 
 SubsystemRef(ref::AbstractString, bindings::AbstractDict, injected::AbstractVector) =
-    SubsystemRef(
-    String(ref),
-    Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
-    Any[e for e in injected], nothing, nothing
-)
+    SubsystemRef(ref, bindings, injected, nothing)
 SubsystemRef(ref::AbstractString, bindings::AbstractDict) =
     SubsystemRef(
     String(ref),

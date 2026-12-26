@@ -240,6 +240,24 @@ fn a_stepped_initial_condition_is_refused() {
     );
 }
 
+/// The same through a reference to a definition that computes the `faq`.
+#[test]
+fn a_referenced_stepped_initial_condition_is_refused() {
+    let reference = json!({"op": "apply_operator", "args": [], "name": "f", "bindings": {}});
+    let initialized = doc(
+        state("n5"),
+        json!([
+            {"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": over(json!([1, 5]), json!(0))},
+            {"lhs": {"op": "ic", "args": ["w"]}, "rhs": reference}
+        ]),
+        &first("n5"),
+    );
+    check(
+        &with_operator(initialized, json!([]), over(json!([1, 2, 3]), json!("k"))),
+        Some("unsupported_construct"),
+    );
+}
+
 /// In binary32 the symbol's value is its integer rounded once. Spelled as
 /// arithmetic, `16777217 * 2 - 16777216` would round the step first and give
 /// 16777216.

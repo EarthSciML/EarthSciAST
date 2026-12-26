@@ -223,13 +223,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// `class = max` over children; a leaf seeds from the table above.
-    fn classify(&self, node: &Value) -> Result<Cadence, CadenceError> {
+    fn classify(&self, node: &Value, loops: &[&str]) -> Result<Cadence, CadenceError> {
         let Value::Object(map) = node else {
-            return self.seed_leaf(node);
+            return match node.as_str() {
+                Some(name) if loops.contains(&name) => Ok(Cadence::Const),
+                _ => self.seed_leaf(node),
+            };
         };
+        let loops = &with_loops(node, loops);
         let mut acc = Cadence::Const;
         for c in child_exprs(map) {
-            acc = acc.max(self.classify(c)?);
+            acc = acc.max(self.classify(c, loops)?);
         }
         Ok(acc)
     }
@@ -265,7 +269,7 @@ fn observed_summaries_of(
             // build-time match set, not an input the class flows from.
             defs.entry(name).or_insert_with(|| Reads {
                 join_names: Default::default(),
-                ..Reads::of(&eq.rhs)
+                ..Reads::of(&crate::binders::in_left_hand_frame(&eq.lhs, &eq.rhs))
             });
         }
     }
@@ -305,15 +309,19 @@ pub(crate) fn is_continuous(
             })
         })
     };
-    fn walk(
-        e: &Expr,
+    fn walk<'e>(
+        e: &'e Expr,
+        loops: &mut Vec<&'e str>,
         leaf: &mut dyn FnMut(&str) -> Result<bool, CadenceError>,
     ) -> Result<bool, CadenceError> {
         let n = match e {
+            Expr::Variable(s) if loops.contains(&s.as_str()) => return Ok(false),
             Expr::Variable(s) => return leaf(s),
             Expr::Integer(_) | Expr::Number(_) => return Ok(false),
             Expr::Operator(n) => n,
         };
+        let depth = loops.len();
+        n.for_each_binder(crate::binders::Binders::LOOP, |name| loops.push(name));
         let fields = [&n.expr, &n.key, &n.filter, &n.lower, &n.upper];
         let mut found = false;
         for c in n
@@ -321,16 +329,17 @@ pub(crate) fn is_continuous(
             .iter()
             .chain(fields.into_iter().flatten().map(|b| &**b))
         {
-            found |= walk(c, leaf)?;
+            found |= walk(c, loops, leaf)?;
         }
         if n.op == "apply_operator" {
             for c in n.bindings.iter().flat_map(|b| b.values()) {
-                found |= walk(c, leaf)?;
+                found |= walk(c, loops, leaf)?;
             }
         }
+        loops.truncate(depth);
         Ok(found)
     }
-    walk(node, &mut |s| {
+    walk(node, &mut Vec::new(), &mut |s| {
         if !class.is_observed(s) {
             return Ok(seeds_continuous(&class, s));
         }
@@ -358,6 +367,26 @@ pub(crate) fn is_continuous(
 /// | literal, index-set name, bound index symbol, relation tag | CONST |
 pub fn seed_leaf(leaf: &Value, model: &Value) -> Result<Cadence, CadenceError> {
     Ctx::new(model)?.seed_leaf(leaf)
+}
+
+/// The loop symbols in scope at a node, innermost node last. Such a symbol
+/// hides a variable of the same name (esm-spec §4.3), so it seeds nothing.
+type Loops<'v> = Vec<&'v str>;
+
+/// `loops` with those `node` binds for its children.
+fn with_loops<'v>(node: &'v Value, loops: &[&'v str]) -> Loops<'v> {
+    let mut inner = loops.to_vec();
+    crate::binders::for_each_json_loop_binder(node, |_, name| inner.push(name));
+    inner
+}
+
+/// The loop symbols the left-hand side of `eq` binds over its right-hand side
+/// ([`crate::binders::left_hand_loop_symbols`]).
+fn left_hand_loops(eq: &Value) -> Loops<'_> {
+    match eq.get("lhs") {
+        Some(lhs) if lhs.get("op").and_then(Value::as_str) == Some("faq") => with_loops(lhs, &[]),
+        _ => Vec::new(),
+    }
 }
 
 /// Every sub-Expression of a node: the operand list `args` plus the
@@ -388,7 +417,7 @@ fn child_exprs(node: &Map<String, Value>) -> Vec<&Value> {
 /// `max(class(A), class(e…))`: the index expressions are classed
 /// **independently of the array**, so a stencil splits (§5.7.3 gather rule).
 pub fn classify(node: &Value, model: &Value) -> Result<Cadence, CadenceError> {
-    Ctx::new(model)?.classify(node)
+    Ctx::new(model)?.classify(node, &[])
 }
 
 /// Walk the tree; wherever a node carries `expect_cadence`, assert the derived
@@ -400,20 +429,21 @@ pub fn check_expect_cadence(
     model: &Value,
     problems: &mut Vec<String>,
 ) -> Result<(), CadenceError> {
-    Ctx::new(model)?.check_expect_cadence(node, problems)
+    Ctx::new(model)?.check_expect_cadence(node, &[], problems)
 }
 
 impl Ctx<'_> {
     fn check_expect_cadence(
         &mut self,
         node: &Value,
+        loops: &[&str],
         problems: &mut Vec<String>,
     ) -> Result<(), CadenceError> {
         let Value::Object(map) = node else {
             return Ok(());
         };
         if let Some(want) = map.get("expect_cadence").and_then(|v| v.as_str()) {
-            let derived = self.classify(node)?;
+            let derived = self.classify(node, loops)?;
             if derived.as_str() != want {
                 problems.push(format!(
                     "expect_cadence mismatch on op={:?}: declared {:?} but derived {:?}",
@@ -423,8 +453,9 @@ impl Ctx<'_> {
                 ));
             }
         }
+        let inner = with_loops(node, loops);
         for c in child_exprs(map) {
-            self.check_expect_cadence(c, problems)?;
+            self.check_expect_cadence(c, &inner, problems)?;
         }
         Ok(())
     }
@@ -437,23 +468,25 @@ pub fn tally_classes(
     model: &Value,
     counts: &mut ClassSummary,
 ) -> Result<(), CadenceError> {
-    Ctx::new(model)?.tally_classes(node, counts)
+    Ctx::new(model)?.tally_classes(node, &[], counts)
 }
 
 impl Ctx<'_> {
     fn tally_classes(
         &mut self,
         node: &Value,
+        loops: &[&str],
         counts: &mut ClassSummary,
     ) -> Result<(), CadenceError> {
         let Value::Object(map) = node else {
             return Ok(());
         };
         if map.contains_key("expect_cadence") {
-            counts.bump(self.classify(node)?);
+            counts.bump(self.classify(node, loops)?);
         }
+        let inner = with_loops(node, loops);
         for c in child_exprs(map) {
-            self.tally_classes(c, counts)?;
+            self.tally_classes(c, &inner, counts)?;
         }
         Ok(())
     }
@@ -462,23 +495,24 @@ impl Ctx<'_> {
 /// `true` iff `node` or any of its descendants classifies `CONTINUOUS` (used to
 /// decide whether an equation contributes to the hot per-step tree).
 pub fn has_continuous(node: &Value, model: &Value) -> Result<bool, CadenceError> {
-    Ctx::new(model)?.has_continuous(node)
+    Ctx::new(model)?.has_continuous(node, &[])
 }
 
 impl Ctx<'_> {
-    fn has_continuous(&mut self, node: &Value) -> Result<bool, CadenceError> {
+    fn has_continuous(&mut self, node: &Value, loops: &[&str]) -> Result<bool, CadenceError> {
         if let Value::Object(map) = node {
-            if self.classify(node)? == Cadence::Continuous {
+            if self.classify(node, loops)? == Cadence::Continuous {
                 return Ok(true);
             }
+            let inner = with_loops(node, loops);
             for c in child_exprs(map) {
-                if self.has_continuous(c)? {
+                if self.has_continuous(c, &inner)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         } else {
-            Ok(self.seed_leaf(node)? == Cadence::Continuous)
+            Ok(self.classify(node, loops)? == Cadence::Continuous)
         }
     }
 }
@@ -507,24 +541,26 @@ pub fn materialization_frontier(
     model: &Value,
     out: &mut Vec<ExprEdge>,
 ) -> Result<(), CadenceError> {
-    Ctx::new(model)?.materialization_frontier(node, out)
+    Ctx::new(model)?.materialization_frontier(node, &[], out)
 }
 
 impl Ctx<'_> {
     fn materialization_frontier(
         &mut self,
         node: &Value,
+        loops: &[&str],
         out: &mut Vec<ExprEdge>,
     ) -> Result<(), CadenceError> {
         let Value::Object(map) = node else {
             return Ok(());
         };
-        let parent = self.classify(node)?;
+        let parent = self.classify(node, loops)?;
+        let inner = with_loops(node, loops);
         for c in child_exprs(map) {
             let Value::Object(child_map) = c else {
                 continue;
             };
-            let cc = self.classify(c)?;
+            let cc = self.classify(c, &inner)?;
             if cc < parent {
                 out.push(ExprEdge {
                     threshold: format!("{}->{}", cc.as_str(), parent.as_str()),
@@ -534,7 +570,7 @@ impl Ctx<'_> {
                         .map(str::to_string),
                 });
             } else {
-                self.materialization_frontier(c, out)?;
+                self.materialization_frontier(c, &inner, out)?;
             }
         }
         Ok(())
@@ -547,11 +583,15 @@ impl Ctx<'_> {
 /// aggregate) that classifies `CONTINUOUS` is rejected — state-dependent
 /// topology may not run per step in v1.
 pub fn assert_no_continuous_relational(node: &Value, model: &Value) -> Result<(), CadenceError> {
-    Ctx::new(model)?.assert_no_continuous_relational(node)
+    Ctx::new(model)?.assert_no_continuous_relational(node, &[])
 }
 
 impl Ctx<'_> {
-    fn assert_no_continuous_relational(&mut self, node: &Value) -> Result<(), CadenceError> {
+    fn assert_no_continuous_relational(
+        &mut self,
+        node: &Value,
+        loops: &[&str],
+    ) -> Result<(), CadenceError> {
         let Value::Object(map) = node else {
             return Ok(());
         };
@@ -562,15 +602,16 @@ impl Ctx<'_> {
                     .get("distinct")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false));
-        if is_relational && self.classify(node)? == Cadence::Continuous {
+        if is_relational && self.classify(node, loops)? == Cadence::Continuous {
             return Err(err(format!(
                 "relational/value-invention node op={op:?} classifies CONTINUOUS — it may \
              not run on the hot path (§5.7 guard 2). A state-dependent \
              distinct/join is out of scope for v1."
             )));
         }
+        let inner = with_loops(node, loops);
         for c in child_exprs(map) {
-            self.assert_no_continuous_relational(c)?;
+            self.assert_no_continuous_relational(c, &inner)?;
         }
         Ok(())
     }
@@ -987,7 +1028,8 @@ pub fn partition_model(model: &Value) -> Result<Partition, CadenceError> {
     let mut problems = Vec::new();
     for eq in equations {
         if let Some(rhs) = eq.get("rhs") {
-            ctx.check_expect_cadence(rhs, &mut problems)?;
+            let loops = left_hand_loops(eq);
+            ctx.check_expect_cadence(rhs, &loops, &mut problems)?;
         }
     }
     if !problems.is_empty() {
@@ -997,7 +1039,8 @@ pub fn partition_model(model: &Value) -> Result<Partition, CadenceError> {
     // Guard 2 (no CONTINUOUS relational on the hot path) + guard 1 (acyclic).
     for eq in equations {
         if let Some(rhs) = eq.get("rhs") {
-            ctx.assert_no_continuous_relational(rhs)?;
+            let loops = left_hand_loops(eq);
+            ctx.assert_no_continuous_relational(rhs, &loops)?;
         }
     }
     assert_acyclic_index_sets(model)?;
@@ -1012,15 +1055,16 @@ pub fn partition_model(model: &Value) -> Result<Partition, CadenceError> {
             continue;
         };
 
-        ctx.tally_classes(rhs, &mut class_summary)?;
-        if ctx.has_continuous(rhs)? {
+        let loops = left_hand_loops(eq);
+        ctx.tally_classes(rhs, &loops, &mut class_summary)?;
+        if ctx.has_continuous(rhs, &loops)? {
             hot_tree_empty = false;
         }
 
         // expr-edge frontier (cadence drops inside the RHS). Empty for a CONST
         // root — there is nothing below `const`.
         let mut edges = Vec::new();
-        ctx.materialization_frontier(rhs, &mut edges)?;
+        ctx.materialization_frontier(rhs, &loops, &mut edges)?;
         for e in edges {
             materialization_points.push(MaterializationPoint {
                 label: e.op.clone(),
@@ -1038,7 +1082,7 @@ pub fn partition_model(model: &Value) -> Result<Partition, CadenceError> {
         // state-free observed like `geom = dx*dx` — inlines as a literal
         // instead, exactly as §5.7.4 says a bare scalar-constant leaf does; it
         // is a fold, not a materialization point.
-        if lhs_target_is_arrayed(eq, model) && ctx.classify(rhs)? == Cadence::Const {
+        if lhs_target_is_arrayed(eq, model) && ctx.classify(rhs, &loops)? == Cadence::Const {
             materialization_points.push(MaterializationPoint {
                 label: output_label(eq, rhs_map),
                 kind: "output_buffer",
