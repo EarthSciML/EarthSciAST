@@ -357,8 +357,22 @@ fn run_program(
                 } else {
                     sv
                 };
-                for (idx, &x) in sv.indexed_iter() {
-                    for (j, &d) in keep.iter().enumerate() {
+                // Axes in another visiting order than the source's: the folded
+                // ones in that order, outside the kept ones.
+                let walk: Vec<usize> = if axes.is_sorted() {
+                    (0..sv.ndim()).collect()
+                } else {
+                    axes.iter()
+                        .map(|&a| a as usize)
+                        .chain(keep.iter().copied())
+                        .collect()
+                };
+                let at: Vec<usize> = keep
+                    .iter()
+                    .map(|d| walk.iter().position(|w| w == d).expect("every axis"))
+                    .collect();
+                for (idx, &x) in sv.view().permuted_axes(IxDyn(&walk)).indexed_iter() {
+                    for (j, &d) in at.iter().enumerate() {
                         dst_idx[j] = idx[d];
                     }
                     let a = &mut acc[IxDyn(&dst_idx)];
@@ -486,11 +500,14 @@ fn run_program(
                     Some(RefVal::Arr(a)) => a.iter().copied().collect(),
                     other => panic!("SegReduce mask is not an array slot: {other:?}"),
                 });
-                let rows = &prog.tables.seg_tables[*table as usize].rows;
-                let mut cells = Vec::with_capacity(rows.len() - 1);
-                for c in 0..rows.len() - 1 {
+                let SegTable { rows, lanes } = &prog.tables.seg_tables[*table as usize];
+                let lanes = *lanes as usize;
+                let mut cells = Vec::with_capacity((rows.len() - 1) * lanes);
+                for c in 0..(rows.len() - 1) * lanes {
                     let mut acc = *init;
-                    for k in rows[c] as usize..rows[c + 1] as usize {
+                    let (q, l) = (c / lanes, c % lanes);
+                    for k in rows[q] as usize..rows[q + 1] as usize {
+                        let k = k * lanes + l;
                         if keep.as_ref().is_none_or(|m| m[k] != 0.0) {
                             acc = f(acc, terms[k]);
                         }
