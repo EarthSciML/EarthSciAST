@@ -2,7 +2,7 @@
 esm-libraries-spec §2.5.10).
 
 ``esm_problem(..., compiler=...)`` names one member of a CLOSED vocabulary —
-``native``, ``interpreter``, ``xla``, ``mtk``, ``sympy`` — and the Problem
+``native``, ``interpreter``, ``xla``, ``mtk``, ``sympy``, ``jax`` — and the Problem
 reports back both the value that built it and, per rule, the tier each rule
 landed on. Before this module the Python binding chose between a lambdified
 SymPy form and the NumPy interpreter by inspecting the document, and then chose
@@ -14,7 +14,7 @@ Three things live here.
 **The vocabulary and its refusals.** :func:`resolve_compiler` maps the keyword
 to a member or raises: ``compiler_unknown`` outside the vocabulary,
 ``compiler_unavailable`` for ``xla`` / ``mtk``, which this binding does not
-provide. Neither is ever answered by building with a different compiler — the
+provide, and for ``jax`` where JAX is missing or not set up. None of them is ever answered by building with a different compiler — the
 point of naming one is that the caller knows which ran.
 
 **The policy.** A :class:`CompilerPolicy` is the compiler's choice made
@@ -52,11 +52,11 @@ from .error_handling import (
 from .errors import SimulationError
 
 #: The closed vocabulary, in the order §5.8's table lists it. Every binding has
-#: the same five members; which of them it PROVIDES is per-binding.
-COMPILERS: tuple[str, ...] = ("native", "interpreter", "xla", "mtk", "sympy")
+#: the same members; which of them it PROVIDES is per-binding.
+COMPILERS: tuple[str, ...] = ("native", "interpreter", "xla", "mtk", "sympy", "jax")
 
 #: The type a caller's ``compiler`` keyword takes.
-Compiler = Literal["native", "interpreter", "xla", "mtk", "sympy"]
+Compiler = Literal["native", "interpreter", "xla", "mtk", "sympy", "jax"]
 
 #: The vocabulary members Python does not provide, and what would have to exist
 #: for each. Named in the refusal so the message is the ruling, not a machine's
@@ -167,6 +167,10 @@ def resolve_compiler(value: str | None) -> str:
         raise CompilerUnknownError(value)
     if value in _UNAVAILABLE:
         raise CompilerUnavailableError(value, _UNAVAILABLE[value])
+    if value == "jax":
+        from .jax_compiler.runtime import require_jax
+
+        require_jax()
     return value
 
 
@@ -309,6 +313,8 @@ class CompilerPolicy:
     strict: bool = False
     every_tier_off: bool = False
     report: CompilerReport = field(default_factory=CompilerReport)
+    #: Which shaped parameters of the Problem are inputs of its programs.
+    runtime_array_parameters: bool | frozenset[str] = False
     #: The rule currently being evaluated, set by :func:`rule_scope`. ``None``
     #: means the evaluation is not attributable to one rule — the setup passes
     #: that resolve index sets and invent values — and is recorded as ``<setup>``.

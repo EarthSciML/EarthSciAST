@@ -117,6 +117,9 @@ declare -a STAGE_TIMINGS=()
 #     carrying the non-default `xla` Cargo feature
 #     (.github/workflows/xla-backends.yml).
 #
+# (`jax` is gated through `--jax-only`, which adds the two other tiers that drive
+# it. `--compiler-agreement-only jax` runs its stage of this tier alone.)
+#
 # ONE option rather than one bespoke escape hatch per compiler, and WHICH
 # BINDINGS it runs comes out of the tier's own ledger
 # (tests/conformance/compiler_agreement/manifest.json: `bindings_required` plus
@@ -132,7 +135,14 @@ WRITE_LOWERING=""
 # not a compiler nobody implements, and the two must not arrive at the same
 # answer — so an unknown value exits 2 rather than running zero stages and
 # reporting a green empty run.
-COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy"
+COMPILER_AGREEMENT_VOCABULARY="interpreter native xla mtk sympy jax"
+
+# `--jax-only`: run only what gates Python's `jax` compiler, in the three tiers
+# that drive a compiler (`compiled_rhs`, `compiler_agreement` and every inline-test
+# tier) and in the suites of the public program surface. JAX is an optional dependency that the main conformance run does not
+# install, so the `python-jax` job of
+# .github/workflows/conformance-testing.yml runs these stages instead.
+JAX_ONLY=0
 
 usage() {
     cat <<'USAGE'
@@ -140,6 +150,7 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
        test-conformance.sh --binding-only <binding> [--skip-binding-suites] [--jobs <n>]
        test-conformance.sh --compare-only <binding>[,<binding>...]
        test-conformance.sh --compiler-agreement-only <compiler>
+       test-conformance.sh --jax-only
        test-conformance.sh --write-lowering <binding>
 
   --skip-binding-suites   Do not re-run each binding's own test suite before
@@ -166,7 +177,7 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           that one compiler's producer stages; skip every other
                           stage, the per-binding test suites included.
                           <compiler> is one of: interpreter, native, xla, mtk,
-                          sympy. Which bindings run is read from the tier's
+                          sympy, jax. Which bindings run is read from the tier's
                           manifest (`bindings_required` + `bindings_optional`),
                           so this option cannot drift from the ledger. A binding
                           that is only OPTIONAL for the compiler and whose
@@ -174,6 +185,12 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           no toolchain still fails. Used by the workflows that
                           own one expensive compiler each: mtk-compiler.yml and
                           xla-backends.yml.
+  --jax-only              Run ONLY the stages that gate the Python binding's
+                          `jax` compiler: the self-tests and the Python producer
+                          of the compiled-RHS, compiler-agreement and inline-test
+                          tiers, with the `interpreter` inline-test producer it is
+                          compared with, and the suites of the public program
+                          surface. JAX must be installed; without it the run FAILS.
   --write-lowering <binding>
                           Rewrite the reviewed lowering snapshot
                           (lowering/<binding>.json, CONFORMANCE_SPEC §5.45.6) of
@@ -949,6 +966,16 @@ run_compiled_rhs_conformance_interpreter_python() {
             PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}"
 }
 
+# Python's compiled engine is its `jax` compiler, which needs the package's `jax`
+# extra and JAX's 64-bit mode. Without JAX the adapter answers `unavailable` and the
+# stage skips visibly, as in the main run. A REFUSAL is a failure (every fixture
+# lists python in `compiled_required`).
+run_compiled_rhs_conformance_compiled_python() {
+    _run_compiled_rhs_stage python compiled "$PYTHON_DIR" "Python compiled (JAX)" \
+        env EARTHSCI_COMPILED_RHS_ADAPTER_PYTHON="python3 -m earthsci_ast.cli.compiled_rhs_adapter" \
+            PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" JAX_ENABLE_X64=1
+}
+
 # Julia's compiled lane is direct StableHLO emission through the Reactant
 # extension. OPT-IN under ESM_TEST_REACTANT=1 (the package's own Reactant tests
 # are a separate suite, test/reactant/, with its own environment).
@@ -1160,8 +1187,10 @@ _run_compiler_agreement_stage() {
             # PYTHONPATH is pinned to this worktree's package src so the adapter
             # resolves from this checkout and not from a stray editable install
             # pointing at another worktree.
+            # The `jax` compiler needs JAX's 64-bit mode; no other compiler reads
+            # the variable.
             env EARTHSCI_COMPILER_AGREEMENT_ADAPTER_PYTHON="python3 -m earthsci_ast.cli.compiler_agreement_adapter" \
-                PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" \
+                PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" JAX_ENABLE_X64=1 \
                 python3 "$COMPILER_AGREEMENT_RUNNER" \
                     --bindings "$binding" --compiler "$compiler" --output "$report" || rc=$?
             ;;
@@ -1300,7 +1329,13 @@ _inline_tests_binding_dir() {
 
 # Whether a tier's manifest scope-excludes a binding (it is then not run).
 _inline_tests_scope_excludes() {
-    python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])).get("scope_excluded", {}) else 1)' "$1" "$2"
+    python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+manifest, binding, compiler = sys.argv[1:]
+entry = json.load(open(manifest)).get("scope_excluded", {}).get(binding)
+excluded = compiler in entry["compilers"] if isinstance(entry, dict) else entry is not None
+sys.exit(0 if excluded else 1)
+PY
 }
 
 # Launch a binding's inline-test adapter with the given arguments, its output in
@@ -1321,7 +1356,7 @@ _launch_inline_tests_adapter() {
             # PYTHONPATH is pinned to this worktree's package src so the
             # adapter resolves from this checkout and not from a stray
             # editable install pointing at another worktree.
-            env PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" \
+            env PYTHONPATH="$PYTHON_DIR/src:${PYTHONPATH:-}" JAX_ENABLE_X64=1 \
                 python3 -m earthsci_ast.cli.inline_tests_adapter "$@" > "$log_path" 2>&1 || rc=$?
             ;;
     esac
@@ -1357,9 +1392,10 @@ _run_inline_tests_stage() {
     for tier in "${INLINE_TESTS_TIERS[@]}"; do
         manifest="$TESTS_DIR/conformance/$tier/manifest.json"
         report="$OUTPUT_DIR/inline_tests/${tier}_${binding}_${compiler}_report.json"
-        # A binding the tier's manifest scope-excludes is not run against it.
-        if _inline_tests_scope_excludes "$manifest" "$binding"; then
-            log "Skipping inline-test conformance ($tier / $binding / $compiler): the tier scope-excludes $binding"
+        # A binding, or one of its compilers, that the tier's manifest
+        # scope-excludes is not run against it.
+        if _inline_tests_scope_excludes "$manifest" "$binding" "$compiler"; then
+            log "Skipping inline-test conformance ($tier / $binding / $compiler): the tier scope-excludes it"
             continue
         fi
         log "Running inline-test conformance ($tier / $binding / $compiler)..."
@@ -1414,7 +1450,7 @@ launch_inline_tests_julia() {
         rm -rf "$raw_dir" && mkdir -p "$raw_dir" || return 1
         for tier in "${INLINE_TESTS_TIERS[@]}"; do
             manifest="$TESTS_DIR/conformance/$tier/manifest.json"
-            if ! _inline_tests_scope_excludes "$manifest" julia; then
+            if ! _inline_tests_scope_excludes "$manifest" julia "$compiler"; then
                 compiler_args+=(--manifest "$manifest" --output "$raw_dir/$tier.json")
             fi
         done
@@ -1479,6 +1515,11 @@ run_inline_tests_interpreter_python() { _run_inline_tests_stage python interpret
 run_inline_tests_native_rust()   { _run_inline_tests_stage rust native; }
 run_inline_tests_native_python() { _run_inline_tests_stage python native; }
 
+# `jax` is held to native's standard: every fixture's `required` list names it for
+# Python, a refusal needs a named exclusion, and an exclusion that no longer holds
+# fails the stage. Not in the default run, which installs no JAX: see `--jax-only`.
+run_inline_tests_jax_python()    { _run_inline_tests_stage python jax; }
+
 # `interpreter` is bindings_required in all three: a compiler that cannot answer
 # here is a missing runtime the tier will not tolerate, and a refusal is a defect.
 run_compiler_agreement_interpreter_julia()  { _run_compiler_agreement_stage julia interpreter; }
@@ -1524,6 +1565,40 @@ run_compiler_agreement_mtk_julia() { _run_compiler_agreement_stage julia mtk; }
 # `unavailable`.
 run_compiler_agreement_xla_rust()  { _run_compiler_agreement_stage rust xla; }
 run_compiler_agreement_xla_julia() { _run_compiler_agreement_stage julia xla; }
+
+# `jax` needs the Python package's `jax` extra. Python is `bindings_required` for it,
+# so an `unavailable` is RED, and like `mtk` and `xla` it is not in the default run.
+# `--jax-only` runs it, in the `python-jax` job of conformance-testing.yml.
+run_compiler_agreement_jax_python() { _run_compiler_agreement_stage python jax; }
+
+# `rhs_program` and what is made from one, `compile_kernels`, `initial_state` and
+# binary32. Julia and Rust gate the same manifests in their own test suites.
+run_program_surface_self_test() {
+    python3 "$SCRIPT_DIR/run-program-surface-conformance.py" --self-test
+}
+run_program_surface_jax_python() {
+    python3 "$SCRIPT_DIR/run-program-surface-conformance.py" \
+        --output "$OUTPUT_DIR/program_surface/python_jax_report.json"
+}
+
+# The `--jax-only` run. Like the single-compiler gate below it leaves $OUTPUT_DIR
+# as it finds it, apart from the reports it writes.
+run_jax_only() {
+    run_stage "compiled-RHS self-test" run_compiled_rhs_conformance_self_test
+    run_stage "compiled-RHS compiled producer (python)" run_compiled_rhs_conformance_compiled_python
+    # Python is optional for the compiled engine, so the runner passes an adapter
+    # that answers `unavailable`. This run exists to measure `jax`, so here it fails.
+    run_stage "compiled-RHS compiled engine ran (python)" \
+        python3 "$SCRIPT_DIR/assert-compiled-rhs-available.py" \
+        "$OUTPUT_DIR/compiled_rhs/python_compiled_report.json" python
+    run_stage "compiler-agreement self-test" run_compiler_agreement_conformance_self_test
+    run_stage "compiler-agreement jax producer (python)" run_compiler_agreement_jax_python
+    run_stage "inline-test self-test" run_inline_tests_conformance_self_test
+    run_stage "inline-test interpreter producer (python)" run_inline_tests_interpreter_python
+    run_stage "inline-test jax producer (python)" run_inline_tests_jax_python
+    run_stage "program-surface self-test" run_program_surface_self_test
+    run_stage "program-surface jax tests (python)" run_program_surface_jax_python
+}
 
 # The bindings the ledger names for one compiler, `<binding> required` or
 # `<binding> optional` per line, required first. Reading the manifest is what
@@ -1913,6 +1988,7 @@ main() {
                         ;;
                 esac
                 ;;
+            --jax-only) JAX_ONLY=1 ;;
             --write-lowering)
                 shift
                 case "${1:-}" in
@@ -1952,12 +2028,12 @@ main() {
         esac
         [ $# -eq 0 ] || shift
     done
-    local mode modes=0
-    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY"; do
+    local mode modes="$JAX_ONLY"
+    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY" "$WRITE_LOWERING"; do
         [ -z "$mode" ] || modes=$((modes + 1))
     done
     if [ "$modes" -gt 1 ]; then
-        error "Give at most one of --binding-only, --compare-only and --compiler-agreement-only"
+        error "Give at most one of --binding-only, --compare-only, --compiler-agreement-only, --jax-only and --write-lowering"
         exit 2
     fi
 
@@ -1972,8 +2048,16 @@ main() {
         finish_run "Compiler-agreement conformance ($COMPILER_AGREEMENT_ONLY)"
     fi
 
+    load_inline_test_tiers || exit 1
+
+    if [ "$JAX_ONLY" = 1 ]; then
+        log "Starting conformance for the Python binding's jax compiler only..."
+        log "Every other stage is SKIPPED, the per-binding test suites included."
+        run_jax_only
+        finish_run "Conformance of the jax compiler"
+    fi
+
     if [ -n "$WRITE_LOWERING" ]; then
-        load_inline_test_tiers || exit 1
         write_lowering_snapshots "$WRITE_LOWERING"
         exit $?
     fi
@@ -1987,8 +2071,6 @@ main() {
     else
         log "Per-binding test suites: enabled"
     fi
-
-    load_inline_test_tiers || exit 1
 
     local what="Cross-language conformance testing"
     local -a run_bindings=("${ALL_BINDINGS[@]}")

@@ -714,7 +714,7 @@ const (
 	CodeDataSourceReaderUnresolved = "data_source_reader_unresolved"
 	// CodeCompilerUnknown: `esm_problem`'s `compiler` option named a value
 	// outside the closed vocabulary of API_SPEC §5.8 (`interpreter`, `native`,
-	// `xla`, `mtk`, `sympy`).
+	// `xla`, `mtk`, `sympy`, `jax`).
 	CodeCompilerUnknown = "compiler_unknown"
 	// CodeCompilerUnavailable: the named compiler is in the vocabulary, but
 	// this binding, build or process cannot provide it; the message names what

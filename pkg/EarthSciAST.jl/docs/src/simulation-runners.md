@@ -18,6 +18,7 @@ value means in Julia and how much of it is reachable today.
 | `:xla` | Specialty: needs a heavy external dependency. StableHLO emitted directly and compiled through Reactant; a hard error on anything it cannot lower. | the direct emitter in the Reactant extension | **live.** `esm_problem(…; compiler = :xla)` with `using Reactant` in the session; `compiler_unavailable` naming Reactant without it |
 | `:mtk` | Specialty: only some documents — but it is the one runner that executes **events and implicit equations**. Data handed in at the call, a continuous spatial dimension, a geometry operator and a time derivative of an expression are refused by name. | `ModelingToolkit.System` → `mtkcompile` → `ODEProblem`, through the package extension | **live** with `ModelingToolkit` loaded. `esm_problem(…; compiler = :mtk)`; without the package it is `compiler_unavailable` naming it |
 | `:sympy` | Specialty: Python only, and there only for scalar documents. | — | `compiler_unavailable` |
+| `:jax` | Specialty: Python only, and needs a heavy external dependency. A right-hand side compiled through JAX. | — | `compiler_unavailable` |
 
 **What is reachable today.** `esm_problem` / `solve` build the tree-walk
 evaluator under `:native` or `:interpreter`, the compiled StableHLO program

@@ -96,6 +96,16 @@ tolerance:
   values: a binding that shares one computed value between them, or evaluates
   the sorted canonical form, fails one of them.
 
+## The exact-quotient fixture
+
+`exact_quotient.esm` pins operations with a jump at a quotient that binary64
+holds exactly: `floor`, `ceil`, `>=`, `==` and a subscript, each of
+`x / 3600000` at 2000 whole hours in milliseconds, and `floor(log10(x))` at
+whole powers of ten. A compiler that rewrites `x / c` to `x * (1/c)` gives a
+number just below or above the whole one for many of them, and the operation
+then answers one out, an error no tolerance should admit. The assertions are
+counts of wrong answers, so every one is known without a division.
+
 ## NaN, infinities and signed zeros
 
 Three fixtures have answers a document's `expected` cannot state. Their
@@ -130,8 +140,9 @@ arm and the integrated state — nothing.
 | `pow_alias` | rust / `interpreter`, `native` | Rust classed `pow` as a rewrite target; Julia and Python evaluated it, to the same number `^` gives (`unlowered_operator`) | issue #461 |
 | `boolean_literal_true` | rust / `native` | Rust's strict `native` had no wholesale lowering for the `true` leaf; its `interpreter` ran it (`compiler_refused_rule`) | issue #462 |
 
-All three are fixed, so the ledger is **empty** and every fixture is required
-under `interpreter` and `native` in all three executing bindings.
+All three are fixed, so the ledger is **empty** for those bindings and every
+fixture is required under `interpreter` and `native` in all three, and under
+`jax` in Python.
 `boolean_literal_false` carries a golden minted from the Julia `interpreter`
 like the others. `esm-spec.md` §4.2 lists both literals and both power
 spellings, so the vocabulary the bindings now agree on is the one the spec

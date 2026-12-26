@@ -70,14 +70,21 @@ must carry an out-of-scope code (`unsupported_construct`, `unlowered_operator`)
 or exclude the interpreter too, as `06`'s does. Python is exempt, and its
 `native` gaps are named exclusions with `compiler_refused_rule`. As of this writing:
 
-| Binding | `interpreter` | `native` |
-|---|---|---|
-| Julia | all but `06` | all but `06` — an emitted ordered sweep, bit for bit with the interpreter's walk |
-| Python | all | all but `04`, `07` and the `tests/valid` document, whose cell body is a reduction. each a named exclusion (Python is exempt from the native rule) |
-| Rust | all | all — an ordered `Sweep` on the tape whose cell body runs one cell at a time, bit for bit with the interpreter's walk (`06` included, rounded to binary32 at every cell) |
+| Binding | `interpreter` | `native` | `jax` |
+|---|---|---|---|
+| Julia | all but `06` | all but `06` — an emitted ordered sweep, bit for bit with the interpreter's walk | — |
+| Python | all | all but `04`, `07`, `16` and the `tests/valid` document, whose cell body is a reduction: each a named exclusion (Python is exempt from the native rule) | all — a loop over the slices in order, held to the compiler's tolerance floor (CONFORMANCE_SPEC §5.38.2) rather than to the bit |
+| Rust | all | all — an ordered `Sweep` on the tape whose cell body runs one cell at a time, bit for bit with the interpreter's walk (`06` included, rounded to binary32 at every cell) | — |
 
 "Runs" `11` and `12` means declining them with `E_TREEWALK_RECUR_UNAVAILABLE`, in
-every binding and under both compilers.
+every binding and under every compiler. The code may come from the build, from
+`solve` or from the assertion's own evaluation.
+
+`04`, `07`, `16` and the `tests/valid` document are where Python's `jax` answers
+and its `native` refuses. `jax` is right: esm-spec §4.3.1.1 gives a cell body
+that is a reduction one value, by an ordered sweep whose body folds in ascending
+order, and CONFORMANCE_SPEC §5.19.2 forbids only paths that reorder. The refusal
+is a gap in `native` and not a statement that the document has no answer.
 
 `06` (binary32) is refused by Julia under both compilers: Julia evaluates in
 binary64 only, and §5.19.3a forbids folding a `Float32` recurrence in binary64.

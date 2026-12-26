@@ -1,0 +1,91 @@
+{
+  "fixture": "exact_calendar",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 1,
+      "variable": "year_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 2,
+      "variable": "month_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 3,
+      "variable": "day_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 4,
+      "variable": "hour_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 5,
+      "variable": "minute_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 6,
+      "variable": "second_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "before_the_epoch",
+      "assertion_idx": 7,
+      "variable": "midnights",
+      "actual": 100.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 1,
+      "variable": "year_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 2,
+      "variable": "month_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 3,
+      "variable": "day_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 4,
+      "variable": "hour_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 5,
+      "variable": "minute_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 6,
+      "variable": "second_misses",
+      "actual": 0.0
+    },
+    {
+      "test_id": "recent_days_and_eras",
+      "assertion_idx": 7,
+      "variable": "midnights",
+      "actual": 100.0
+    }
+  ]
+}

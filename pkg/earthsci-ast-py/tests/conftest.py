@@ -16,6 +16,7 @@ Usage from test modules (tests/ is a package, so import via ``conftest``):
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Union
 
@@ -28,7 +29,11 @@ REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 FIXTURES_ROOT: Path = REPO_ROOT / "tests"
 VALID_DIR: Path = FIXTURES_ROOT / "valid"
 INVALID_DIR: Path = FIXTURES_ROOT / "invalid"
-CONFORMANCE_DIR: Path = FIXTURES_ROOT / "conformance"
+# `scripts/run-program-surface-conformance.py --self-test` puts a copy here that has
+# wrong expectations, to see the tests fail.
+CONFORMANCE_DIR: Path = Path(
+    os.environ.get("EARTHSCI_CONFORMANCE_DIR", FIXTURES_ROOT / "conformance")
+)
 
 
 # ---------------------------------------------------------------------------
@@ -149,3 +154,27 @@ def typst_expr(text: str, names) -> str:
     from earthsci_ast import parse_math
 
     return canonical_expr(parse_math(text, list(names), "typst"))
+
+
+@pytest.fixture
+def jax():
+    """JAX in 64-bit mode, with the setting put back afterwards."""
+    module = pytest.importorskip("jax")
+    before = module.config.jax_enable_x64
+    module.config.update("jax_enable_x64", True)
+    yield module
+    module.config.update("jax_enable_x64", before)
+
+
+@pytest.fixture
+def compilations(jax):
+    """The duration of every compilation JAX does, as it does them."""
+    done: list[float] = []
+
+    def listen(event: str, duration: float, **_: object) -> None:
+        if event == "/jax/core/compile/backend_compile_duration":
+            done.append(duration)
+
+    jax.monitoring.register_event_duration_secs_listener(listen)
+    yield done
+    jax.monitoring.unregister_event_duration_listener(listen)

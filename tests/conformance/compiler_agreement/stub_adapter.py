@@ -55,7 +55,7 @@ SCENARIOS: dict[str, object] = {
 
 # Which scenario each compiler runs when `--scenario` is not given. These are the
 # shapes a phase-1 fleet would plausibly have: complete interpreters, a native
-# lane with holes, no XLA or ModelingToolkit runtime here, and a sympy lane that
+# lane with holes, no XLA, ModelingToolkit or JAX runtime here, and a sympy lane that
 # refuses everything shaped.
 DEFAULT_SCENARIO = {
     "interpreter": "all_ok",
@@ -63,6 +63,7 @@ DEFAULT_SCENARIO = {
     "xla": "unavailable",
     "mtk": "unavailable",
     "sympy": "all_refused",
+    "jax": "unavailable",
 }
 
 

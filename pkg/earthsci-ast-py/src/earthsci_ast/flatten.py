@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1979,7 +1979,7 @@ def _indexed_definition_frame(
 
     Only the ``faq`` shell is recognized. The bare ``index(V, i)`` spelling
     §6.3.1's worked example uses is run by
-    :func:`earthsci_ast.simulation_array._bare_index_definition_rhs`.
+    :func:`earthsci_ast.system_resolution._bare_index_definition_rhs`.
     """
     if not (isinstance(lhs, ExprNode) and is_aggregate_op(lhs.op)):
         return None
@@ -4255,7 +4255,10 @@ def _refuse_conflicting_initial_conditions(
     counted statically is read as all of them."""
     set_by: dict[str, set[int] | None] = {}
     clashes: list[str] = []
+    times_set = Counter(target for target, _ in ics)
     for target, value in ics:
+        if times_set[target] == 1:
+            continue
         cells: set[int] | None = None
         var = flat.state_variables.get(target)
         extents = [

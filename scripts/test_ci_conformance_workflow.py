@@ -93,7 +93,11 @@ class ConformanceWorkflow(unittest.TestCase):
 
     def test_no_other_job_runs_the_harness(self):
         users = {job for job in self.jobs if self.runs(job, "test-conformance.sh")}
-        self.assertEqual(users, {*bindings.JOBS.values(), "standard-conformance-testing"})
+        self.assertEqual(
+            users, {*bindings.JOBS.values(), "standard-conformance-testing", "python-jax"}
+        )
+        (jax,) = self.runs("python-jax", "test-conformance.sh")
+        self.assertEqual(jax["run"].strip(), "./scripts/test-conformance.sh --jax-only")
 
     def test_comparison_needs_every_binding_and_survives_a_skipped_one(self):
         self.assertEqual(

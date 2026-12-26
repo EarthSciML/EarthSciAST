@@ -1,9 +1,9 @@
 """Index-range expansion — a dependency-free leaf module.
 
-Holds :func:`expand_range`, the expansion of a faq range spec
-(``[start, stop]`` or ``[start, step, stop]``) into the explicit list of 1-based
-index values, and the ``makearray`` extent rule (:func:`makearray_extents`,
-:func:`is_empty_region`) every shape inference shares. It lives here, importing **nothing** from the rest of the package,
+Holds :func:`index_values` and :func:`expand_range`, the 1-based index values of
+a faq range spec (``[start, stop]`` or ``[start, step, stop]``), and the
+``makearray`` extent rule (:func:`makearray_extents`, :func:`is_empty_region`)
+every shape inference shares. It lives here, importing **nothing** from the rest of the package,
 so both :mod:`earthsci_ast.flatten` and :mod:`earthsci_ast.numpy_interpreter` can
 import it at module load without the historical import cycle that forced three
 function-local ``from .flatten import _expand_range`` imports in the interpreter.
@@ -15,8 +15,8 @@ callers.
 from __future__ import annotations
 
 
-def expand_range(r: list[int]) -> list[int]:
-    """Expand a range spec ``[start, stop]`` or ``[start, step, stop]``.
+def index_values(r: list[int]) -> range:
+    """The values of a range spec ``[start, stop]`` or ``[start, step, stop]``.
 
     Ranges are inclusive on both ends (matching Julia ``start:stop``).
     """
@@ -27,21 +27,15 @@ def expand_range(r: list[int]) -> list[int]:
         start, step, stop = r
     else:
         raise ValueError(f"Invalid range spec: {r}")
+    start, step, stop = int(start), int(step), int(stop)
     if step == 0:
         raise ValueError(f"Range step cannot be zero: {r}")
-    vals: list[int] = []
-    v = int(start)
-    stop = int(stop)
-    step = int(step)
-    if step > 0:
-        while v <= stop:
-            vals.append(v)
-            v += step
-    else:
-        while v >= stop:
-            vals.append(v)
-            v += step
-    return vals
+    return range(start, stop + (1 if step > 0 else -1), step)
+
+
+def expand_range(r: list[int]) -> list[int]:
+    """:func:`index_values` as a list."""
+    return list(index_values(r))
 
 
 def is_empty_region(region) -> bool:

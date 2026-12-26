@@ -80,6 +80,13 @@ fixture via ``lean_assertion_exclusions``, a variable-to-reason map in which a
 bare array name covers all its elements. The report
 names the excluded assertions and every other assertion must have a result.
 
+The ``jax`` compiler promises no bits (CONFORMANCE_SPEC §5.38.2). Every band it is
+held to, a document's or a golden's, is at least ``conformance_lib.compiler_atol``
+wide, which is the one place that tolerance is written. Its exclusions are a list
+that has to shrink: a fixture under a ``jax`` named exclusion that runs cleanly, or
+an assertion under ``jax_assertion_exclusions`` that passes, FAILS the run until the
+entry is removed.
+
 Usage:
     python3 scripts/run-inline-tests-conformance.py \\
         --manifest tests/conformance/broadcast_alignment/manifest.json --self-test
@@ -110,6 +117,7 @@ import math
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -127,6 +135,9 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
     ManifestError,
     _eprint,
     build_parser,
+    compiler_atol,
+    field_name,
+    field_scales,
     optional_exclusions,
     gated_as_required,
     optional_participant_controls,
@@ -148,7 +159,7 @@ REFERENCE_COMPILER = "interpreter"
 
 # API_SPEC §5.8's closed compiler vocabulary. A value outside it is a typo, and
 # a typo must not read like a missing runtime.
-COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy")
+COMPILERS = ("interpreter", "native", "xla", "mtk", "sympy", "jax")
 
 # The diagnostic code that says a COMPILER is missing here, as opposed to one
 # that cannot run a document. It is only ever the whole-output `unavailable`.
@@ -167,6 +178,16 @@ NATIVE_OUT_OF_SCOPE_CODES = ("unsupported_construct", "unlowered_operator")
 # (Python) may leave native out of a fixture's `required` list, but only under
 # a named exclusion, so each of its native gaps stays listed and visible.
 NATIVE_STRICT_BINDINGS = ("julia", "rust")
+
+# The compilers whose exclusions must be removed as soon as they stop holding: for
+# these a stale exclusion is a failure, not a note.
+STALE_EXCLUSION_FAILS = ("jax",)
+
+# The field that lists the assertions of a fixture one participant does not answer
+# as the document says, `{variable: reason}`, by the compiler (or, for `lean`, the
+# binding) it speaks about.
+LEAN_EXCLUSIONS = "lean_assertion_exclusions"
+JAX_EXCLUSIONS = "jax_assertion_exclusions"
 
 # The build properties of CONFORMANCE_SPEC §5.45.6, and the bindings each one
 # gates with the compilers it is about (`None`: every compiler the fixture's
@@ -265,6 +286,7 @@ def load_manifest(path: Path) -> dict:
     for b in required:
         if b not in KNOWN_BINDINGS:
             raise ManifestError(f"{path}: bindings_required names unknown binding {b!r}")
+    _validate_scope_excluded(path, manifest.get("scope_excluded", {}), required)
     tol = manifest.get("tolerances")
     if not isinstance(tol, dict):
         raise ManifestError(f"{path}: tolerances must be an object")
@@ -301,16 +323,15 @@ def load_manifest(path: Path) -> dict:
             )
         _validate_golden_field(path, fid, fx)
         _validate_cases(path, fid, fx)
-        _validate_ledgers(path, fid, fx, required)
+        _validate_ledgers(path, fid, fx, required, manifest.get("scope_excluded", {}))
         _validate_property_exclusions(path, fid, fx)
-        scope = fx.get("lean_assertion_exclusions", {})
-        if not isinstance(scope, dict) or any(
-            not name or not isinstance(reason, str) or not reason.strip()
-            for name, reason in scope.items()
-        ):
-            raise ManifestError(
-                f"{path}: fixtures[{fid}].lean_assertion_exclusions must map variables to reasons"
-            )
+        for key in (LEAN_EXCLUSIONS, JAX_EXCLUSIONS):
+            scope = fx.get(key, {})
+            if not isinstance(scope, dict) or any(
+                not name or not isinstance(reason, str) or not reason.strip()
+                for name, reason in scope.items()
+            ):
+                raise ManifestError(f"{path}: fixtures[{fid}].{key} must map variables to reasons")
     return manifest
 
 
@@ -492,7 +513,44 @@ def codeless_fault_outcome(produced: dict, authored: list[dict]) -> str | None:
     return None if remaining else outcome
 
 
-def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -> None:
+def scope_exclusion(scope: dict, binding: str, compiler: str) -> str | None:
+    """Why this tier does not run ``compiler`` of ``binding`` at all, or None.
+
+    ``scope_excluded[binding]`` is a reason, which takes the whole binding out of
+    the tier, or ``{"compilers": [...], "reason": "..."}``, which takes out those
+    compilers and leaves the binding's others in."""
+    entry = scope.get(binding)
+    if isinstance(entry, dict):
+        return entry["reason"] if compiler in entry["compilers"] else None
+    return entry
+
+
+def _validate_scope_excluded(path: Path, scope: Any, bindings_required: list) -> None:
+    if not isinstance(scope, dict):
+        raise ManifestError(f"{path}: scope_excluded must be an object")
+    for b, entry in scope.items():
+        whole = isinstance(entry, str) and bool(entry)
+        if whole and b in bindings_required:
+            raise ManifestError(f"{path}: {b!r} is both required and scope-excluded")
+        if whole:
+            continue
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("reason"), str)
+            or not entry["reason"]
+            or not isinstance(entry.get("compilers"), list)
+            or not entry["compilers"]
+            or any(c not in COMPILERS for c in entry["compilers"])
+        ):
+            raise ManifestError(
+                f"{path}: scope_excluded[{b}] must be a reason, or an object with a "
+                f"non-empty `compilers` list from API_SPEC §5.8's vocabulary and a `reason`"
+            )
+
+
+def _validate_ledgers(
+    path: Path, fid: str, fx: dict, bindings_required: list, scope: dict | None = None
+) -> None:
     """The two ledgers a fixture carries, and the one contradiction between
     them that must be a manifest error rather than a run-time surprise.
 
@@ -529,6 +587,11 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                 raise ManifestError(
                     f"{path}: fixtures[{fid}].required[{b}] names {c!r}, which is outside "
                     f"API_SPEC §5.8's vocabulary {COMPILERS}"
+                )
+            if scope_exclusion(scope or {}, b, c) is not None:
+                raise ManifestError(
+                    f"{path}: fixtures[{fid}].required[{b}] names {c!r}, which scope_excluded "
+                    f"takes out of the tier"
                 )
 
     for ex in fx.get("named_exclusions") or []:
@@ -595,7 +658,7 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
             )
 
     for b in bindings_required:
-        if "native" in (req.get(b) or []):
+        if "native" in (req.get(b) or []) or scope_exclusion(scope or {}, b, "native") is not None:
             continue
         if excluded_reason(fx, b, "native") is None:
             raise ManifestError(
@@ -781,15 +844,16 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
             f"fixture {fx['id']}: model {fx['model']!r} in {path} declares no inline "
             f"assertions, so there is nothing for this tier to gate"
         )
-    scope = fx.get("lean_assertion_exclusions", {})
     variables = {a["variable"] for a in out}
-    used = {v: exclusion_key(scope, v) for v in variables}
-    unknown = scope.keys() - set(used.values())
-    if unknown or None not in used.values():
-        raise ManifestError(
-            f"fixture {fx['id']}: lean_assertion_exclusions leaves no assertions "
-            f"or names unknown variables {sorted(unknown)}"
-        )
+    for key in (LEAN_EXCLUSIONS, JAX_EXCLUSIONS):
+        scope = fx.get(key, {})
+        used = {v: exclusion_key(scope, v) for v in variables}
+        unknown = scope.keys() - set(used.values())
+        if unknown or None not in used.values():
+            raise ManifestError(
+                f"fixture {fx['id']}: {key} leaves no assertions "
+                f"or names unknown variables {sorted(unknown)}"
+            )
     return out
 
 
@@ -814,10 +878,31 @@ def exclusion_key(scope: dict[str, str], variable: str) -> str | None:
     return next((k for k in (variable, variable.partition("[")[0]) if k in scope), None)
 
 
-def lean_assertion_exclusions(fx: dict, binding: str, compiler: str) -> dict[str, str]:
+def assertion_exclusions(fx: dict, binding: str, compiler: str) -> dict[str, str]:
+    """The `{variable: reason}` map of assertions this participant is not held to."""
     if binding == "lean" and compiler == "interpreter":
-        return fx.get("lean_assertion_exclusions", {})
+        return fx.get(LEAN_EXCLUSIONS, {})
+    if compiler == "jax":
+        return fx.get(JAX_EXCLUSIONS, {})
     return {}
+
+
+def assertion_scales(rows: Iterable[dict], value: str) -> dict[tuple[str, str], float]:
+    """The largest magnitude the assertions of one test carry in ``value``, per
+    ``(test_id, field)``: the scale a per-compiler tolerance floor is taken from."""
+    by_test: dict[str, dict[str, float]] = {}
+    for i, row in enumerate(rows):
+        try:
+            number = _num(row.get(value))
+        except (TypeError, ValueError):
+            continue
+        # The index keeps two assertions on one element (two times, two reductions) apart.
+        by_test.setdefault(str(row["test_id"]), {})[f"{row.get('variable')}[{i}]"] = number
+    return {
+        (test, field): scale
+        for test, values in by_test.items()
+        for field, scale in field_scales(values).items()
+    }
 
 
 def _resolve_bound(field: str, a_tol: dict, test_tol: dict, model_tol: dict) -> Any:
@@ -1024,7 +1109,7 @@ def compare_fixture(
             golden_by_key[_key(g)] = g
         else:
             problems.append(f"malformed golden entry {g!r}")
-    scope = lean_assertion_exclusions(fx, binding, compiler)
+    scope = assertion_exclusions(fx, binding, compiler)
     excluded = [
         {
             "test_id": a["test_id"],
@@ -1037,8 +1122,25 @@ def compare_fixture(
     ]
     authored_by_key = {_key(a): a for a in authored if exclusion_key(scope, a["variable"]) is None}
 
+    # A `lean` exclusion means the interpreter reports nothing for the assertion. A
+    # compiler reports every assertion, so an excluded one that now passes shows
+    # that its entry has to go.
+    if compiler in STALE_EXCLUSION_FAILS:
+        for a in excluded:
+            got = by_key.pop((a["test_id"], a["assertion_idx"]), None)
+            if got is None or got.get("passed") is True:
+                problems.append(
+                    f"{a['test_id']}#{a['assertion_idx']} ({a['variable']}): excluded for "
+                    f"{compiler} in `{JAX_EXCLUSIONS}`, but the adapter "
+                    f"{'reported no result' if got is None else 'passed it; remove the entry'}"
+                )
+
+    expected_scales = assertion_scales(authored, "expected")
+    golden_scales = assertion_scales(golden_by_key.values(), "actual")
+
     checked = 0
     for key, want in authored_by_key.items():
+        field = (key[0], field_name(want["variable"]))
         label = f"{key[0]}#{key[1]} ({want['variable']})"
         got = by_key.get(key)
         if got is None:
@@ -1057,7 +1159,11 @@ def compare_fixture(
                 f"passed={case['passed']}: {got.get('message', '')}"
             )
             continue
-        if case is None and not passed:
+        if (
+            case is None
+            and not passed
+            and not _admitted_by_floor(raw, want, compiler, expected_scales[field])
+        ):
             problems.append(
                 f"{label}: the binding's own §6.6.3 predicate FAILED — actual {raw!r} vs "
                 f"the document's expected {want['expected']!r}: {got.get('message', '')}"
@@ -1108,6 +1214,7 @@ def compare_fixture(
                 f"{fault} — the golden is malformed; re-mint it"
             )
             continue
+        golden_atol = compiler_atol(compiler, atol, golden_scales[field])
         agrees = within if case is None else is_declared_value
         # The Lean model computes its own goldens in exact or once-rounded
         # arithmetic, so it reproduces them bit for bit, the sign of a zero too.
@@ -1115,7 +1222,7 @@ def compare_fixture(
         same = (
             actual.hex() == reference.hex()
             if binding == owner == "lean"
-            else agrees(actual, reference, rtol, atol)
+            else agrees(actual, reference, rtol, golden_atol)
         )
         if not same:
             problems.append(
@@ -1143,12 +1250,29 @@ def compare_fixture(
     if ex is not None:
         # An exclusion that no longer excludes anything is an IMPROVEMENT, and
         # reporting it as a failure would fail the binding that got better. It
-        # is a visible note so the ledger entry gets trimmed by hand.
-        record["stale_exclusion"] = (
+        # is a visible note so the ledger entry gets trimmed by hand, except for a
+        # compiler whose list of exclusions has to reach zero.
+        stale = (
             f"{binding}/{compiler} is named as excluded ({ex['code']}) but ran this fixture "
             f"cleanly; the ledger entry is stale and should be trimmed"
         )
+        if compiler in STALE_EXCLUSION_FAILS:
+            return {**record, "status": "fail", "problems": [stale]}
+        record["stale_exclusion"] = stale
     return record
+
+
+def _admitted_by_floor(raw: Any, want: dict, compiler: str, field_scale: float) -> bool:
+    """Whether a value its binding reported as FAILED lies outside the document's
+    band and inside the one the compiler's tolerance floor gives."""
+    try:
+        actual = _num(raw)
+    except (TypeError, ValueError):
+        return False
+    atol = compiler_atol(compiler, want["atol"], field_scale)
+    return not within(actual, want["expected"], want["rtol"], want["atol"]) and within(
+        actual, want["expected"], want["rtol"], atol
+    )
 
 
 def _golden_fault(
@@ -1575,13 +1699,20 @@ def run_suite(
     manifest = load_manifest(manifest_path)
     fixtures = manifest["fixtures"]
     required = set(manifest["bindings_required"])
+    scope = manifest.get("scope_excluded", {})
     if not bindings:
         # The optional participants (`lean`) join every default run; see
         # conformance_lib.OPTIONAL_BINDINGS.
-        bindings = with_optional_bindings(sorted(required))
+        bindings = with_optional_bindings(
+            sorted(b for b in required if scope_exclusion(scope, b, compiler) is None)
+        )
     for b in bindings:
         if b not in ALL_BINDINGS:
             _eprint(f"error: unknown binding {b!r}; known: {ALL_BINDINGS}")
+            return 2
+        excluded = scope_exclusion(scope, b, compiler)
+        if excluded is not None:
+            _eprint(f"error: this tier scope-excludes {b}/{compiler}: {excluded}")
             return 2
 
     rtol = float(manifest["tolerances"]["golden_rtol"])
@@ -2046,7 +2177,7 @@ def snapshot_covers(manifest: dict, fx: dict, binding: str) -> bool:
     in scope, the property gates it, and its conforming outcome is a build rather
     than a fault."""
     return (
-        binding not in manifest.get("scope_excluded", {})
+        scope_exclusion(manifest.get("scope_excluded", {}), binding, LOWERING_COMPILER) is None
         and property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
         and expected_fault_code(fx, binding) is None
         and property_exclusion(fx, "lowering_snapshot", binding, LOWERING_COMPILER) is None
@@ -2428,11 +2559,15 @@ def self_test(manifest_path: Path) -> int:
     # compilation, or the tier no longer has the binding in scope.
     import argparse
 
-    named.pop("property_exclusions", None)
-    named["named_exclusions"][0]["code"] = "unsupported_construct"
-    only = {**manifest, "bindings_required": ["julia"], "fixtures": [named]}
-    built = {**named, "required": {"julia": ["native"]}, "named_exclusions": []}
-    out_of_scope = {"scope_excluded": {"julia": "self-test control"}, "fixtures": [built]}
+    snapshot_fixture = copy.deepcopy(named)
+    snapshot_fixture.pop("property_exclusions", None)
+    snapshot_fixture["named_exclusions"][0]["code"] = "unsupported_construct"
+    only = {**manifest, "bindings_required": ["julia"], "fixtures": [snapshot_fixture]}
+    built = {**snapshot_fixture, "required": {"julia": []}, "named_exclusions": []}
+    out_of_scope = {
+        "scope_excluded": {"julia": {"compilers": ["native"], "reason": "self-test control"}},
+        "fixtures": [built],
+    }
     for label, variant in (("refusal", only), ("scope-exclusion", {**only, **out_of_scope})):
         with tempfile.TemporaryDirectory() as directory:
             mp = Path(directory) / "manifest.json"
@@ -2459,6 +2594,7 @@ def self_test(manifest_path: Path) -> int:
 
     _authored_verdict_controls(check, manifest, manifest_path, fx, authored, good, rtol, atol)
     _golden_controls(check, fx, authored, golden, good, rtol, atol)
+    _jax_controls(check, fx, named, refusal)
     _declared_case_controls(check, fx, authored[0], rtol, atol)
     _availability_controls(check, manifest, fx, golden, authored, good, rtol, atol)
     _optional_participant_controls(check, manifest_path, manifest, fx, golden, authored, rtol, atol)
@@ -2634,6 +2770,58 @@ def _no_golden_controls(
             f"control/{nfx['id']}/no-golden-fixture-holds-to-the-document",
             "the document's own expectation did not gate a fixture that carries no golden",
         )
+
+
+def _jax_controls(check: Any, fx: dict, named: dict, refusal: dict) -> None:
+    """The tolerance floor of the `jax` compiler and its exclusions, which fail as
+    soon as they stop holding. Run on an exact band and a field `x` that holds an
+    exact zero beside a large value, where the floor is the whole tolerance."""
+    want = {"declared": None, "test_id": "t", "rtol": 0.0, "atol": 0.0}
+    authored = [
+        {**want, "assertion_idx": 1, "variable": "x", "expected": 1000.0},
+        {**want, "assertion_idx": 2, "variable": "x", "expected": 0.0},
+        {**want, "assertion_idx": 3, "variable": "y", "expected": 0.0},
+    ]
+    golden = {"assertions": [{**a, "actual": a["expected"]} for a in authored]}
+    floor = compiler_atol("jax", 0.0, 1000.0)
+    clean = {k: v for k, v in fx.items() if k not in (JAX_EXCLUSIONS, "named_exclusions")}
+
+    def gate(idx: int, actual: float, compiler: str = "jax", fixture: dict = clean, **row: Any):
+        rows = [{**a, "passed": True, "actual": a["expected"]} for a in authored]
+        rows[idx].update({"actual": actual, "passed": actual == authored[idx]["expected"], **row})
+        args = (golden, authored, 0.0, 0.0, "python", compiler)
+        return compare_fixture(fixture, {"assertions": rows}, *args)["status"]
+
+    for ok, label in (
+        (gate(1, 0.5 * floor) == "ok", "residue-beside-a-large-value-admitted"),
+        (gate(1, 0.5 * floor, "native") == "fail", "floor-is-not-for-native"),
+        (gate(1, 10.0 * floor) == "fail", "value-outside-the-floor-rejected"),
+        (gate(2, 0.5 * floor) == "fail", "floor-is-per-field"),
+        (gate(1, 0.5 * floor, passed=True) == "fail", "broken-predicate-rejected"),
+        (gate(0, math.inf) == "fail", "infinity-rejected"),
+    ):
+        check(ok, f"control/jax/{label}", "the tolerance floor gave the wrong verdict")
+
+    listed = {**clean, JAX_EXCLUSIONS: {"y": "self-test control"}}
+    check(
+        gate(2, 1.0, fixture=listed) == "ok" and gate(1, 1.0, fixture=listed) == "fail",
+        "control/jax/excluded-assertion-is-the-only-one-excused",
+        "an assertion exclusion excused the wrong assertion",
+    )
+    check(
+        gate(2, 0.0, fixture=listed) == "fail",
+        "control/jax/excluded-assertion-that-passes-rejected",
+        "a stale assertion exclusion was accepted",
+    )
+    entry = {**named["named_exclusions"][0], "binding": "python", "compilers": ["jax"]}
+    refusing = {**clean, "required": {}, "named_exclusions": [entry]}
+    check(
+        compare_fixture(refusing, refusal, golden, authored, 0.0, 0.0, "python", "jax")["status"]
+        == "ok"
+        and gate(1, 0.0, fixture=refusing) == "fail",
+        "control/jax/excluded-fixture-that-runs-rejected",
+        "a named exclusion was not honoured, or a stale one was accepted",
+    )
 
 
 def _fault_exclusion_controls(
@@ -3154,6 +3342,14 @@ def _lowering_record_controls(check: Any, binding: str) -> None:
         ("counted", {"fixtures": [fixture]}, (1, 1, 2)),
         ("not-required", {"fixtures": [{**fixture, "required": {}}]}, (0, 0, 3)),
         ("scope-excluded", {"fixtures": [fixture], "scope_excluded": {binding: ""}}, (0, 0, 3)),
+        (
+            "jax-excluded",
+            {
+                "fixtures": [fixture],
+                "scope_excluded": {binding: {"compilers": ["jax"], "reason": "self-test"}},
+            },
+            (1, 1, 2),
+        ),
     ):
         counts = lowering_coverage(manifest, authored, snapshot, binding)
         check(

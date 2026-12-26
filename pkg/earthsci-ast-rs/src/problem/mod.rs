@@ -295,6 +295,9 @@ pub enum Compiler {
     /// A lambdified SymPy scalar right-hand side. Python only; refused here
     /// with `compiler_unavailable`.
     Sympy,
+    /// A right-hand side compiled through JAX. Python only; refused here with
+    /// `compiler_unavailable`.
+    Jax,
 }
 
 impl Compiler {
@@ -307,6 +310,7 @@ impl Compiler {
             Compiler::Xla => "xla",
             Compiler::Mtk => "mtk",
             Compiler::Sympy => "sympy",
+            Compiler::Jax => "jax",
         }
     }
 
@@ -320,6 +324,7 @@ impl Compiler {
             "xla" => Some(Compiler::Xla),
             "mtk" => Some(Compiler::Mtk),
             "sympy" => Some(Compiler::Sympy),
+            "jax" => Some(Compiler::Jax),
             _ => None,
         }
     }
@@ -368,6 +373,7 @@ impl Compiler {
             Compiler::Xla,
             Compiler::Mtk,
             Compiler::Sympy,
+            Compiler::Jax,
         ]
     }
 }
