@@ -68,6 +68,37 @@
         ]
       }
     ],
+    "exact_calendar": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 9,
+            "instructions": 32
+          },
+          "passes": {
+            "fuse": 23,
+            "kept_reach": 27,
+            "value_numbering": 11
+          },
+          "rules": [
+            "observed ExactCalendar.day_misses: const, taped",
+            "observed ExactCalendar.era_start: const, taped",
+            "observed ExactCalendar.hour_misses: const, taped",
+            "observed ExactCalendar.instant: const, taped",
+            "observed ExactCalendar.midnights: const, taped",
+            "observed ExactCalendar.minute_misses: const, taped",
+            "observed ExactCalendar.month_misses: const, taped",
+            "observed ExactCalendar.second_misses: const, taped",
+            "observed ExactCalendar.year_misses: const, taped",
+            "state derivative D(ExactCalendar.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "recent_days_and_eras",
+          "before_the_epoch"
+        ]
+      }
+    ],
     "hour_template": [
       {
         "lowering": {
