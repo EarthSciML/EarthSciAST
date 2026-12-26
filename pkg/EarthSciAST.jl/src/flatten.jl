@@ -1039,23 +1039,29 @@ function _flatten_for_build(
     throw(refusal)
 end
 
-# The flat names of the reaction-system species `file` collects as states of
-# `flat` (a constant species is a parameter), after any merge rename.
-function _flat_species(file::EsmFile, flat::FlattenedSystem)
-    renames = flat.metadata.merged_variable_renames
+# The scoped names of every species of `file`'s reaction systems, at any depth.
+function _species_names(file::EsmFile)
     species = Set{String}()
     function visit(rs::ReactionSystem, prefix::String)
         for sp in rs.species
-            n = get(renames, "$prefix.$(sp.name)", "$prefix.$(sp.name)")
-            haskey(flat.state_variables, n) && push!(species, n)
+            push!(species, "$prefix.$(sp.name)")
         end
         for (k, sub) in rs.subsystems
-            visit(sub, "$prefix.$k")
+            sub isa ReactionSystem && visit(sub, "$prefix.$k")
         end
         return nothing
     end
     file.reaction_systems === nothing || foreach(((k, rs),) -> visit(rs, k), pairs(file.reaction_systems))
     return species
+end
+
+# Those `file` collects as states of `flat` (a constant species is a parameter),
+# after any merge rename.
+function _flat_species(file::EsmFile, flat::FlattenedSystem)
+    renames = flat.metadata.merged_variable_renames
+    return Set{String}(
+        n for n in (get(renames, s, s) for s in _species_names(file)) if haskey(flat.state_variables, n)
+    )
 end
 
 """
@@ -1455,6 +1461,7 @@ function _apply_coupling!(st::FlattenState)
     end
 
     solved_for = collect(keys(st.states))
+    species = _species_names(file)
     for entry in file.coupling
         entry isa CouplingOperatorCompose || continue
         _compose_renames!(
@@ -1462,7 +1469,7 @@ function _apply_coupling!(st::FlattenState)
             _apply_operator_compose!(
                 st.equations, entry, st.states, st.observeds;
                 renames = st.merged_renames, components = st.components,
-                index_sets = file.index_sets, registry = st.template_registry
+                index_sets = file.index_sets, registry = st.template_registry, species = species
             )
         )
     end

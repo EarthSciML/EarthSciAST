@@ -248,8 +248,9 @@ Apply a `CouplingOperatorCompose` entry (esm-libraries-spec §4.7.1): every
 equation of the B systems (`systems[2:end]`) is merged into A's (`systems[1]`)
 equation for the same quantity, `rhs_A + factor * rhs_B` (step 4).
 
-1. Each B `_var` template is cloned once per state variable of A, in A's
-   declaration order, where it stands (step 3; [`_expand_placeholders`](@ref)).
+1. Each B `_var` template is cloned once per ODE state of A, in A's
+   declaration order, where it stands (step 3; [`_placeholder_targets`](@ref),
+   [`_expand_placeholders`](@ref)).
 2. Each B equation is matched to an A equation, in precedence order: DIRECT
    (same dependent variable), then `translate` (keyed by A's names, valued by
    B's, each endpoint qualified against its system and retargeted through the
@@ -274,7 +275,8 @@ equation for the same quantity, `rhs_A + factor * rhs_B` (step 4).
    Unmatched B equations stay where they are.
 
 `components` is the document's component order, and `registry` the merged
-operator registry its references name. Returns the renames this entry
+operator registry its references name; `species` holds the flat names of the
+document's reaction-system species. Returns the renames this entry
 made, for the caller's document-wide record.
 """
 function _apply_operator_compose!(
@@ -285,7 +287,7 @@ function _apply_operator_compose!(
         renames::AbstractDict = OrderedDict{String, String}(),
         components::Vector{String},
         index_sets::AbstractDict = OrderedDict{String, IndexSet}(),
-        registry = nothing
+        registry = nothing, species::AbstractSet{String} = Set{String}()
     )
     length(entry.systems) >= 2 || return OrderedDict{String, String}()
     a_name = entry.systems[1]
@@ -294,7 +296,7 @@ function _apply_operator_compose!(
         _inverse_translate(entry.translate, a_name, entry.systems[2]), renames
     )
     expanded = _expand_placeholders(
-        pool, b_names, String[k for k in keys(states) if _component_root(k) == a_name]
+        pool, b_names, _placeholder_targets(pool, states, observeds, species, a_name)
     )
     shape_of(name) = (v = get(states, name, get(observeds, name, nothing)); v === nothing ? nothing : v.shape)
     matches, authored, unmatched =
@@ -340,6 +342,25 @@ struct _ComposeMatch
     target::String
     factor::Float64
     bare::Bool
+end
+
+"""
+    _placeholder_targets(pool, states, observeds, species, a_name) -> Vector{String}
+
+The states of the component `a_name` that `_var` stands for, in document order:
+its ODE states (esm-spec §6.3.1, §6.4), never an observed or algebraic unknown.
+An equation of another component may be the one that differentiates a state, and
+a species is an ODE state whether or not a reaction changes it.
+"""
+function _placeholder_targets(pool::Vector{_FlatEq}, states, observeds, species, a_name::AbstractString)
+    differentiated = Set{String}()
+    for fe in pool
+        _derivative_node(fe.eq.lhs) === nothing || push!(differentiated, something(lhs_dependent_variable(fe.eq.lhs), ""))
+    end
+    return String[
+        name for name in keys(states) if _component_root(name) == a_name &&
+            !haskey(observeds, name) && (name in species || name in differentiated)
+    ]
 end
 
 # esm-libraries-spec §4.7.1 step 3: each `_var` template a B system authored,
