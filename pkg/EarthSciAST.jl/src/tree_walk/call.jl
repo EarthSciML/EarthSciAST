@@ -1655,7 +1655,10 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     # tree parallel to that syntax: a prepared array lift can turn an operand
     # into a faq whose term has no corresponding raw `expr` field.
     body = _tpl_close(tt, def.name, decl, Dict{String, Any}(); lift_arrays = false).body
-    h = _tpl_skel_node!(tt, parts, body, decl.body)
+    # Equal calls in this definition share both the header and its forwarding
+    # parts. Otherwise each level of f(x) + f(x) doubles the parts again.
+    refs = (intern = _InternCtx(), headers = IdDict{OpExpr, ASTExpr}())
+    h = _tpl_skel_node!(tt, parts, refs, body, decl.body)
     h === nothing && return nothing
     raw = tt.reg[name]
     for (k, pb) in enumerate(parts)
@@ -1778,7 +1781,7 @@ function _tpl_nested_prefix(tt::_TplTable, e::OpExpr)
     return reconstruct(inner; output_idx = e.output_idx, ranges = merge(e.ranges, inner.ranges))
 end
 
-function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
+function _tpl_skel_node!(tt::_TplTable, parts, refs, e, raw)
     e isa OpExpr || return nothing
     _constant_array_operand(tt, e) === nothing || return e
     if _is_faq_op(e.op) && e.output_idx !== nothing && !isempty(e.output_idx)
@@ -1793,7 +1796,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         rx = _raw_get(raw, "expr")
         rx === nothing && return nothing
         if (prefix = _tpl_nested_prefix(tt, e)) !== nothing
-            return _tpl_skel_node!(tt, parts, prefix, rx)
+            return _tpl_skel_node!(tt, parts, refs, prefix, rx)
         end
         le = _tpl_leaf!(parts, rx)
         lf = nothing
@@ -1828,7 +1831,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
                     (_is_faq_op(v.op) && v.output_idx !== nothing && !isempty(v.output_idx)) ||
                         v.op == "makearray" || (_tpl_is_call(v) && !_tpl_is_elem(v) && !_tpl_scalar_call(tt, v))
                 )
-                _tpl_skel_node!(tt, parts, v, rv[k])
+                _tpl_skel_node!(tt, parts, refs, v, rv[k])
             else
                 # A scalar region value: one leaf.
                 _tpl_leaf!(parts, rv[k])
@@ -1842,6 +1845,8 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         # A whole-array reference in the body: its template's skeleton with
         # its parameters read as its bindings; each of its parts a part here
         # whose body is that part's call with this reference's bindings.
+        key = _intern_expr(e, refs.intern)
+        haskey(refs.headers, key) && return refs.headers[key]
         sk = _tpl_skel(tt, e.name)
         sk === nothing && return nothing
         h, n = sk
@@ -1857,7 +1862,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
                 )
             )
         end
-        return _tpl_subst_scoped(h, lm, IdDict{OpExpr, ASTExpr}())
+        return refs.headers[key] = _tpl_subst_scoped(h, lm, IdDict{OpExpr, ASTExpr}())
     end
     if _tpl_skel_glue(e) && any(a -> _tpl_skel_holds_array(tt, a), e.args)
         # An elementwise operator over arrays (`sqrt(D1x(u)^2 + D1y(u)^2)`,
@@ -1876,7 +1881,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
             elseif a isa NumExpr || a isa IntExpr
                 a
             elseif _tpl_skel_holds_array(tt, a)
-                _tpl_skel_node!(tt, parts, a, ra[j])
+                _tpl_skel_node!(tt, parts, refs, a, ra[j])
             else
                 _tpl_leaf!(parts, ra[j])
             end

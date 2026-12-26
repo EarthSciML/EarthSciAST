@@ -220,6 +220,25 @@ end
     @test E._constant_array_operand(tt, prepared) === E._constant_array_operand(tt, alias_body)
 end
 
+@testset "repeated array references share skeleton parts per binding" begin
+    operators = Dict{String, Any}()
+    define(a, b) = Dict("params" => ["x"], "body" => Dict("op" => "+", "args" => Any[a, b]))
+    ref(i, x) = merge(_rca_ref("f$i"), Dict("bindings" => Dict("x" => x)))
+    operators["f0"] = define(
+        Dict("op" => "const", "args" => [], "value" => [1, 2]),
+        Dict("op" => "sin", "args" => ["x"])
+    )
+    for i in 1:10
+        operators["f$i"] = define(ref(i - 1, "x"), ref(i - 1, "x"))
+    end
+    operators["distinct"] = define(ref(10, "x"), ref(10, 2))
+    tt = E._TplTable(operators)
+    header, parts = E._tpl_skel(tt, "f10")
+    @test parts == 1
+    @test header.args[1] === header.args[2]
+    @test last(E._tpl_skel(tt, "distinct")) == 2
+end
+
 @testset "reference to a const array is the literal" begin
     @testset "every position, n = $n" for n in (2, 5)
         tbl = _rca_table(n)
