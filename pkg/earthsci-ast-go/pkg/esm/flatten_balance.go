@@ -27,8 +27,9 @@ import (
 // one, or that some equation writes element-wise — counts as one unknown, and
 // all the equations writing it as one equation. When the count balances, the
 // regions those equations write must cover each arrayed unknown's index space
-// exactly once (checkRegionCover).
-func checkFlattenedBalance(flat *FlattenedSystem) error {
+// exactly once (checkRegionCover), and the right-hand side of a whole-variable
+// one its declared shape (checkShapeCovers).
+func checkFlattenedBalance(flat *FlattenedSystem, lookup shapeLookup) error {
 	arrayed := map[string]bool{}
 	for _, group := range [][]FlattenedVariable{flat.StateVariables, flat.ObservedVariables} {
 		for _, v := range group {
@@ -126,11 +127,7 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 		return err
 	}
 
-	sets := make(map[string]IndexSet, len(flat.IndexSets))
-	for _, s := range flat.IndexSets {
-		sets[s.Name] = s.Set
-	}
-	sizes := intervalSizes(sets)
+	sizes := intervalSizes(flat.indexSetsByName())
 	for _, v := range unknowns {
 		if eqs := writers[v.Name]; len(eqs) > 0 {
 			if err := checkRegionCover(flat.Equations, v, eqs, sizes); err != nil {
@@ -138,7 +135,7 @@ func checkFlattenedBalance(flat *FlattenedSystem) error {
 			}
 		}
 	}
-	return nil
+	return checkShapeCovers(flat, lookup)
 }
 
 // writesElements reports whether a left-hand side writes an array element
@@ -151,6 +148,15 @@ func writesElements(lhs Expression) bool {
 		}
 	})
 	return found
+}
+
+// indexSetsByName is the flattened system's index-set registry as a map.
+func (flat *FlattenedSystem) indexSetsByName() map[string]IndexSet {
+	sets := make(map[string]IndexSet, len(flat.IndexSets))
+	for _, s := range flat.IndexSets {
+		sets[s.Name] = s.Set
+	}
+	return sets
 }
 
 // intervalSizes maps every `interval` index set of known integer size to it.
@@ -406,49 +412,58 @@ func commonIndex(a, b regionBox, k int) (int64, bool) {
 	return index.Int64(), true
 }
 
-// stripsCover certifies an exact strip partition by chaining projected intervals.
+// stripsCover certifies an exact strip partition by chaining ranges along its
+// only varying axis, one chain per residue class of their common step.
 func stripsCover(boxes []regionBox, space regionBox) bool {
 	if len(boxes) < 2 {
 		return false
 	}
-	axis := -1
-	for d := range space.lo {
-		if boxes[0].lo[d] != space.lo[d] || boxes[0].hi[d] != space.hi[d] {
-			axis = d
-			break
-		}
+	spans := func(b regionBox, d int) bool {
+		return b.lo[d] == space.lo[d] && b.hi[d] == space.hi[d] && b.stepAt(d) == 1
 	}
-	if axis < 0 {
+	axis := 0
+	for axis < len(space.lo) && spans(boxes[0], axis) {
+		axis++
+	}
+	if axis == len(space.lo) {
 		return false
 	}
+	var stride int64
 	ends := make(map[int64]int64)
 	for _, b := range boxes {
-		if !b.dense() {
-			return false
-		}
 		for d := range space.lo {
-			if d != axis && (b.lo[d] != space.lo[d] || b.hi[d] != space.hi[d]) {
+			if d != axis && !spans(b, d) {
 				return false
 			}
 		}
 		lo, hi := b.lo[axis], b.hi[axis]
+		// A single index has no spacing and joins any chain.
+		if lo != hi {
+			step := b.stepAt(axis)
+			if stride != 0 && step != stride {
+				return false
+			}
+			stride = step
+		}
 		if _, exists := ends[lo]; exists {
 			return false
 		}
 		ends[lo] = hi
 	}
-	next, stop := space.lo[axis], space.hi[axis]
-	for i := range boxes {
-		hi, ok := ends[next]
-		if !ok {
-			return false
+	stride = max(stride, 1)
+	// A missing start fails at once, so a large step still costs O(boxes).
+	start, stop := space.lo[axis], space.hi[axis]
+	for class := start; class <= stop && class-start < stride; class++ {
+		for next := class; next <= stop; {
+			hi, ok := ends[next]
+			if !ok {
+				return false
+			}
+			delete(ends, next)
+			next = hi + stride
 		}
-		if hi == stop {
-			return i == len(boxes)-1
-		}
-		next = hi + 1
 	}
-	return false
+	return len(ends) == 0
 }
 
 // dense reports whether every axis of the box has step 1.

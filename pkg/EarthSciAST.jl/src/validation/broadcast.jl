@@ -30,12 +30,17 @@ through element-wise (scalar) operators; an explicit `index` gather, a
 relational or geometry kernel, and an unlowered rewrite target each consume
 their operands WHOLE under their own contract and are not element-wise
 positions.
+
+A right-hand side that does not cover its unknown's declared shape is reported
+under the same code ([`_shape_cover_mismatch`](@ref)).
 """
 function validate_broadcast_semantics(file::EsmFile)::Vector{StructuralError}
     errors = StructuralError[]
     if file.models !== nothing
         for model_name in sort!(collect(keys(file.models)))
-            _check_model_broadcasts!(errors, file.models[model_name], _pointer("", "models", model_name))
+            path = _pointer("", "models", model_name)
+            _check_model_broadcasts!(errors, file.models[model_name], path)
+            _foreach_component((m, p, _) -> _check_declared_shape_cover!(errors, file, m, p), file.models[model_name], path)
         end
     end
     if file.reaction_systems !== nothing

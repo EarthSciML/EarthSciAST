@@ -248,6 +248,7 @@ CASES: list[tuple[str, str, str]] = [
             "compose_definitions_bare_name",
             "compose_definitions_whole",
             "compose_definition_with_derivative",
+            "compose_translated_definition_with_derivative",
             "compose_definition_placeholder",
             # The right-hand side of either definition may be a call.
             "compose_called_definition_first",

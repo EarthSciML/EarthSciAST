@@ -306,7 +306,7 @@ function _expand_inline_array_ics(
             )
         )
         _check_inline_shape(name, v, var.shape, index_sets, "initial_conditions")
-        vals = Array{Float64}(undef, size(v))
+        vals = Array{Float64}(undef, size(v))::Array{Float64}
         for I in CartesianIndices(v)
             vals[I] = Float64(v[I])
         end
@@ -462,8 +462,7 @@ function _normalize_const_array_keys(model::Model, const_arrays::AbstractDict)
     isempty(shaped) && return const_arrays
     table = NameTable(shaped; namespaces = _override_namespaces(shaped; model = model))
     claims = Dict{String, Vector{String}}()
-    for rawk in keys(const_arrays)
-        k = String(rawk)
+    for k in _key_names(const_arrays)
         haskey(model.variables, k) && continue    # an exact name
         r = resolve_key(table, k)
         r.how === :unknown && continue             # designates no shaped parameter

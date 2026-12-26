@@ -591,32 +591,38 @@ function commonElement(a: Box, b: Box): number[] | undefined {
   return element
 }
 
-/** Certify an exact strip partition by chaining projected intervals. */
+/**
+ * Certify an exact strip partition by chaining ranges along its only varying
+ * axis, one chain per residue class of their common step.
+ */
 function stripsCover(boxes: readonly { box: Box }[], space: Box): boolean {
-  if (boxes.length < 2) return false
-  const first = boxes[0]!.box
-  if (first.length !== space.length) return false
-  const axis = space.findIndex(([lo, hi], d) => first[d]![0] !== lo || first[d]![1] !== hi)
+  if (boxes.length < 2 || boxes[0]!.box.length !== space.length) return false
+  const spans = (box: Box, d: number): boolean =>
+    box[d]![0] === space[d]![0] && box[d]![1] === space[d]![1] && box[d]![2] === 1
+  const axis = space.findIndex((_, d) => !spans(boxes[0]!.box, d))
   if (axis < 0) return false
+  let stride: number | undefined
   const ends = new Map<number, number>()
   for (const { box } of boxes) {
-    if (box.some(([, , step]) => step !== 1)) return false
-    if (space.some(([lo, hi], d) => d !== axis && (box[d]![0] !== lo || box[d]![1] !== hi))) {
-      return false
-    }
-    const [lo, hi] = box[axis]!
+    if (space.some((_, d) => d !== axis && !spans(box, d))) return false
+    const [lo, hi, step] = box[axis]!
     if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || ends.has(lo)) return false
+    // A single index has no spacing and joins any chain.
+    if (lo !== hi && (stride ??= step) !== step) return false
     ends.set(lo, hi)
   }
-  const stop = space[axis]![1]
-  let next = space[axis]![0]
-  for (let i = 0; i < boxes.length; i++) {
-    const end = ends.get(next)
-    if (end === undefined) return false
-    if (end === stop) return i === boxes.length - 1
-    next = end + 1
+  stride ??= 1
+  // A missing start fails at once, so a large step still costs O(boxes).
+  const [start, stop] = space[axis]!
+  for (let first = start; first <= stop && first - start < stride; first++) {
+    for (let next = first; next <= stop; ) {
+      const end = ends.get(next)
+      if (end === undefined) return false
+      ends.delete(next)
+      next = end + stride
+    }
   }
-  return false
+  return ends.size === 0
 }
 
 interface BoxIndex {

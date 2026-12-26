@@ -1224,7 +1224,7 @@ function _expression_names!(out::Vector{String}, v)
         name = String(v)
         name in out || push!(out, name)
     elseif v isa AbstractVector
-        foreach(x -> _expression_names!(out, x), v)
+        _each(x -> _expression_names!(out, x), v)
     elseif v isa AbstractDict
         for key in ("lhs", "rhs", "args")
             child = get(v, key, get(v, Symbol(key), nothing))

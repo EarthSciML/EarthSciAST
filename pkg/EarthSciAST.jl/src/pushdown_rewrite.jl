@@ -175,8 +175,7 @@ function _pd_local_names(doc)
     models = doc isa AbstractDict ? get(doc, "models", nothing) : nothing
     models isa AbstractDict || return doc
     out = nothing
-    for mname in collect(keys(models))
-        m = models[mname]
+    for (mname, m) in models
         m isa AbstractDict || continue
         vars = get(m, "variables", nothing)
         vars isa AbstractDict || continue
@@ -184,7 +183,7 @@ function _pd_local_names(doc)
         symbols = Set{String}()
         _pd_index_symbols!(symbols, m)
         local_of = Dict{String, String}(
-            prefix * string(v) => string(v) for v in keys(vars) if !(string(v) in symbols)
+            prefix * v => v for v in _key_names(vars) if !(v in symbols)
         )
         for key in ("equations", "initialization_equations")
             eqs = _raw_get(m, key)
@@ -208,12 +207,12 @@ function _pd_index_symbols!(out, x)
         for (k, v) in x
             key = string(k)
             key == "subsystems" && continue
-            key == "ranges" && v isa AbstractDict && union!(out, (string(r) for r in keys(v)))
+            key == "ranges" && v isa AbstractDict && union!(out, _key_names(v))
             key == "output_idx" && v isa AbstractVector && union!(out, (string(r) for r in v if r isa AbstractString))
             _pd_index_symbols!(out, v)
         end
     elseif x isa AbstractVector
-        foreach(v -> _pd_index_symbols!(out, v), x)
+        _each(v -> _pd_index_symbols!(out, v), x)
     end
     return out
 end
@@ -1040,8 +1039,7 @@ function _pd_rewrite_rects!(node, rectmap::AbstractDict)
         if get(node, "op", nothing) == APPLY_EXPRESSION_TEMPLATE_OP
             b = get(node, "bindings", nothing)
             if b isa AbstractDict
-                for k in collect(keys(b))
-                    v = b[k]
+                for (k, v) in _dict_entries(b)
                     v isa AbstractString && haskey(rectmap, v) && (b[k] = rectmap[v])
                 end
             end
@@ -1392,21 +1390,21 @@ function _pd_gather_defn(
         setname::AbstractString, mfactor::AbstractString,
         index_sets, C::AbstractString
     )
+    trailing = String[String(shape[d]) for d in 2:length(shape)]
     decl = Dict{String, Any}(
-        "type" => "unknown",
-        "shape" => Any[setname; Any[String(t) for t in shape[2:end]]...]
+        "type" => "unknown", "shape" => Any[setname, trailing...]
     )
-    syms = String["pd_t" * string(i - 1) for i in 1:(length(shape) - 1)]
+    syms = String["pd_t" * string(i - 1) for i in eachindex(trailing)]
     ranges = Dict{String, Any}("c" => Dict{String, Any}("from" => setname))
-    for (sym, t) in zip(syms, shape[2:end])
-        (index_sets isa AbstractDict && haskey(index_sets, String(t))) || error(
+    for (sym, t) in zip(syms, trailing)
+        (index_sets isa AbstractDict && haskey(index_sets, t)) || error(
             "projection-pushdown desugar: cannot gather '$(F)' onto the derived " *
                 "support set of '$(C)'. Its declared shape is $(shape), whose trailing " *
                 "entry '$(t)' is not a named index set, so the generated gather has no " *
                 "range to iterate it over. Declare the array's trailing axes as index " *
                 "sets, or keep the value off the cell axis."
         )
-        ranges[sym] = Dict{String, Any}("from" => String(t))
+        ranges[sym] = Dict{String, Any}("from" => t)
     end
     defn = Dict{String, Any}(
         "op" => "faq", "output_idx" => Any[Any["c"]; Any[s for s in syms]...],
@@ -1691,8 +1689,7 @@ function _pushdown_provider_gates(doc::AbstractDict, providers)
     isempty(bound) && return gates
 
     arrays = _pushdown_gated_arrays(doc, applies, gset)
-    for k0 in keys(providers)
-        k = String(k0)
+    for k in _key_names(providers)
         haskey(bound, k) || continue
         haskey(arrays, k) || continue
         axes = _pushdown_gate_axes(doc, bound[k], gset, gaxis, arrays[k])

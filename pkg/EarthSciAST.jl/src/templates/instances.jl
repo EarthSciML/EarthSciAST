@@ -35,7 +35,7 @@ end
 
 function _canonical_write(io::IO, x)
     if _is_object(x)
-        ks = sort!(String[string(k) for (k, _) in pairs(x)])
+        ks = _str_keys(x)
         print(io, "{")
         for (i, k) in enumerate(ks)
             i > 1 && print(io, ",")

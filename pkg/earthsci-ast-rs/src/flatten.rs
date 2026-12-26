@@ -74,7 +74,7 @@ pub enum FlattenError {
     /// equation with no `operator_compose` rule to merge them, or a state has
     /// more than one initial condition `ic(x)` (esm-libraries-spec §4.7.5
     /// step 4). `species` names the states; `message` says which conflict.
-    #[error("{message}")]
+    #[error("[conflicting_derivative] {message}")]
     ConflictingDerivative {
         species: Vec<String>,
         message: String,
@@ -1358,6 +1358,98 @@ pub(crate) fn check_flattened_balance(
     Ok(())
 }
 
+/// Refuse an `output_idx` that names a symbol twice (esm-spec §4.3.1), and a
+/// definition, a `D(u)` right-hand side or an explicit initial condition that
+/// does not cover the declared shape ([`crate::shape_cover`]).
+///
+/// Reads the equations as they stand before [`lift_elementwise_applications`]:
+/// a lifted right-hand side is a `faq` over the declared shape whatever its
+/// body holds, so an array of another extent inside it would go unseen.
+fn check_shape_cover(
+    parts: &AssembledParts,
+    registry: &IndexMap<String, serde_json::Value>,
+    index_sets: &IndexMap<String, IndexSet>,
+) -> Result<(), FlattenError> {
+    use crate::shape_cover::{Target, mismatch, repeated_message, repeated_output_index};
+    use crate::validate::StructuralErrorCode;
+    let refusal = |code, message, details| {
+        FlattenError::Structural(Box::new(crate::validate::StructuralError {
+            path: String::new(),
+            code,
+            message,
+            details,
+        }))
+    };
+    let instances = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+    );
+    let repeated = |site: &dyn Fn() -> String, e: &Expr| match repeated_output_index(e) {
+        None => Ok(()),
+        Some((outputs, symbol)) => Err(refusal(
+            StructuralErrorCode::RepeatedOutputIndex,
+            format!("{}: {}", site(), repeated_message(&outputs, &symbol)),
+            serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+        )),
+    };
+    let equations = || parts.equations.iter().map(|fe| &fe.eq);
+    for eq in equations().chain(&parts.initialization_equations) {
+        let site = || match crate::region_cover::lhs_target(&eq.lhs) {
+            Some((name, _)) => format!("the equation of {name}"),
+            None => format!("the equation of {}", eq.lhs),
+        };
+        for e in [&eq.lhs, &eq.rhs] {
+            repeated(&site, e)?;
+        }
+    }
+    for (name, e) in &parts.field_ics {
+        repeated(&|| format!("the initial condition of {name}"), e)?;
+    }
+    for (name, d) in instances.registry().iter() {
+        if let Some(body) = &d.body {
+            repeated(&|| format!("the definition `{name}`"), body)?;
+        }
+    }
+    let size = |set: &str| index_set_extent(index_sets, set);
+    let whole = equations().filter_map(|eq| match crate::region_cover::lhs_target(&eq.lhs) {
+        Some((name, false)) => Some((name, &eq.rhs, Target::Whole)),
+        _ => None,
+    });
+    let initial = parts
+        .field_ics
+        .iter()
+        .map(|(name, e)| (name.as_str(), e, Target::Initial));
+    // An equation of the initialization system in solved form gives its
+    // unknown's starting value too.
+    let solved = parts.initialization_equations.iter().filter_map(|eq| {
+        [(&eq.lhs, &eq.rhs), (&eq.rhs, &eq.lhs)]
+            .into_iter()
+            .find_map(|(side, e)| Some((crate::initialization::ic_name(side)?, e, Target::Initial)))
+    });
+    for (name, rhs, target) in whole.chain(initial).chain(solved) {
+        let Some(shape) = parts
+            .state_variables
+            .get(name)
+            .or_else(|| parts.observed_variables.get(name))
+            .and_then(|v| v.shape.as_deref())
+        else {
+            continue;
+        };
+        if let Some(found) = mismatch(rhs, shape, target, &size, &instances) {
+            return Err(refusal(
+                StructuralErrorCode::ArrayShapeMismatch,
+                found.message(name, shape, target),
+                serde_json::json!({
+                    "variable": name,
+                    "result_shape": shape,
+                    "declared_extents": found.declared,
+                    "covered": found.covered,
+                }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// An `equation_count_mismatch` refusal of the whole flattened system.
 fn balance_refusal(message: String, details: serde_json::Value) -> FlattenError {
     FlattenError::Structural(Box::new(crate::validate::StructuralError {
@@ -1628,6 +1720,7 @@ pub(crate) fn flatten_with_original_maps(
     // `field_ics` (esm-libraries-spec §4.7.5 step 4). After 5b′, so an
     // `ic(y) ~ D(x, t)` reaches `field_ics` as `x`'s resolved tendency (step
     // 3a), and before 5c, so classification never sees an `ic` equation.
+    place_initial_references(&mut parts, &index_sets, &mut flat_reg.registry)?;
     extract_field_ics(&mut parts, &index_sets)?;
 
     // No phase writes a shape inferred for an unshaped mixed-rank `ifelse`
@@ -1659,6 +1752,10 @@ pub(crate) fn flatten_with_original_maps(
     // Phase 5g: bring a scaled ANGLE argument of `sin`/`cos`/`tan` to radians
     // (esm-spec §4.8.3, issue #409). See [`normalize_angle_arguments`].
     normalize_angle_arguments(&mut parts);
+
+    // Decided here, on the equations as they are written, and reported after
+    // the balance below.
+    let shape_cover = check_shape_cover(&parts, &flat_reg.registry, &index_sets);
 
     // Phase 5h: write each elementwise template application (esm-spec
     // §9.6.11) as its per-cell `faq`. See [`lift_elementwise_applications`].
@@ -1752,6 +1849,8 @@ pub(crate) fn flatten_with_original_maps(
     if !BALANCE_DEFERRED.with(Cell::get) {
         check_flattened_balance(file, &flat)?;
     }
+    // Never deferred: a build would read a short array outside its range.
+    shape_cover?;
     Ok(flat)
 }
 
@@ -3297,6 +3396,133 @@ fn assemble_output(per_system: Vec<SystemBlock>) -> AssembledParts {
     parts
 }
 
+/// The number of elements of the index set `name`, where it has one.
+fn index_set_extent(index_sets: &IndexMap<String, IndexSet>, name: &str) -> Option<i64> {
+    let size = crate::initialization::index_set_size(index_sets.get(name)?)?;
+    i64::try_from(size).ok()
+}
+
+/// The value `value` of an initial condition of `name` with its aggregations in
+/// `name`'s frame (esm-spec §11.4.3, §4.3.4 rule 1): on the axes their index
+/// sets name, and repeated along the others and along singletons, as in an
+/// equation's right-hand side. An array written out in place that is shorter
+/// than `name` becomes an aggregation over the cells it sets. Done here, so
+/// that every reader of the flattened system sees one box per axis.
+fn place_initial_value(
+    variables: &IndexMap<String, ModelVariable>,
+    index_sets: &IndexMap<String, IndexSet>,
+    name: &str,
+    value: &Expr,
+) -> Result<Expr, FlattenError> {
+    let shape = variables.get(name).and_then(|v| v.shape.as_deref());
+    let Some(shape) = shape.filter(|s| !s.is_empty()) else {
+        return Ok(value.clone());
+    };
+    let size = |set: &str| index_set_extent(index_sets, set);
+    if let Some(cells) = crate::shape_cover::cells_set(value, shape, &size) {
+        return Ok(cells);
+    }
+    match crate::shape_cover::place_in_frame(value, shape) {
+        Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
+        Err(foreign) => Err(FlattenError::Structural(Box::new(
+            crate::validate::StructuralError {
+                path: String::new(),
+                code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
+                message: format!(
+                    "the initial condition of '{name}' holds an aggregation over [{}], and \
+                     '{name}', declared over [{}], has no index set '{}' (esm-spec §4.3.4)",
+                    foreign.sets.join(", "),
+                    shape.join(", "),
+                    foreign.set
+                ),
+                details: serde_json::json!({
+                    "variable": name,
+                    "result_shape": shape,
+                    "missing_index_set": foreign.set,
+                }),
+            },
+        ))),
+    }
+}
+
+/// Put each operator reference in the value of an initial condition in the
+/// frame of its unknown, as the build does for an equation's right-hand side
+/// ([`crate::elementwise_lift::place_misaligned_references`]): the arrays it
+/// computes are read by their index sets' names, and one that covers some of
+/// the unknown's cells by position sets those.
+fn place_initial_references(
+    parts: &mut AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
+    registry: &mut IndexMap<String, serde_json::Value>,
+) -> Result<(), FlattenError> {
+    // Each such equation, its unknown, and whether its value is on the left.
+    let mut found: Vec<(usize, String, bool)> = Vec::new();
+    for (k, fe) in parts.equations.iter().enumerate() {
+        for (target, value, on_left) in [
+            (&fe.eq.lhs, &fe.eq.rhs, false),
+            (&fe.eq.rhs, &fe.eq.lhs, true),
+        ] {
+            if let Some(u) = crate::initialization::ic_name(target)
+                && crate::operator_refs::has_reference(value)
+            {
+                found.push((k, u.to_string(), on_left));
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let instances = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+    );
+    // One over a stepped range stays as written: the build refuses it.
+    found.retain(|(k, _, on_left)| {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        crate::shape_cover::stepped_output(value, &instances).is_none()
+    });
+    let mut model = shapes_model(parts);
+    model
+        .equations
+        .retain(|eq| !crate::initialization::is_initialization_equation(eq));
+    let first = model.equations.len();
+    let size = |set: &str| index_set_extent(index_sets, set);
+    for (k, u, on_left) in &found {
+        let eq = &parts.equations[*k].eq;
+        let value = if *on_left { &eq.lhs } else { &eq.rhs };
+        let shape = model.variables.get(u).and_then(|v| v.shape.as_deref());
+        let cells = shape.and_then(|shape| {
+            crate::shape_cover::cells_set_by_reference(value, shape, &size, &instances)
+        });
+        model.equations.push(Equation {
+            lhs: Expr::operator(ExpressionNode {
+                op: "ic".to_string(),
+                args: vec![Expr::Variable(u.clone())],
+                ..Default::default()
+            }),
+            rhs: cells.unwrap_or_else(|| value.clone()),
+            ..Default::default()
+        });
+    }
+    let sets = index_sets.clone().into_iter().collect();
+    crate::elementwise_lift::place_references_from(first, &mut model, &sets, registry).map_err(
+        |message| {
+            FlattenError::Structural(Box::new(crate::validate::StructuralError {
+                path: String::new(),
+                code: crate::validate::StructuralErrorCode::ArrayShapeMismatch,
+                message,
+                details: serde_json::Value::Null,
+            }))
+        },
+    )?;
+    for ((k, _, on_left), placed) in found.into_iter().zip(model.equations.drain(first..)) {
+        let eq = &mut parts.equations[k].eq;
+        *(if on_left { &mut eq.lhs } else { &mut eq.rhs }) = placed.rhs;
+    }
+    Ok(())
+}
+
 /// Phase 5b″ of [`flatten`]: classify scoped-reference / array `ic` equations
 /// (esm-spec §11.4.1) out of the ordinary equation list into `field_ics`, as
 /// `(target_state, rhs)` — the downstream simulator folds them into `u0` from
@@ -3320,7 +3546,8 @@ fn extract_field_ics(
         if let Some((u, e)) = crate::initialization::explicit_form(&fe.eq)
             && !parts.observed_variables.contains_key(u)
         {
-            parts.field_ics.push((u.to_string(), e.clone()));
+            let placed = place_initial_value(&parts.state_variables, index_sets, u, e)?;
+            parts.field_ics.push((u.to_string(), placed));
             continue;
         }
         let origin = fe
@@ -3331,7 +3558,26 @@ fn extract_field_ics(
             .unwrap_or(TermOrigin::Component {
                 component: String::new(),
             });
-        parts.initialization_equations.push(fe.eq);
+        let mut eq = fe.eq;
+        // The other side of a solved form (`ic(u) ~ e`, `e` reading starting
+        // values) gives `u`'s starting value too.
+        let sides = [(&eq.lhs, &eq.rhs), (&eq.rhs, &eq.lhs)];
+        let solved = sides
+            .into_iter()
+            .position(|(side, _)| crate::initialization::ic_name(side).is_some());
+        if let Some(k) = solved
+            && let (side, value) = sides[k]
+            && let Some(u) = crate::initialization::ic_name(side)
+        {
+            let variables = if parts.observed_variables.contains_key(u) {
+                &parts.observed_variables
+            } else {
+                &parts.state_variables
+            };
+            let placed = place_initial_value(variables, index_sets, u, value)?;
+            *(if k == 0 { &mut eq.rhs } else { &mut eq.lhs }) = placed;
+        }
+        parts.initialization_equations.push(eq);
         parts.initialization_origins.push(origin);
     }
     parts.equations = kept;

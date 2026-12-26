@@ -62,19 +62,21 @@ end
 # How often the string `p` occurs in the raw body (every place expansion's
 # `_substitute` replaces it: never a reference's `name`), and how often as a
 # variable leaf of the typed body.
-function _raw_count(n, p::String)
+function _raw_count(n, p::String)::Int
     n isa AbstractString && return String(n) == p ? 1 : 0
+    c = 0
     if _is_object(n)
-        c = 0
         apply = _is_apply_node(n)
         for (k, v) in pairs(n)
             (apply && string(k) == "name") && continue
             c += _raw_count(v, p)
         end
-        return c
+    elseif n isa AbstractVector
+        for x in n
+            c += _raw_count(x, p)
+        end
     end
-    n isa AbstractVector && return sum(x -> _raw_count(x, p), n; init = 0)
-    return 0
+    return c
 end
 function _leaf_count(e::ASTExpr, p::String)
     e isa VarExpr && return e.name == p ? 1 : 0

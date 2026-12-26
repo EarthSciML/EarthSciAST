@@ -301,6 +301,7 @@ function _walk_aggregates!(
     isa(expr, OpExpr) || return errors
     if expr.op == "faq"
         _check_undefined_index_set!(errors, expr, anchor, registry)
+        _check_repeated_output_index!(errors, expr, anchor)
         _check_ragged_values_gathered!(errors, file, expr, anchor; scope = ragged_scope)
         _check_join_key_type!(errors, file, expr, anchor)
         _check_join_sides!(errors, expr, anchor, var_shapes)
@@ -311,6 +312,18 @@ function _walk_aggregates!(
         _walk_aggregates!(errors, file, c, anchor, state_vars, registry, var_shapes, ragged_scope)
     end
     return errors
+end
+
+# `repeated_output_index`: a symbol names one loop, so no two output axes share
+# one (esm-spec §4.3.1).
+function _check_repeated_output_index!(errors::Vector{StructuralError}, expr::OpExpr, anchor::String)
+    expr.output_idx === nothing && return errors
+    sym = _first_repeated_index(expr.output_idx)
+    sym === nothing && return errors
+    return _report!(
+        errors, ERROR_CODES.REPEATED_OUTPUT_INDEX, anchor, _repeated_index_text(expr.output_idx, sym),
+        Dict{String, Any}("output_idx" => collect(Any, expr.output_idx), "symbol" => sym)
+    )
 end
 
 function _ragged_read_scope(file::EsmFile, model::Model, path::String)
@@ -427,6 +440,9 @@ function _faq_bare_operands!(
     return out
 end
 
+# `string(s)` of an index symbol, a string wherever the document is valid.
+_symbol_string(s) = s isa AbstractString ? String(s) : _dynamic(string, s)::String
+
 function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{String}, visited, opaque)
     (e isa OpExpr && !opaque(e)) || return found
     scopes = get!(() -> Set{String}[], visited, e)
@@ -434,8 +450,8 @@ function _faq_bare_walk!(found, e::ASTExpr, var_shapes, shaped, bound::Set{Strin
     push!(scopes, bound)
     if e.op == "faq"
         bound = copy(bound)
-        e.output_idx === nothing || foreach(s -> push!(bound, string(s)), e.output_idx)
-        e.ranges === nothing || foreach(s -> push!(bound, string(s)), keys(e.ranges))
+        e.output_idx === nothing || _each(s -> push!(bound, _symbol_string(s)), e.output_idx)
+        e.ranges === nothing || _each(s -> push!(bound, _symbol_string(s)), keys(e.ranges))
         for (field, part) in (("expr", e.expr_body), ("filter", e.filter))
             part === nothing && continue
             seen = Set{String}()

@@ -145,7 +145,7 @@ function _resolve_apply_site(
     )
     decl_params = _TemplateDecl(decl).params
     declared = Set(decl_params)
-    provided = Set{String}([string(k) for (k, _) in pairs(bindings_raw)])
+    provided = Set{String}(_key_names(bindings_raw))
     for p in decl_params
         p in provided || throw(
             ExpressionTemplateError(
@@ -483,7 +483,7 @@ function _names_bound_in(node, bound::Set{String}, bv::Union{Nothing, _BodyView}
     ranges = _raw_get(node, "ranges")
     if _is_object(ranges)
         is_param(k) = bv !== nothing && k in bv.params
-        append!(names, (string(k) for k in keys(ranges) if !is_param(string(k))))
+        append!(names, (k for k in _key_names(ranges) if !is_param(k)))
     end
     var = _raw_get(node, "var")
     var isa AbstractString && _raw_get(node, "op") == "integral" && push!(names, String(var))
@@ -510,7 +510,7 @@ end
 function _visit_in_loops(f, tree, bv::Union{Nothing, _BodyView})
     function walk(x, bound)
         if _is_array(x)
-            _may_hold_object(x) && foreach(v -> walk(v, bound), x)
+            _may_hold_object(x) && _each(v -> walk(v, bound), x)
         elseif _is_object(x)
             f(x, bound)
             inner = _names_bound_in(x, bound, bv)
@@ -1053,7 +1053,7 @@ function _explain_unresolved_call(call, registry, shape_env = _EMPTY_SHAPE_ENV):
     k = (args === nothing || !_is_array(args)) ? 0 : length(args)
     lines = String[]
     registry === nothing && return "no definition of '$op' is in scope (a placeholder); definitions no reference reached were removed by emit and flatten and are not listed"
-    for name in sort!(String[string(n) for n in keys(registry)])
+    for name in _str_keys(registry)
         decl = registry[name]
         _is_object(decl) || continue
         td = _TemplateDecl(decl)
@@ -1078,7 +1078,10 @@ function _explain_unresolved_call(call, registry, shape_env = _EMPTY_SHAPE_ENV):
                 extra = sort!([string(x) for (x, _) in pairs(call) if !(string(x) in ("op", "args"))])
                 push!(lines, "'$name': has no match, so it binds operands only, and the call carries $(join(extra, ", "))")
             else
-                b = Dict{String, Any}(p => a for (p, a) in zip(td.params, args))
+                b = Dict{String, Any}()
+                for i in 1:k
+                    b[td.params[i]] = args[i]
+                end
                 push!(lines, "'$name': its where constraint " * _where_reason(_raw_get(decl, "where"), b, shape_env))
             end
         end
@@ -1416,17 +1419,16 @@ function _component_sites(comp)
 end
 
 function _push_sites!(out, node, path::String)
-    for k in collect(keys(node))
+    for (k, child) in pairs(node)
         sk = string(k)
         sk == "operators" && continue
-        if sk == "subsystems" && _is_object(node[k])
-            subs = node[k]
-            for (sn, sub) in pairs(subs)
+        if sk == "subsystems" && _is_object(child)
+            for (sn, sub) in pairs(child)
                 sp = isempty(path) ? string(sn) : "$path.$(sn)"
                 if _is_object(sub)
                     _push_sites!(out, sub, sp)
                 else
-                    push!(out, (subs, sn, path))
+                    push!(out, (child, sn, path))
                 end
             end
         else
@@ -1530,9 +1532,9 @@ const _RegistryRenames = Dict{String, Dict{String, String}}
 # Rename the references in `node`'s own fields by `rn`.
 function _rename_fields!(node, rn::Dict{String, String})
     isempty(rn) && return node
-    for k in collect(keys(node))
+    for (k, v) in _dict_entries(node)
         k in ("operators", "subsystems") && continue
-        node[k] = _rename_apply_refs(node[k], rn)
+        node[k] = _rename_apply_refs(v, rn)
     end
     return node
 end
@@ -1569,7 +1571,7 @@ end
 # Record in `owners` the entries of `block`, in declaration order, as the owner
 # `path`'s, each under the name the merge gave it (`renames`).
 function _record_owner!(owners::_DefinitionOwners, path::String, block, renames)
-    for (place, n) in enumerate(string.(keys(block)))
+    for (place, n) in enumerate(_key_names(block))
         merged = renames === nothing ? n : get(renames, n, n)
         get!(owners, merged, Dict{String, Int}())[path] = place
     end
@@ -1897,9 +1899,9 @@ function _lower_expression_templates_kept(raw_data)
         instances = _apply_rule3!(comp, L, transforms)
         # Call-site checks on surviving references (§9.6.9): unknown name /
         # bindings mismatch, against the registry as rule 3 left it.
-        for k in collect(keys(comp))
+        for (k, v) in pairs(comp)
             k == "operators" && continue
-            _check_surviving_refs(comp[k], L.named, "$(L.scope).$k")
+            _check_surviving_refs(v, L.named, "$(L.scope).$k")
         end
         for entry in transforms
             _check_surviving_refs(entry["transform"], L.named, "$(L.scope) coupling transform")

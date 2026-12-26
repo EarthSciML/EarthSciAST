@@ -2084,3 +2084,17 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
     end
 
 end
+
+@testset "Solved initialization shape" begin
+    file = EarthSciAST.load_path(
+        joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "declared_shape_cover",
+            "fixtures", "initial_condition_solved_long.esm"
+        )
+    )
+    errors = EarthSciAST.validate(file).structural_errors
+    @test any(
+        e -> e.error_type == "array_shape_mismatch" &&
+            e.path == "/models/InitialConditionSolvedLong/equations/3/rhs", errors
+    )
+end

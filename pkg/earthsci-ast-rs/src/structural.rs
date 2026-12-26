@@ -130,6 +130,7 @@ pub(crate) fn validate_model(
     // so it is decided here rather than being flattened positionally at run
     // time into plausible, zero-padded garbage.
     validate_array_broadcast_shapes(esm_file, model_name, model, errors);
+    validate_declared_shape_cover(esm_file, model_name, model, &ctx.operators, errors);
 
     // An observed defined (transitively) in terms of itself has no evaluation
     // order, and the equations alone decide it — esm-spec §4.9.6. Checked here,
@@ -3984,6 +3985,53 @@ fn validate_array_broadcast_shapes(
     // check. esm 1.0.0 leaves nothing array-shaped on the variable itself.
 }
 
+/// Refuse a definition, a `D(u)` right-hand side or a solved initial
+/// condition that does not cover the unknown's declared shape
+/// ([`crate::shape_cover`]). An axis without a load-time extent is
+/// checked at flatten.
+fn validate_declared_shape_cover(
+    esm_file: &EsmFile,
+    model_name: &str,
+    model: &crate::Model,
+    operators: &crate::operator_refs::OperatorRegistry,
+    errors: &mut Vec<StructuralError>,
+) {
+    use crate::shape_cover::{Target, mismatch};
+    let model_path = format!("/models/{}", pointer_token(model_name));
+    let instances = crate::operator_refs::Instances::new(operators.clone());
+    let extents = LoadTimeExtents::of(esm_file);
+    let size = |set: &str| extents.extent(set).and_then(|n| i64::try_from(n).ok());
+    for (eq_idx, equation) in model.equations.iter().enumerate() {
+        let (name, side, rhs, target) =
+            if let Some(name) = crate::initialization::ic_name(&equation.lhs) {
+                (name, "rhs", &equation.rhs, Target::Initial)
+            } else if let Some(name) = crate::initialization::ic_name(&equation.rhs) {
+                (name, "lhs", &equation.lhs, Target::Initial)
+            } else if let Some(name) = whole_array_lhs_target(&equation.lhs) {
+                (name, "rhs", &equation.rhs, Target::Whole)
+            } else {
+                continue;
+            };
+        let Some(shape) = model.variables.get(name).and_then(|v| v.shape.as_deref()) else {
+            continue;
+        };
+        if let Some(found) = mismatch(rhs, shape, target, &size, &instances) {
+            let shown = message_name(esm_file, model_name, name);
+            errors.push(StructuralError {
+                path: format!("{model_path}/equations/{eq_idx}/{side}"),
+                code: StructuralErrorCode::ArrayShapeMismatch,
+                message: found.message(&shown, shape, target),
+                details: serde_json::json!({
+                    "variable": name,
+                    "result_shape": shape,
+                    "declared_extents": found.declared,
+                    "covered": found.covered,
+                }),
+            });
+        }
+    }
+}
+
 /// The whole-array variable an equation LHS defines: `D(var, t)` or a bare
 /// `var`. `None` for an indexed / aggregate / expression LHS.
 fn whole_array_lhs_target(lhs: &crate::Expr) -> Option<&str> {
@@ -4554,6 +4602,16 @@ fn check_aggregates_in_expr(
     };
     if node.op == "faq" {
         let path = field_path();
+        if let Some(outputs) = &node.output_idx
+            && let Some(symbol) = crate::shape_cover::first_repeated(outputs)
+        {
+            errors.push(StructuralError {
+                path: path.clone(),
+                code: StructuralErrorCode::RepeatedOutputIndex,
+                message: crate::shape_cover::repeated_message(outputs, symbol),
+                details: serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+            });
+        }
         check_aggregate_node(node, &path, esm_file, is_state, var_shapes, named, errors);
     }
     node.for_each_child(&mut |child| {

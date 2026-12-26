@@ -283,23 +283,15 @@ fn a_partial_ic_reads_the_provider_record_at_the_start() {
     let (prob, _) = build_stateful(&c, (5.0, 9.0), |doc| {
         doc["esm"] = json!("2.6.0");
         doc["index_sets"]["cells"] = json!({"kind": "interval", "size": 4});
-        doc["index_sets"]["rows"] = json!({"kind": "interval", "size": 2});
-        doc["index_sets"]["members"] = json!({"kind": "derived", "from_faq": "member_set"});
         let model = &mut doc["models"]["H"];
         let field = model["variables"]["F"].take();
         model["variables"] = json!({
             "F": field,
-            "present": {"type": "unknown", "shape": ["members"]},
             "u": {"type": "unknown", "shape": ["cells"], "default": 0}
         });
         model["equations"] = json!([
-            {"lhs": {"op": "index", "args": ["present", "e"]}, "rhs": {
-                "op": "faq", "id": "member_set", "args": [], "distinct": true,
-                "semiring": "bool_and_or", "output_idx": ["e"], "ranges": {"j": {"from": "rows"}},
-                "key": "j", "expr": {"op": "true", "args": []}
-            }},
             {"lhs": {"op": "ic", "args": ["u"]}, "rhs": {
-                "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
+                "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
                 "expr": {"op": "index", "args": ["F", 1, "i"]}
             }},
             {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0}

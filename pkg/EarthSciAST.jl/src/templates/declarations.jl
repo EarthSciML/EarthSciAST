@@ -119,7 +119,7 @@ function _validate_templates(templates::AbstractDict{String, Any}, scope::String
         if whr !== nothing
             # esm 2.4.0 (esm-spec §9.6.3 constraint 2, §9.6.8): a `where` scopes a
             # match-less definition too, at a call of the defined operator it defines.
-            (_is_object(whr) && !isempty(collect(pairs(whr)))) ||
+            (_is_object(whr) && !isempty(whr)) ||
                 throw(
                 ExpressionTemplateError(
                     ERROR_CODES.OPERATOR_INVALID_DEFINITION,

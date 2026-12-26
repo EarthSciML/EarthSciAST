@@ -770,7 +770,8 @@ the explicit initial conditions are returned as ordered `state => rhs` pairs,
 every other initialization equation is appended to `init` (esm-spec §11.4.3).
 `isobserved` names the observeds (`ic(y)` of one is never explicit); `sizes`
 the index-set sizes a `faq` right-hand side's cells are read with, for the
-per-cell conflict check.
+per-cell conflict check; `shape_of` an unknown's declared shape, whose axes the
+aggregations of its value are put on ([`_place_initial_value`](@ref)).
 
 §4.7.5 step 4 is normative that these entries are removed: an initial condition
 is a datum, not an equation of motion, so leaving it in `equations` makes that
@@ -783,7 +784,8 @@ FINAL, observable `equations` differs.
 """
 function _extract_field_ics!(
         pool::Vector{_FlatEq}, init::Vector{Equation} = Equation[];
-        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}()
+        isobserved = _no_observed, sizes::AbstractDict = Dict{String, Int}(),
+        shape_of = _ -> nothing
     )
     ics = Pair{String, ASTExpr}[]
     remaining = _FlatEq[]
@@ -792,12 +794,13 @@ function _extract_field_ics!(
         if r.kind === :explicit
             # The entry leaves `equations` and its contributions together;
             # `field_ics` carries none.
-            push!(ics, r.target => r.oriented.rhs)
+            value = _place_initial_value(r.oriented.rhs, r.target, shape_of(r.target), sizes)
+            push!(ics, r.target => value)
         elseif r.kind === :system
             # Every other initialization equation (esm-spec §11.4.3), `ic(y) ~ e`
             # of an observed `y` included, leaves `equations` for
             # `initialization_equations` (esm-libraries-spec §4.7.5).
-            push!(init, fe.eq)
+            push!(init, _place_solved_form(fe.eq, r, shape_of, sizes))
         else
             push!(remaining, fe)
         end
@@ -956,9 +959,8 @@ explicit `D(X, t) = ...` equation and a reactant/product of a reaction — such
 a system is over-determined — or if two components still define one unknown
 differently after the coupling ([`_merge_repeated_definitions!`](@ref)). Refuses a composed system whose equations do not
 balance its unknowns (`equation_count_mismatch`, esm-spec §4.9.4,
-[`_flat_balance_refusal`](@ref)); the internal `_check_balance = false` skips
-that count, for a build that makes it after its own refusals
-([`_flatten_for_build`](@ref)).
+[`_flat_balance_refusal`](@ref)); a build makes that count after its own
+refusals ([`_flatten_for_build`](@ref)).
 
 INVARIANT (esm-spec §9.6.4 Option B): `flatten` ALWAYS carries surviving
 `apply_expression_template` references — MODEL-equation references ride into
@@ -972,10 +974,21 @@ out-of-line-expression-templates §7.7); the tree-walk build compiles each
 reference as a call.
 """
 function flatten(
-        file::EsmFile; base_path::AbstractString = ".",
-        load_ref = nothing, _check_balance::Bool = true, _supplied_names = ()
+        file::EsmFile; base_path::AbstractString = ".", load_ref = nothing
     )::FlattenedSystem
-    file, records = _flatten_preflight(file; base_path, load_ref, supplied_names = _supplied_names)
+    flat, file, cover = _flatten_unbalanced(file; base_path, load_ref)
+    refusal = _flat_balance_refusal(flat, file, cover)
+    refusal === nothing || throw(refusal)
+    return flat
+end
+
+# `flatten` without its last refusals: the system, the document it was
+# flattened from (coupling imports expanded), and the shape cover's refusal
+# (`_shape_cover_refusal`) or `nothing`, for `_flat_balance_refusal` to report.
+function _flatten_unbalanced(
+        file::EsmFile; base_path::AbstractString = ".", load_ref = nothing, supplied_names = ()
+    )
+    file, records = _flatten_preflight(file; base_path, load_ref, supplied_names)
     st = _collect_components(file, records)
     _apply_coupling!(st)
     pointwise = _apply_pointwise_lift!(st)
@@ -990,12 +1003,8 @@ function flatten(
         registry = st.template_registry,
         map_other_sites = f -> _map_flat_sites!(f, st)
     )
-    flat = _finish_flatten(st, pointwise)
-    if _check_balance
-        refusal = _flat_balance_refusal(flat, st.file)
-        refusal === nothing || throw(refusal)
-    end
-    return flat
+    flat, cover = _finish_flatten(st, pointwise)
+    return flat, st.file, cover
 end
 
 """
@@ -1012,9 +1021,9 @@ is not made. Bare names in `supplied_names` are bound by the build caller.
 function _flatten_for_build(
         file::EsmFile; base_path::AbstractString = ".", count::Bool = true, supplied_names = ()
     )
-    flat = flatten(file; base_path, _check_balance = false, _supplied_names = supplied_names)
+    flat, _, cover = _flatten_unbalanced(file; base_path, supplied_names)
     count || return flat
-    refusal = _flat_balance_refusal(flat, file)
+    refusal = _flat_balance_refusal(flat, file, cover)
     refusal === nothing && return flat
     _refuse_doubly_defined_unknown(flat.equations)
     _refuse_flat_ic_trajectory_reads(flat)
@@ -1050,7 +1059,7 @@ function _flat_species(file::EsmFile, flat::FlattenedSystem)
 end
 
 """
-    _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile) -> Union{FlattenRefusal, Nothing}
+    _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile, cover) -> Union{FlattenRefusal, Nothing}
 
 The flatten-time equation balance (esm-spec §4.9.4, "Where the balance is
 checked", layer 2) of `flat`, flattened from `file`: the composed system's
@@ -1067,9 +1076,12 @@ left-hand sides write it as one equation (Q-149), provided their regions cover
 its index space exactly once ([`_region_cover_refusal`](@ref)); a gap, an
 overlap or an element written outside a declared space is refused under the
 same code. A left-hand side whose region cannot be analysed leaves that
-unknown's cover unchecked.
+unknown's cover unchecked. Last, a right-hand side that does not cover its
+unknown's declared shape is refused: `cover`, which
+[`_shape_cover_refusal`](@ref) decided on the equations before the elementwise
+lift.
 """
-function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
+function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile, cover)
     unknown_vars = merge(flat.state_variables, flat.observed_variables)
     arrayed = Set{String}(
         n for (n, v) in unknown_vars if _is_array_shape(v.shape) || haskey(flat.lifted_shapes, n)
@@ -1122,7 +1134,7 @@ function _flat_balance_refusal(flat::FlattenedSystem, file::EsmFile)
             ERROR_CODES.EQUATION_COUNT_MISMATCH, "[equation_count_mismatch] $msg"
         )
     end
-    return nothing
+    return cover
 end
 
 """
@@ -1609,7 +1621,7 @@ _apply_pointwise_lift!(st::FlattenState) = _apply_pointwise_lift!(
 
 # Steps 4 to 9: independent variables, metadata, the §6.3.1 subsets, the
 # deferred `ic` equations, angle normalization and the elementwise template
-# lift; then the `FlattenedSystem`.
+# lift; then the `FlattenedSystem`, and the shape cover's refusal or `nothing`.
 function _finish_flatten(st::FlattenState, pointwise)
     ivs = _compute_independent_variables(_pool_equations(st.equations))
     # Components in the order the file declares them (§4.7.5 step 4).
@@ -1632,10 +1644,12 @@ function _finish_flatten(st::FlattenState, pointwise)
     # last, so every pass above saw the list it always did.
     st.field_ics = _extract_field_ics!(
         st.equations, st.init_equations;
-        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets)
+        isobserved = n -> haskey(st.observeds, n), sizes = _index_set_sizes(st.index_sets),
+        shape_of = n -> (v = get(st.states, n, get(st.observeds, n, nothing)); v === nothing ? nothing : v.shape)
     )
     # A scaled angle argument of `sin`/`cos`/`tan` to radians (esm-spec §4.8.3).
     _normalize_angle_arguments!(st)
+    cover = _shape_cover_refusal(st)
     # Each elementwise template application (esm-spec §9.6.11) as its per-cell
     # `faq`, reusing the shapes the pointwise lift inferred.
     st.field_ics = _lift_elementwise_applications_flat!(
@@ -1649,7 +1663,7 @@ function _finish_flatten(st::FlattenState, pointwise)
     renames = _name_cellwise_variants!(st.template_registry)
     isempty(renames) ||
         _map_flat_sites!(e -> _rename_expr_apply_refs(e, renames), st; equations = true)
-    return FlattenedSystem(;
+    flat = FlattenedSystem(;
         independent_variables = ivs,
         state_variables = st.states, parameters = st.params,
         observed_variables = st.observeds, equations = _pool_equations(st.equations),
@@ -1663,6 +1677,7 @@ function _finish_flatten(st::FlattenState, pointwise)
         initialization_equations = st.init_equations,
         guesses = st.guesses,
     )
+    return flat, cover
 end
 
 """
