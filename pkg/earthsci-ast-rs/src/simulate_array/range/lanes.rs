@@ -102,6 +102,8 @@ pub struct LaneProgram {
     inner: Arc<LaneInner>,
 }
 
+type SetLife = std::sync::Weak<[Arc<[f64]>]>;
+
 struct LaneInner {
     id: u64,
     /// The rules rewritten over the lane axis, every hoisted read taken
@@ -112,6 +114,11 @@ struct LaneInner {
     /// rule per hoisted read, and the whole-domain state-free observeds
     /// those reads reach.
     shared: Shared,
+    /// Shared slots are program-specific. Remember successful comparisons
+    /// across batches without keeping either forcing set alive.
+    compatible: std::sync::Mutex<HashMap<[u64; 2], [SetLife; 2]>>,
+    #[cfg(test)]
+    comparisons: std::sync::atomic::AtomicUsize,
     /// The forcing slot each forcing load of `prog` and `gather` reads.
     slot_of: [Vec<u32>; 2],
     /// How `prog` reads the time (U19).
@@ -202,7 +209,7 @@ struct SharedState {
     ctx: Box<TapeCtx>,
     /// The sets the context holds SEGMENT values for, by epoch, with what
     /// tells whether some clone of each is alive.
-    sets: Vec<(u64, std::sync::Weak<[Arc<[f64]>]>)>,
+    sets: Vec<(u64, SetLife)>,
 }
 
 impl Shared {
@@ -281,8 +288,6 @@ pub struct LaneInputs {
     fits: u64,
     capacity: usize,
     forcing: Option<ForcingSet>,
-    /// Other immutable sets whose shared arrays match the current gather.
-    compatible: HashSet<u64>,
     bufs: GatherBufs,
     /// Scratch for rounding the gather's parameters.
     params: Vec<f64>,
@@ -558,7 +563,6 @@ impl LaneProgram {
             fits: self.inner.id,
             capacity: self.inner.capacity,
             forcing: None,
-            compatible: HashSet::new(),
             bufs: self.gather_bufs(),
             params: Vec::new(),
         }
@@ -584,7 +588,6 @@ impl LaneProgram {
         // Cleared until this gather succeeds: a failed gather leaves the
         // buffers half-written, and they must not evaluate.
         inputs.forcing = None;
-        inputs.compatible.clear();
         if p.len() != inner.n_params {
             return Err(shape("p", inner.n_params, p.len()));
         }
@@ -596,6 +599,52 @@ impl LaneProgram {
         // Kept so the evaluation reads the set these inputs came from (a
         // clone is reference counts, not an allocation).
         inputs.forcing = Some(forcing.clone());
+        Ok(())
+    }
+
+    fn check_shared_arrays(&self, ours: &ForcingSet, theirs: &ForcingSet) -> Result<(), RhsError> {
+        let inner = &self.inner;
+        let mut arrays = inner.slot_of[PROG]
+            .iter()
+            .filter_map(|&k| {
+                let k = k as usize;
+                let (a, b) = (&ours.bufs()[k], &theirs.bufs()[k]);
+                (!Arc::ptr_eq(a, b)).then_some((k, a, b))
+            })
+            .peekable();
+        if arrays.peek().is_none() {
+            return Ok(());
+        }
+        let mut pair = [ours.epoch(), theirs.epoch()];
+        pair.sort_unstable();
+        let mut compatible = inner.compatible.lock().unwrap();
+        if compatible.contains_key(&pair) {
+            return Ok(());
+        }
+        for (k, a, b) in arrays {
+            #[cfg(test)]
+            inner
+                .comparisons
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !a
+                .iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+            {
+                return Err(RhsError::ForcingSignature {
+                    detail: format!(
+                        "all lanes of a call read one `{0}`, and it differs between \
+                         these two sets; name `{0}` in `lanes_with_inputs`",
+                        inner.forcing_signature.slots()[k].name
+                    ),
+                });
+            }
+        }
+        // Prune expired epochs before growing the table.
+        if compatible.len() == compatible.capacity() {
+            compatible.retain(|_, sets| sets.iter().all(|s| s.strong_count() != 0));
+        }
+        compatible.insert(pair, [ours.liveness(), theirs.liveness()]);
         Ok(())
     }
 
@@ -645,31 +694,8 @@ impl LaneProgram {
         let first = match &inputs.forcing {
             None => true,
             Some(ours) => {
-                if ours.epoch() != theirs.epoch() && !inputs.compatible.contains(&theirs.epoch()) {
-                    let mut compared = false;
-                    for &k in &inner.slot_of[PROG] {
-                        let (a, b) = (&ours.bufs()[k as usize], &theirs.bufs()[k as usize]);
-                        if Arc::ptr_eq(a, b) {
-                            continue;
-                        }
-                        compared = true;
-                        let same = a
-                            .iter()
-                            .zip(b.iter())
-                            .all(|(x, y)| x.to_bits() == y.to_bits());
-                        if !same {
-                            return Err(RhsError::ForcingSignature {
-                                detail: format!(
-                                    "all lanes of a call read one `{0}`, and it differs between \
-                                     these two sets; name `{0}` in `lanes_with_inputs`",
-                                    inner.forcing_signature.slots()[k as usize].name
-                                ),
-                            });
-                        }
-                    }
-                    if compared {
-                        inputs.compatible.insert(theirs.epoch());
-                    }
+                if ours.epoch() != theirs.epoch() {
+                    self.check_shared_arrays(ours, theirs)?;
                 }
                 false
             }
@@ -4953,6 +4979,9 @@ pub(super) fn build(
             reads: lane_reads(&lane_tape, layout.u_len + layout.aux_len),
             prog: Arc::new(lane_tape),
             shared: Shared::new(&gather),
+            compatible: Default::default(),
+            #[cfg(test)]
+            comparisons: Default::default(),
             slot_of,
             timing,
             layout: layout.lane_public(&sets, capacity),
@@ -5934,6 +5963,39 @@ mod tests {
         )
         .expect("builds");
         crate::rhs_program(&prob).expect("program")
+    }
+
+    #[test]
+    fn shared_arrays_are_compared_once_across_batches() {
+        let prog = forced_observed_program(5);
+        let lanes = prog.lanes(LaneKind::Columns { sets: vec![] }, 4).unwrap();
+        let p = prog.parameter_vector(&HashMap::new()).unwrap();
+        let sources = [0, 1].map(|_| {
+            let set = prog
+                .default_forcing()
+                .replace(0, vec![0.25; 15].into())
+                .unwrap();
+            let mut inputs = lanes.lane_inputs();
+            lanes
+                .gather_lane_inputs(&mut inputs, &p, 0.0, &set, &[], 1)
+                .unwrap();
+            inputs
+        });
+        for batch in 0..8 {
+            let mut inputs = lanes.lane_inputs();
+            for lane in 0..4 {
+                lanes
+                    .copy_lane_inputs(&mut inputs, lane, &sources[(batch + lane) % 2], 0)
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            lanes
+                .inner
+                .comparisons
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[test]
