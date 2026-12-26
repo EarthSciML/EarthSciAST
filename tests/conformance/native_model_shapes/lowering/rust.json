@@ -1,0 +1,1242 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "computed_scalar_index_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "count_fold": 1,
+            "fuse": 1,
+            "kept_reach": 22,
+            "prune": 4,
+            "shared_constants": 1
+          },
+          "rules": [
+            "observed ComputedScalarIndex.k: const, taped",
+            "observed ComputedScalarIndex.kpbl: const, taped",
+            "observed ComputedScalarIndex.p: const, taped",
+            "observed ComputedScalarIndex.s_below: const, taped",
+            "observed ComputedScalarIndex.s_const: const, taped",
+            "observed ComputedScalarIndex.s_param: const, taped",
+            "observed ComputedScalarIndex.s_search: const, taped",
+            "observed ComputedScalarIndex.s_state: continuous, taped",
+            "observed ComputedScalarIndex.x: const, taped",
+            "observed ComputedScalarIndex.z: const, taped",
+            "state derivative D(ComputedScalarIndex.acc): continuous, taped",
+            "state derivative D(ComputedScalarIndex.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "computed_scalar_index_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "count_fold": 1,
+            "fuse": 1,
+            "kept_reach": 21,
+            "shared_constants": 1
+          },
+          "rules": [
+            "observed ComputedScalarIndex.k: const, taped",
+            "observed ComputedScalarIndex.kpbl: const, taped",
+            "observed ComputedScalarIndex.p: const, taped",
+            "observed ComputedScalarIndex.s_below: const, taped",
+            "observed ComputedScalarIndex.s_const: const, taped",
+            "observed ComputedScalarIndex.s_param: const, taped",
+            "observed ComputedScalarIndex.s_search: const, taped",
+            "observed ComputedScalarIndex.x: const, taped",
+            "observed ComputedScalarIndex.z: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "const_subscript_maps_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 15
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 21,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 13
+          },
+          "rules": [
+            "observed ConstSubscriptMaps.clamp_inline: const, taped",
+            "observed ConstSubscriptMaps.clamp_low: const, taped",
+            "observed ConstSubscriptMaps.off_inline: const, taped",
+            "observed ConstSubscriptMaps.off_param: const, taped",
+            "observed ConstSubscriptMaps.p: const, taped",
+            "observed ConstSubscriptMaps.rev_inline: const, taped",
+            "observed ConstSubscriptMaps.rev_named: const, taped",
+            "observed ConstSubscriptMaps.rev_param: const, taped",
+            "observed ConstSubscriptMaps.tbl: const, taped",
+            "state derivative D(ConstSubscriptMaps.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "const_subscript_maps_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 12
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 21,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 13
+          },
+          "rules": [
+            "observed ConstSubscriptMaps.clamp_inline: const, taped",
+            "observed ConstSubscriptMaps.clamp_low: const, taped",
+            "observed ConstSubscriptMaps.off_inline: const, taped",
+            "observed ConstSubscriptMaps.off_param: const, taped",
+            "observed ConstSubscriptMaps.p: const, taped",
+            "observed ConstSubscriptMaps.rev_inline: const, taped",
+            "observed ConstSubscriptMaps.rev_named: const, taped",
+            "observed ConstSubscriptMaps.rev_param: const, taped",
+            "observed ConstSubscriptMaps.tbl: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 16
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 39,
+            "shared_constants": 3,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed DataDependentGather.b: const, taped",
+            "observed DataDependentGather.fld: const, taped",
+            "observed DataDependentGather.hit: const, taped",
+            "observed DataDependentGather.idx_c: const, taped",
+            "observed DataDependentGather.ix: const, taped",
+            "observed DataDependentGather.j: const, taped",
+            "observed DataDependentGather.jp: const, taped",
+            "observed DataDependentGather.layer: const, taped",
+            "observed DataDependentGather.out_ix: const, taped",
+            "observed DataDependentGather.out_layer: const, taped",
+            "observed DataDependentGather.out_xy: const, taped",
+            "observed DataDependentGather.sel: const, taped",
+            "observed DataDependentGather.tbl: const, taped",
+            "observed DataDependentGather.xs: const, taped",
+            "observed DataDependentGather.y_inline: const, taped",
+            "observed DataDependentGather.y_named: const, taped",
+            "observed DataDependentGather.ys: const, taped",
+            "state derivative D(DataDependentGather.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "data_dependent_gather_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 16
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 38,
+            "shared_constants": 3,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed DataDependentGather.b: const, taped",
+            "observed DataDependentGather.fld: const, taped",
+            "observed DataDependentGather.hit: const, taped",
+            "observed DataDependentGather.idx_c: const, taped",
+            "observed DataDependentGather.ix: const, taped",
+            "observed DataDependentGather.j: const, taped",
+            "observed DataDependentGather.jp: const, taped",
+            "observed DataDependentGather.layer: const, taped",
+            "observed DataDependentGather.out_ix: const, taped",
+            "observed DataDependentGather.out_layer: const, taped",
+            "observed DataDependentGather.out_xy: const, taped",
+            "observed DataDependentGather.sel: const, taped",
+            "observed DataDependentGather.tbl: const, taped",
+            "observed DataDependentGather.xs: const, taped",
+            "observed DataDependentGather.y_inline: const, taped",
+            "observed DataDependentGather.y_named: const, taped",
+            "observed DataDependentGather.ys: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "guarded_out_of_range_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 18
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 3,
+            "kept_reach": 29,
+            "shared_constants": 4,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed GuardedOutOfRange.p: const, taped",
+            "observed GuardedOutOfRange.tbl: const, taped",
+            "observed GuardedOutOfRange.y_const: const, taped",
+            "observed GuardedOutOfRange.y_filt: const, taped",
+            "observed GuardedOutOfRange.y_named: const, taped",
+            "observed GuardedOutOfRange.y_param: const, taped",
+            "state derivative D(GuardedOutOfRange.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "guarded_out_of_range_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 17
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 3,
+            "kept_reach": 28,
+            "shared_constants": 4,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed GuardedOutOfRange.p: const, taped",
+            "observed GuardedOutOfRange.tbl: const, taped",
+            "observed GuardedOutOfRange.y_const: const, taped",
+            "observed GuardedOutOfRange.y_filt: const, taped",
+            "observed GuardedOutOfRange.y_named: const, taped",
+            "observed GuardedOutOfRange.y_param: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ic_const_gather": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 1,
+            "kept_reach": 2,
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition IcConstGather.u: const, taped",
+            "initial condition IcConstGather.v: const, taped",
+            "initial condition IcConstGather.w: const, taped",
+            "state derivative D(IcConstGather.u): continuous, taped",
+            "state derivative D(IcConstGather.v): continuous, taped",
+            "state derivative D(IcConstGather.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_calendar_scalar_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "const_dedup": 8,
+            "fuse": 1,
+            "kept_reach": 36,
+            "prune": 28,
+            "value_numbering": 13
+          },
+          "rules": [
+            "observed IfelseCalendarScalar.F: const, taped",
+            "observed IfelseCalendarScalar.H: const, taped",
+            "observed IfelseCalendarScalar.Ht: continuous, taped",
+            "observed IfelseCalendarScalar.Mo: const, taped",
+            "observed IfelseCalendarScalar.Mot: continuous, taped",
+            "observed IfelseCalendarScalar.R_const_off: const, taped",
+            "observed IfelseCalendarScalar.R_const_on: const, taped",
+            "observed IfelseCalendarScalar.R_flip: continuous, taped",
+            "observed IfelseCalendarScalar.R_off: const, taped",
+            "observed IfelseCalendarScalar.R_on: const, taped",
+            "observed IfelseCalendarScalar.R_rev_off: const, taped",
+            "observed IfelseCalendarScalar.R_rev_on: const, taped",
+            "observed IfelseCalendarScalar.R_t_off: continuous, taped",
+            "observed IfelseCalendarScalar.R_t_on: continuous, taped",
+            "observed IfelseCalendarScalar.R_t_rev_on: continuous, taped",
+            "observed IfelseCalendarScalar.X_const_off: const, taped",
+            "observed IfelseCalendarScalar.X_const_on: const, taped",
+            "observed IfelseCalendarScalar.X_flip: continuous, taped",
+            "observed IfelseCalendarScalar.X_off: const, taped",
+            "observed IfelseCalendarScalar.X_on: const, taped",
+            "observed IfelseCalendarScalar.X_rev_off: const, taped",
+            "observed IfelseCalendarScalar.X_rev_on: const, taped",
+            "observed IfelseCalendarScalar.X_t_off: continuous, taped",
+            "observed IfelseCalendarScalar.X_t_on: continuous, taped",
+            "observed IfelseCalendarScalar.X_t_rev_on: continuous, taped",
+            "state derivative D(IfelseCalendarScalar.acc): continuous, taped",
+            "state derivative D(IfelseCalendarScalar.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_calendar_scalar_static": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 2,
+            "kept_reach": 34,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed IfelseCalendarScalar.F: const, taped",
+            "observed IfelseCalendarScalar.H: const, taped",
+            "observed IfelseCalendarScalar.Mo: const, taped",
+            "observed IfelseCalendarScalar.R_const_off: const, taped",
+            "observed IfelseCalendarScalar.R_const_on: const, taped",
+            "observed IfelseCalendarScalar.R_off: const, taped",
+            "observed IfelseCalendarScalar.R_on: const, taped",
+            "observed IfelseCalendarScalar.R_rev_off: const, taped",
+            "observed IfelseCalendarScalar.R_rev_on: const, taped",
+            "observed IfelseCalendarScalar.X_const_off: const, taped",
+            "observed IfelseCalendarScalar.X_const_on: const, taped",
+            "observed IfelseCalendarScalar.X_off: const, taped",
+            "observed IfelseCalendarScalar.X_on: const, taped",
+            "observed IfelseCalendarScalar.X_rev_off: const, taped",
+            "observed IfelseCalendarScalar.X_rev_on: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_gathered_scalar_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "count_fold": 1,
+            "fuse": 2,
+            "kept_reach": 30,
+            "prune": 7,
+            "shared_constants": 2,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed IfelseGatheredScalar.D2: const, taped",
+            "observed IfelseGatheredScalar.D: const, taped",
+            "observed IfelseGatheredScalar.F: const, taped",
+            "observed IfelseGatheredScalar.R_flip: continuous, taped",
+            "observed IfelseGatheredScalar.R_off: const, taped",
+            "observed IfelseGatheredScalar.R_on: const, taped",
+            "observed IfelseGatheredScalar.R_rev_off: const, taped",
+            "observed IfelseGatheredScalar.R_rev_on: const, taped",
+            "observed IfelseGatheredScalar.X_flip: continuous, taped",
+            "observed IfelseGatheredScalar.X_off: const, taped",
+            "observed IfelseGatheredScalar.X_on: const, taped",
+            "observed IfelseGatheredScalar.X_rev_off: const, taped",
+            "observed IfelseGatheredScalar.X_rev_on: const, taped",
+            "state derivative D(IfelseGatheredScalar.acc): continuous, taped",
+            "state derivative D(IfelseGatheredScalar.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_gathered_scalar_static": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "count_fold": 1,
+            "kept_reach": 27,
+            "shared_constants": 2,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed IfelseGatheredScalar.D2: const, taped",
+            "observed IfelseGatheredScalar.D: const, taped",
+            "observed IfelseGatheredScalar.F: const, taped",
+            "observed IfelseGatheredScalar.R_off: const, taped",
+            "observed IfelseGatheredScalar.R_on: const, taped",
+            "observed IfelseGatheredScalar.R_rev_off: const, taped",
+            "observed IfelseGatheredScalar.R_rev_on: const, taped",
+            "observed IfelseGatheredScalar.X_off: const, taped",
+            "observed IfelseGatheredScalar.X_on: const, taped",
+            "observed IfelseGatheredScalar.X_rev_off: const, taped",
+            "observed IfelseGatheredScalar.X_rev_on: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_boxes_dynamic": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 25,
+            "prune": 5,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed IfelseMixedBoxes.p: const, taped",
+            "observed IfelseMixedBoxes.sig: const, taped",
+            "observed IfelseMixedBoxes.strain: const, taped",
+            "observed IfelseMixedBoxes.tot: const, taped",
+            "observed IfelseMixedBoxes.x: const, taped",
+            "observed IfelseMixedBoxes.y_off: const, taped",
+            "observed IfelseMixedBoxes.y_on: const, taped",
+            "observed IfelseMixedBoxes.y_scalar_branch: const, taped",
+            "observed IfelseMixedBoxes.y_state: continuous, taped",
+            "state derivative D(IfelseMixedBoxes.acc): continuous, taped",
+            "state derivative D(IfelseMixedBoxes.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_boxes_static": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 22,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed IfelseMixedBoxes.p: const, taped",
+            "observed IfelseMixedBoxes.sig: const, taped",
+            "observed IfelseMixedBoxes.strain: const, taped",
+            "observed IfelseMixedBoxes.tot: const, taped",
+            "observed IfelseMixedBoxes.x: const, taped",
+            "observed IfelseMixedBoxes.y_off: const, taped",
+            "observed IfelseMixedBoxes.y_on: const, taped",
+            "observed IfelseMixedBoxes.y_scalar_branch: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_whole_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 10
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 2,
+            "kept_reach": 22,
+            "prune": 7,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed IfelseMixedWhole.F: const, taped",
+            "observed IfelseMixedWhole.R_flip: continuous, taped",
+            "observed IfelseMixedWhole.R_off: const, taped",
+            "observed IfelseMixedWhole.R_on: const, taped",
+            "observed IfelseMixedWhole.R_scalar_first: const, taped",
+            "observed IfelseMixedWhole.R_wrapped: const, taped",
+            "observed IfelseMixedWhole.X_flip: continuous, taped",
+            "observed IfelseMixedWhole.X_off: const, taped",
+            "observed IfelseMixedWhole.X_on: const, taped",
+            "observed IfelseMixedWhole.X_scalar_first: const, taped",
+            "observed IfelseMixedWhole.X_wrapped: const, taped",
+            "state derivative D(IfelseMixedWhole.acc): continuous, taped",
+            "state derivative D(IfelseMixedWhole.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ifelse_mixed_whole_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 20
+          },
+          "rules": [
+            "observed IfelseMixedWhole.F: const, taped",
+            "observed IfelseMixedWhole.R_off: const, taped",
+            "observed IfelseMixedWhole.R_on: const, taped",
+            "observed IfelseMixedWhole.R_scalar_first: const, taped",
+            "observed IfelseMixedWhole.R_wrapped: const, taped",
+            "observed IfelseMixedWhole.X_off: const, taped",
+            "observed IfelseMixedWhole.X_on: const, taped",
+            "observed IfelseMixedWhole.X_scalar_first: const, taped",
+            "observed IfelseMixedWhole.X_wrapped: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_computed_key_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 35,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed JoinOnComputedKey.count7: const, taped",
+            "observed JoinOnComputedKey.row_key: const, taped",
+            "observed JoinOnComputedKey.tbl_month: const, taped",
+            "observed JoinOnComputedKey.total7: const, taped",
+            "observed JoinOnComputedKey.total: const, taped",
+            "observed JoinOnComputedKey.val: const, taped",
+            "observed JoinOnComputedKey.want7: const, taped",
+            "observed JoinOnComputedKey.want: const, taped",
+            "observed JoinOnComputedKey.wsum: const, taped",
+            "state derivative D(JoinOnComputedKey.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_computed_key_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 34,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed JoinOnComputedKey.count7: const, taped",
+            "observed JoinOnComputedKey.row_key: const, taped",
+            "observed JoinOnComputedKey.tbl_month: const, taped",
+            "observed JoinOnComputedKey.total7: const, taped",
+            "observed JoinOnComputedKey.total: const, taped",
+            "observed JoinOnComputedKey.val: const, taped",
+            "observed JoinOnComputedKey.want7: const, taped",
+            "observed JoinOnComputedKey.want: const, taped",
+            "observed JoinOnComputedKey.wsum: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "join_on_parameter_key_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 19
+          },
+          "rules": [
+            "observed JoinOnParameterKey.tbl_year: const, taped",
+            "observed JoinOnParameterKey.total: const, taped",
+            "observed JoinOnParameterKey.val: const, taped",
+            "observed JoinOnParameterKey.want: const, taped",
+            "observed JoinOnParameterKey.wsum: const, taped",
+            "state derivative D(JoinOnParameterKey.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "join_on_parameter_key_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 18
+          },
+          "rules": [
+            "observed JoinOnParameterKey.tbl_year: const, taped",
+            "observed JoinOnParameterKey.total: const, taped",
+            "observed JoinOnParameterKey.val: const, taped",
+            "observed JoinOnParameterKey.want: const, taped",
+            "observed JoinOnParameterKey.wsum: const, taped"
+          ]
+        },
+        "tests": [
+          "default_year",
+          "overridden_year"
+        ]
+      }
+    ],
+    "makearray_nested_reduction_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 7,
+            "instructions": 31
+          },
+          "passes": {
+            "const_dedup": 5,
+            "fuse": 7,
+            "kept_reach": 33,
+            "sparse_contraction": 1,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed MakearrayNestedReduction.J1: const, taped",
+            "observed MakearrayNestedReduction.J2: const, taped",
+            "observed MakearrayNestedReduction.J3: const, taped",
+            "observed MakearrayNestedReduction.J4: const, taped",
+            "observed MakearrayNestedReduction.M: const, taped",
+            "observed MakearrayNestedReduction.Z: const, taped",
+            "observed MakearrayNestedReduction.a: const, taped",
+            "observed MakearrayNestedReduction.b: const, taped",
+            "state derivative D(MakearrayNestedReduction.s): continuous, taped",
+            "state derivative D(MakearrayNestedReduction.v): continuous, taped",
+            "state derivative D(MakearrayNestedReduction.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_nested_reduction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 5,
+            "instructions": 26
+          },
+          "passes": {
+            "fuse": 5,
+            "kept_reach": 30,
+            "sparse_contraction": 1,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed MakearrayNestedReduction.J1: const, taped",
+            "observed MakearrayNestedReduction.J2: const, taped",
+            "observed MakearrayNestedReduction.J3: const, taped",
+            "observed MakearrayNestedReduction.J4: const, taped",
+            "observed MakearrayNestedReduction.M: const, taped",
+            "observed MakearrayNestedReduction.Z: const, taped",
+            "observed MakearrayNestedReduction.a: const, taped",
+            "observed MakearrayNestedReduction.b: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 12
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 3,
+            "kept_reach": 4,
+            "prune": 6,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed MakearrayPrefixScan.F_bottom: continuous, taped",
+            "observed MakearrayPrefixScan.F_top: continuous, taped",
+            "observed MakearrayPrefixScan.G_top: continuous, taped",
+            "observed MakearrayPrefixScan.dz: const, taped",
+            "observed MakearrayPrefixScan.ze: const, taped",
+            "state derivative D(MakearrayPrefixScan.u): continuous, taped",
+            "state derivative D(MakearrayPrefixScan.v): continuous, taped",
+            "state derivative D(MakearrayPrefixScan.w_bottom): continuous, taped",
+            "state derivative D(MakearrayPrefixScan.w_top): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "makearray_prefix_scan_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 1,
+            "kept_reach": 18,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed MakearrayPrefixScan.F_bottom: const, taped",
+            "observed MakearrayPrefixScan.F_top: const, taped",
+            "observed MakearrayPrefixScan.G_top: const, taped",
+            "observed MakearrayPrefixScan.dz: const, taped",
+            "observed MakearrayPrefixScan.f: const, taped",
+            "observed MakearrayPrefixScan.g: const, taped",
+            "observed MakearrayPrefixScan.ze: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 10
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 13,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed ModFloorUnflatten.X: const, taped",
+            "observed ModFloorUnflatten.q: const, taped",
+            "observed ModFloorUnflatten.y_const: const, taped",
+            "observed ModFloorUnflatten.y_obs: const, taped",
+            "observed ModFloorUnflatten.y_param: const, taped",
+            "state derivative D(ModFloorUnflatten.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "mod_floor_unflatten_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 12,
+            "shared_constants": 1,
+            "simplification": 2,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed ModFloorUnflatten.X: const, taped",
+            "observed ModFloorUnflatten.q: const, taped",
+            "observed ModFloorUnflatten.y_const: const, taped",
+            "observed ModFloorUnflatten.y_obs: const, taped",
+            "observed ModFloorUnflatten.y_param: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 11
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 4,
+            "kept_reach": 17,
+            "prune": 2,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed NestedScalarReduction.below: const, taped",
+            "observed NestedScalarReduction.colsum: continuous, taped",
+            "observed NestedScalarReduction.frac: const, taped",
+            "observed NestedScalarReduction.p: const, taped",
+            "observed NestedScalarReduction.q2: const, taped",
+            "observed NestedScalarReduction.x: const, taped",
+            "observed NestedScalarReduction.y: const, taped",
+            "state derivative D(NestedScalarReduction.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_scalar_reduction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 3,
+            "kept_reach": 17
+          },
+          "rules": [
+            "observed NestedScalarReduction.below: const, taped",
+            "observed NestedScalarReduction.frac: const, taped",
+            "observed NestedScalarReduction.p: const, taped",
+            "observed NestedScalarReduction.q2: const, taped",
+            "observed NestedScalarReduction.x: const, taped",
+            "observed NestedScalarReduction.y: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 5,
+            "prune": 4,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed NestedWindowReduction.W: continuous, taped",
+            "observed NestedWindowReduction.Wc: continuous, taped",
+            "state derivative D(NestedWindowReduction.v): continuous, taped",
+            "state derivative D(NestedWindowReduction.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "nested_window_reduction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 9
+          },
+          "rules": [
+            "observed NestedWindowReduction.W: const, taped",
+            "observed NestedWindowReduction.Wc: const, taped",
+            "observed NestedWindowReduction.g: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_binning_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 26
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 27,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed OverlapJoinBinning.E: const, taped",
+            "observed OverlapJoinBinning.N: const, taped",
+            "observed OverlapJoinBinning.S: const, taped",
+            "observed OverlapJoinBinning.W: const, taped",
+            "observed OverlapJoinBinning.X: const, taped",
+            "observed OverlapJoinBinning.Y: const, taped",
+            "observed OverlapJoinBinning.cval: const, taped",
+            "observed OverlapJoinBinning.out: const, taped",
+            "observed OverlapJoinBinning.out_nojoin: const, taped",
+            "state derivative D(OverlapJoinBinning.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_binning_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 26
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 26,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed OverlapJoinBinning.E: const, taped",
+            "observed OverlapJoinBinning.N: const, taped",
+            "observed OverlapJoinBinning.S: const, taped",
+            "observed OverlapJoinBinning.W: const, taped",
+            "observed OverlapJoinBinning.X: const, taped",
+            "observed OverlapJoinBinning.Y: const, taped",
+            "observed OverlapJoinBinning.cval: const, taped",
+            "observed OverlapJoinBinning.out: const, taped",
+            "observed OverlapJoinBinning.out_nojoin: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_scatter_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 16
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 26,
+            "prune": 6,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed OverlapJoinScatter.E: const, taped",
+            "observed OverlapJoinScatter.N: const, taped",
+            "observed OverlapJoinScatter.S: const, taped",
+            "observed OverlapJoinScatter.W: const, taped",
+            "observed OverlapJoinScatter.X: const, taped",
+            "observed OverlapJoinScatter.Y: const, taped",
+            "observed OverlapJoinScatter.out: continuous, taped",
+            "observed OverlapJoinScatter.out_nojoin: continuous, taped",
+            "state derivative D(OverlapJoinScatter.acc): continuous, taped",
+            "state derivative D(OverlapJoinScatter.lam): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "overlap_join_scatter_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 20
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 34,
+            "value_numbering": 6
+          },
+          "rules": [
+            "observed OverlapJoinScatter.E: const, taped",
+            "observed OverlapJoinScatter.N: const, taped",
+            "observed OverlapJoinScatter.S: const, taped",
+            "observed OverlapJoinScatter.W: const, taped",
+            "observed OverlapJoinScatter.X: const, taped",
+            "observed OverlapJoinScatter.Y: const, taped",
+            "observed OverlapJoinScatter.cval: const, taped",
+            "observed OverlapJoinScatter.out: const, taped",
+            "observed OverlapJoinScatter.out_nojoin: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_area_in_faq_dynamic": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 16,
+            "fuse": 66,
+            "kept_reach": 11,
+            "shared_constants": 159,
+            "value_numbering": 136
+          },
+          "rules": [
+            "observed PolygonAreaInFaq.cring: const, taped",
+            "observed PolygonAreaInFaq.out: const, taped",
+            "observed PolygonAreaInFaq.out_gated: const, taped",
+            "observed PolygonAreaInFaq.pring: const, taped",
+            "state derivative D(PolygonAreaInFaq.acc): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "polygon_area_in_faq_static": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 16,
+            "fuse": 66,
+            "kept_reach": 10,
+            "shared_constants": 159,
+            "value_numbering": 136
+          },
+          "rules": [
+            "observed PolygonAreaInFaq.cring: const, taped",
+            "observed PolygonAreaInFaq.out: const, taped",
+            "observed PolygonAreaInFaq.out_gated: const, taped",
+            "observed PolygonAreaInFaq.pring: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_dynamic": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 19,
+            "prune": 7,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RaggedContraction.areaCell: const, taped",
+            "observed RaggedContraction.div: continuous, taped",
+            "observed RaggedContraction.dvEdge: const, taped",
+            "observed RaggedContraction.edgeSignOnCell: const, taped",
+            "observed RaggedContraction.edgesOnCell: const, taped",
+            "observed RaggedContraction.nEdgesOnCell: const, taped",
+            "observed RaggedContraction.rowsum: continuous, taped",
+            "state derivative D(RaggedContraction.F): continuous, taped",
+            "state derivative D(RaggedContraction.q): continuous, taped",
+            "state derivative D(RaggedContraction.r): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "ragged_contraction_static": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 33,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed RaggedContraction.F: const, taped",
+            "observed RaggedContraction.areaCell: const, taped",
+            "observed RaggedContraction.div: const, taped",
+            "observed RaggedContraction.dvEdge: const, taped",
+            "observed RaggedContraction.edgeSignOnCell: const, taped",
+            "observed RaggedContraction.edgesOnCell: const, taped",
+            "observed RaggedContraction.nEdgesOnCell: const, taped",
+            "observed RaggedContraction.rowsum: const, taped",
+            "observed RaggedContraction.tend: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_reads_dynamic_observed": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 10
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "prune": 4,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SetupReadsDynamic.A: continuous, taped",
+            "observed SetupReadsDynamic.C: const, taped",
+            "observed SetupReadsDynamic.P: const, taped",
+            "observed SetupReadsDynamic.T: continuous, taped",
+            "observed SetupReadsDynamic.W: continuous, taped",
+            "state derivative D(SetupReadsDynamic.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_reads_scalar_observed": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 8
+          },
+          "rules": [
+            "observed SetupReadsScalar.C: const, taped",
+            "observed SetupReadsScalar.P: const, taped",
+            "observed SetupReadsScalar.w: const, taped",
+            "state derivative D(SetupReadsScalar.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "setup_shapeless_param_observed": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 5
+          },
+          "rules": [
+            "observed M.a: const, taped",
+            "observed M.c: const, taped",
+            "state derivative D(M.x): continuous, taped",
+            "state derivative D(M.y): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}

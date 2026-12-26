@@ -4,7 +4,7 @@ Type definitions for ESM Format using dataclasses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from dataclasses import fields as _dataclass_fields
 from enum import Enum
 from typing import Any, Literal, Union
@@ -159,6 +159,17 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
     )
 
+    # Load provenance, never on the wire: this ``const`` or ``reshape`` node came
+    # into an expansion as (part of) the binding of a parameter. Read there as a
+    # value it is refused, while an array the template's own body holds stands for
+    # what it is (esm-spec §9.6.11, "Anonymous arrays"). Not part of node equality.
+    template_argument: bool | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_template_argument"},
+    )
+
     # Provenance of a power whose exponent became literal during template expansion.
     substituted_exponent: bool | None = field(
         default=None,
@@ -192,6 +203,43 @@ class ExprNode:
         from ._show import show_expr
 
         return show_expr(self)
+
+
+class AppliedName(str):
+    """A bare name that a definition application expanded to (``id(x)`` with
+    ``id(p) = p``). Equal to the plain name everywhere; the elementwise lift
+    reads from it what an :class:`ExprNode` at the root of an expansion
+    carries (``template_origin`` and ``template_dead_shapes``)."""
+
+    template_origin: str
+    template_dead_shapes: list[list[Any]] | None
+
+    @classmethod
+    def mark(cls, name: str, origin: str, dead: list[list[Any]] | None) -> AppliedName:
+        marked = cls(name)
+        marked.template_origin = origin
+        marked.template_dead_shapes = dead
+        return marked
+
+    def carry_to(self, value: Any) -> Any:
+        """``value``, the expression this name was rewritten to, as the
+        expansion of the same application."""
+        if isinstance(value, str):
+            return self.mark(value, self.template_origin, self.template_dead_shapes)
+        if isinstance(value, ExprNode):
+            return replace(
+                value,
+                template_origin=self.template_origin,
+                template_dead_shapes=self.template_dead_shapes,
+            )
+        return value
+
+
+def is_named_transform(transform: Any) -> bool:
+    """Whether a ``variable_map`` ``transform`` is one of the named transforms
+    rather than an Expression (esm-spec §10.4). An application that expanded to
+    a bare name is an Expression."""
+    return isinstance(transform, str) and not isinstance(transform, AppliedName)
 
 
 #: An expression (esm-spec §4): a numeric literal (``int`` or ``float``), a
@@ -258,6 +306,7 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "template_origin",
     "template_call",
     "template_dead_shapes",
+    "template_argument",
     "substituted_exponent",
     "share_operands",
     "shared_operand",
@@ -1172,6 +1221,10 @@ class VariableMapCoupling(BaseCouplingEntry):
     # takes no `factor`; every variable reference inside it is already a
     # fully-scoped reference into the flattened coupled system.
     transform: str | Expr | None = None
+    # The reference form and its expansion at load, for saving unedited calls.
+    _transform_source: tuple[str, dict[str, Any], Expr] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     factor: float | None = None
     # Spatial-lift strategy (esm-spec §10.5); see OperatorComposeCoupling. The
     # schema declares `lifting` on variable_map, couple AND operator_compose —
