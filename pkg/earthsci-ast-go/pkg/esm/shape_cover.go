@@ -126,7 +126,7 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 		r, known := faqRange(rawRange, extents)
 		// A stepped output has positions 1..n. An initial condition
 		// instead addresses the cells named by the range.
-		if bounds, ok := rawRange.([]any); known && !cells && ok && len(bounds) == 3 {
+		if bounds, ok := rawRange.([]any); known && ok && len(bounds) == 3 && (!cells || r.hi < r.lo) {
 			r.hi = (r.hi-r.lo)/r.step + 1
 			r.lo = 1
 		}
