@@ -42,9 +42,18 @@ outside the array.
 
 A literal array as the right-hand side of `D(u)` appears only among the refused
 fixtures: Rust and Julia do not evaluate one of the declared extents either.
-An operand with one element on a longer axis is legal, and is not among the
-fixtures: Rust leaves elements of such a definition out, and Julia does not
-evaluate a literal operand (#1184).
+In each of the four positions, `*_operand_repeats` has operands with one element
+on a longer axis and `*_operand_fewer_axes` operands that leave the trailing axis
+out (§4.3.4 rule 2), with the value of each cell. Among them is a sum of one-cell
+boxes, `k: [1, 1]` to `k: [3, 3]`, each of which repeats along the axis.
+`*_operand_of_definition` has such operands computed by a definition, and
+`*_operand_chosen` has them as an arm of an `ifelse`, in place and in a
+definition. For a definition and an `ic(u)`, `*_operand_beside_application` has
+them beside or inside an elementwise application (§9.6.11). A literal array bound to a parameter that is read as a value is
+refused; `template_array_args` has that case.
+Julia does not evaluate these yet, and Python not an operand that leaves an axis
+out (#1184). The manifest holds the three documents Julia refuses by code, and
+Rust's `portable` tests run all eighteen.
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,

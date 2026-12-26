@@ -37,6 +37,7 @@ from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
+from .classification import faq_loop_symbols
 from .error_handling import (
     FLOAT_JOIN_KEY,
     JOIN_KEY_KIND,
@@ -44,9 +45,8 @@ from .error_handling import (
     UNEVALUABLE_OPERATOR,
 )
 from .errors import EarthSciAstError
-from .esm_types import ARRAY_OPS, Expr, ExprNode
-from .expr_walk import any_child, iter_children
-from .flatten import _frame_symbol_occurs_free
+from .esm_types import ARRAY_OPS, Expr, ExprNode, is_aggregate_op
+from .expr_walk import any_child, iter_children, iter_free_names, walk_once
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import is_empty_region, makearray_extents, region_value_axes
 
@@ -1737,6 +1737,21 @@ def _faq_body_preserves_cell_axes(faq: ExprNode, ctx: EvalContext, symbols: set[
     )
 
 
+def _free_frame_names(expr: Expr) -> frozenset[str]:
+    """The names in ``expr`` no ``faq`` around them binds: the ``syms`` for
+    which :func:`~.flatten._frame_symbol_occurs_free` holds. Kept on the node,
+    like its compiled closure."""
+    if isinstance(expr, str):
+        return frozenset((expr,))
+    if not isinstance(expr, ExprNode):
+        return frozenset()
+    names = getattr(expr, "_free_frame_names", None)
+    if names is None:
+        names = frozenset(iter_free_names(expr, binders=faq_loop_symbols, seen=set()))
+        setattr(expr, "_free_frame_names", names)
+    return names
+
+
 def _is_box_scalar(
     expr: Expr, ctx: EvalContext, symbols: set[str], *, allow_faq: bool = True
 ) -> bool:
@@ -1746,31 +1761,87 @@ def _is_box_scalar(
     array must keep that array independent of the box: a synthetic loop axis
     would otherwise take the place of an authored axis in the index.
     """
+    needs = _box_scalar_needs(expr, allow_faq)
+    if needs is None:
+        return False
+    for kind, operand, rank in needs.values():
+        if kind == "scalar":
+            if operand not in symbols and _gather_operand_shape(operand, ctx) != ():
+                return False
+        elif kind == "faq":
+            if not _faq_body_preserves_cell_axes(operand, ctx, symbols):
+                return False
+        else:
+            if not symbols.isdisjoint(_free_frame_names(operand)):
+                return False
+            shape = _gather_operand_shape(operand, ctx)
+            if shape is None or len(shape) != rank:
+                return False
+    return True
+
+
+#: What an evaluation context must satisfy for one expression to be a cell
+#: scalar, each requirement once: a name that is a loop symbol or a scalar, a
+#: ``faq`` whose body preserves the cell axes, and an array of one rank that
+#: reads no loop symbol. The key names the operand by its spelling or identity.
+_BoxScalarNeeds = dict[tuple[str, Any, int], tuple[str, Any, int]]
+
+
+def _box_scalar_needs(expr: Expr, allow_faq: bool) -> _BoxScalarNeeds | None:
+    """The requirements of :func:`_is_box_scalar`, or ``None`` when no context
+    makes ``expr`` a cell scalar. Kept on the node, like its compiled closure."""
     if not isinstance(expr, ExprNode):
-        return (isinstance(expr, str) and expr in symbols) or _gather_operand_shape(expr, ctx) == ()
+        return {("scalar", expr, 0): ("scalar", expr, 0)} if isinstance(expr, str) else {}
+    attr = "_box_scalar_needs_faq" if allow_faq else "_box_scalar_needs"
+    try:
+        return getattr(expr, attr)
+    except AttributeError:
+        needs: _BoxScalarNeeds = {}
+        result = needs if _collect_box_scalar_needs(expr, allow_faq, needs, set()) else None
+        setattr(expr, attr, result)
+        return result
+
+
+def _collect_box_scalar_needs(
+    expr: Expr, allow_faq: bool, needs: _BoxScalarNeeds, seen: set[int]
+) -> bool:
+    if isinstance(expr, str):
+        needs["scalar", expr, 0] = ("scalar", expr, 0)
+    if not isinstance(expr, ExprNode) or id(expr) in seen:
+        return True
+    seen.add(id(expr))
     if expr.op == "faq":
-        return (
-            allow_faq and not expr.output_idx and _faq_body_preserves_cell_axes(expr, ctx, symbols)
-        )
+        if not allow_faq or expr.output_idx:
+            return False
+        needs["faq", id(expr), 0] = ("faq", expr, 0)
+        return True
     if expr.op == "index" and len(expr.args) > 1:
-        base, *subscripts = expr.args
-        if not all(
-            _is_box_scalar(subscript, ctx, symbols, allow_faq=allow_faq) for subscript in subscripts
-        ):
-            return False
+        base, *scalars = expr.args
         if isinstance(base, ExprNode) and base.op == "faq":
-            return (
-                allow_faq
-                and len(base.output_idx or []) == len(subscripts)
-                and _faq_body_preserves_cell_axes(base, ctx, symbols)
-            )
-        if _frame_symbol_occurs_free(base, symbols):
+            if not allow_faq or len(base.output_idx or []) != len(scalars):
+                return False
+            needs["faq", id(base), 0] = ("faq", base, 0)
+        else:
+            key = base if isinstance(base, str) else id(base)
+            needs["array", key, len(scalars)] = ("array", base, len(scalars))
+    elif _cell_operator(expr) is not None or (expr.op == "Pre" and len(expr.args) == 1):
+        scalars = expr.args
+    elif expr.op == "const":
+        return np.shape(expr.value) == ()
+    else:
+        return expr.op in ("true", "false")
+    for scalar in scalars:
+        if not _collect_box_scalar_needs(scalar, allow_faq, needs, seen):
             return False
-        shape = _gather_operand_shape(base, ctx)
-        return shape is not None and len(shape) == len(subscripts)
-    if _cell_operator(expr) is not None or (expr.op == "Pre" and len(expr.args) == 1):
-        return all(_is_box_scalar(arg, ctx, symbols, allow_faq=allow_faq) for arg in expr.args)
-    return expr.op in ("const", "true", "false") and _gather_operand_shape(expr, ctx) == ()
+    return True
+
+
+def _is_scalar_operand(expr: Expr, ctx: EvalContext) -> bool:
+    """Whether :func:`_gather_operand_shape` gives ``()``. A cell scalar outside
+    any box is a scalar, which its few requirements settle without a walk."""
+    return (
+        _is_box_scalar(expr, ctx, set(), allow_faq=False) or _gather_operand_shape(expr, ctx) == ()
+    )
 
 
 def _eval_ifelse(
@@ -1781,7 +1852,7 @@ def _eval_ifelse(
         if ctx.recur is not None:
             return evaluate(selected, ctx)
         # An unselected scalar cannot contribute axes to the result.
-        if _gather_operand_shape(args[3 - selected], ctx) == ():
+        if _is_scalar_operand(args[3 - selected], ctx):
             return np.asarray(evaluate(selected, ctx))
 
     symbols = {name for name in ctx.index_box if np.ndim(ctx.locals.get(name))}
@@ -1795,7 +1866,7 @@ def _eval_ifelse(
     names = [
         name
         for name in ctx.index_box
-        if name in symbols and any(_frame_symbol_occurs_free(arg, {name}) for arg in args)
+        if name in symbols and any(name in _free_frame_names(arg) for arg in args)
     ]
     condition, *coordinates = np.broadcast_arrays(cond, *(ctx.locals[name] for name in names))
     mask = condition.astype(bool)
@@ -1878,7 +1949,7 @@ def _gather_faq_over_box(
     outer = {
         name: value
         for name, value in ctx.locals.items()
-        if isinstance(value, np.ndarray) and value.ndim and _frame_symbol_occurs_free(faq, {name})
+        if isinstance(value, np.ndarray) and value.ndim and name in _free_frame_names(faq)
     }
     if not outer:
         return None
@@ -5225,21 +5296,14 @@ def _expr_mentions(node: Expr, name: str) -> bool:
     bound is still a reference. Used to decline a prefix scan whose body reads
     the scanned output symbol.
     """
-    if isinstance(node, str):
-        return node == name
     if not isinstance(node, ExprNode):
-        return False
-    for child in node.args or []:
-        if _expr_mentions(child, name):
-            return True
-    for attr in ("expr", "filter", "key", "lower", "upper"):
-        child = getattr(node, attr, None)
-        if child is not None and _expr_mentions(child, name):
-            return True
-    for child in getattr(node, "values", None) or []:
-        if _expr_mentions(child, name):
-            return True
-    return False
+        return isinstance(node, str) and node == name
+    # Kept on the node, like its compiled closure.
+    names = getattr(node, "_mentioned_names", None)
+    if names is None:
+        names = frozenset(leaf for leaf in walk_once(node) if isinstance(leaf, str))
+        setattr(node, "_mentioned_names", names)
+    return name in names
 
 
 def _match_scan_filter(filter_expr: Expr | None) -> tuple[str, str, bool] | None:

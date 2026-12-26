@@ -1146,6 +1146,130 @@
     "M.u": 7.0
    },
    "note": "the migrated parameter defaults p = 5, q = 2 are read by ic(u) ~ p + q"
+  },
+  {
+   "id": "solved_partial_default",
+   "fixture": "fixtures/solved_partial_default.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {},
+   "strip": [],
+   "expected": {
+    "M.s": 1.0,
+    "M.u[1,1]": 11.0,
+    "M.u[1,2]": 12.0,
+    "M.u[1,3]": 13.0,
+    "M.u[2,1]": 21.0,
+    "M.u[2,2]": 22.0,
+    "M.u[2,3]": 23.0,
+    "M.u[3,1]": 31.0,
+    "M.u[3,2]": 32.0,
+    "M.u[3,3]": 33.0,
+    "M.u[4,1]": 0.5,
+    "M.u[4,2]": 0.5,
+    "M.u[4,3]": 0.5
+   },
+   "note": "the default yields only at the cells the equation covers"
+  },
+  {
+   "id": "solved_partial_supplied",
+   "fixture": "fixtures/solved_partial_default.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {
+    "M.u[4,2]": 7.0
+   },
+   "strip": [],
+   "expected": {
+    "M.s": 1.0,
+    "M.u[1,1]": 11.0,
+    "M.u[1,2]": 12.0,
+    "M.u[1,3]": 13.0,
+    "M.u[2,1]": 21.0,
+    "M.u[2,2]": 22.0,
+    "M.u[2,3]": 23.0,
+    "M.u[3,1]": 31.0,
+    "M.u[3,2]": 32.0,
+    "M.u[3,3]": 33.0,
+    "M.u[4,1]": 0.5,
+    "M.u[4,2]": 7.0,
+    "M.u[4,3]": 0.5
+   },
+   "note": "a supplied value of a cell the equation does not cover replaces the default there"
+  },
+  {
+   "id": "solved_partial_supplied_covered",
+   "fixture": "fixtures/solved_partial_default.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {
+    "M.u[1,1]": 7.0
+   },
+   "strip": [],
+   "error_code": "ic_system_unbalanced",
+   "note": "a supplied value of a covered cell over-determines the equation"
+  },
+  {
+   "id": "solved_partial_no_default",
+   "fixture": "fixtures/solved_partial_no_default.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {},
+   "strip": [],
+   "error_code": "ic_system_unbalanced",
+   "note": "nothing gives row 4 a value: under-determined"
+  },
+  {
+   "id": "solved_partial_pair",
+   "fixture": "fixtures/solved_partial_pair.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {},
+   "strip": [],
+   "expected": {
+    "M.s": 1.0,
+    "M.u[1,1]": 11.0,
+    "M.u[1,2]": 12.0,
+    "M.u[1,3]": 13.0,
+    "M.u[2,1]": 21.0,
+    "M.u[2,2]": 22.0,
+    "M.u[2,3]": 23.0,
+    "M.u[3,1]": 31.0,
+    "M.u[3,2]": 32.0,
+    "M.u[3,3]": 33.0,
+    "M.u[4,1]": 2.0,
+    "M.u[4,2]": 2.0,
+    "M.u[4,3]": 2.0
+   },
+   "note": "two solved-form equations over separate cells of one state"
+  },
+  {
+   "id": "solved_partial_cycle",
+   "fixture": "fixtures/solved_partial_cycle.esm",
+   "tspan": [
+    0.0,
+    1.0
+   ],
+   "p": {},
+   "u0": {},
+   "strip": [],
+   "error_code": "unsupported_construct",
+   "note": "two partial equations reading each other's cells: balanced per element, truly implicit"
   }
  ],
  "loads": [
