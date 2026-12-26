@@ -49,6 +49,302 @@
         ]
       }
     ],
+    "compose_called_definition_first": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7,
+            "shared_constants": 2
+          },
+          "rules": [
+            "observed A.g: const, taped",
+            "observed A.w: const, taped",
+            "observed B.g: const, taped",
+            "state derivative D(A.iw): continuous, taped"
+          ]
+        },
+        "tests": [
+          "sum"
+        ]
+      }
+    ],
+    "compose_called_definition_second": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7,
+            "shared_constants": 2
+          },
+          "rules": [
+            "observed A.g: const, taped",
+            "observed A.w: const, taped",
+            "observed B.g: const, taped",
+            "state derivative D(A.iw): continuous, taped"
+          ]
+        },
+        "tests": [
+          "sum"
+        ]
+      }
+    ],
+    "compose_definition_placeholder": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_definition_with_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2,
+            "value_numbering": 1
+          },
+          "rules": [
+            "state derivative D(A.v): continuous, taped",
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_definitions": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 7,
+            "fuse": 1,
+            "kept_reach": 5,
+            "value_numbering": 4
+          },
+          "rules": [
+            "observed A.s: const, taped",
+            "observed A.v: const, taped",
+            "observed A.w: const, taped",
+            "state derivative D(A.is): continuous, taped",
+            "state derivative D(A.iv): continuous, taped",
+            "state derivative D(A.iw): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_definitions_bare_name": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 3
+          },
+          "rules": [
+            "observed A.w: const, taped",
+            "state derivative D(A.iw): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_definitions_whole": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed A.v: const, taped",
+            "observed A.w: const, taped",
+            "state derivative D(A.iv): continuous, taped",
+            "state derivative D(A.iw): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell_placeholder": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 2,
+            "simplification": 1,
+            "value_numbering": 2
+          },
+          "rules": [
+            "state derivative D(A.v): continuous, taped",
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell_ranges": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell_regions": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 2,
+            "kept_reach": 4
+          },
+          "rules": [
+            "state derivative D(A.w): continuous, taped",
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell_translate": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
+    "compose_per_cell_whole": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 2
+          },
+          "rules": [
+            "state derivative D(A.v): continuous, taped",
+            "state derivative D(A.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
     "computed_array_argument": [
       {
         "lowering": {
@@ -91,6 +387,39 @@
         ]
       }
     ],
+    "derivative_elementwise_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "call_batching": 1,
+            "const_dedup": 1,
+            "count_fold": 3,
+            "fuse": 7,
+            "kept_reach": 10,
+            "shared_constants": 13,
+            "state_layout": 1,
+            "value_numbering": 24
+          },
+          "rules": [
+            "observed M.col: const, taped",
+            "observed M.lev: const, taped",
+            "state derivative D(M.decay): continuous, taped",
+            "state derivative D(M.field): continuous, taped",
+            "state derivative D(M.looked): continuous, taped",
+            "state derivative D(M.plain): continuous, taped",
+            "state derivative D(M.scalar): continuous, taped",
+            "state derivative D(M.summed): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "empty_index_set": [
       {
         "lowering": {
@@ -120,6 +449,79 @@
         },
         "tests": [
           "empty_axis"
+        ]
+      }
+    ],
+    "left_hand_loop_symbol_unknown": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 7
+          },
+          "rules": [
+            "observed M.k: const, taped",
+            "observed M.w: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "left_hand_loop_symbols": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 14
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 4,
+            "kept_reach": 19,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed M.grid: const, taped",
+            "observed M.offset: const, taped",
+            "observed M.outside: const, taped",
+            "observed M.picked: const, taped",
+            "observed M.reversed: const, taped",
+            "observed M.scaled: const, taped",
+            "observed M.twice: const, taped",
+            "observed M.u: const, taped",
+            "observed M.weighted: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "left_hand_loop_symbols_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 2,
+            "kept_reach": 6,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed M.u: const, taped",
+            "state derivative D(M.v): continuous, taped",
+            "state derivative D(M.w): continuous, taped",
+            "state derivative D(M.z): continuous, taped",
+            "state derivative D(M.z[1]): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
         ]
       }
     ],

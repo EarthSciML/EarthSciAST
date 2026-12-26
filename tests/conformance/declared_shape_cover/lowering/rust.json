@@ -1,0 +1,177 @@
+{
+  "binding": "rust",
+  "compiler": "native",
+  "fixtures": {
+    "definition_covers": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 12
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 2,
+            "kept_reach": 22,
+            "value_numbering": 11
+          },
+          "rules": [
+            "observed DefinitionCovers.h_assembled: const, taped",
+            "observed DefinitionCovers.h_descending: const, taped",
+            "observed DefinitionCovers.h_exchanged: const, taped",
+            "observed DefinitionCovers.h_full: const, taped",
+            "observed DefinitionCovers.h_inline: const, taped",
+            "observed DefinitionCovers.h_inline_one: const, taped",
+            "observed DefinitionCovers.h_lat_one: const, taped",
+            "observed DefinitionCovers.h_lat_only: const, taped",
+            "observed DefinitionCovers.h_lev_only: const, taped",
+            "observed DefinitionCovers.h_literal: const, taped",
+            "observed DefinitionCovers.h_mixed: const, taped",
+            "observed DefinitionCovers.h_negated: const, taped",
+            "observed DefinitionCovers.h_one_lev: const, taped",
+            "observed DefinitionCovers.h_reference: const, taped",
+            "observed DefinitionCovers.h_stepped: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_covers": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionCovers.u_assembled: const, vectorized",
+            "initial condition InitialConditionCovers.u_exchanged: const, taped",
+            "initial condition InitialConditionCovers.u_full: const, taped",
+            "initial condition InitialConditionCovers.u_inline: const, taped",
+            "initial condition InitialConditionCovers.u_inline_one: const, taped",
+            "initial condition InitialConditionCovers.u_lat_one: const, taped",
+            "initial condition InitialConditionCovers.u_lat_only: const, taped",
+            "initial condition InitialConditionCovers.u_lev_only: const, taped",
+            "initial condition InitialConditionCovers.u_literal: const, vectorized",
+            "initial condition InitialConditionCovers.u_mixed: const, taped",
+            "initial condition InitialConditionCovers.u_negated: const, taped",
+            "initial condition InitialConditionCovers.u_one_lev: const, taped",
+            "initial condition InitialConditionCovers.u_reference: const, taped",
+            "state derivative D(InitialConditionCovers.u_assembled): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_exchanged): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_full): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_inline): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_inline_one): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_lat_one): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_lat_only): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_lev_only): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_literal): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_mixed): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_negated): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_one_lev): continuous, taped",
+            "state derivative D(InitialConditionCovers.u_reference): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionSolved.s: const, vectorized",
+            "initialization equation init(InitialConditionSolved.u_exchanged): const, taped",
+            "initialization equation init(InitialConditionSolved.u_lat_one): const, taped",
+            "initialization equation init(InitialConditionSolved.u_lat_only): const, taped",
+            "initialization equation init(InitialConditionSolved.u_lev_only): const, taped",
+            "initialization equation init(InitialConditionSolved.u_times_exchanged): const, taped",
+            "initialization equation init(InitialConditionSolved.u_times_lat): const, taped",
+            "initialization equation init(InitialConditionSolved.u_times_reference): const, taped",
+            "state derivative D(InitialConditionSolved.s): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_exchanged): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_lat_one): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_lat_only): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_lev_only): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_times_exchanged): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_times_lat): continuous, taped",
+            "state derivative D(InitialConditionSolved.u_times_reference): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_some_cells": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initialization equation init(InitialConditionSomeCells.u_assembled): const, taped",
+            "initialization equation init(InitialConditionSomeCells.u_literal): const, taped",
+            "initialization equation init(InitialConditionSomeCells.u_reference): const, taped",
+            "initialization equation init(InitialConditionSomeCells.u_rows): const, taped",
+            "initialization equation init(InitialConditionSomeCells.u_two): const, taped",
+            "initialization equation init(InitialConditionSomeCells.u_two): const, taped",
+            "state derivative D(InitialConditionSomeCells.u_assembled): continuous, taped",
+            "state derivative D(InitialConditionSomeCells.u_literal): continuous, taped",
+            "state derivative D(InitialConditionSomeCells.u_reference): continuous, taped",
+            "state derivative D(InitialConditionSomeCells.u_rows): continuous, taped",
+            "state derivative D(InitialConditionSomeCells.u_two): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_covers": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 14
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 2,
+            "kept_reach": 6,
+            "shared_constants": 1,
+            "state_layout": 1,
+            "value_numbering": 11
+          },
+          "rules": [
+            "state derivative D(TendencyCovers.q_assembled): continuous, taped",
+            "state derivative D(TendencyCovers.q_descending): continuous, taped",
+            "state derivative D(TendencyCovers.q_exchanged): continuous, taped",
+            "state derivative D(TendencyCovers.q_full): continuous, taped",
+            "state derivative D(TendencyCovers.q_inline): continuous, taped",
+            "state derivative D(TendencyCovers.q_inline_one): continuous, taped",
+            "state derivative D(TendencyCovers.q_lat_one): continuous, taped",
+            "state derivative D(TendencyCovers.q_lat_only): continuous, taped",
+            "state derivative D(TendencyCovers.q_lev_only): continuous, taped",
+            "state derivative D(TendencyCovers.q_mixed): continuous, taped",
+            "state derivative D(TendencyCovers.q_negated): continuous, taped",
+            "state derivative D(TendencyCovers.q_one_lev): continuous, taped",
+            "state derivative D(TendencyCovers.q_reference): continuous, taped",
+            "state derivative D(TendencyCovers.q_stepped): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ]
+  }
+}
