@@ -2177,7 +2177,7 @@ def snapshot_covers(manifest: dict, fx: dict, binding: str) -> bool:
     in scope, the property gates it, and its conforming outcome is a build rather
     than a fault."""
     return (
-        binding not in manifest.get("scope_excluded", {})
+        scope_exclusion(manifest.get("scope_excluded", {}), binding, LOWERING_COMPILER) is None
         and property_applies("lowering_snapshot", fx, binding, LOWERING_COMPILER)
         and expected_fault_code(fx, binding) is None
         and property_exclusion(fx, "lowering_snapshot", binding, LOWERING_COMPILER) is None
@@ -2559,13 +2559,13 @@ def self_test(manifest_path: Path) -> int:
     # compilation, or the tier no longer has the binding in scope.
     import argparse
 
-    named.pop("property_exclusions", None)
-    named["named_exclusions"][0]["code"] = "unsupported_construct"
-    only = {**manifest, "bindings_required": ["julia"], "fixtures": [named]}
-    built = {**named, "required": {"python": ["native"]}, "named_exclusions": []}
+    snapshot_fixture = copy.deepcopy(named)
+    snapshot_fixture.pop("property_exclusions", None)
+    snapshot_fixture["named_exclusions"][0]["code"] = "unsupported_construct"
+    only = {**manifest, "bindings_required": ["julia"], "fixtures": [snapshot_fixture]}
+    built = {**snapshot_fixture, "required": {"julia": []}, "named_exclusions": []}
     out_of_scope = {
-        "bindings_required": ["python"],
-        "scope_excluded": {"julia": "self-test control"},
+        "scope_excluded": {"julia": {"compilers": ["native"], "reason": "self-test control"}},
         "fixtures": [built],
     }
     for label, variant in (("refusal", only), ("scope-exclusion", {**only, **out_of_scope})):
@@ -2813,12 +2813,7 @@ def _jax_controls(check: Any, fx: dict, named: dict, refusal: dict) -> None:
         "control/jax/excluded-assertion-that-passes-rejected",
         "a stale assertion exclusion was accepted",
     )
-    entry = {
-        **named["named_exclusions"][0],
-        "binding": "python",
-        "compilers": ["jax"],
-        "code": refusal["code"],
-    }
+    entry = {**named["named_exclusions"][0], "binding": "python", "compilers": ["jax"]}
     refusing = {**clean, "required": {}, "named_exclusions": [entry]}
     check(
         compare_fixture(refusing, refusal, golden, authored, 0.0, 0.0, "python", "jax")["status"]
@@ -3347,6 +3342,14 @@ def _lowering_record_controls(check: Any, binding: str) -> None:
         ("counted", {"fixtures": [fixture]}, (1, 1, 2)),
         ("not-required", {"fixtures": [{**fixture, "required": {}}]}, (0, 0, 3)),
         ("scope-excluded", {"fixtures": [fixture], "scope_excluded": {binding: ""}}, (0, 0, 3)),
+        (
+            "jax-excluded",
+            {
+                "fixtures": [fixture],
+                "scope_excluded": {binding: {"compilers": ["jax"], "reason": "self-test"}},
+            },
+            (1, 1, 2),
+        ),
     ):
         counts = lowering_coverage(manifest, authored, snapshot, binding)
         check(

@@ -303,6 +303,7 @@
   },
   {
    "id": "exact_calendar",
+   "reference_binding": "julia",
    "path": "fixtures/exact_calendar.esm",
    "model": "ExactCalendar",
    "golden": "golden/exact_calendar.json",

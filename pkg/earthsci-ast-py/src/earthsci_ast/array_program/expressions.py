@@ -69,6 +69,15 @@ def lowers(*ops: str) -> Callable[[Lowerer], Lowerer]:
     return register
 
 
+class ObservedExtentsError(SimulationError):
+    """``array_shape_mismatch``: the value of an observed has other extents than its
+    declaration. A document whose equations read no such observed still runs."""
+
+    def __init__(self, observed: str, why: str) -> None:
+        super().__init__(f"array_shape_mismatch: observed '{observed}': {why}")
+        self.observed = observed
+
+
 class Lowering:
     """The state shared by one lowering run."""
 
@@ -434,7 +443,7 @@ class Lowering:
             # does not fill; any other difference is a fault of the document.
             if len(found) != len(shape) and prod(found) == prod(shape):
                 self.refuse(why)
-            raise SimulationError(f"array_shape_mismatch: observed '{name}': {why}")
+            raise ObservedExtentsError(name, why)
         return value
 
 

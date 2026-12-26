@@ -2028,12 +2028,12 @@ main() {
         esac
         [ $# -eq 0 ] || shift
     done
-    local mode modes=0
-    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY"; do
+    local mode modes="$JAX_ONLY"
+    for mode in "$BINDING_ONLY" "$COMPARE_ONLY" "$COMPILER_AGREEMENT_ONLY" "$WRITE_LOWERING"; do
         [ -z "$mode" ] || modes=$((modes + 1))
     done
     if [ "$modes" -gt 1 ]; then
-        error "Give at most one of --binding-only, --compare-only and --compiler-agreement-only"
+        error "Give at most one of --binding-only, --compare-only, --compiler-agreement-only, --jax-only and --write-lowering"
         exit 2
     fi
 
@@ -2048,8 +2048,9 @@ main() {
         finish_run "Compiler-agreement conformance ($COMPILER_AGREEMENT_ONLY)"
     fi
 
+    load_inline_test_tiers || exit 1
+
     if [ "$JAX_ONLY" = 1 ]; then
-        load_inline_test_tiers || exit 1
         log "Starting conformance for the Python binding's jax compiler only..."
         log "Every other stage is SKIPPED, the per-binding test suites included."
         run_jax_only
@@ -2057,7 +2058,6 @@ main() {
     fi
 
     if [ -n "$WRITE_LOWERING" ]; then
-        load_inline_test_tiers || exit 1
         write_lowering_snapshots "$WRITE_LOWERING"
         exit $?
     fi
@@ -2071,8 +2071,6 @@ main() {
     else
         log "Per-binding test suites: enabled"
     fi
-
-    load_inline_test_tiers || exit 1
 
     local what="Cross-language conformance testing"
     local -a run_bindings=("${ALL_BINDINGS[@]}")

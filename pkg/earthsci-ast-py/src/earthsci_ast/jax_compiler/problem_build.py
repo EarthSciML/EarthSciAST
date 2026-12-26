@@ -11,6 +11,7 @@ import jax
 import numpy as np
 
 from ..array_program import ArrayProgram, LoweringOptions, WholeDomain, lower_system
+from ..array_program.expressions import ObservedExtentsError
 from ..array_program.initial import (
     Assignments,
     explicit_initial_conditions,
@@ -167,7 +168,11 @@ class ArrayProblemBuild:
         while True:
             try:
                 return self._lower(LoweringOptions(derivatives=False, observeds=tuple(wanted)))
-            except (CompilerRefusedRuleError, NumpyInterpreterError, SimulationError) as error:
+            except (
+                CompilerRefusedRuleError,
+                NumpyInterpreterError,
+                ObservedExtentsError,
+            ) as error:
                 cause = self._observed_that_raised(error, wanted)
                 if cause not in wanted:
                     raise
@@ -179,17 +184,20 @@ class ArrayProblemBuild:
                 wanted = [name for name in wanted if name not in self._refused]
 
     def _observed_that_raised(self, error: Exception, wanted: Sequence[str]) -> str | None:
-        """The first observed whose lowering raises ``error``. A refusal names it; an
-        error the NumPy compilers raise too does not. A fault of the document is no
-        observed's: it refuses the document."""
+        """The first observed whose lowering raises ``error``. A refusal and a
+        mismatch of its extents name it; an error the NumPy compilers raise too
+        does not. Any other fault of the document is no observed's: it refuses
+        the document."""
         if isinstance(error, CompilerRefusedRuleError):
             return error.rule.removeprefix("observed ")
+        if isinstance(error, ObservedExtentsError):
+            return error.observed
         if isinstance(error, DocumentFaultError):
             return None
         for name in wanted:
             try:
                 self._lower(LoweringOptions(derivatives=False, observeds=(name,)))
-            except (NumpyInterpreterError, SimulationError):
+            except NumpyInterpreterError:
                 return name
         return None
 
