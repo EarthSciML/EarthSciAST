@@ -154,8 +154,10 @@ def CallsFit (lib : List (String × Template)) (term : Ast) : Prop :=
 def AcyclicBodies (lib : List (String × Template)) : Prop :=
   ∀ name, ¬ TransGen (TemplateBodyReference lib) name name
 
-/-- What §9.7.3 checks at registration: body references are acyclic, and each
-is well formed. -/
+/-- Sufficient library hypotheses for confluence. Registration (§9.7.3)
+also limits body-reference chains to 64 templates. The proof needs no depth
+bound. The scalar-field restriction in `CallsFit` comes from validation
+(§9.6.3 constraint 5). -/
 structure ExpandableLibrary (lib : List (String × Template)) : Prop where
   acyclic : AcyclicBodies lib
   bodies : ∀ name t, lib.lookup name = some t → CallsFit lib t.body
@@ -1486,8 +1488,8 @@ private theorem reaches_free (lib : List (String × Template)) (library : Expand
       exact ⟨final, .head step steps, free⟩
     · exact ⟨term, .refl, free⟩
 
-/-- §9.6.4 rule 2: the result of expansion is order-independent. For a library
-and a tree that pass the load checks, there is one reference-free tree which
+/-- §9.6.4 rule 2: the result of expansion is order-independent. Given
+`ExpandableLibrary lib` and `CallsFit lib term`, there is one reference-free tree which
 `expandRefs` returns at every large enough fuel, which every sequence of steps
 that can go no further ends in, and which every unfinished sequence still
 reaches. Steps replace references of the document's own tree and never edit a
