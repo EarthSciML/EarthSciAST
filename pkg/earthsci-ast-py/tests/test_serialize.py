@@ -5,6 +5,9 @@ from pathlib import Path
 import tempfile
 import os
 
+import pytest
+
+from earthsci_ast.elementwise_lift import ElementwiseLiftError, lift_elementwise_applications
 from earthsci_ast import flatten, load_path, load_string, to_json, write_path
 from earthsci_ast.serialize import _serialize_expression
 from earthsci_ast.esm_types import (
@@ -174,7 +177,33 @@ def test_write_path():
 
 def test_bare_transform_roundtrip():
     fixtures = Path(__file__).resolve().parents[3] / "tests/conformance/flatten_wire/fixtures"
-    saved = to_json(load_path(fixtures / "transform_application.esm"))
-    flat = flatten(load_string(saved))
-    rhs = next(eq.rhs for eq in flat.equations if eq.lhs == "B.same")
-    assert _serialize_expression(rhs) == {"op": "+", "args": ["A.x"]}
+    path = fixtures / "transform_application.esm"
+    original = load_path(path)
+    saved = to_json(original)
+
+    def transforms(doc):
+        return {
+            eq.lhs: _serialize_expression(eq.rhs)
+            for eq in flatten(doc).equations
+            if isinstance(eq.lhs, str)
+        }
+
+    expected = transforms(original)
+    assert expected["B.same"]["op"] == "faq"
+    assert transforms(load_string(saved)) == expected
+
+    original.coupling[2].transform.args[1] = 1
+    assert json.loads(to_json(original))["coupling"][2]["transform"]["args"][1] == 1
+
+    data = json.loads(path.read_text())
+    data["index_sets"]["col"] = {"kind": "interval", "size": 3}
+    data["models"]["A"]["variables"]["g"] = {
+        **data["models"]["A"]["variables"]["x"],
+        "shape": ["col"],
+    }
+    data["models"]["B"]["operators"]["pick"] = {"params": ["a", "b"], "body": "b"}
+    data["coupling"][1]["transform"].update(name="pick", bindings={"a": "A.g", "b": "A.x"})
+    invalid = load_string(json.dumps(data))
+    for doc in (invalid, load_string(to_json(invalid))):
+        with pytest.raises(ElementwiseLiftError, match="col"):
+            lift_elementwise_applications(flatten(doc))
