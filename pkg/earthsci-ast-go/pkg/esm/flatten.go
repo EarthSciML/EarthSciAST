@@ -2128,20 +2128,28 @@ func qualifyTranslateEndpoint(name, system string) string {
 }
 
 // placeholderTargets is the states of a that `_var` stands for: its ODE states
-// (esm-spec §6.3.1, §6.4), in document order. An equation of another component
-// may be the one that differentiates a state.
+// (esm-spec §6.3.1, §6.4), and the species that nothing determines, in document
+// order. An equation of another component may be the one that differentiates a
+// state, or that determines a species: as its left-hand side, or as an algebraic
+// constraint that reads it.
 func placeholderTargets(components map[string]*componentSystem, a *componentSystem) []string {
 	differentiated := map[string]bool{}
+	determined := map[string]bool{}
 	for _, comp := range components {
 		for _, eq := range comp.equations {
+			name := lhsDependentVar(eq.LHS)
 			if _, ok := derivativeNode(eq.LHS); ok {
-				differentiated[lhsDependentVar(eq.LHS)] = true
+				differentiated[name] = true
+			} else if name != "" {
+				determined[name] = true
+			} else if !isInitializationEquation(eq.LHS, eq.RHS) {
+				maps.Copy(determined, namesRead(eq.LHS, eq.RHS))
 			}
 		}
 	}
 	var out []string
 	for _, name := range a.stateVars.keys {
-		if !a.observed.has(name) && (a.stateVars.m[name].Role == "species" || differentiated[name]) {
+		if differentiated[name] || (a.stateVars.m[name].Role == "species" && !determined[name]) {
 			out = append(out, name)
 		}
 	}

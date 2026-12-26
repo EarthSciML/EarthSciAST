@@ -1873,23 +1873,30 @@ function buildTranslateMap(entry: CouplingEntry): Record<string, [string, number
 
 /**
  * The states of `a` that `_var` stands for: its ODE states (esm-spec §6.3.1,
- * §6.4), in document order. An equation of another component may be the one that
- * differentiates a state.
+ * §6.4), and the species that nothing determines, in document order. An equation
+ * of another component may be the one that differentiates a state, or that
+ * determines a species: as its left-hand side, or as an algebraic constraint that
+ * reads it.
  */
 function placeholderTargets(
   components: Record<string, ComponentSystem>,
   a: ComponentSystem,
 ): string[] {
   const differentiated = new Set<string | undefined>()
+  const determined = new Set<string>()
   for (const { equations } of Object.values(components)) {
-    for (const { lhs } of equations) {
-      if (derivativeNode(lhs) !== undefined) differentiated.add(lhsDependentVar(lhs))
+    for (const eq of equations) {
+      const name = lhsDependentVar(eq.lhs)
+      if (derivativeNode(eq.lhs) !== undefined) differentiated.add(name)
+      else if (name !== undefined) determined.add(name)
+      else if (!isInitializationEquation(eq)) {
+        for (const read of namesRead(eq.lhs, eq.rhs)) determined.add(read)
+      }
     }
   }
   return Object.entries(a.stateVars)
     .filter(
-      ([name, v]) =>
-        !Object.hasOwn(a.observed, name) && (v.type === 'species' || differentiated.has(name)),
+      ([name, v]) => differentiated.has(name) || (v.type === 'species' && !determined.has(name)),
     )
     .map(([name]) => name)
 }

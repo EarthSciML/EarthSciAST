@@ -5191,18 +5191,25 @@ def _placeholder_targets(
     components: OrderedDict[str, _ComponentSystem], a: _ComponentSystem
 ) -> list[str]:
     """The states of ``a`` that ``_var`` stands for: its ODE states (esm-spec
-    §6.3.1, §6.4), in document order. An equation of another component may be the
-    one that differentiates a state."""
-    differentiated = {
-        _lhs_dependent_var(eq.lhs)
-        for comp in components.values()
-        for eq in comp.equations
-        if _derivative_node(eq.lhs) is not None
-    }
+    §6.3.1, §6.4), and the species that nothing determines, in document order. An
+    equation of another component may be the one that differentiates a state, or
+    that determines a species: as its left-hand side, or as an algebraic
+    constraint that reads it."""
+    differentiated: set[str | None] = set()
+    determined: set[str | None] = set()
+    for comp in components.values():
+        for eq in comp.equations:
+            name = _lhs_dependent_var(eq.lhs)
+            if _derivative_node(eq.lhs) is not None:
+                differentiated.add(name)
+            elif name is not None:
+                determined.add(name)
+            elif not is_initial_condition(eq):
+                determined |= _names_read(eq.lhs, eq.rhs)
     return [
         name
         for name, var in a.state_vars.items()
-        if name not in a.observed and (var.type == "species" or name in differentiated)
+        if name in differentiated or (var.type == "species" and name not in determined)
     ]
 
 
