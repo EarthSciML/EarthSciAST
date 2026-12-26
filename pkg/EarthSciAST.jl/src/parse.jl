@@ -885,7 +885,7 @@ function _coerce_subsystem_entry(name::String, v)
         axes = _read_mount_lift_axes(get(v, "lift_over", missing), "subsystems.$(name)")
         return SubsystemRef(
             string(v["ref"]),
-            Dict{String, Int}(bindings), Any[e for e in injected],
+            Dict{String, Int}(bindings), Any[e for e in injected]::Vector{Any},
             iset_rename, url_subs === nothing ? nothing : _to_native_json(url_subs), axes
         )
     else

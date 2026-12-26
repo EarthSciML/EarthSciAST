@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 )
 
@@ -24,6 +25,47 @@ func (e *EvaluationError) Error() string {
 
 // DiagnosticCode returns the stable diagnostic code (DiagnosticError).
 func (e *EvaluationError) DiagnosticCode() string { return e.Code }
+
+// leftHandLoopSymbols is the set of loop symbols an equation's left-hand side
+// binds over the whole equation: those of a `faq` (`faq{k}(y[k]) ~ …`, or its
+// `D` form). A bare `k` on the right-hand side is then the loop index, even when
+// the component declares a `k` (esm-spec §4.3).
+func leftHandLoopSymbols(lhs Expression) map[string]bool {
+	if node, ok := asExprNode(lhs); ok && node.Op == "faq" {
+		return expressionBoundNames(node, nil)
+	}
+	return nil
+}
+
+// inLeftHandFrame is the right-hand side rhs as an expression that stands by
+// itself. In `faq{k}(y[k]) ~ 2*k` the left-hand side binds the `k` of `2*k`
+// (leftHandLoopSymbols), so apart from its equation the right-hand side reads
+// `faq{k}(2*k)`. One that reads no output symbol of the left-hand side is
+// returned as it is.
+func inLeftHandFrame(lhs, rhs Expression) Expression {
+	node, ok := asExprNode(lhs)
+	if !ok || node.Op != "faq" {
+		return rhs
+	}
+	read := map[string]bool{}
+	collectUnboundNames(rhs, nil, read)
+	ranges := map[string]any{}
+	reads := false
+	for _, s := range node.OutputIdx {
+		name, ok := s.(string)
+		if !ok {
+			continue
+		}
+		reads = reads || read[name]
+		if r, ok := node.Ranges[name]; ok {
+			ranges[name] = r
+		}
+	}
+	if !reads {
+		return rhs
+	}
+	return ExprNode{Op: "faq", Args: []any{}, OutputIdx: slices.Clone(node.OutputIdx), Ranges: ranges, Expr: rhs}
+}
 
 // FreeVariables returns the set of all variable names that appear in an
 // expression, including those reachable ONLY through a sidecar (non-`args`)

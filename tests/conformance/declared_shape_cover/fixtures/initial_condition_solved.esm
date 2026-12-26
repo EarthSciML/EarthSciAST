@@ -1,0 +1,914 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "InitialConditionSolved",
+    "description": "Equations of the initialization system in solved form (esm-spec §11.4.3): each reads the starting value of `s`, which is 1, and is aligned as an explicit initial condition is. An aggregation over [lev, lat], over [lat] or [lev] alone, with a singleton output index, as an operand, and inside a referenced definition.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "InitialConditionSolved": {
+      "operators": {
+        "across": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "u_exchanged": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lat_only": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lev_only": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_lat_one": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_times_exchanged": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_times_lat": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "u_times_reference": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "s"
+            ]
+          },
+          "rhs": 1.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_exchanged"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_exchanged"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              },
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "ic",
+                  "args": [
+                    "s"
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "i"
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lat_only"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lat_only"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "ic",
+                  "args": [
+                    "s"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lev_only"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lev_only"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "ic",
+                  "args": [
+                    "s"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_lat_one"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_lat_one"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              1
+            ],
+            "ranges": {
+              "i": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "ic",
+                  "args": [
+                    "s"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_times_exchanged"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_times_exchanged"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "ic",
+                "args": [
+                  "s"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k",
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lat"
+                  },
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        10,
+                        "i"
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_times_lat"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_times_lat"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "ic",
+                "args": [
+                  "s"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u_times_reference"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u_times_reference"
+            ]
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "ic",
+                "args": [
+                  "s"
+                ]
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "across",
+                "bindings": {}
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "u_exchanged[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_exchanged[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_exchanged[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_exchanged[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_exchanged[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_exchanged[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_exchanged[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_exchanged[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_exchanged[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_exchanged[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_exchanged[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_exchanged[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_lat_only[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_only[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_only[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_only[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_only[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_only[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lev_only[1,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[1,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[1,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[2,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[2,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[2,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[3,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[3,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[3,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lev_only[4,1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "u_lev_only[4,2]",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "u_lev_only[4,3]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "u_lat_one[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_lat_one[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_lat_one[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_lat_one[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_one[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_lat_one[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_times_exchanged[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_times_exchanged[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_times_exchanged[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_times_exchanged[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_times_exchanged[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_times_exchanged[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_times_exchanged[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_times_exchanged[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_times_exchanged[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_times_exchanged[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_times_exchanged[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_times_exchanged[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            },
+            {
+              "variable": "u_times_lat[1,1]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_times_lat[1,2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_times_lat[1,3]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "u_times_lat[2,1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_times_lat[2,2]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_times_lat[2,3]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "u_times_lat[3,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_times_lat[3,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_times_lat[3,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "u_times_lat[4,1]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_times_lat[4,2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_times_lat[4,3]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "u_times_reference[1,1]",
+              "time": 0.0,
+              "expected": 11.0
+            },
+            {
+              "variable": "u_times_reference[1,2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "u_times_reference[1,3]",
+              "time": 0.0,
+              "expected": 13.0
+            },
+            {
+              "variable": "u_times_reference[2,1]",
+              "time": 0.0,
+              "expected": 21.0
+            },
+            {
+              "variable": "u_times_reference[2,2]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "u_times_reference[2,3]",
+              "time": 0.0,
+              "expected": 23.0
+            },
+            {
+              "variable": "u_times_reference[3,1]",
+              "time": 0.0,
+              "expected": 31.0
+            },
+            {
+              "variable": "u_times_reference[3,2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "u_times_reference[3,3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "u_times_reference[4,1]",
+              "time": 0.0,
+              "expected": 41.0
+            },
+            {
+              "variable": "u_times_reference[4,2]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "u_times_reference[4,3]",
+              "time": 0.0,
+              "expected": 43.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

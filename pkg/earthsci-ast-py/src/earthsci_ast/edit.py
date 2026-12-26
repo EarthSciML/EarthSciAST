@@ -30,7 +30,7 @@ from .esm_types import (
     Species,
     VariableMapCoupling,
 )
-from .substitute import substitute
+from .substitute import equation_rhs_bindings, substitute
 from .validation import ValidationResult, validate
 
 
@@ -555,7 +555,9 @@ class ESMEditor:
                     substitutions = {operation.target_id: new_name}
                     for i, equation in enumerate(model.equations):
                         new_lhs = self.substitute_in_expression(equation.lhs, substitutions)
-                        new_rhs = self.substitute_in_expression(equation.rhs, substitutions)
+                        new_rhs = self.substitute_in_expression(
+                            equation.rhs, equation_rhs_bindings(equation.lhs, substitutions)
+                        )
                         model.equations[i] = replace(equation, lhs=new_lhs, rhs=new_rhs)
 
                 return EditResult(success=True, modified_object=model)

@@ -30,7 +30,9 @@ export function isExprNode(e: unknown): e is ExpressionNode {
 }
 
 /** Loop symbols bound for the children of this expression (esm-spec §4.3). */
-export function boundLoopSymbols(node: Readonly<Record<string, unknown>>): string[] {
+export function boundLoopSymbols(
+  node: ExpressionNode | Readonly<Record<string, unknown>>,
+): string[] {
   const symbols: string[] = []
   if (typeof node.var === 'string') symbols.push(node.var)
   if (node.ranges !== null && typeof node.ranges === 'object' && !Array.isArray(node.ranges)) {
@@ -40,6 +42,41 @@ export function boundLoopSymbols(node: Readonly<Record<string, unknown>>): strin
     for (const symbol of node.output_idx) if (typeof symbol === 'string') symbols.push(symbol)
   }
   return symbols
+}
+
+/**
+ * The loop symbols an equation's left-hand side binds over the whole equation:
+ * those of a `faq` (`faq{k}(y[k]) ~ …`, or its `D` form). A bare `k` on the
+ * right-hand side is then the loop index, even when the component declares a
+ * `k` (esm-spec §4.3).
+ */
+export function leftHandLoopSymbols(lhs: unknown): string[] {
+  return isExprNode(lhs) && lhs.op === 'faq' ? boundLoopSymbols(lhs) : []
+}
+
+/**
+ * The right-hand side `rhs` as an expression that stands by itself. In
+ * `faq{k}(y[k]) ~ 2*k` the left-hand side binds the `k` of `2*k`
+ * ({@link leftHandLoopSymbols}), so apart from its equation the right-hand side
+ * reads `faq{k}(2*k)`. One that reads no output symbol of the left-hand side is
+ * returned as it is.
+ */
+export function inLeftHandFrame<E extends Expr>(lhs: Expr, rhs: E): E {
+  if (!isExprNode(lhs) || lhs.op !== 'faq') return rhs
+  const outputs = (lhs.output_idx ?? []).filter((s): s is string => typeof s === 'string')
+  if (outputs.length === 0) return rhs
+  const read = unboundNames(rhs)
+  if (!outputs.some((s) => read.has(s))) return rhs
+  const ranges = Object.fromEntries(
+    Object.entries(lhs.ranges ?? {}).filter(([symbol]) => outputs.includes(symbol)),
+  )
+  return {
+    op: 'faq',
+    args: [],
+    output_idx: [...lhs.output_idx!],
+    ranges,
+    expr: rhs,
+  } as unknown as E
 }
 
 /**
@@ -79,12 +116,7 @@ export function freeVariables(expr: Expr): Set<string> {
  */
 export function unboundNames(expr: Expr, bound: ReadonlySet<string> = new Set()): Set<string> {
   const out = new Set<string>()
-  forEachUnboundName(
-    expr,
-    (name) => out.add(name),
-    (node) => boundLoopSymbols(node as unknown as Record<string, unknown>),
-    bound,
-  )
+  forEachUnboundName(expr, (name) => out.add(name), boundLoopSymbols, bound)
   return out
 }
 

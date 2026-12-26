@@ -92,7 +92,7 @@ function joinNames(node: Record<string, unknown>): string[] {
  * exactly as a leaf does. Binding values of nested references are reads.
  * Mirrors the Julia `_tpl_free_leaves` and `_tpl_free_join_names`.
  */
-function freeLeaves(x: unknown, bound: ReadonlySet<string>, out: Set<string>): void {
+export function freeLeaves(x: unknown, bound: ReadonlySet<string>, out: Set<string>): void {
   if (typeof x === 'string') {
     if (!bound.has(x) && !x.startsWith(SENTINEL_PREFIX)) out.add(x)
     return

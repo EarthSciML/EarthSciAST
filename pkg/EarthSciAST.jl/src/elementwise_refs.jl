@@ -83,7 +83,7 @@ function _ew_named(ctx, decl)
 end
 
 _ew_named!(out, ctx, v::AbstractString) = (push!(out, String(v)); nothing)
-_ew_named!(out, ctx, v::AbstractVector) = foreach(x -> _ew_named!(out, ctx, x), v)
+_ew_named!(out, ctx, v::AbstractVector) = _each(x -> _ew_named!(out, ctx, x), v)
 _ew_named!(out, ctx, _) = nothing
 function _ew_named!(out, ctx, v::AbstractDict)
     nm = get(v, "name", nothing)
@@ -371,7 +371,7 @@ function _cw_raw_refs!(acc::Set{String}, x)
             _cw_raw_refs!(acc, v)
         end
     elseif _is_array(x)
-        foreach(v -> _cw_raw_refs!(acc, v), x)
+        _each(v -> _cw_raw_refs!(acc, v), x)
     end
     return acc
 end

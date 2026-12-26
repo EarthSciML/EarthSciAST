@@ -645,8 +645,13 @@ fn explicit_initial_conditions_use_materialized_output_bounds() {
     let mut doc = derived_gather_doc();
     let model = &mut doc["models"]["M"];
     model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    // Cell k takes the element that member k reads, so the sum over the derived
+    // range `i` has one term.
     model["equations"][1]["lhs"] = json!({"op": "ic", "args": ["total"]});
-    model["equations"][1]["rhs"]["output_idx"] = json!(["i"]);
+    let rhs = &mut model["equations"][1]["rhs"];
+    rhs["output_idx"] = json!(["k"]);
+    rhs["ranges"]["k"] = json!([1, 2]);
+    rhs["filter"] = json!({"op": "==", "args": ["i", "k"]});
     model["equations"].as_array_mut().unwrap().push(json!({
         "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
     }));
@@ -655,8 +660,8 @@ fn explicit_initial_conditions_use_materialized_output_bounds() {
     assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0, 0.0, 0.0]);
 }
 
-/// The derived-gather document with `total` over `cells` initialized on the
-/// `members` cells by `cell` (an expression of the output index `i`), and a
+/// The derived-gather document with `total` over `cells` initialized on its
+/// first two cells by `cell` (an expression of the output index `i`), and a
 /// second state `v` it may name.
 fn partial_ic_doc(cell: serde_json::Value) -> serde_json::Value {
     use serde_json::json;
@@ -667,7 +672,7 @@ fn partial_ic_doc(cell: serde_json::Value) -> serde_json::Value {
     model["operators"]["seven"] = json!({"params": ["unused"], "body": 7});
     model["equations"][1] = json!({
         "lhs": {"op": "ic", "args": ["total"]},
-        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
                 "expr": cell}
     });
     model["equations"].as_array_mut().unwrap().extend([

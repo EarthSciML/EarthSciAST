@@ -67,6 +67,9 @@ private structure ComponentScope where
   localPath : ScopePath
   ownInjection : List Json := []
   inheritedRules : Entries := []
+  /-- The component a mount selects, whose surrounding definitions come from
+  another file. -/
+  enters : Bool := false
 
 private def childScope (scope : ComponentScope) (name : String) : ComponentScope :=
   { path := scope.path.map (· ++ [name]), localPath := scope.localPath ++ [name],
@@ -215,7 +218,8 @@ private def scopeFor (additions : Additions) (mount : Option Target) (kind : Kin
   -- The edge has already picked up its target's coupling injections. Do not
   -- pick them up a second time when entering the physical file at its alias.
   { path, localPath := [name],
-    ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
+    ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules,
+    enters := !inheritedRules.isEmpty }
 
 private def childWithAdditions (additions : Additions) (scope : ComponentScope) (name : String) :
     ComponentScope :=
@@ -251,22 +255,42 @@ private def checkRenames (renames : Renames) (ownAxes : List String) (allAxes : 
   unless targets.eraseDups.length == targets.length do
     throw ⟨"operator_import_rename_collision", ", ".intercalate targets⟩
 
-private partial def matchedDependencies (registry : Entries) (seen pending : List String) : List String :=
-  match pending with
-  | [] => seen
-  | name :: rest =>
-    if seen.contains name then matchedDependencies registry seen rest
-    else
-      let body := registry.lookup name >>= (get · "body")
-      let dependencies := body.map (fun value => (referenceSites value).filterMap (get · "name" >>= string?))
-      matchedDependencies registry (name :: seen) (dependencies.getD [] ++ rest)
+/-- The field a definition of a surrounding component carries while it is in a
+subsystem's scope: the mounts and the subsystem levels between the two. It is
+not part of the document format, and `Adapter.Rewrite` removes it. -/
+def ownerField : String := "$owner"
 
-private def inheritedMatches (own inherited : Entries) : Entries :=
-  let sources := own.filterMap fun (name, rule) =>
-    if (get rule "match").isSome then some name else none
-  let keep := matchedDependencies own [] sources
-  own.filter (fun (name, _) => keep.contains name) ++
-    inherited.filter (fun (name, _) => (own.lookup name).isNone)
+/-- The mounts and levels between a scope and the owner of one of its definitions. -/
+def ownerDistance (definition : Json) : Nat × Nat :=
+  match get definition ownerField with
+  | some (.arr [.num (.int mounts), .num (.int levels)]) => (mounts.toNat, levels.toNat)
+  | _ => (0, 0)
+
+private def movedAway (mounts levels : Nat) (definitions : Entries) : Entries :=
+  definitions.map fun (name, definition) =>
+    let (fromMounts, fromLevels) := ownerDistance definition
+    (name, set definition ownerField (.arr [.num (.int (fromMounts + mounts)), .num (.int (fromLevels + levels))]))
+
+/-- A scope's definitions as a direct subsystem sees them. -/
+def seenFromSubsystem : Entries → Entries := movedAway 0 1
+
+private def freshDefinitionName (taken : List String) (name : String) : String :=
+  go (taken.length + 1) name
+where
+  go : Nat → String → String
+    | 0, name => name
+    | fuel + 1, name => if taken.contains name then go fuel (name ++ "_") else name
+
+/-- A component's definitions followed by those of the components around it. One
+that shares its name with a nearer definition stays in scope for the operator it
+defines (§9.6.3), under a name of its own that the bodies around it follow. -/
+def withSurrounding (own inherited : Entries) : Entries :=
+  let shared := inherited.filterMap fun (name, _) => if (own.lookup name).isSome then some name else none
+  let renames := (shared.foldl (init := (([] : Renames), (own ++ inherited).map Prod.fst))
+    fun (renames, taken) name =>
+      let fresh := freshDefinitionName taken name
+      ((name, fresh) :: renames, fresh :: taken)).1
+  own ++ if renames.isEmpty then inherited else renameDefinitions renames inherited
 
 private def renameKey (renames : Renames) (name : String) : String :=
   (renames.lookup name).getD name
@@ -539,8 +563,9 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     -- Interpret an ancestor rule at this leaf using the leaf's spelling for
     -- renamed axes. The outgoing component is rewritten in the opposite direction.
     let incomingNames := renames.map Prod.swap
-    let inheritedRules := if incomingNames.isEmpty then scope.inheritedRules
-      else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
+    let inheritedRules := movedAway 1 0 scope.inheritedRules
+    let inheritedRules := if incomingNames.isEmpty then inheritedRules
+      else inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
     let inheritedAxes := if inheritedRules.isEmpty then []
       else renameAxes incomingNames (appendVisible registries.axes.entries env.inheritedAxes)
     -- Rebase the registry owner, preserving the caller's scoped variable references.
@@ -578,9 +603,10 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
       else mounted.transforms.map fun (index, body) => (index, renameExpressionAxes renames body)
     return (component, ⟨axes, sources⟩, transforms)
   let own := entries node "operators"
-  let transferable := inheritedMatches own scope.inheritedRules
+  let transferable := withSurrounding own scope.inheritedRules
   let transferable ← liftResult (LibraryEnums.lowerOwnBodies env.source.path.toString env.enums transferable)
-  let scope := {scope with inheritedRules := transferable}
+  let entry := scope.inheritedRules
+  let scope := {scope with inheritedRules := seenFromSubsystem transferable}
   let mut children := []
   let mut registries := registries
   let mut updates := []
@@ -591,8 +617,8 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     children := children ++ [(childName, child)]
     registries := nextRegistries
     updates := updates ++ mounted
-  let visible := own ++ transferable.filter (fun (name, _) => (own.lookup name).isNone)
-  let node := updateEntries node "operators" visible
+  -- An inline subsystem reads its scope from the components written around it.
+  let node := if scope.enters then updateEntries node "operators" (withSurrounding own entry) else node
   return (updateEntries node "subsystems" children, registries, updates)
 
 end

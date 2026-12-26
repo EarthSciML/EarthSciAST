@@ -1,0 +1,33 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "receiver_imports",
+    "description": "A component whose only rules are imported."
+  },
+  "models": {
+    "ReceiverImports": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "x"
+        }
+      ],
+      "operator_imports": [
+        {
+          "ref": "./sine_rules.esm"
+        }
+      ]
+    }
+  }
+}

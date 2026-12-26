@@ -2016,10 +2016,10 @@ class TestArrayRegionCover:
         from earthsci_ast.region_cover import cover_defect
 
         size = 12_000
-        strips = [((1, 2), (j, j)) for j in range(1, size + 1)]
-        assert cover_defect(strips, ((1, 2), (1, size))) is None
-        cells = [((i, i),) for i in range(1, size)]
-        gap = cover_defect(cells, ((1, size),))
+        strips = [((1, 2, 1), (j, j, 1)) for j in range(1, size + 1)]
+        assert cover_defect(strips, ((1, 2, 1), (1, size, 1))) is None
+        cells = [((i, i, 1),) for i in range(1, size)]
+        gap = cover_defect(cells, ((1, size, 1),))
         assert gap is not None
         assert (gap.kind, gap.element) == ("gap", (size,))
 
@@ -2080,33 +2080,14 @@ class TestArrayRegionCover:
         fixture = FIXTURES_ROOT / "fixtures" / "native_probes" / "offset_origin_observed.esm"
         flatten(load_path(fixture), base_path=str(fixture.parent))
 
-    def test_a_strided_region_is_not_checked(self):
-        """A strided range is unanalysable: the cover is not checked, and the
-        equations still count as one."""
-        doc = _rod(1, 10)
-        doc["models"]["Rod"]["equations"].append(
-            {
-                "lhs": {
-                    "op": "faq",
-                    "args": [],
-                    "output_idx": ["i"],
-                    "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i"]}], "wrt": "t"},
-                    "ranges": {"i": [2, 2, 8]},
-                },
-                "rhs": 0.0,
-            }
-        )
-        self._flatten(doc)
-        assert validate_text(json.dumps(doc)).is_valid
-
     def test_a_two_dimensional_gap(self):
         from earthsci_ast.region_cover import cover_defect
 
-        space = ((1, 3), (1, 3))
-        boxes = [((1, 3), (1, 1)), ((1, 1), (2, 3)), ((3, 3), (2, 3))]
+        space = ((1, 3, 1), (1, 3, 1))
+        boxes = [((1, 3, 1), (1, 1, 1)), ((1, 1, 1), (2, 3, 1)), ((3, 3, 1), (2, 3, 1))]
         defect = cover_defect(boxes, space)
         assert (defect.kind, defect.element) == ("gap", (2, 2))
-        assert cover_defect([*boxes, ((2, 2), (2, 3))], space) is None
+        assert cover_defect([*boxes, ((2, 2, 1), (2, 3, 1))], space) is None
 
     def test_validate_counts_the_region_equations_as_one(self):
         """Validate counts the stencil and its two ends as one equation; a

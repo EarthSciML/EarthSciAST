@@ -1,0 +1,51 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "mounted_reactions",
+    "description": "esm-spec §10.4: a coupling transform resolves against the receiving component's definitions, mounted or not. The receiver is a mounted reaction system. The receiver's rule `half_rule` writes `offset / 2` as `half_rule(offset)`. `unused`, which no reference reaches, is dropped."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    }
+  },
+  "reaction_systems": {
+    "Sink": {
+      "ref": "./reactions.esm"
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "x": "Src.F"
+            }
+          },
+          {
+            "op": "/",
+            "args": [
+              "Sink.offset",
+              2
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

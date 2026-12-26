@@ -1098,7 +1098,15 @@ struct _ViCKernel{F, S}
     f::F
     srcs::S
 end
-@inline (k::_ViCKernel)(v::Vector{Int}) = k.f(v, k.srcs)
+# Generated so it is inferred only for a concrete kernel (see the
+# 4-argument `_eval_node`, tree_walk/scalar_walk.jl).
+@generated function (k::_ViCKernel)(v::Vector{Int})
+    (k,)
+    return quote
+        $(Expr(:meta, :inline))
+        k.f(v, k.srcs)
+    end
+end
 
 function _vic_kernel(n::_ViC)
     srcs = Any[]

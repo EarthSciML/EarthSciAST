@@ -32,11 +32,12 @@ function _is_bare_index(e)::Bool
 end
 
 # The right-hand faq's `output_idx` when `eq` is a bare-index definition, the one
-# form whose left-hand subscripts come from there.
-function _rhs_output_idx(eq)::Vector{String}
-    rhs = eq.rhs
-    rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing && _is_bare_index(eq.lhs) ||
-        return String[]
+# form whose left-hand subscripts come from there. The faq is read through
+# references to the operators of `registry`.
+function _rhs_output_idx(eq, registry)::Vector{String}
+    _is_bare_index(eq.lhs) || return String[]
+    rhs = _expanded_root(eq.rhs, registry)
+    rhs isa OpExpr && _is_faq_op(rhs.op) && rhs.output_idx !== nothing || return String[]
     return String[x for x in rhs.output_idx if x isa AbstractString]
 end
 
@@ -74,20 +75,21 @@ function _free_lhs_index_symbols!(
 end
 
 """
-    _check_equation_lhs_names!(errors, ix, model, path, scope, root_name, metaparameters)
+    _check_equation_lhs_names!(errors, ix, model, path, scope, root_name, metaparameters, registry)
 
 esm-spec §6.3.1, what an equation's left-hand side may name: an equation defines
 unknowns, never a parameter (`equation_defines_parameter`, for a bare, indexed
 or faq-wrapped left side and for a scoped reference into a subsystem), and an
 index symbol on it must be bound by a faq on that side or, for the bare-index
-definition, by the right side's faq `output_idx` (`unbound_index_symbol`).
+definition, by the right side's faq `output_idx` (`unbound_index_symbol`), read
+through references to the operators of `registry`.
 Checks `model`'s own equations; `scope` is its scoped name, `root_name` the
 top-level model it sits in, and `ix` the document's declarations.
 """
 function _check_equation_lhs_names!(
         errors::Vector{StructuralError}, ix::_ScopedIndex, model::Model,
         path::String, scope::String, root_name::String,
-        meta::Set{String}
+        meta::Set{String}, registry
     )
     names = Set{String}(keys(model.variables))
     union!(names, meta)
@@ -109,7 +111,7 @@ function _check_equation_lhs_names!(
                 )
             end
         end
-        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(_rhs_output_idx(eq)), names))
+        free = unique!(_free_lhs_index_symbols!(String[], lhs, Set{String}(_rhs_output_idx(eq, registry)), names))
         for sym in free
             _report!(
                 errors, ERROR_CODES.UNBOUND_INDEX_SYMBOL,

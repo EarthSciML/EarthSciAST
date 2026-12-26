@@ -470,7 +470,7 @@ function _process_equation!(
 
     # Every RHS free variable feeds the LHS. A SELF-reference is kept: §4.8.2's
     # worked example lists `NO → NO` / `O₃ → O₃` self-loss edges explicitly.
-    for rhs_var in sort!(collect(free_variables(equation.rhs)))
+    for rhs_var in sort!(collect(free_variables(in_left_hand_frame(equation.lhs, equation.rhs))))
         source_key = _add_node!(b, rhs_var, "parameter", nothing, system)
         _add_dependency!(b, source_key, lhs_key, "additive", equation_index, equation.rhs)
     end

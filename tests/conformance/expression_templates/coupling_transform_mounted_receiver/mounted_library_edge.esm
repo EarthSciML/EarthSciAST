@@ -1,0 +1,32 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "mounted_library_edge",
+    "description": "esm-spec §10.4: a coupling transform resolves against the receiving component's definitions, mounted or not. The edge comes from a coupling library, whose transform resolves at flatten against the bound component (§10.10.3). Its definitions are kept until then, so all of the match-less ones stay in the registry: Sink.F_in is 2*4 = 8."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./receiver.esm"
+    }
+  },
+  "coupling": [
+    {
+      "type": "coupling_import",
+      "ref": "./library.esm",
+      "bind": {
+        "Giving": "Src",
+        "Receiving": "Sink"
+      }
+    }
+  ]
+}

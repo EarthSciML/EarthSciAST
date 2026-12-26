@@ -103,8 +103,15 @@ const Kvs = Vector{Pair{String, Any}}
 """A JSON array."""
 struct JArr
     xs::Vector{Any}
+    JArr(xs::Vector{Any}) = new(xs)
 end
+JArr(xs) = JArr(any_vector(xs))
 JArr() = JArr(Any[])
+
+# `convert(Vector{Any}, xs)` through a dynamic call: inferred for an `xs` of
+# unknown type it reaches range arithmetic that later-loaded number types extend.
+any_vector(xs::Vector{Any}) = xs
+any_vector(xs) = Base.inferencebarrier(convert)(Vector{Any}, xs)::Vector{Any}
 Base.:(==)(a::JArr, b::JArr) = a.xs == b.xs
 Base.hash(a::JArr, h::UInt) = hash(a.xs, hash(:JArr, h))
 
