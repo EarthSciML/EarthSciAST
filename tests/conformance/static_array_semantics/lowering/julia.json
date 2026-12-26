@@ -141,7 +141,7 @@
             "observed StaticElementwiseObservedGather.gathered: output_compiled"
           ],
           "structure": {
-            "n_obs_inlined": 2
+            "n_obs_inlined": 3
           }
         },
         "tests": [
@@ -351,7 +351,7 @@
             "observed OneCell.turned: output_compiled"
           ],
           "structure": {
-            "n_obs_inlined": 3
+            "n_obs_inlined": 5
           }
         },
         "tests": [
@@ -692,7 +692,7 @@
             "observed RankTwoElementwiseGather.gathered: output_compiled"
           ],
           "structure": {
-            "n_obs_inlined": 3
+            "n_obs_inlined": 4
           }
         },
         "tests": [

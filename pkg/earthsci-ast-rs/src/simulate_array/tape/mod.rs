@@ -94,6 +94,9 @@ mod makearray_index_tests;
 mod narrow;
 #[cfg(test)]
 mod narrow_tests;
+mod narrow_work;
+#[cfg(test)]
+mod narrow_work_tests;
 #[cfg(test)]
 mod passes_tests;
 mod prepared;
@@ -539,7 +542,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    passes: (u32, u32),
+    passes: (u32, u32, u32),
 }
 
 impl TapeCache {

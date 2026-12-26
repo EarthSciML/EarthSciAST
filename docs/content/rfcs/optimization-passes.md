@@ -86,9 +86,9 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
 while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
 `call_batching`. This is the order the build already used; making them passes
-did not reorder anything. `shared_constants` (§4.6) was added later.
+did not reorder anything. `shared_constants` (§4.6) and `read_axes` were added later.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -109,10 +109,13 @@ cache key; it parses and prints the text form `name=on,name=off`, which is also
 what the `esm` command line takes (`--passes`). Julia accepts a dictionary, a
 named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
-nothing. One pass has a number beside its switch, in Rust alone:
-`state_layout.min_row=<elements>` in the text form, the shortest row (the lanes
-of a lane program) at which a program that sums over several axes or over a list
-of terms is stored axis-reversed.
+nothing. Rust also accepts two numeric settings in the text form:
+
+- `read_axes.min_saved=<elements>` sets the fewest elements a value the
+  pass moves must save.
+- `state_layout.min_row=<elements>` sets the shortest row (the lanes
+  of a lane program) at which a program that sums over several axes or over a list
+  of terms is stored axis-reversed.
 
 Switches reach every program built from the Problem, however long after it:
 in Rust they are stored on the Problem and on every program (`RhsProgram`
@@ -164,6 +167,7 @@ when it ran in any of them, with the firings summed.
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
+| `read_axes` | tape | new (EarthSciIntegrator#321); before it, arithmetic was computed over the whole box of its readers |
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `call_batching` | tape | always on |
