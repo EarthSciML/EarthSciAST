@@ -73,8 +73,15 @@ class DeclaredCases(unittest.TestCase):
         golden = runner.golden_path(self.path, self.fx)
         golden.parent.mkdir(parents=True, exist_ok=True)
         golden.write_text("original")
-        args = ["--write-golden", "--manifest", str(self.path),
-                "--bindings", "julia", "--compiler", "interpreter"]
+        args = [
+            "--write-golden",
+            "--manifest",
+            str(self.path),
+            "--bindings",
+            "julia",
+            "--compiler",
+            "interpreter",
+        ]
         for label, rows in (
             ("missing", [declared]),
             ("extra", [declared, ordinary, dict(ordinary, assertion_idx=99)]),
