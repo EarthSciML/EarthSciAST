@@ -825,5 +825,20 @@ end
         @test get(counts, :call_targets, 0) == 1
         @test get(counts, :call_subscripts_in_range, 0) == 1
         @test get(counts, :cg_call_fn, 0) == 2
+        # A subscript that leaves the axis is refused, as before, by every
+        # form: the tested body's call raises it, never a silent read.
+        doc["models"]["M"]["variables"]["kr"]["default"] = N + 1.0
+        off = joinpath(dir, "subscript_off_axis.esm")
+        open(io -> JSON3.write(io, doc), off, "w")
+        faults = map(((false, :native), (true, :native), (false, :interpreter))) do (atload, compiler)
+            try
+                _ta_build_and_probe(off; atload = atload, compiler = compiler)
+                nothing
+            catch err
+                (typeof(err), sprint(showerror, err))
+            end
+        end
+        @test faults[1] !== nothing
+        @test faults[1] == faults[2] == faults[3]
     end
 end
