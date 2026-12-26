@@ -7361,7 +7361,7 @@ back to an unrolled one leaves every value alone and is visible here. The
 summary is each binding's own, in the vocabulary of its public compiler report,
 and is never compared between bindings. It also holds the form of an observed
 that is compiled when an assertion reads it, so an adapter whose binding does
-that (Julia's) takes the summary once the fixture's assertions have been read:
+that (Julia's) takes the summary once the test's assertions have been read:
 
 | Binding | Summary |
 |---|---|
