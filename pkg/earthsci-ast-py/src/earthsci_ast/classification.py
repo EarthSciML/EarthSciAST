@@ -748,6 +748,11 @@ def cells_set(value: Any, extents: tuple[int, ...], index_sets: Any) -> list[int
         total *= n
     if box is None:
         return list(range(total))
+    return box_offsets(box, extents)
+
+
+def box_offsets(box: list[tuple[int, int]], extents: tuple[int, ...]) -> list[int]:
+    """Row-major offsets for a 1-based inclusive box."""
     if len(box) != len(extents):
         raise ValueError(f"{len(box)} output indices for a {len(extents)}-D unknown")
     for (lo, hi), n in zip(box, extents):
