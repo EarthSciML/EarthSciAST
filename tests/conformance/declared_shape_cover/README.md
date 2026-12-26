@@ -49,12 +49,17 @@ boxes, `k: [1, 1]` to `k: [3, 3]`, each of which repeats along the axis.
 `*_operand_of_definition` has such operands computed by a definition, and
 `*_operand_chosen` has them as an arm of an `ifelse`, in place and in a
 definition. For a definition and an `ic(u)`, `*_operand_beside_application` has
-them beside or inside an elementwise application (§9.6.11). A literal array bound
+them beside or inside an elementwise application (§9.6.11). Two more hold what
+Julia refuses of a definition: `definition_operand_of_computed_definition`, whose
+operand's definition computes from a literal array, and
+`definition_operand_chosen_in_definition`, whose `ifelse` is in a definition; the
+fixtures without those suffixes hold the rest. A literal array bound
 to a parameter that is read as a value is refused; `template_array_args` has that
 case.
-Julia does not evaluate these yet (#1184). The manifest holds the fifteen it
-refuses by code. Rust's `portable` tests and Python's `test_operand_repeats.py`
-run all eighteen.
+Julia does not evaluate all of these yet (#1184). The manifest holds
+`definition_operand_of_definition` and `definition_operand_chosen`, which it
+evaluates, and the fifteen it refuses by code. Rust's `portable` tests and
+Python's `test_operand_repeats.py` run all twenty.
 
 `flatten` makes these refusals in every binding. `validate` makes them where the
 extents are known when the document is loaded. The Go and TypeScript bindings,

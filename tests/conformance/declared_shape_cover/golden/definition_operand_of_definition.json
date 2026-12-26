@@ -1,0 +1,295 @@
+{
+  "fixture": "definition_operand_of_definition",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "t",
+      "assertion_idx": 1,
+      "variable": "h_one[1,1]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 2,
+      "variable": "h_one[1,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 3,
+      "variable": "h_one[1,3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 4,
+      "variable": "h_one[2,1]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 5,
+      "variable": "h_one[2,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 6,
+      "variable": "h_one[2,3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 7,
+      "variable": "h_one[3,1]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 8,
+      "variable": "h_one[3,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 9,
+      "variable": "h_one[3,3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 10,
+      "variable": "h_one[4,1]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 11,
+      "variable": "h_one[4,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 12,
+      "variable": "h_one[4,3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 13,
+      "variable": "h_profile[1,1]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 14,
+      "variable": "h_profile[1,2]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 15,
+      "variable": "h_profile[1,3]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 16,
+      "variable": "h_profile[2,1]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 17,
+      "variable": "h_profile[2,2]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 18,
+      "variable": "h_profile[2,3]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 19,
+      "variable": "h_profile[3,1]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 20,
+      "variable": "h_profile[3,2]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 21,
+      "variable": "h_profile[3,3]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 22,
+      "variable": "h_profile[4,1]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 23,
+      "variable": "h_profile[4,2]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 24,
+      "variable": "h_profile[4,3]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 25,
+      "variable": "h_interval[1,1]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 26,
+      "variable": "h_interval[1,2]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 27,
+      "variable": "h_interval[1,3]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 28,
+      "variable": "h_interval[2,1]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 29,
+      "variable": "h_interval[2,2]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 30,
+      "variable": "h_interval[2,3]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 31,
+      "variable": "h_interval[3,1]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 32,
+      "variable": "h_interval[3,2]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 33,
+      "variable": "h_interval[3,3]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 34,
+      "variable": "h_interval[4,1]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 35,
+      "variable": "h_interval[4,2]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 36,
+      "variable": "h_interval[4,3]",
+      "actual": 80.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 37,
+      "variable": "h_beside[1,1]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 38,
+      "variable": "h_beside[1,2]",
+      "actual": 19.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 39,
+      "variable": "h_beside[1,3]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 40,
+      "variable": "h_beside[2,1]",
+      "actual": 28.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 41,
+      "variable": "h_beside[2,2]",
+      "actual": 29.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 42,
+      "variable": "h_beside[2,3]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 43,
+      "variable": "h_beside[3,1]",
+      "actual": 38.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 44,
+      "variable": "h_beside[3,2]",
+      "actual": 39.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 45,
+      "variable": "h_beside[3,3]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 46,
+      "variable": "h_beside[4,1]",
+      "actual": 48.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 47,
+      "variable": "h_beside[4,2]",
+      "actual": 49.0
+    },
+    {
+      "test_id": "t",
+      "assertion_idx": 48,
+      "variable": "h_beside[4,3]",
+      "actual": 50.0
+    }
+  ]
+}
