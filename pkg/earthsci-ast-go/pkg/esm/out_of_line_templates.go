@@ -207,15 +207,11 @@ type expandMemoEntry struct {
 // Full expansion — Expand (esm-spec §9.6.4 rule 2)
 // ---------------------------------------------------------------------------
 
-// expandAll fully expands EVERY `apply_operator` node in node by pure
+// expandAllMarked fully expands EVERY `apply_operator` node in node by pure
 // substitution to a fixpoint (innermost-first: bindings are expanded before the
 // body is instantiated, and the instantiated body is re-expanded). Deterministic
 // and sharing-preserving. Mirrors the Julia `_expand_all`.
-func expandAll(node any, named map[string]any, scope string) (any, error) {
-	return expandAllMarked(node, named, scope, nil)
-}
-
-// expandAllMarked is expandAll that, with a non-nil shapeEnv (the declared
+// With a non-nil shapeEnv (the declared
 // shapes of the component being expanded), marks the root of each expansion with
 // its templateOrigin.
 func expandAllMarked(node any, named map[string]any, scope string, shapeEnv map[string][]string) (any, error) {
