@@ -357,17 +357,37 @@ CODELESS_FAULT_OUTCOMES = {
 }
 
 
-def codeless_fault_outcome(produced: dict) -> str | None:
-    """Which of ``CODELESS_FAULT_OUTCOMES`` an adapter entry reports, or None for
-    a refusal, an error or an entry with no assertions."""
+def codeless_fault_outcome(produced: dict, authored: list[dict]) -> str | None:
+    """Classify only complete, well-formed assertion reports."""
     rows = produced.get("assertions")
     if produced.get("status") == "refused" or "error" in produced:
         return None
     if not isinstance(rows, list) or not rows:
         return None
-    if all(isinstance(a, dict) and a.get("actual") is None for a in rows):
-        return "uncoded_failure"
-    return "evaluated"
+    remaining = {_key(a): a for a in authored}
+    outcome = "uncoded_failure"
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("test_id"), str)
+            or type(row.get("assertion_idx")) is not int
+            or not isinstance(row.get("passed"), bool)
+            or "actual" not in row
+        ):
+            return None
+        want = remaining.pop(_key(row), None)
+        if want is None or row.get("variable") != want["variable"]:
+            return None
+        if row["actual"] is None:
+            if row["passed"]:
+                return None
+        else:
+            try:
+                _num(row["actual"])
+            except (TypeError, ValueError, OverflowError):
+                return None
+            outcome = "evaluated"
+    return None if remaining else outcome
 
 
 def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -> None:
@@ -719,7 +739,7 @@ def compare_fixture(
     fault = expected_fault_code(fx, binding)
     if fault is not None:
         code = str(produced.get("code") or "")
-        outcome = codeless_fault_outcome(produced)
+        outcome = codeless_fault_outcome(produced, authored)
         if status == "refused" and code == fault:
             record = {"status": "ok", "outcome": "expected_fault", "code": code}
             if excluded_reason(fx, binding, compiler) is not None:
@@ -740,7 +760,10 @@ def compare_fixture(
             # code or an outcome without one, is part of what the ledger
             # records. An adapter error says nothing about the document, so it
             # stays red.
-            if (code or None, outcome) != (ex.get("code"), ex.get("outcome")):
+            if not (
+                status == "refused" and code == ex.get("code")
+                or not code and outcome is not None and outcome == ex.get("outcome")
+            ):
                 return {
                     "status": "fail",
                     "problems": [
@@ -2081,26 +2104,39 @@ def _fault_exclusion_controls(
     rows = honest["assertions"]
     uncoded = {"assertions": [{**a, "passed": False, "actual": None} for a in rows]}
     wrong = {"assertions": [{**a, "passed": False, "actual": a["actual"] + 1.0} for a in rows]}
-    empty = {"assertions": []}
+    malformed = [
+        {"assertions": bad}
+        for bad in (
+            [],
+            [{}],
+            [None],
+            rows[:-1],
+            rows + rows[:1],
+            [{**rows[0], "assertion_idx": -1}, *rows[1:]],
+            [{**rows[0], "passed": True, "actual": None}, *rows[1:]],
+            [{**rows[0], "passed": 0, "actual": None}, *rows[1:]],
+            [{**rows[0], "actual": "invalid"}, *rows[1:]],
+        )
+    ]
     entry = {"binding": binding, "compilers": ["native"], "reason": "a synthetic entry"}
     for label, extra, admitted, rejected in (
         (
             "evaluated",
             {"outcome": "evaluated"},
             (honest, wrong),
-            (uncoded, other, error, empty),
+            (uncoded, other, error, *malformed),
         ),
         (
             "uncoded-failure",
             {"outcome": "uncoded_failure"},
             (uncoded,),
-            (honest, wrong, other, error, empty),
+            (honest, wrong, other, error, *malformed),
         ),
         (
             "with-a-code",
             {"code": "another_code"},
             (other,),
-            (honest, wrong, uncoded, error, empty),
+            (honest, wrong, uncoded, error, *malformed),
         ),
     ):
         excluded = {**fx, "named_exclusions": [{**entry, **extra}]}

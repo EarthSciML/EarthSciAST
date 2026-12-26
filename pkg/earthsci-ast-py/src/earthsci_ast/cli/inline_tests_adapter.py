@@ -94,6 +94,7 @@ REFUSAL_CODES = (
     "join_side_ambiguous",
     "observed_cycle",
     "operator_arity",
+    "operator_arity_mismatch",
     "undefined_variable",
 )
 
@@ -126,7 +127,7 @@ def refusal_code(message: str) -> str | None:
     closed list plus the ``E_TREEWALK_*`` family, so an ordinary numeric failure
     -- whose message names no code -- can never be mistaken for a refusal."""
     for code in REFUSAL_CODES:
-        if code in message:
+        if re.search(rf"\b{code}\b", message):
             return code
     m = _TREEWALK_CODE.search(message)
     return m.group(0) if m else None
