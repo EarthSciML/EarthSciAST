@@ -125,6 +125,9 @@ declare -a STAGE_TIMINGS=()
 # CONFORMANCE_SPEC §5.44.3 makes normative.
 COMPILER_AGREEMENT_ONLY=""
 
+# The binding `--write-lowering` rewrites the lowering snapshots of.
+WRITE_LOWERING=""
+
 # API_SPEC §5.8's closed vocabulary. A value outside it is a BROKEN INVOCATION,
 # not a compiler nobody implements, and the two must not arrive at the same
 # answer — so an unknown value exits 2 rather than running zero stages and
@@ -137,6 +140,7 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
        test-conformance.sh --binding-only <binding> [--skip-binding-suites] [--jobs <n>]
        test-conformance.sh --compare-only <binding>[,<binding>...]
        test-conformance.sh --compiler-agreement-only <compiler>
+       test-conformance.sh --write-lowering <binding>
 
   --skip-binding-suites   Do not re-run each binding's own test suite before
                           generating its conformance outputs. CI runs those
@@ -170,6 +174,12 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           no toolchain still fails. Used by the workflows that
                           own one expensive compiler each: mtk-compiler.yml and
                           xla-backends.yml.
+  --write-lowering <binding>
+                          Rewrite the reviewed lowering snapshot
+                          (lowering/<binding>.json, CONFORMANCE_SPEC §5.45.6) of
+                          every inline-test tier from <binding>'s own native
+                          builds, print what changed, and run nothing else.
+                          <binding> is julia or rust.
   -h, --help              Show this message.
 USAGE
 }
@@ -1214,6 +1224,17 @@ print("\n".join(tiers))
 PY
 }
 
+load_inline_test_tiers() {
+    local tiers tier
+    if ! tiers="$(discover_inline_test_tiers)"; then
+        error "Could not discover inline-test conformance tiers"
+        return 1
+    fi
+    while IFS= read -r tier; do
+        INLINE_TESTS_TIERS+=("$tier")
+    done <<< "$tiers"
+}
+
 run_inline_tests_conformance_self_test() {
     local rc=0 tier manifest
     for tier in "${INLINE_TESTS_TIERS[@]}"; do
@@ -1416,6 +1437,35 @@ grade_inline_tests_julia() {
     _run_inline_tests_stage julia native || rc=1
     return "$rc"
 }
+
+# Rewrite one binding's lowering snapshot of every tier (CONFORMANCE_SPEC
+# §5.45.6) from one native launch per tier, or one for all of them where the
+# adapter takes several manifests.
+write_lowering_snapshots() {
+    local binding="$1" raw_dir="$OUTPUT_DIR/inline_tests/lowering_$1" tier manifest rc=0
+    local -a args=()
+    check_language_availability "$binding" "$(_inline_tests_binding_dir "$binding")" || return 1
+    rm -rf "$raw_dir" && mkdir -p "$raw_dir" || return 1
+    for tier in "${INLINE_TESTS_TIERS[@]}"; do
+        manifest="$TESTS_DIR/conformance/$tier/manifest.json"
+        _inline_tests_scope_excludes "$manifest" "$binding" && continue
+        args+=(--manifest "$manifest" --output "$raw_dir/$tier.json")
+        [ "$binding" = julia ] && continue
+        _launch_inline_tests_adapter "$binding" "$raw_dir/$tier.log" --compiler native "${args[@]}"
+        args=()
+    done
+    if [ "$binding" = julia ]; then
+        _launch_inline_tests_adapter julia "$raw_dir/adapter.log" --compiler native "${args[@]}"
+    fi
+    for tier in "${INLINE_TESTS_TIERS[@]}"; do
+        manifest="$TESTS_DIR/conformance/$tier/manifest.json"
+        _inline_tests_scope_excludes "$manifest" "$binding" && continue
+        python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" --bindings "$binding" \
+            --compiler native --write-lowering --adapter-output "$raw_dir/$tier.json" || rc=1
+    done
+    return $rc
+}
+
 run_inline_tests_interpreter_rust()   { _run_inline_tests_stage rust interpreter; }
 run_inline_tests_interpreter_python() { _run_inline_tests_stage python interpreter; }
 
@@ -1861,6 +1911,16 @@ main() {
                         ;;
                 esac
                 ;;
+            --write-lowering)
+                shift
+                case "${1:-}" in
+                    julia|rust) WRITE_LOWERING="$1" ;;
+                    *)
+                        error "--write-lowering needs a binding with lowering snapshots: julia or rust"
+                        exit 2
+                        ;;
+                esac
+                ;;
             --binding-only)
                 shift
                 BINDING_ONLY="${1:-}"
@@ -1910,6 +1970,12 @@ main() {
         finish_run "Compiler-agreement conformance ($COMPILER_AGREEMENT_ONLY)"
     fi
 
+    if [ -n "$WRITE_LOWERING" ]; then
+        load_inline_test_tiers || exit 1
+        write_lowering_snapshots "$WRITE_LOWERING"
+        exit $?
+    fi
+
     log "Starting cross-language conformance testing..."
     log "Project root: $PROJECT_ROOT"
     if [ -n "$COMPARE_ONLY" ]; then
@@ -1920,14 +1986,7 @@ main() {
         log "Per-binding test suites: enabled"
     fi
 
-    local inline_test_tiers tier
-    if ! inline_test_tiers="$(discover_inline_test_tiers)"; then
-        error "Could not discover inline-test conformance tiers"
-        exit 1
-    fi
-    while IFS= read -r tier; do
-        INLINE_TESTS_TIERS+=("$tier")
-    done <<< "$inline_test_tiers"
+    load_inline_test_tiers || exit 1
 
     local what="Cross-language conformance testing"
     local -a run_bindings=("${ALL_BINDINGS[@]}")
