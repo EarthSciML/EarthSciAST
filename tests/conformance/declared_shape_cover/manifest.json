@@ -693,6 +693,37 @@
       }
     },
     {
+      "id": "definition_applied_literal_short",
+      "path": "fixtures/definition_applied_literal_short.esm",
+      "model": "DefinitionAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a definition that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "tendency_short",
       "path": "fixtures/tendency_short.esm",
       "model": "TendencyShort",
@@ -1208,6 +1239,37 @@
       }
     },
     {
+      "id": "tendency_applied_literal_short",
+      "path": "fixtures/tendency_applied_literal_short.esm",
+      "model": "TendencyAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The right-hand side of a time derivative that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "initial_condition_long",
       "path": "fixtures/initial_condition_long.esm",
       "model": "InitialConditionLong",
@@ -1512,6 +1574,37 @@
         "array-level",
         "declared-shape",
         "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "initial_condition_applied_literal_short",
+      "path": "fixtures/initial_condition_applied_literal_short.esm",
+      "model": "InitialConditionAppliedLiteralShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An initial condition that applies a definition to an array, elementwise (esm-spec §9.6.11), where the definition's body adds a literal array of 3 rows, neither 1 nor 4 (§4.3.4 rule 2), to its argument."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape"
       ],
       "note": "Every required compiler of every executing binding must decline the document.",
       "required": {

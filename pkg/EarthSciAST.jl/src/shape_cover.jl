@@ -268,56 +268,62 @@ function _repeated_output_index(e::ASTExpr)
 end
 
 """
-    _shape_cover_refusal(flat::FlattenedSystem) -> Union{FlattenRefusal, Nothing}
+    _shape_cover_refusal(st::FlattenState) -> Union{FlattenRefusal, Nothing}
 
 The refusal of an `output_idx` that names a symbol twice
 (`repeated_output_index`, esm-spec §4.3.1), or of a definition, a `D(u)`
 right-hand side or a solved initial condition that does not cover the
 declared shape (`array_shape_mismatch`, §6.3, §11.4.3).
+
+Reads the equations as they stand before the elementwise lift
+(`_lift_elementwise_applications_flat!`): a lifted right-hand side is a `faq`
+over the declared shape whatever its body holds, so an array of another extent
+inside it would go unseen.
 """
-function _shape_cover_refusal(flat::FlattenedSystem)
+function _shape_cover_refusal(st::FlattenState)
     function repeated(site, e)
         found = _repeated_output_index(e)
         found === nothing && return nothing
         code = ERROR_CODES.REPEATED_OUTPUT_INDEX
         return FlattenRefusal(code, "[$code] $(site()): $(_repeated_index_text(found...))")
     end
-    ctx = _ElementwiseContext(isempty(flat.template_registry) ? nothing : flat.template_registry)
-    for eqs in (flat.equations, flat.initialization_equations), eq in eqs, e in (eq.lhs, eq.rhs)
+    equations = _pool_equations(st.equations)
+    ctx = _ElementwiseContext(isempty(st.template_registry) ? nothing : st.template_registry)
+    for eqs in (equations, st.init_equations), eq in eqs, e in (eq.lhs, eq.rhs)
         r = repeated(() -> "the equation of $(_ic_text(eq.lhs))", e)
         r === nothing || return r
     end
-    for (name, e) in flat.field_ics
+    for (name, e) in st.field_ics
         r = repeated(() -> "the initial condition of $name", e)
         r === nothing || return r
     end
-    for name in keys(flat.template_registry)
+    for name in keys(st.template_registry)
         t = _ew_template(ctx, name)
         r = t === nothing ? nothing : repeated(() -> "the definition `$name`", last(t))
         r === nothing || return r
     end
-    sizes = _index_set_sizes(flat.index_sets)
+    sizes = _index_set_sizes(st.index_sets)
     size(s) = get(sizes, s, nothing)
     function short(name, e, initial)
-        v = get(flat.state_variables, name, get(flat.observed_variables, name, nothing))
+        v = get(st.states, name, get(st.observeds, name, nothing))
         shape = v === nothing ? nothing : v.shape
         m = _shape_cover_mismatch(e, shape, initial, size, ctx)
         m === nothing && return nothing
         code = ERROR_CODES.ARRAY_SHAPE_MISMATCH
         return FlattenRefusal(code, "[$code] $(_shape_mismatch_text(m, name, shape, initial))")
     end
-    for eq in flat.equations
+    for eq in equations
         name = _equation_target(eq.lhs)
         r = name === nothing ? nothing : short(name, eq.rhs, false)
         r === nothing || return r
     end
-    for (name, e) in flat.field_ics
+    for (name, e) in st.field_ics
         r = short(name, e, true)
         r === nothing || return r
     end
     # An equation of the initialization system in solved form gives its unknown's
     # starting value too.
-    for eq in flat.initialization_equations
+    for eq in st.init_equations
         left = _ic_lhs_variable(eq.lhs)
         name = left === nothing ? _ic_lhs_variable(eq.rhs) : left
         name === nothing && continue
