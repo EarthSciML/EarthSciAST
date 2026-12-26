@@ -9,11 +9,10 @@ interpreter. The oracle is the template contract of esm-spec §9.8:
   The ``error_scenarios`` are invalid tables (non-monotonic axis, NaN in an
   axis, length mismatch); the templates have no contract for them, so they are
   not run.
-- datetime: each ``scenarios`` and ``error_scenarios`` instant ``t`` gives NaN
-  when ``t`` is NaN, infinite or ``|t| >= 2^52`` s, and the scenario's
-  ``expected`` otherwise (within the file's tolerance). The domain edges
-  ``±(2^52 - 1)``, ``±(2^52 - 0.5)`` are checked against an exact integer
-  proleptic-Gregorian computation (§9.8.2), and ``±2^52`` against NaN.
+- datetime: each scenario's ``expected``, within the file's tolerance (NaN
+  outside the domain ``|t| < 2^52`` s). The domain edges ``±(2^52 - 1)``,
+  ``±(2^52 - 0.5)`` are checked against an exact integer proleptic-Gregorian
+  computation (§9.8.2), and ``±2^52`` against NaN.
 """
 
 from __future__ import annotations
@@ -270,10 +269,6 @@ def _calendar_value(rhs: Any, t: float) -> float:
         return float(evaluate(rhs, {"tu": t}))
 
 
-def _in_domain(t: float) -> bool:
-    return math.isfinite(t) and abs(t) < _CALENDAR_DOMAIN
-
-
 _DOMAIN_EDGES = [
     _CALENDAR_DOMAIN - 1.0,
     -(_CALENDAR_DOMAIN - 1.0),
@@ -292,15 +287,10 @@ def test_datetime_scenarios(fixture_dir: Path):
     rhs = _calendar_rhs(field)
     cases: list[tuple[str, float, float, dict]] = []
     for sc in spec["scenarios"]:
-        t = _decode(sc["inputs"][0])
-        cases.append((sc["name"], t, _decode(sc["expected"]) if _in_domain(t) else math.nan, tol))
-    for sc in spec["error_scenarios"]:
-        t = _decode(sc["inputs"][0])
-        assert not _in_domain(t), f"{sc['name']}: an error scenario inside the domain"
-        cases.append((sc["name"], t, math.nan, tol))
+        cases.append((sc["name"], _decode(sc["inputs"][0]), _decode(sc["expected"]), tol))
     exact = {"abs": 0, "rel": 0}
     for t in _DOMAIN_EDGES:
-        expected = _exact_field(field, t) if _in_domain(t) else math.nan
+        expected = _exact_field(field, t) if abs(t) < _CALENDAR_DOMAIN else math.nan
         cases.append((f"domain_edge_{t!r}", t, expected, exact))
     failures = [
         f"{name} (t={t!r}): got={actual!r}, expected={expected!r}"

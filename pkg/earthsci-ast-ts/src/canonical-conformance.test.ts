@@ -9,7 +9,6 @@ const canon = (...segments: string[]): string =>
 interface ManifestEntry {
   id: string
   path: string
-  ts_skip?: string
 }
 
 interface Manifest {
@@ -28,8 +27,7 @@ describe('canonical-form cross-binding conformance', () => {
     const expected = raw.expected as string | undefined
     const expectError = raw.expect_error as string | undefined
     const input = raw.input
-    const test = entry.ts_skip ? it.skip : it
-    test(`${entry.id}${entry.ts_skip ? ' (TS skip: ' + entry.ts_skip + ')' : ''}`, () => {
+    it(entry.id, () => {
       // Fail-closed fixtures pin an error code rather than expected bytes:
       // `canonicalJson(input)` must throw a CanonicalizeError with that code.
       if (expectError !== undefined) {

@@ -1,0 +1,7 @@
+{
+  "id": "division_by_zero_unsupported",
+  "description": "0/0 has no canonical form.",
+  "input": {"op":"/","args":[0,0]},
+  "expect_error": "E_CANONICAL_DIVBY_ZERO",
+  "tags": ["fail_closed"]
+}

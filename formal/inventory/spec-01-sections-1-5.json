@@ -1022,7 +1022,7 @@
       "phase": 2,
       "area": "units",
       "note": "\"%\" and \"%/h\" lex and resolve (scale 0.01, dimensionless).",
-      "concern": "'A symbol is a maximal run of characters that is a table key' does not say whether a run is delimited by character class (so `s1` is one unresolvable token) or is the longest table-key prefix (so `s1` lexes as `s` followed by the legal atom `1`, i.e. `s*1`, which the grammar's optional-operator juxtaposition accepts); the two readings disagree on strings like `kg1` and `s1`."
+      "concern": "'A symbol is a maximal run of characters that is a table key' does not say whether a run is delimited by character class (so `s1` is one unresolvable token) or is the longest table-key prefix (so `s1` lexes as `s` followed by the legal atom `1`, i.e. `s*1`, which the grammar's optional-operator juxtaposition accepts); the two readings disagree on strings like `kg1` and `s1`. Settled as character-class runs (Q-25, 2026-10-26); esm-spec §4.8.2 now says that a run is never split."
     },
     {
       "id": "spec.4.8.2.canonical-unit-spelling",

@@ -1,7 +1,8 @@
 {
   "category": "determinism_conformance",
   "version": "1.0",
-  "description": "Static golden example for the cross-binding determinism contract (CONFORMANCE_SPEC.md §5.5, RFC semiring-faq-unified-ir §5.7). Each fixture pins a byte-identical serialized index set and the canonical dense-ID array a conforming producer MUST emit for value invention (an integer key, `distinct`, dense IDs) and group-by faq joins. Adversarial input variants (permuted, duplicated, reversed orientation) MUST collapse to the identical golden output, proving order-, duplicate-, and orientation-independence. The M2 joins and M3 relational engine have landed: each binding (Julia / Rust / Python) ships a thin adapter (scripts/run-determinism-conformance.py + EARTHSCI_DETERMINISM_ADAPTER_<BINDING>) and the runner asserts every adapter's serialized index set + base-normalized dense IDs are byte-identical to this golden — for the canonical input AND every adversarial variant. `bindings_required` lists all three, so a missing or mismatching producer fails the gate. The embedded reference implementation remains the --self-test green check.",
+  "description": "Static golden example for the cross-binding determinism contract (CONFORMANCE_SPEC.md §5.5, RFC semiring-faq-unified-ir §5.7). Each fixture pins a byte-identical serialized index set and the canonical dense-ID array a conforming producer MUST emit for value invention (an integer key, `distinct`, dense IDs) and group-by faq joins. Adversarial input variants (permuted, duplicated, reversed orientation) MUST collapse to the identical golden output, proving order-, duplicate-, and orientation-independence. The M2 joins and M3 relational engine have landed: each binding (Julia / Rust / Python) ships a thin adapter (scripts/run-determinism-conformance.py + EARTHSCI_DETERMINISM_ADAPTER_<BINDING>) and the runner asserts every adapter's serialized index set + base-normalized dense IDs are byte-identical to this golden — for the canonical input AND every adversarial variant. `bindings_required` lists all three, so a missing or mismatching producer fails the gate. The `expected` blocks are computed by the Lean model of the specification (`--write-golden --bindings lean`).",
+  "reference_binding": "lean",
   "canonical_rank_base": 0,
   "rank_base_pin": {
     "_doc": "Dense IDs are positions in the sorted distinct sequence. Conformance asserts on the CANONICAL numbering (0-based, language-neutral position). Each binding emits in its native base and the adapter declares it; the harness normalizes reported IDs to canonical via (reported - emission_base) before comparison. Go/TS receive the additive schema only (no evaluator/producer) and are N/A here.",
@@ -73,7 +74,7 @@
     },
     {
       "id": "float_in_key",
-      "doc": "Floats are forbidden in keys. A producer that admits a float key component MUST raise rather than silently bucket on a platform-dependent float repr. Validated in the self-test by asserting the reference primitives reject a float-keyed tuple."
+      "doc": "Floats are forbidden in keys. A producer that admits a float key component MUST raise rather than silently bucket on a platform-dependent float repr. Validated in the self-test by feeding the comparator the golden index set with float components and asserting it is rejected."
     }
   ]
 }

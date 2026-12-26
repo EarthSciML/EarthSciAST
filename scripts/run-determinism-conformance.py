@@ -11,15 +11,11 @@ This runner asserts they do not.
 
 Two phases, one harness:
 
-  * NOW (skeleton): `--self-test` runs an embedded REFERENCE implementation of
-    the primitives over a static golden example (tests/conformance/determinism/
-    manifest.json) and asserts that (a) every binding-neutral output matches the
-    committed golden byte-for-byte, (b) every adversarial input variant
-    (permuted / duplicated / reversed orientation) collapses to the identical
-    golden output, (c) the rank base-pin round-trips (Julia 1-based emission
-    normalizes to the canonical 0-based numbering), and (d) the harness actually
-    REJECTS non-conforming output (negative controls). This runs green before
-    any producer exists, parallel to M1.
+  * `--self-test` needs no producer. It asserts that each committed golden is
+    coherent (`serialized` is the canonical bytes of `index_set`, the dense IDs
+    are its positions), that the rank base-pin round-trips (Julia 1-based
+    emission normalizes to the canonical 0-based numbering), and that the
+    harness REJECTS non-conforming output (negative controls).
 
   * PRODUCERS (live — M2 joins + M3 relational engine have landed): each binding
     ships a thin adapter registered via $EARTHSCI_DETERMINISM_ADAPTER_<BINDING>
@@ -29,8 +25,13 @@ Two phases, one harness:
     are byte-identical to the golden (after base normalization) and to each
     other, and that every variant collapses to the golden per binding. Julia /
     Rust / Python are `bindings_required`, so a missing or mismatching producer
-    fails the run. The Lean model of the spec (formal/) is an OPTIONAL
-    participant: $EARTHSCI_DETERMINISM_ADAPTER_LEAN (or
+    fails the run.
+
+  * THE REFERENCE is the Lean model of the spec (formal/): `--write-golden
+    --bindings lean` writes every `expected` block from it, and
+    `scripts/formal-audit.py fixtures` (the formal workflow) fails when a
+    committed one is not what it computes. In a cross-binding run it is an
+    OPTIONAL participant: $EARTHSCI_DETERMINISM_ADAPTER_LEAN (or
     earthsci-determinism-adapter-lean on PATH) enrolls it, and while neither is
     set it is reported as a named, unrequired exclusion (`not_configured`).
 
@@ -38,6 +39,8 @@ See tests/conformance/determinism/README.md for the adapter contract.
 
 Usage:
     python scripts/run-determinism-conformance.py --self-test
+    EARTHSCI_DETERMINISM_ADAPTER_LEAN="formal/.lake/build/bin/esm-lean determinism" \\
+        python scripts/run-determinism-conformance.py --write-golden --bindings lean
     python scripts/run-determinism-conformance.py \\
         --manifest tests/conformance/determinism/manifest.json \\
         --output  conformance-results/determinism/report.json \\
@@ -71,9 +74,13 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
     optional_participant_controls,
     print_summary,
     run_producer_suite,
+    set_json_value,
     with_optional_bindings,
 )
 from conformance_lib import load_manifest as _load_manifest  # noqa: E402
+
+# The binding the goldens are minted from (CONFORMANCE_SPEC.md §5.5.4).
+REFERENCE_BINDING = "lean"
 
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "conformance" / "determinism" / "manifest.json"
 
@@ -82,105 +89,8 @@ DEFAULT_MANIFEST = REPO_ROOT / "tests" / "conformance" / "determinism" / "manife
 _ADAPTERS = AdapterHarness("determinism")
 
 
-# === The reference implementation =========================================
-#
-# This is the contract as code: tiny, pure, and the single source the golden
-# values are checked against. Producers in every binding MUST reproduce these
-# outputs bit-for-bit. Nothing here may depend on hash-table iteration order or
-# a language-native hash value (CONFORMANCE_SPEC.md §5.5 governing principle).
-
-
-class DeterminismError(Exception):
-    """A determinism-contract violation in input or producer output."""
-
-
-def _reject_float_keys(tup: tuple) -> None:
-    """Rule 1: floats are forbidden in keys. bool is a Python int subclass and
-    is permitted (categorical 0/1); genuine floats are rejected rather than
-    silently bucketed on a platform-dependent repr."""
-    for component in tup:
-        if isinstance(component, float):
-            raise DeterminismError(
-                f"float component {component!r} forbidden in key {tup!r}: "
-                "keys must be integer / categorical IDs (CONFORMANCE_SPEC §5.5 rule 1)"
-            )
-
-
-def directed_edges_from_faces(faces: list[list]) -> list[tuple]:
-    """Traverse consecutive vertices of each face (with wraparound) into
-    directed edges. This is the realistic producer step a mesh FAQ performs
-    before key canonicalization."""
-    edges: list[tuple] = []
-    for face in faces:
-        n = len(face)
-        for i in range(n):
-            edges.append((face[i], face[(i + 1) % n]))
-    return edges
-
-
-def skolem(tuples: list[tuple], mode: str) -> list[tuple]:
-    """Rule 4: a canonical TUPLE, never a hash. Symmetric relations sort their
-    components (undirected edge -> (min, max), as `edge_key` does); directed
-    relations preserve order (as `pair_key` does). The name and the `skolem`
-    mode key are the fixtures' spelling from before esm 2.0.0 removed the
-    `skolem` operator."""
-    out: list[tuple] = []
-    for t in tuples:
-        t = tuple(t)
-        _reject_float_keys(t)
-        if mode == "undirected":
-            out.append(tuple(sorted(t)))
-        elif mode == "directed":
-            out.append(t)
-        else:
-            raise DeterminismError(f"unknown skolem mode {mode!r}")
-    return out
-
-
-def distinct_sorted(tuples: list[tuple]) -> list[tuple]:
-    """Rule 2: sort by the total order, then drop ADJACENT duplicates. The
-    output order IS the sorted order — never first-seen / insertion order.
-
-    Implemented as sort-then-dedup (not set()) precisely so the result demonstrably
-    does not depend on any hash-set iteration order (Rule, governing principle)."""
-    for t in tuples:
-        _reject_float_keys(tuple(t))
-    ordered = sorted(tuple(t) for t in tuples)  # total order: int by value, str by code point
-    out: list[tuple] = []
-    for t in ordered:
-        if not out or out[-1] != t:
-            out.append(t)
-    return out
-
-
-def rank_canonical(distinct_seq: list[tuple]) -> dict[tuple, int]:
-    """Rule 3: dense IDs by position in the sorted distinct sequence, in the
-    CANONICAL 0-based numbering. Bindings convert to their emission base at the
-    boundary."""
-    return {t: i for i, t in enumerate(distinct_seq)}
-
-
-def group_by_sum(rows: list[list]) -> list[tuple]:
-    """Rule 5: hash only to bucket; emit SORTED by canonical key. (+) is
-    associative + commutative so input/parallel order cannot change a bucket.
-
-    For an integer semiring the reduction is exact regardless of order. For a
-    float semiring the contract requires the per-bucket reduction be done
-    sequentially in canonical order to avoid last-ULP drift; we collect each
-    bucket's addends and reduce them in the (stable) canonical input order, so
-    swapping to a float (+) keeps the same reduction order."""
-    buckets: dict[Any, list] = {}
-    for row in rows:
-        key, val = row[0], row[1]
-        _reject_float_keys((key,))
-        buckets.setdefault(key, []).append(val)
-    out: list[tuple] = []
-    for key in sorted(buckets):  # canonical key order (code-point for strings)
-        total = 0
-        for v in buckets[key]:
-            total += v
-        out.append((key, total))
-    return out
+# The fields of a fixture's `expected` block, and of an adapter's answer.
+GOLDEN_FIELDS = ("index_set", "serialized", "dense_ids_canonical")
 
 
 def canonical_serialize(rows: list) -> str:
@@ -190,37 +100,6 @@ def canonical_serialize(rows: list) -> str:
     (:func:`conformance_lib.canonical_serialize`) the round-trip idempotence
     contract relies on; it is what 'byte-identical serialized index set' means."""
     return _canonical_serialize([list(r) for r in rows])
-
-
-def reference_compute(fixture: dict) -> dict:
-    """Run the reference primitives for one fixture's input, returning the
-    binding-neutral conformance outputs: the index set, its canonical
-    serialization, and the canonical (0-based) dense-ID array."""
-    return _compute(fixture, fixture["inputs"]["canonical"])
-
-
-def _compute(fixture: dict, payload: dict) -> dict:
-    primitive = fixture["primitive"]
-    if primitive == "skolem_distinct_rank":
-        if "faces" in payload:
-            tuples = directed_edges_from_faces(payload["faces"])
-        elif "tuples" in payload:
-            tuples = [tuple(t) for t in payload["tuples"]]
-        else:
-            raise DeterminismError(f"fixture {fixture['id']}: input needs 'faces' or 'tuples'")
-        keys = skolem(tuples, fixture["skolem"])
-        index_set = distinct_sorted(keys)
-    elif primitive == "group_by_sum":
-        index_set = group_by_sum(payload["rows"])
-    else:
-        raise DeterminismError(f"unknown primitive {primitive!r}")
-
-    dense = list(range(len(index_set)))  # canonical 0-based, by position
-    return {
-        "index_set": [list(t) for t in index_set],
-        "serialized": canonical_serialize(index_set),
-        "dense_ids_canonical": dense,
-    }
 
 
 def normalize_dense_ids(reported: list[int], emission_base: int) -> list[int]:
@@ -329,7 +208,7 @@ def compare_variants(fixture: dict, produced: dict, emission_base: int) -> dict:
     return {"match": not problems, "problems": problems}
 
 
-# === Self-test (the static-example phase) =================================
+# === Self-test =============================================================
 
 
 def self_test(manifest_path: Path) -> int:
@@ -345,37 +224,23 @@ def self_test(manifest_path: Path) -> int:
     rc = 0
     fixtures = manifest["fixtures"]
 
-    # --- Check A: reference output matches golden, byte-for-byte. ----------
-    for fx in fixtures:
-        produced = reference_compute(fx)
-        result = compare_to_golden(fx, produced, emission_base=0)
-        if not result["match"]:
-            rc = 1
-            _eprint(f"self-test FAIL [{fx['id']}]: reference != golden")
-            for p in result["problems"]:
-                _eprint(f"  {p}")
-        else:
-            print(f"self-test OK   [{fx['id']}]: reference == golden ({produced['serialized']})")
-
-    # --- Check B: every adversarial variant collapses to the golden. -------
+    # --- Check A: each golden is coherent. ---------------------------------
     for fx in fixtures:
         golden = fx["expected"]
-        for vname, vpayload in (fx["inputs"].get("variants") or {}).items():
-            produced = _compute(fx, vpayload)
-            if produced["serialized"] != golden["serialized"]:
-                rc = 1
-                _eprint(f"self-test FAIL [{fx['id']}/{vname}]: variant diverged from golden")
-                _eprint(f"    golden={golden['serialized']!r}")
-                _eprint(f"    got   ={produced['serialized']!r}")
-            else:
-                print(f"self-test OK   [{fx['id']}/{vname}]: collapses to golden")
+        rows = golden["index_set"]
+        ok = golden["serialized"] == canonical_serialize(rows) and golden[
+            "dense_ids_canonical"
+        ] == list(range(len(rows)))
+        if ok:
+            print(f"self-test OK   [{fx['id']}]: golden is coherent ({golden['serialized']})")
+        else:
+            rc = 1
+            _eprint(f"self-test FAIL [{fx['id']}]: serialized or dense IDs contradict index_set")
 
-    # --- Check C: rank base-pin round-trips (Julia 1-based -> canonical). ---
-    pin = manifest.get("rank_base_pin", {})
-    julia_base = pin.get("julia", 1)
+    # --- Check B: rank base-pin round-trips (Julia 1-based -> canonical). ---
+    julia_base = manifest.get("rank_base_pin", {}).get("julia", 1)
     for fx in fixtures:
-        produced = reference_compute(fx)
-        canonical = produced["dense_ids_canonical"]
+        canonical = fx["expected"]["dense_ids_canonical"]
         julia_emission = [i + julia_base for i in canonical]
         if normalize_dense_ids(julia_emission, julia_base) != canonical:
             rc = 1
@@ -386,8 +251,8 @@ def self_test(manifest_path: Path) -> int:
                 f"(julia {julia_emission} -> canonical {canonical})"
             )
 
-    # --- Check D: negative controls — the harness must REJECT bad output. --
-    # D1: first-seen / unsorted order must be flagged, not accepted.
+    # --- Check C: negative controls — the harness must REJECT bad output. --
+    # First-seen / unsorted order must be flagged, not accepted.
     ref_fx = next(f for f in fixtures if f["id"] == "edge_enumeration")
     golden_set = ref_fx["expected"]["index_set"]
     if len(golden_set) >= 2:
@@ -407,14 +272,14 @@ def self_test(manifest_path: Path) -> int:
         else:
             print("self-test OK   [neg/first_seen_order]: unsorted output rejected")
 
-    # D2: float key components must be rejected by the primitives.
-    try:
-        distinct_sorted([(1.5, 2)])
-    except DeterminismError:
-        print("self-test OK   [neg/float_in_key]: float key rejected")
-    else:
+    # A float key component is not the integer it equals.
+    floats = [[float(component) for component in row] for row in golden_set]
+    bad = {**ref_fx["expected"], "index_set": floats, "serialized": canonical_serialize(floats)}
+    if compare_to_golden(ref_fx, bad, emission_base=0)["match"]:
         rc = 1
-        _eprint("self-test FAIL [neg/float_in_key]: float key was NOT rejected")
+        _eprint("self-test FAIL [neg/float_in_key]: harness accepted float key components")
+    else:
+        print("self-test OK   [neg/float_in_key]: float key components rejected")
 
     # The optional `lean` participant: unconfigured is a named green exclusion.
     for ok, label, detail in optional_participant_controls("determinism"):
@@ -476,28 +341,73 @@ def run_suite(
         compare_fixture=compare_fixture,
         print_report=lambda r: print_summary(r, "=== Determinism Conformance Report ==="),
         no_producers_message=(
-            "No determinism adapters registered for any requested binding, and "
-            "none are required. The contract is gated by --self-test here."
+            "No determinism adapters registered for any requested binding, and none are required."
         ),
     )
+
+
+# === Golden minting =======================================================
+
+
+def write_golden_mode(args: Any) -> int | None:
+    """Write every fixture's `expected` block from the reference, which must send
+    every adversarial variant to the same output first."""
+    if not args.write_golden:
+        return None
+    if args.bindings != REFERENCE_BINDING:
+        _eprint(f"error: goldens are minted from {REFERENCE_BINDING}; pass --bindings lean")
+        return 2
+    fixtures = load_manifest(args.manifest)["fixtures"]
+    payload = _ADAPTERS.collect([REFERENCE_BINDING], args.manifest, args.timeout)["lean"]
+    if payload["adapter_status"] != "ok":
+        _eprint(f"error: the reference adapter did not run: {payload.get('error')}")
+        _eprint(payload.get("stderr", ""))
+        return 1
+    text = args.manifest.read_text(encoding="utf-8")
+    for fx in fixtures:
+        produced = payload["fixtures"][fx["id"]]
+        expected = {key: produced[key] for key in GOLDEN_FIELDS}
+        verdict = compare_variants({**fx, "expected": expected}, produced, 0)
+        if not verdict["match"]:
+            _eprint(f"error: {fx['id']}: {verdict['problems']}")
+            return 1
+        start = text.index('"expected"', text.index(f'"id": "{fx["id"]}"'))
+        for key, value in expected.items():
+            if fx["expected"].get(key) != value:
+                print(f"{fx['id']}: {key} {fx['expected'].get(key)!r} -> {value!r}")
+                text = set_json_value(text, key, value, start)
+    args.manifest.write_text(text, encoding="utf-8")
+    return 0
 
 
 # === CLI ==================================================================
 
 
 def parse_args(argv: list[str]):
-    return build_parser(
+    parser = build_parser(
         doc=__doc__,
         default_manifest=DEFAULT_MANIFEST,
         default_output=Path("conformance-results/determinism/report.json"),
         manifest_help="Path to the determinism manifest.json.",
-        self_test_help="Assert the contract against the embedded reference "
-        "implementation and golden example, then exit.",
-    ).parse_args(argv)
+        self_test_help="Check the committed goldens' coherence and the harness's "
+        "negative controls, then exit.",
+    )
+    parser.add_argument(
+        "--write-golden",
+        action="store_true",
+        help=f"Write every `expected` block from {REFERENCE_BINDING}.",
+    )
+    return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    return cli_main(argv, parse_args=parse_args, self_test=self_test, run_suite=run_suite)
+    return cli_main(
+        argv,
+        parse_args=parse_args,
+        self_test=self_test,
+        run_suite=run_suite,
+        extra_mode=write_golden_mode,
+    )
 
 
 if __name__ == "__main__":

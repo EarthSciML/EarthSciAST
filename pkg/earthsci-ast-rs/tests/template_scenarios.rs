@@ -13,11 +13,10 @@
 //!   NaN). The `error_scenarios` are invalid tables (non-monotonic axis, NaN in
 //!   an axis, length mismatch); the templates have no contract for them, so
 //!   they are not run.
-//! - datetime: each `scenarios` and `error_scenarios` instant `t` gives NaN when
-//!   `t` is NaN, infinite or `|t| >= 2^52` s, and the scenario's `expected`
-//!   otherwise (within the file's tolerance). The domain edges `±(2^52 - 1)`
-//!   and `±(2^52 - 0.5)` are checked against an exact integer
-//!   proleptic-Gregorian computation (§9.8.2), and `±2^52` against NaN.
+//! - datetime: each scenario's `expected`, within the file's tolerance (NaN
+//!   outside the domain `|t| < 2^52` s). The domain edges `±(2^52 - 1)` and
+//!   `±(2^52 - 0.5)` are checked against an exact integer proleptic-Gregorian
+//!   computation (§9.8.2), and `±2^52` against NaN.
 
 use std::fs;
 use std::path::PathBuf;
@@ -325,10 +324,6 @@ fn exact_calendar_reference_on_known_instants() {
     assert_eq!(before_epoch, [1969.0, 12.0, 31.0, 23.0, 59.0, 59.0, 365.0]);
 }
 
-fn in_domain(t: f64) -> bool {
-    t.is_finite() && t.abs() < DOMAIN
-}
-
 #[test]
 fn datetime_scenarios_through_the_stdlib_templates() {
     let dirs = scenario_dirs("datetime");
@@ -353,25 +348,11 @@ fn datetime_scenarios_through_the_stdlib_templates() {
         let tol = tolerance(&spec);
         let mut cases: Vec<(String, f64, f64, Tolerance)> = Vec::new();
         for sc in spec["scenarios"].as_array().expect("scenarios") {
-            let t = decode(&sc["inputs"][0]);
-            let want = if in_domain(t) {
-                decode(&sc["expected"])
-            } else {
-                f64::NAN
-            };
+            let (t, want) = (decode(&sc["inputs"][0]), decode(&sc["expected"]));
             cases.push((sc["name"].to_string(), t, want, tol));
         }
-        for sc in spec["error_scenarios"].as_array().expect("error_scenarios") {
-            let t = decode(&sc["inputs"][0]);
-            assert!(
-                !in_domain(t),
-                "{field}::{}: an error scenario in the domain",
-                sc["name"]
-            );
-            cases.push((sc["name"].to_string(), t, f64::NAN, tol));
-        }
         for t in edges {
-            let want = if in_domain(t) {
+            let want = if t.abs() < DOMAIN {
                 exact_field(&field, t)
             } else {
                 f64::NAN

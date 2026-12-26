@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Write scenarios.json and the two fixture documents of the
-relational_templates tier. The goldens are minted separately from the Julia
-interpreter (scripts/run-inline-tests-conformance.py --write-golden)."""
+relational_templates tier. The goldens are minted separately
+(scripts/run-inline-tests-conformance.py --write-golden), from the reference each
+fixture names in manifest.json."""
 
 import copy
 import json

@@ -22,6 +22,7 @@ class DeclaredCases(unittest.TestCase):
         self.manifest = runner.read_json(source)
         self.fx = self.manifest["fixtures"][0]
         self.fx["path"] = "case.esm"
+        self.fx["reference_binding"] = "julia"
         self.case = self.fx["cases"][0]
         self.fx["cases"] = [self.case]
         self.assertion = {"variable": self.case["variable"], "expected": 1.0}
@@ -73,8 +74,15 @@ class DeclaredCases(unittest.TestCase):
         golden = runner.golden_path(self.path, self.fx)
         golden.parent.mkdir(parents=True, exist_ok=True)
         golden.write_text("original")
-        args = ["--write-golden", "--manifest", str(self.path),
-                "--bindings", "julia", "--compiler", "interpreter"]
+        args = [
+            "--write-golden",
+            "--manifest",
+            str(self.path),
+            "--bindings",
+            "julia",
+            "--compiler",
+            "interpreter",
+        ]
         for label, rows in (
             ("missing", [declared]),
             ("extra", [declared, ordinary, dict(ordinary, assertion_idx=99)]),

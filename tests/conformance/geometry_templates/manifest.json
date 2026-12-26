@@ -42,6 +42,7 @@
    "path": "fixtures/planar_overlap.esm",
    "model": "GeometryPlanarOverlapTemplate",
    "golden": "golden/planar_overlap.json",
+   "reference_binding": "lean",
    "tags": [
     "expression_templates",
     "faq",
@@ -124,7 +125,14 @@
      "native"
     ]
    },
-   "named_exclusions": []
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": ["interpreter"],
+     "code": "unsupported_construct",
+     "reason": "Couples a second component, applies definitions whose bodies are gated by the overlap join, and integrates in time. The Lean model covers none of the three."
+    }
+   ]
   }
  ]
 }

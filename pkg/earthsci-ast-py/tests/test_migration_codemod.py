@@ -124,21 +124,13 @@ def test_datetime_template_gives_the_pinned_values(name):
         _doc({"op": "fn", "name": f"datetime.{name}", "args": ["tu"]}, _params("tu"))
     )
     tol = data.get("tolerance", {})
-    checked = 0
+    assert len(scenarios) > 5
     for s in scenarios:
-        (t,) = s["inputs"]
-        # The templates are NaN at |t| >= 2^52 s, where the operator answered (MIGRATION.md).
-        if not _numeric(t) or not abs(t) < 2.0**52:
-            continue
-        got = evaluate(rhs, {"tu": float(t)})
-        exp = float(s["expected"])
-        assert abs(got - exp) <= max(tol.get("abs", 0), tol.get("rel", 0) * abs(exp)), (
-            s["name"],
-            got,
-            exp,
-        )
-        checked += 1
-    assert checked > 5
+        got = evaluate(rhs, {"tu": float(s["inputs"][0])})
+        exp = float(s["expected"])  # reads the strings "NaN", "Inf" and "-Inf" too
+        assert _bits(got) == _bits(exp) or abs(got - exp) <= max(
+            tol.get("abs", 0), tol.get("rel", 0) * abs(exp)
+        ), (s["name"], got, exp)
 
 
 def _interp_call(fn, inputs):

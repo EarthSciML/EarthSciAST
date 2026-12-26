@@ -839,13 +839,17 @@ arrays** — including adversarial inputs designed to break order-dependence:
 order**. All such variants MUST collapse to the identical canonical output.
 
 This is implemented by `scripts/run-determinism-conformance.py` against the
-golden example in `tests/conformance/determinism/manifest.json`, in two layers:
+golden example in `tests/conformance/determinism/manifest.json`, in three layers:
 
-- **The reference layer** (`--self-test`, always on): asserts the contract
-  against an embedded reference implementation of the primitives — byte-identity
-  to the committed golden, adversarial-variant collapse, rank base-pin
-  round-trip, and negative controls (it must *reject* unsorted output and float
-  keys). Wired into `scripts/test-conformance.sh`.
+- **The reference** is the executable Lean model of this specification
+  (`formal/Esm/Determinism.lean`, whose ordering, ranks and variant-independence
+  are proven). It computes every `expected` block (`--write-golden --bindings
+  lean`), and `scripts/formal-audit.py fixtures` fails when a committed block, or
+  its answer for any adversarial variant, differs.
+- **The self-test** (`--self-test`, always on, no producer needed): each golden
+  is coherent, the rank base-pin round-trips, and the negative controls hold (it
+  must *reject* unsorted output and float keys). Wired into
+  `scripts/test-conformance.sh`.
 - **The per-binding producer layer** (live — the M2 value-equality joins and the
   M3 relational engine have landed): each binding ships a thin adapter
   (discovered via `$EARTHSCI_DETERMINISM_ADAPTER_<BINDING>` or as
@@ -7057,8 +7061,16 @@ Nothing here inspects an emitted program. Agreement is numerical, exactly as
 
 #### 5.45.2 The reference
 
-The reference is the **Julia `interpreter`**, and `--write-golden` refuses to
-mint from any other binding or any other compiler. It is the same reference
+The reference is an **`interpreter`**: Julia's, or that of the executable Lean
+model of this specification (`formal/`) where the manifest's
+`reference_binding` is `lean`. A fixture may name its own `reference_binding`,
+so a tier can have both. `--write-golden` mints only the goldens of the
+fixtures whose reference is the binding it is given, and refuses any other
+compiler. Lean is the reference where it computes the value exactly or with the
+document's own once-rounded operations; a document that integrates in time, or
+whose values come from a platform's math library, keeps the Julia interpreter.
+Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
+fixtures`). The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has

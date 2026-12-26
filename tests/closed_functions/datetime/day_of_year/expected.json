@@ -58,7 +58,7 @@
         },
         {
             "name": "frac_epoch_below_ulp",
-            "description": "t_utc = -5e-324 -> 1969-12-31T23:59:59Z + just under 1 s (one ulp below the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -5e-324 -> 1969-12-31T23:59:59Z + just under 1 s (one ulp below the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -5e-324
             ],
@@ -66,7 +66,7 @@
         },
         {
             "name": "frac_epoch_below_1e_7",
-            "description": "t_utc = -1e-07 -> 1969-12-31T23:59:59Z + 0.9999999 s (1e-7 s below the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1e-07 -> 1969-12-31T23:59:59Z + 0.9999999 s (1e-7 s below the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1e-07
             ],
@@ -74,7 +74,7 @@
         },
         {
             "name": "frac_epoch_below_half",
-            "description": "t_utc = -0.5 -> 1969-12-31T23:59:59Z + 0.5 s (0.5 s below the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -0.5 -> 1969-12-31T23:59:59Z + 0.5 s (0.5 s below the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -0.5
             ],
@@ -82,7 +82,7 @@
         },
         {
             "name": "frac_epoch_at",
-            "description": "t_utc = 0.0 -> 1970-01-01T00:00:00Z (exactly at the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 0.0 -> 1970-01-01T00:00:00Z (exactly at the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 0.0
             ],
@@ -90,7 +90,7 @@
         },
         {
             "name": "frac_epoch_above_1e_7",
-            "description": "t_utc = 1e-07 -> 1970-01-01T00:00:00Z + 1e-07 s (1e-7 s above the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1e-07 -> 1970-01-01T00:00:00Z + 1e-07 s (1e-7 s above the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1e-07
             ],
@@ -98,7 +98,7 @@
         },
         {
             "name": "frac_epoch_above_ulp",
-            "description": "t_utc = 5e-324 -> 1970-01-01T00:00:00Z + 5e-324 s (one ulp above the epoch boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 5e-324 -> 1970-01-01T00:00:00Z + 5e-324 s (one ulp above the epoch boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 5e-324
             ],
@@ -106,7 +106,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_below_ulp",
-            "description": "t_utc = 0.9999999999999999 -> 1970-01-01T00:00:00Z + 0.9999999999999999 s (one ulp below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 0.9999999999999999 -> 1970-01-01T00:00:00Z + 0.9999999999999999 s (one ulp below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 0.9999999999999999
             ],
@@ -114,7 +114,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_below_1e_7",
-            "description": "t_utc = 0.9999999 -> 1970-01-01T00:00:00Z + 0.9999999 s (1e-7 s below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 0.9999999 -> 1970-01-01T00:00:00Z + 0.9999999 s (1e-7 s below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 0.9999999
             ],
@@ -122,7 +122,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_below_half",
-            "description": "t_utc = 0.5 -> 1970-01-01T00:00:00Z + 0.5 s (0.5 s below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 0.5 -> 1970-01-01T00:00:00Z + 0.5 s (0.5 s below the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 0.5
             ],
@@ -130,7 +130,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_at",
-            "description": "t_utc = 1.0 -> 1970-01-01T00:00:01Z (exactly at the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1.0 -> 1970-01-01T00:00:01Z (exactly at the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1.0
             ],
@@ -138,7 +138,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_above_1e_7",
-            "description": "t_utc = 1.0000001 -> 1970-01-01T00:00:01Z + 1.0000000005838672e-07 s (1e-7 s above the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1.0000001 -> 1970-01-01T00:00:01Z + 1.0000000005838672e-07 s (1e-7 s above the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1.0000001
             ],
@@ -146,7 +146,7 @@
         },
         {
             "name": "frac_second_1970_01_01T00_00_01_above_ulp",
-            "description": "t_utc = 1.0000000000000002 -> 1970-01-01T00:00:01Z + 2.220446049250313e-16 s (one ulp above the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1.0000000000000002 -> 1970-01-01T00:00:01Z + 2.220446049250313e-16 s (one ulp above the second_1970_01_01T00_00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1.0000000000000002
             ],
@@ -154,7 +154,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_below_ulp",
-            "description": "t_utc = 59.99999999999999 -> 1970-01-01T00:00:59Z + 0.9999999999999929 s (one ulp below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 59.99999999999999 -> 1970-01-01T00:00:59Z + 0.9999999999999929 s (one ulp below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 59.99999999999999
             ],
@@ -162,7 +162,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_below_1e_7",
-            "description": "t_utc = 59.9999999 -> 1970-01-01T00:00:59Z + 0.9999998999999988 s (1e-7 s below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 59.9999999 -> 1970-01-01T00:00:59Z + 0.9999998999999988 s (1e-7 s below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 59.9999999
             ],
@@ -170,7 +170,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_below_half",
-            "description": "t_utc = 59.5 -> 1970-01-01T00:00:59Z + 0.5 s (0.5 s below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 59.5 -> 1970-01-01T00:00:59Z + 0.5 s (0.5 s below the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 59.5
             ],
@@ -178,7 +178,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_at",
-            "description": "t_utc = 60.0 -> 1970-01-01T00:01:00Z (exactly at the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 60.0 -> 1970-01-01T00:01:00Z (exactly at the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 60.0
             ],
@@ -186,7 +186,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_above_1e_7",
-            "description": "t_utc = 60.0000001 -> 1970-01-01T00:01:00Z + 1.0000000116860974e-07 s (1e-7 s above the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 60.0000001 -> 1970-01-01T00:01:00Z + 1.0000000116860974e-07 s (1e-7 s above the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 60.0000001
             ],
@@ -194,7 +194,7 @@
         },
         {
             "name": "frac_minute_1970_01_01T00_01_above_ulp",
-            "description": "t_utc = 60.00000000000001 -> 1970-01-01T00:01:00Z + 7.105427357601002e-15 s (one ulp above the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 60.00000000000001 -> 1970-01-01T00:01:00Z + 7.105427357601002e-15 s (one ulp above the minute_1970_01_01T00_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 60.00000000000001
             ],
@@ -202,7 +202,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_below_ulp",
-            "description": "t_utc = 3599.9999999999995 -> 1970-01-01T00:59:59Z + 0.9999999999995453 s (one ulp below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3599.9999999999995 -> 1970-01-01T00:59:59Z + 0.9999999999995453 s (one ulp below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3599.9999999999995
             ],
@@ -210,7 +210,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_below_1e_7",
-            "description": "t_utc = 3599.9999999 -> 1970-01-01T00:59:59Z + 0.999999900000148 s (1e-7 s below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3599.9999999 -> 1970-01-01T00:59:59Z + 0.999999900000148 s (1e-7 s below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3599.9999999
             ],
@@ -218,7 +218,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_below_half",
-            "description": "t_utc = 3599.5 -> 1970-01-01T00:59:59Z + 0.5 s (0.5 s below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3599.5 -> 1970-01-01T00:59:59Z + 0.5 s (0.5 s below the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3599.5
             ],
@@ -226,7 +226,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_at",
-            "description": "t_utc = 3600.0 -> 1970-01-01T01:00:00Z (exactly at the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3600.0 -> 1970-01-01T01:00:00Z (exactly at the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3600.0
             ],
@@ -234,7 +234,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_above_1e_7",
-            "description": "t_utc = 3600.0000001 -> 1970-01-01T01:00:00Z + 9.999985195463523e-08 s (1e-7 s above the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3600.0000001 -> 1970-01-01T01:00:00Z + 9.999985195463523e-08 s (1e-7 s above the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3600.0000001
             ],
@@ -242,7 +242,7 @@
         },
         {
             "name": "frac_hour_1970_01_01T01_above_ulp",
-            "description": "t_utc = 3600.0000000000005 -> 1970-01-01T01:00:00Z + 4.547473508864641e-13 s (one ulp above the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 3600.0000000000005 -> 1970-01-01T01:00:00Z + 4.547473508864641e-13 s (one ulp above the hour_1970_01_01T01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 3600.0000000000005
             ],
@@ -250,7 +250,7 @@
         },
         {
             "name": "frac_day_1970_01_02_below_ulp",
-            "description": "t_utc = 86399.99999999999 -> 1970-01-01T23:59:59Z + 0.9999999999854481 s (one ulp below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86399.99999999999 -> 1970-01-01T23:59:59Z + 0.9999999999854481 s (one ulp below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86399.99999999999
             ],
@@ -258,7 +258,7 @@
         },
         {
             "name": "frac_day_1970_01_02_below_1e_7",
-            "description": "t_utc = 86399.9999999 -> 1970-01-01T23:59:59Z + 0.9999998999992386 s (1e-7 s below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86399.9999999 -> 1970-01-01T23:59:59Z + 0.9999998999992386 s (1e-7 s below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86399.9999999
             ],
@@ -266,7 +266,7 @@
         },
         {
             "name": "frac_day_1970_01_02_below_half",
-            "description": "t_utc = 86399.5 -> 1970-01-01T23:59:59Z + 0.5 s (0.5 s below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86399.5 -> 1970-01-01T23:59:59Z + 0.5 s (0.5 s below the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86399.5
             ],
@@ -274,7 +274,7 @@
         },
         {
             "name": "frac_day_1970_01_02_at",
-            "description": "t_utc = 86400.0 -> 1970-01-02T00:00:00Z (exactly at the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86400.0 -> 1970-01-02T00:00:00Z (exactly at the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86400.0
             ],
@@ -282,7 +282,7 @@
         },
         {
             "name": "frac_day_1970_01_02_above_1e_7",
-            "description": "t_utc = 86400.0000001 -> 1970-01-02T00:00:00Z + 1.00000761449337e-07 s (1e-7 s above the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86400.0000001 -> 1970-01-02T00:00:00Z + 1.00000761449337e-07 s (1e-7 s above the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86400.0000001
             ],
@@ -290,7 +290,7 @@
         },
         {
             "name": "frac_day_1970_01_02_above_ulp",
-            "description": "t_utc = 86400.00000000001 -> 1970-01-02T00:00:00Z + 1.4551915228366852e-11 s (one ulp above the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86400.00000000001 -> 1970-01-02T00:00:00Z + 1.4551915228366852e-11 s (one ulp above the day_1970_01_02 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86400.00000000001
             ],
@@ -298,7 +298,7 @@
         },
         {
             "name": "frac_month_1970_02_01_below_ulp",
-            "description": "t_utc = 2678399.9999999995 -> 1970-01-31T23:59:59Z + 0.9999999995343387 s (one ulp below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678399.9999999995 -> 1970-01-31T23:59:59Z + 0.9999999995343387 s (one ulp below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678399.9999999995
             ],
@@ -306,7 +306,7 @@
         },
         {
             "name": "frac_month_1970_02_01_below_1e_7",
-            "description": "t_utc = 2678399.9999999 -> 1970-01-31T23:59:59Z + 0.9999998998828232 s (1e-7 s below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678399.9999999 -> 1970-01-31T23:59:59Z + 0.9999998998828232 s (1e-7 s below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678399.9999999
             ],
@@ -314,7 +314,7 @@
         },
         {
             "name": "frac_month_1970_02_01_below_half",
-            "description": "t_utc = 2678399.5 -> 1970-01-31T23:59:59Z + 0.5 s (0.5 s below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678399.5 -> 1970-01-31T23:59:59Z + 0.5 s (0.5 s below the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678399.5
             ],
@@ -322,7 +322,7 @@
         },
         {
             "name": "frac_month_1970_02_01_at",
-            "description": "t_utc = 2678400.0 -> 1970-02-01T00:00:00Z (exactly at the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678400.0 -> 1970-02-01T00:00:00Z (exactly at the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678400.0
             ],
@@ -330,7 +330,7 @@
         },
         {
             "name": "frac_month_1970_02_01_above_1e_7",
-            "description": "t_utc = 2678400.0000001 -> 1970-02-01T00:00:00Z + 1.0011717677116394e-07 s (1e-7 s above the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678400.0000001 -> 1970-02-01T00:00:00Z + 1.0011717677116394e-07 s (1e-7 s above the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678400.0000001
             ],
@@ -338,7 +338,7 @@
         },
         {
             "name": "frac_month_1970_02_01_above_ulp",
-            "description": "t_utc = 2678400.0000000005 -> 1970-02-01T00:00:00Z + 4.656612873077393e-10 s (one ulp above the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 2678400.0000000005 -> 1970-02-01T00:00:00Z + 4.656612873077393e-10 s (one ulp above the month_1970_02_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 2678400.0000000005
             ],
@@ -346,7 +346,7 @@
         },
         {
             "name": "frac_year_1971_below_ulp",
-            "description": "t_utc = 31535999.999999996 -> 1970-12-31T23:59:59Z + 0.9999999962747097 s (one ulp below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31535999.999999996 -> 1970-12-31T23:59:59Z + 0.9999999962747097 s (one ulp below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31535999.999999996
             ],
@@ -354,7 +354,7 @@
         },
         {
             "name": "frac_year_1971_below_1e_7",
-            "description": "t_utc = 31535999.9999999 -> 1970-12-31T23:59:59Z + 0.9999998994171619 s (1e-7 s below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31535999.9999999 -> 1970-12-31T23:59:59Z + 0.9999998994171619 s (1e-7 s below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31535999.9999999
             ],
@@ -362,7 +362,7 @@
         },
         {
             "name": "frac_year_1971_below_half",
-            "description": "t_utc = 31535999.5 -> 1970-12-31T23:59:59Z + 0.5 s (0.5 s below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31535999.5 -> 1970-12-31T23:59:59Z + 0.5 s (0.5 s below the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31535999.5
             ],
@@ -370,7 +370,7 @@
         },
         {
             "name": "frac_year_1971_at",
-            "description": "t_utc = 31536000.0 -> 1971-01-01T00:00:00Z (exactly at the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31536000.0 -> 1971-01-01T00:00:00Z (exactly at the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31536000.0
             ],
@@ -378,7 +378,7 @@
         },
         {
             "name": "frac_year_1971_above_1e_7",
-            "description": "t_utc = 31536000.0000001 -> 1971-01-01T00:00:00Z + 1.0058283805847168e-07 s (1e-7 s above the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31536000.0000001 -> 1971-01-01T00:00:00Z + 1.0058283805847168e-07 s (1e-7 s above the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31536000.0000001
             ],
@@ -386,7 +386,7 @@
         },
         {
             "name": "frac_year_1971_above_ulp",
-            "description": "t_utc = 31536000.000000004 -> 1971-01-01T00:00:00Z + 3.725290298461914e-09 s (one ulp above the year_1971 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 31536000.000000004 -> 1971-01-01T00:00:00Z + 3.725290298461914e-09 s (one ulp above the year_1971 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 31536000.000000004
             ],
@@ -394,7 +394,7 @@
         },
         {
             "name": "frac_leap_day_start_2000_02_29_below_ulp",
-            "description": "t_utc = 951782399.9999999 -> 2000-02-28T23:59:59Z + 0.9999998807907104 s (one ulp below the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951782399.9999999 -> 2000-02-28T23:59:59Z + 0.9999998807907104 s (one ulp below the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951782399.9999999
             ],
@@ -402,7 +402,7 @@
         },
         {
             "name": "frac_leap_day_start_2000_02_29_below_half",
-            "description": "t_utc = 951782399.5 -> 2000-02-28T23:59:59Z + 0.5 s (0.5 s below the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951782399.5 -> 2000-02-28T23:59:59Z + 0.5 s (0.5 s below the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951782399.5
             ],
@@ -410,7 +410,7 @@
         },
         {
             "name": "frac_leap_day_start_2000_02_29_at",
-            "description": "t_utc = 951782400.0 -> 2000-02-29T00:00:00Z (exactly at the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951782400.0 -> 2000-02-29T00:00:00Z (exactly at the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951782400.0
             ],
@@ -418,7 +418,7 @@
         },
         {
             "name": "frac_leap_day_start_2000_02_29_above_1e_7",
-            "description": "t_utc = 951782400.0000001 -> 2000-02-29T00:00:00Z + 1.1920928955078125e-07 s (1e-7 s above the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951782400.0000001 -> 2000-02-29T00:00:00Z + 1.1920928955078125e-07 s (1e-7 s above the leap_day_start_2000_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951782400.0000001
             ],
@@ -426,7 +426,7 @@
         },
         {
             "name": "frac_leap_day_end_2000_03_01_below_ulp",
-            "description": "t_utc = 951868799.9999999 -> 2000-02-29T23:59:59Z + 0.9999998807907104 s (one ulp below the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951868799.9999999 -> 2000-02-29T23:59:59Z + 0.9999998807907104 s (one ulp below the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951868799.9999999
             ],
@@ -434,7 +434,7 @@
         },
         {
             "name": "frac_leap_day_end_2000_03_01_below_half",
-            "description": "t_utc = 951868799.5 -> 2000-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951868799.5 -> 2000-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951868799.5
             ],
@@ -442,7 +442,7 @@
         },
         {
             "name": "frac_leap_day_end_2000_03_01_at",
-            "description": "t_utc = 951868800.0 -> 2000-03-01T00:00:00Z (exactly at the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951868800.0 -> 2000-03-01T00:00:00Z (exactly at the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951868800.0
             ],
@@ -450,7 +450,7 @@
         },
         {
             "name": "frac_leap_day_end_2000_03_01_above_1e_7",
-            "description": "t_utc = 951868800.0000001 -> 2000-03-01T00:00:00Z + 1.1920928955078125e-07 s (1e-7 s above the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 951868800.0000001 -> 2000-03-01T00:00:00Z + 1.1920928955078125e-07 s (1e-7 s above the leap_day_end_2000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 951868800.0000001
             ],
@@ -458,7 +458,7 @@
         },
         {
             "name": "frac_non_leap_2100_03_01_below_ulp",
-            "description": "t_utc = 4107542399.9999995 -> 2100-02-28T23:59:59Z + 0.9999995231628418 s (one ulp below the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 4107542399.9999995 -> 2100-02-28T23:59:59Z + 0.9999995231628418 s (one ulp below the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 4107542399.9999995
             ],
@@ -466,7 +466,7 @@
         },
         {
             "name": "frac_non_leap_2100_03_01_below_half",
-            "description": "t_utc = 4107542399.5 -> 2100-02-28T23:59:59Z + 0.5 s (0.5 s below the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 4107542399.5 -> 2100-02-28T23:59:59Z + 0.5 s (0.5 s below the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 4107542399.5
             ],
@@ -474,7 +474,7 @@
         },
         {
             "name": "frac_non_leap_2100_03_01_at",
-            "description": "t_utc = 4107542400.0 -> 2100-03-01T00:00:00Z (exactly at the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 4107542400.0 -> 2100-03-01T00:00:00Z (exactly at the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 4107542400.0
             ],
@@ -482,7 +482,7 @@
         },
         {
             "name": "frac_non_leap_2100_03_01_above_ulp",
-            "description": "t_utc = 4107542400.0000005 -> 2100-03-01T00:00:00Z + 4.76837158203125e-07 s (one ulp above the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 4107542400.0000005 -> 2100-03-01T00:00:00Z + 4.76837158203125e-07 s (one ulp above the non_leap_2100_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 4107542400.0000005
             ],
@@ -490,7 +490,7 @@
         },
         {
             "name": "frac_leap_day_end_2024_03_01_below_ulp",
-            "description": "t_utc = 1709251199.9999998 -> 2024-02-29T23:59:59Z + 0.9999997615814209 s (one ulp below the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1709251199.9999998 -> 2024-02-29T23:59:59Z + 0.9999997615814209 s (one ulp below the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1709251199.9999998
             ],
@@ -498,7 +498,7 @@
         },
         {
             "name": "frac_leap_day_end_2024_03_01_below_half",
-            "description": "t_utc = 1709251199.5 -> 2024-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1709251199.5 -> 2024-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1709251199.5
             ],
@@ -506,7 +506,7 @@
         },
         {
             "name": "frac_leap_day_end_2024_03_01_at",
-            "description": "t_utc = 1709251200.0 -> 2024-03-01T00:00:00Z (exactly at the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1709251200.0 -> 2024-03-01T00:00:00Z (exactly at the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1709251200.0
             ],
@@ -514,7 +514,7 @@
         },
         {
             "name": "frac_leap_day_end_2024_03_01_above_ulp",
-            "description": "t_utc = 1709251200.0000002 -> 2024-03-01T00:00:00Z + 2.384185791015625e-07 s (one ulp above the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1709251200.0000002 -> 2024-03-01T00:00:00Z + 2.384185791015625e-07 s (one ulp above the leap_day_end_2024_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1709251200.0000002
             ],
@@ -522,7 +522,7 @@
         },
         {
             "name": "frac_year_2025_below_ulp",
-            "description": "t_utc = 1735689599.9999998 -> 2024-12-31T23:59:59Z + 0.9999997615814209 s (one ulp below the year_2025 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1735689599.9999998 -> 2024-12-31T23:59:59Z + 0.9999997615814209 s (one ulp below the year_2025 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1735689599.9999998
             ],
@@ -530,7 +530,7 @@
         },
         {
             "name": "frac_year_2025_below_half",
-            "description": "t_utc = 1735689599.5 -> 2024-12-31T23:59:59Z + 0.5 s (0.5 s below the year_2025 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1735689599.5 -> 2024-12-31T23:59:59Z + 0.5 s (0.5 s below the year_2025 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1735689599.5
             ],
@@ -538,7 +538,7 @@
         },
         {
             "name": "frac_year_2025_at",
-            "description": "t_utc = 1735689600.0 -> 2025-01-01T00:00:00Z (exactly at the year_2025 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1735689600.0 -> 2025-01-01T00:00:00Z (exactly at the year_2025 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1735689600.0
             ],
@@ -546,7 +546,7 @@
         },
         {
             "name": "frac_year_2025_above_ulp",
-            "description": "t_utc = 1735689600.0000002 -> 2025-01-01T00:00:00Z + 2.384185791015625e-07 s (one ulp above the year_2025 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 1735689600.0000002 -> 2025-01-01T00:00:00Z + 2.384185791015625e-07 s (one ulp above the year_2025 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 1735689600.0000002
             ],
@@ -554,7 +554,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_below_ulp",
-            "description": "t_utc = -1.0000000000000002 -> 1969-12-31T23:59:58Z + 0.9999999999999998 s (one ulp below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1.0000000000000002 -> 1969-12-31T23:59:58Z + 0.9999999999999998 s (one ulp below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1.0000000000000002
             ],
@@ -562,7 +562,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_below_1e_7",
-            "description": "t_utc = -1.0000001 -> 1969-12-31T23:59:58Z + 0.9999998999999999 s (1e-7 s below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1.0000001 -> 1969-12-31T23:59:58Z + 0.9999998999999999 s (1e-7 s below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1.0000001
             ],
@@ -570,7 +570,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_below_half",
-            "description": "t_utc = -1.5 -> 1969-12-31T23:59:58Z + 0.5 s (0.5 s below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1.5 -> 1969-12-31T23:59:58Z + 0.5 s (0.5 s below the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1.5
             ],
@@ -578,7 +578,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_at",
-            "description": "t_utc = -1.0 -> 1969-12-31T23:59:59Z (exactly at the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1.0 -> 1969-12-31T23:59:59Z (exactly at the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1.0
             ],
@@ -586,7 +586,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_above_1e_7",
-            "description": "t_utc = -0.9999999 -> 1969-12-31T23:59:59Z + 9.999999994736442e-08 s (1e-7 s above the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -0.9999999 -> 1969-12-31T23:59:59Z + 9.999999994736442e-08 s (1e-7 s above the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -0.9999999
             ],
@@ -594,7 +594,7 @@
         },
         {
             "name": "frac_pre_epoch_second_1969_12_31T23_59_59_above_ulp",
-            "description": "t_utc = -0.9999999999999999 -> 1969-12-31T23:59:59Z + 1.1102230246251565e-16 s (one ulp above the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -0.9999999999999999 -> 1969-12-31T23:59:59Z + 1.1102230246251565e-16 s (one ulp above the pre_epoch_second_1969_12_31T23_59_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -0.9999999999999999
             ],
@@ -602,7 +602,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_below_ulp",
-            "description": "t_utc = -60.00000000000001 -> 1969-12-31T23:58:59Z + 0.9999999999999929 s (one ulp below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -60.00000000000001 -> 1969-12-31T23:58:59Z + 0.9999999999999929 s (one ulp below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -60.00000000000001
             ],
@@ -610,7 +610,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_below_1e_7",
-            "description": "t_utc = -60.0000001 -> 1969-12-31T23:58:59Z + 0.9999998999999988 s (1e-7 s below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -60.0000001 -> 1969-12-31T23:58:59Z + 0.9999998999999988 s (1e-7 s below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -60.0000001
             ],
@@ -618,7 +618,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_below_half",
-            "description": "t_utc = -60.5 -> 1969-12-31T23:58:59Z + 0.5 s (0.5 s below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -60.5 -> 1969-12-31T23:58:59Z + 0.5 s (0.5 s below the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -60.5
             ],
@@ -626,7 +626,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_at",
-            "description": "t_utc = -60.0 -> 1969-12-31T23:59:00Z (exactly at the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -60.0 -> 1969-12-31T23:59:00Z (exactly at the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -60.0
             ],
@@ -634,7 +634,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_above_1e_7",
-            "description": "t_utc = -59.9999999 -> 1969-12-31T23:59:00Z + 1.0000000116860974e-07 s (1e-7 s above the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -59.9999999 -> 1969-12-31T23:59:00Z + 1.0000000116860974e-07 s (1e-7 s above the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -59.9999999
             ],
@@ -642,7 +642,7 @@
         },
         {
             "name": "frac_pre_epoch_minute_1969_12_31T23_59_above_ulp",
-            "description": "t_utc = -59.99999999999999 -> 1969-12-31T23:59:00Z + 7.105427357601002e-15 s (one ulp above the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -59.99999999999999 -> 1969-12-31T23:59:00Z + 7.105427357601002e-15 s (one ulp above the pre_epoch_minute_1969_12_31T23_59 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -59.99999999999999
             ],
@@ -650,7 +650,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_below_ulp",
-            "description": "t_utc = -86400.00000000001 -> 1969-12-30T23:59:59Z + 0.9999999999854481 s (one ulp below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86400.00000000001 -> 1969-12-30T23:59:59Z + 0.9999999999854481 s (one ulp below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86400.00000000001
             ],
@@ -658,7 +658,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_below_1e_7",
-            "description": "t_utc = -86400.0000001 -> 1969-12-30T23:59:59Z + 0.9999998999992386 s (1e-7 s below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86400.0000001 -> 1969-12-30T23:59:59Z + 0.9999998999992386 s (1e-7 s below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86400.0000001
             ],
@@ -666,7 +666,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_below_half",
-            "description": "t_utc = -86400.5 -> 1969-12-30T23:59:59Z + 0.5 s (0.5 s below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86400.5 -> 1969-12-30T23:59:59Z + 0.5 s (0.5 s below the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86400.5
             ],
@@ -674,7 +674,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_at",
-            "description": "t_utc = -86400.0 -> 1969-12-31T00:00:00Z (exactly at the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86400.0 -> 1969-12-31T00:00:00Z (exactly at the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86400.0
             ],
@@ -682,7 +682,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_above_1e_7",
-            "description": "t_utc = -86399.9999999 -> 1969-12-31T00:00:00Z + 1.00000761449337e-07 s (1e-7 s above the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86399.9999999 -> 1969-12-31T00:00:00Z + 1.00000761449337e-07 s (1e-7 s above the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86399.9999999
             ],
@@ -690,7 +690,7 @@
         },
         {
             "name": "frac_pre_epoch_day_1969_12_31_above_ulp",
-            "description": "t_utc = -86399.99999999999 -> 1969-12-31T00:00:00Z + 1.4551915228366852e-11 s (one ulp above the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -86399.99999999999 -> 1969-12-31T00:00:00Z + 1.4551915228366852e-11 s (one ulp above the pre_epoch_day_1969_12_31 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -86399.99999999999
             ],
@@ -698,7 +698,7 @@
         },
         {
             "name": "frac_year_1900_below_ulp",
-            "description": "t_utc = -2208988800.0000005 -> 1899-12-31T23:59:59Z + 0.9999995231628418 s (one ulp below the year_1900 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -2208988800.0000005 -> 1899-12-31T23:59:59Z + 0.9999995231628418 s (one ulp below the year_1900 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -2208988800.0000005
             ],
@@ -706,7 +706,7 @@
         },
         {
             "name": "frac_year_1900_below_half",
-            "description": "t_utc = -2208988800.5 -> 1899-12-31T23:59:59Z + 0.5 s (0.5 s below the year_1900 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -2208988800.5 -> 1899-12-31T23:59:59Z + 0.5 s (0.5 s below the year_1900 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -2208988800.5
             ],
@@ -714,7 +714,7 @@
         },
         {
             "name": "frac_year_1900_at",
-            "description": "t_utc = -2208988800.0 -> 1900-01-01T00:00:00Z (exactly at the year_1900 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -2208988800.0 -> 1900-01-01T00:00:00Z (exactly at the year_1900 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -2208988800.0
             ],
@@ -722,7 +722,7 @@
         },
         {
             "name": "frac_year_1900_above_ulp",
-            "description": "t_utc = -2208988799.9999995 -> 1900-01-01T00:00:00Z + 4.76837158203125e-07 s (one ulp above the year_1900 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -2208988799.9999995 -> 1900-01-01T00:00:00Z + 4.76837158203125e-07 s (one ulp above the year_1900 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -2208988799.9999995
             ],
@@ -730,7 +730,7 @@
         },
         {
             "name": "frac_year_0001_below_ulp",
-            "description": "t_utc = -62135596800.00001 -> 0000-12-31T23:59:59Z + 0.9999923706054688 s (one ulp below the year_0001 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62135596800.00001 -> 0000-12-31T23:59:59Z + 0.9999923706054688 s (one ulp below the year_0001 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62135596800.00001
             ],
@@ -738,7 +738,7 @@
         },
         {
             "name": "frac_year_0001_below_half",
-            "description": "t_utc = -62135596800.5 -> 0000-12-31T23:59:59Z + 0.5 s (0.5 s below the year_0001 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62135596800.5 -> 0000-12-31T23:59:59Z + 0.5 s (0.5 s below the year_0001 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62135596800.5
             ],
@@ -746,7 +746,7 @@
         },
         {
             "name": "frac_year_0001_at",
-            "description": "t_utc = -62135596800.0 -> 0001-01-01T00:00:00Z (exactly at the year_0001 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62135596800.0 -> 0001-01-01T00:00:00Z (exactly at the year_0001 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62135596800.0
             ],
@@ -754,7 +754,7 @@
         },
         {
             "name": "frac_year_0001_above_ulp",
-            "description": "t_utc = -62135596799.99999 -> 0001-01-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the year_0001 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62135596799.99999 -> 0001-01-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the year_0001 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62135596799.99999
             ],
@@ -762,7 +762,7 @@
         },
         {
             "name": "frac_year_0000_below_ulp",
-            "description": "t_utc = -62167219200.00001 -> -0001-12-31T23:59:59Z + 0.9999923706054688 s (one ulp below the year_0000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62167219200.00001 -> -0001-12-31T23:59:59Z + 0.9999923706054688 s (one ulp below the year_0000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62167219200.00001
             ],
@@ -770,7 +770,7 @@
         },
         {
             "name": "frac_year_0000_below_half",
-            "description": "t_utc = -62167219200.5 -> -0001-12-31T23:59:59Z + 0.5 s (0.5 s below the year_0000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62167219200.5 -> -0001-12-31T23:59:59Z + 0.5 s (0.5 s below the year_0000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62167219200.5
             ],
@@ -778,7 +778,7 @@
         },
         {
             "name": "frac_year_0000_at",
-            "description": "t_utc = -62167219200.0 -> 0000-01-01T00:00:00Z (exactly at the year_0000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62167219200.0 -> 0000-01-01T00:00:00Z (exactly at the year_0000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62167219200.0
             ],
@@ -786,7 +786,7 @@
         },
         {
             "name": "frac_year_0000_above_ulp",
-            "description": "t_utc = -62167219199.99999 -> 0000-01-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the year_0000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62167219199.99999 -> 0000-01-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the year_0000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62167219199.99999
             ],
@@ -794,7 +794,7 @@
         },
         {
             "name": "frac_leap_day_end_0000_03_01_below_ulp",
-            "description": "t_utc = -62162035200.00001 -> 0000-02-29T23:59:59Z + 0.9999923706054688 s (one ulp below the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62162035200.00001 -> 0000-02-29T23:59:59Z + 0.9999923706054688 s (one ulp below the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62162035200.00001
             ],
@@ -802,7 +802,7 @@
         },
         {
             "name": "frac_leap_day_end_0000_03_01_below_half",
-            "description": "t_utc = -62162035200.5 -> 0000-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62162035200.5 -> 0000-02-29T23:59:59Z + 0.5 s (0.5 s below the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62162035200.5
             ],
@@ -810,7 +810,7 @@
         },
         {
             "name": "frac_leap_day_end_0000_03_01_at",
-            "description": "t_utc = -62162035200.0 -> 0000-03-01T00:00:00Z (exactly at the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62162035200.0 -> 0000-03-01T00:00:00Z (exactly at the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62162035200.0
             ],
@@ -818,7 +818,7 @@
         },
         {
             "name": "frac_leap_day_end_0000_03_01_above_ulp",
-            "description": "t_utc = -62162035199.99999 -> 0000-03-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -62162035199.99999 -> 0000-03-01T00:00:00Z + 7.62939453125e-06 s (one ulp above the leap_day_end_0000_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -62162035199.99999
             ],
@@ -826,7 +826,7 @@
         },
         {
             "name": "frac_year_minus_4713_below_ulp",
-            "description": "t_utc = -210895056000.00003 -> -4714-12-31T23:59:59Z + 0.999969482421875 s (one ulp below the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -210895056000.00003 -> -4714-12-31T23:59:59Z + 0.999969482421875 s (one ulp below the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -210895056000.00003
             ],
@@ -834,7 +834,7 @@
         },
         {
             "name": "frac_year_minus_4713_below_half",
-            "description": "t_utc = -210895056000.5 -> -4714-12-31T23:59:59Z + 0.5 s (0.5 s below the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -210895056000.5 -> -4714-12-31T23:59:59Z + 0.5 s (0.5 s below the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -210895056000.5
             ],
@@ -842,7 +842,7 @@
         },
         {
             "name": "frac_year_minus_4713_at",
-            "description": "t_utc = -210895056000.0 -> -4713-01-01T00:00:00Z (exactly at the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -210895056000.0 -> -4713-01-01T00:00:00Z (exactly at the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -210895056000.0
             ],
@@ -850,7 +850,7 @@
         },
         {
             "name": "frac_year_minus_4713_above_ulp",
-            "description": "t_utc = -210895055999.99997 -> -4713-01-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -210895055999.99997 -> -4713-01-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the year_minus_4713 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -210895055999.99997
             ],
@@ -858,7 +858,7 @@
         },
         {
             "name": "frac_fvf_first_day_minus_4800_03_01_below_ulp",
-            "description": "t_utc = -213635404800.00003 -> -4800-02-29T23:59:59Z + 0.999969482421875 s (one ulp below the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635404800.00003 -> -4800-02-29T23:59:59Z + 0.999969482421875 s (one ulp below the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635404800.00003
             ],
@@ -866,7 +866,7 @@
         },
         {
             "name": "frac_fvf_first_day_minus_4800_03_01_below_half",
-            "description": "t_utc = -213635404800.5 -> -4800-02-29T23:59:59Z + 0.5 s (0.5 s below the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635404800.5 -> -4800-02-29T23:59:59Z + 0.5 s (0.5 s below the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635404800.5
             ],
@@ -874,7 +874,7 @@
         },
         {
             "name": "frac_fvf_first_day_minus_4800_03_01_at",
-            "description": "t_utc = -213635404800.0 -> -4800-03-01T00:00:00Z (exactly at the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635404800.0 -> -4800-03-01T00:00:00Z (exactly at the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635404800.0
             ],
@@ -882,7 +882,7 @@
         },
         {
             "name": "frac_fvf_first_day_minus_4800_03_01_above_ulp",
-            "description": "t_utc = -213635404799.99997 -> -4800-03-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635404799.99997 -> -4800-03-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the fvf_first_day_minus_4800_03_01 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635404799.99997
             ],
@@ -890,7 +890,7 @@
         },
         {
             "name": "frac_leap_day_start_minus_4800_02_29_below_ulp",
-            "description": "t_utc = -213635491200.00003 -> -4800-02-28T23:59:59Z + 0.999969482421875 s (one ulp below the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635491200.00003 -> -4800-02-28T23:59:59Z + 0.999969482421875 s (one ulp below the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635491200.00003
             ],
@@ -898,7 +898,7 @@
         },
         {
             "name": "frac_leap_day_start_minus_4800_02_29_below_half",
-            "description": "t_utc = -213635491200.5 -> -4800-02-28T23:59:59Z + 0.5 s (0.5 s below the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635491200.5 -> -4800-02-28T23:59:59Z + 0.5 s (0.5 s below the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635491200.5
             ],
@@ -906,7 +906,7 @@
         },
         {
             "name": "frac_leap_day_start_minus_4800_02_29_at",
-            "description": "t_utc = -213635491200.0 -> -4800-02-29T00:00:00Z (exactly at the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635491200.0 -> -4800-02-29T00:00:00Z (exactly at the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635491200.0
             ],
@@ -914,7 +914,7 @@
         },
         {
             "name": "frac_leap_day_start_minus_4800_02_29_above_ulp",
-            "description": "t_utc = -213635491199.99997 -> -4800-02-29T00:00:00Z + 3.0517578125e-05 s (one ulp above the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -213635491199.99997 -> -4800-02-29T00:00:00Z + 3.0517578125e-05 s (one ulp above the leap_day_start_minus_4800_02_29 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -213635491199.99997
             ],
@@ -922,7 +922,7 @@
         },
         {
             "name": "frac_year_minus_100000_below_ulp",
-            "description": "t_utc = -3217862419200.0005 -> -100001-12-31T23:59:59Z + 0.99951171875 s (one ulp below the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -3217862419200.0005 -> -100001-12-31T23:59:59Z + 0.99951171875 s (one ulp below the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -3217862419200.0005
             ],
@@ -930,7 +930,7 @@
         },
         {
             "name": "frac_year_minus_100000_below_half",
-            "description": "t_utc = -3217862419200.5 -> -100001-12-31T23:59:59Z + 0.5 s (0.5 s below the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -3217862419200.5 -> -100001-12-31T23:59:59Z + 0.5 s (0.5 s below the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -3217862419200.5
             ],
@@ -938,7 +938,7 @@
         },
         {
             "name": "frac_year_minus_100000_at",
-            "description": "t_utc = -3217862419200.0 -> -100000-01-01T00:00:00Z (exactly at the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -3217862419200.0 -> -100000-01-01T00:00:00Z (exactly at the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -3217862419200.0
             ],
@@ -946,7 +946,7 @@
         },
         {
             "name": "frac_year_minus_100000_above_ulp",
-            "description": "t_utc = -3217862419199.9995 -> -100000-01-01T00:00:00Z + 0.00048828125 s (one ulp above the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -3217862419199.9995 -> -100000-01-01T00:00:00Z + 0.00048828125 s (one ulp above the year_minus_100000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -3217862419199.9995
             ],
@@ -954,7 +954,7 @@
         },
         {
             "name": "frac_year_10000_below_ulp",
-            "description": "t_utc = 253402300799.99997 -> 9999-12-31T23:59:59Z + 0.999969482421875 s (one ulp below the year_10000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 253402300799.99997 -> 9999-12-31T23:59:59Z + 0.999969482421875 s (one ulp below the year_10000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 253402300799.99997
             ],
@@ -962,7 +962,7 @@
         },
         {
             "name": "frac_year_10000_below_half",
-            "description": "t_utc = 253402300799.5 -> 9999-12-31T23:59:59Z + 0.5 s (0.5 s below the year_10000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 253402300799.5 -> 9999-12-31T23:59:59Z + 0.5 s (0.5 s below the year_10000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 253402300799.5
             ],
@@ -970,7 +970,7 @@
         },
         {
             "name": "frac_year_10000_at",
-            "description": "t_utc = 253402300800.0 -> +10000-01-01T00:00:00Z (exactly at the year_10000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 253402300800.0 -> +10000-01-01T00:00:00Z (exactly at the year_10000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 253402300800.0
             ],
@@ -978,7 +978,7 @@
         },
         {
             "name": "frac_year_10000_above_ulp",
-            "description": "t_utc = 253402300800.00003 -> +10000-01-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the year_10000 boundary). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 253402300800.00003 -> +10000-01-01T00:00:00Z + 3.0517578125e-05 s (one ulp above the year_10000 boundary). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 253402300800.00003
             ],
@@ -986,7 +986,7 @@
         },
         {
             "name": "frac_example_59_9999999",
-            "description": "t_utc = 59.9999999 -> 1970-01-01T00:00:59Z + 0.9999998999999988 s (ruling example: 00:00:59 of 1970-01-01). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 59.9999999 -> 1970-01-01T00:00:59Z + 0.9999998999999988 s (ruling example: 00:00:59 of 1970-01-01). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 59.9999999
             ],
@@ -994,7 +994,7 @@
         },
         {
             "name": "frac_example_86399_9999999",
-            "description": "t_utc = 86399.9999999 -> 1970-01-01T23:59:59Z + 0.9999998999992386 s (ruling example: 23:59:59 of 1970-01-01). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 86399.9999999 -> 1970-01-01T23:59:59Z + 0.9999998999992386 s (ruling example: 23:59:59 of 1970-01-01). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 86399.9999999
             ],
@@ -1002,7 +1002,7 @@
         },
         {
             "name": "frac_example_minus_1e_7",
-            "description": "t_utc = -1e-07 -> 1969-12-31T23:59:59Z + 0.9999999 s (ruling example: 23:59:59 of 1969-12-31). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -1e-07 -> 1969-12-31T23:59:59Z + 0.9999999 s (ruling example: 23:59:59 of 1969-12-31). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -1e-07
             ],
@@ -1010,7 +1010,7 @@
         },
         {
             "name": "frac_epoch_negative_zero",
-            "description": "t_utc = -0.0 -> 1970-01-01T00:00:00Z (negative zero is the epoch itself). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -0.0 -> 1970-01-01T00:00:00Z (negative zero is the epoch itself). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -0.0
             ],
@@ -1018,7 +1018,7 @@
         },
         {
             "name": "frac_epoch_min_subnormal_below",
-            "description": "t_utc = -5e-324 -> 1969-12-31T23:59:59Z + just under 1 s (smallest subnormal below the epoch: 1969-12-31T23:59:59, although 86400 - 5e-324 rounds to 86400 in binary64). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -5e-324 -> 1969-12-31T23:59:59Z + just under 1 s (smallest subnormal below the epoch: 1969-12-31T23:59:59, although 86400 - 5e-324 rounds to 86400 in binary64). Fields floor toward -inf (esm-spec §9.8.2).",
             "inputs": [
                 -5e-324
             ],
@@ -1026,67 +1026,65 @@
         },
         {
             "name": "int32_year_max_last_double",
-            "description": "t_utc = 6.776797623353279e+16 -> +2147483647-12-31T23:59:52Z (largest binary64 whose year is 2147483647 (Int32 max)). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = 6.776797623353279e+16 -> +2147483647-12-31T23:59:52Z (largest binary64 whose year is 2147483647 (Int32 max)). Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 6.776797623353279e+16
             ],
-            "expected": 365
+            "expected": "NaN"
         },
         {
             "name": "int32_year_min_first_instant",
-            "description": "t_utc = -6.77681005679712e+16 -> -2147483648-01-01T00:00:00Z (first instant of year -2147483648 (Int32 min)). Fields floor toward -inf (esm-spec §9.2).",
+            "description": "t_utc = -6.77681005679712e+16 -> -2147483648-01-01T00:00:00Z (first instant of year -2147483648 (Int32 min)). Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 -6.77681005679712e+16
             ],
-            "expected": 1
-        }
-    ],
-    "function": "datetime.day_of_year",
-    "_comment": "Cross-binding conformance reference. Inputs are positional args to the closed function; expected is the spec-pinned scalar output. Tolerance is the per-function spec tolerance (esm-spec §9.2). All five bindings MUST produce results within (abs OR rel) of expected.",
-    "tolerance": {
-        "rel": 0,
-        "abs": 0
-    },
-    "error_scenarios": [
+            "expected": "NaN"
+        },
         {
             "name": "int32_year_max_plus_one",
-            "description": "t_utc = 6.77679762335328e+16 (first instant of year 2147483648: one past Int32 max). The year of t is outside Int32, so every datetime.* function MUST raise `closed_function_overflow` (esm-spec §9.2).",
+            "description": "t_utc = 6.77679762335328e+16 -> +2147483648-01-01T00:00:00Z (first instant of year 2147483648: one past Int32 max). Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 6.77679762335328e+16
             ],
-            "expected_error_code": "closed_function_overflow"
+            "expected": "NaN"
         },
         {
             "name": "int32_year_min_minus_one",
-            "description": "t_utc = -6.776810056797121e+16 (largest binary64 before year -2147483648: year -2147483649, one past Int32 min). The year of t is outside Int32, so every datetime.* function MUST raise `closed_function_overflow` (esm-spec §9.2).",
+            "description": "t_utc = -6.776810056797121e+16 -> -2147483649-12-31T23:59:52Z (largest binary64 before year -2147483648: year -2147483649, one past Int32 min). Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 -6.776810056797121e+16
             ],
-            "expected_error_code": "closed_function_overflow"
+            "expected": "NaN"
         },
         {
             "name": "nonfinite_nan",
-            "description": "t_utc = NaN. A non-finite t MUST raise `closed_function_overflow` in every datetime.* function (esm-spec §9.2).",
+            "description": "t_utc = NaN. Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 "NaN"
             ],
-            "expected_error_code": "closed_function_overflow"
+            "expected": "NaN"
         },
         {
             "name": "nonfinite_pos_inf",
-            "description": "t_utc = Inf. A non-finite t MUST raise `closed_function_overflow` in every datetime.* function (esm-spec §9.2).",
+            "description": "t_utc = Inf. Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 "Inf"
             ],
-            "expected_error_code": "closed_function_overflow"
+            "expected": "NaN"
         },
         {
             "name": "nonfinite_neg_inf",
-            "description": "t_utc = -Inf. A non-finite t MUST raise `closed_function_overflow` in every datetime.* function (esm-spec §9.2).",
+            "description": "t_utc = -Inf. Outside the domain |t| < 2^52 s, so NaN (esm-spec §9.8.2).",
             "inputs": [
                 "-Inf"
             ],
-            "expected_error_code": "closed_function_overflow"
+            "expected": "NaN"
         }
-    ]
+    ],
+    "function": "datetime.day_of_year",
+    "_comment": "Shared scenarios of the calendar definition of this name in lib/calendar.esm. `inputs` are its arguments and `expected` its value (esm-spec §9.8.2), as computed by the Lean model; a non-finite number is the string \"NaN\", \"Inf\" or \"-Inf\". A binding agrees when its value is within `tolerance` (abs OR rel) of `expected`.",
+    "tolerance": {
+        "rel": 0,
+        "abs": 0
+    }
 }

@@ -133,6 +133,35 @@ units explicitly when a model declares Float32 or requires angle conversion. A
 recurrence whose members are all Float32 is swept in binary32 when it reads no
 other variable and no other equation reads it.
 
+## Expected outputs Lean owns
+
+For some tiers the committed expected outputs are the model's: the manifest, or
+one fixture in it, says `reference_binding: "lean"`. `python3
+scripts/formal-audit.py fixtures` recomputes them all with the built `esm-lean`,
+and the formal workflow fails when a committed one differs.
+
+| Tier | What Lean owns | Regenerate with |
+|---|---|---|
+| `document_format`, `canonical_document` | every file | `scripts/gen-document-format-fixtures.py`, `scripts/gen-canonical-unit-spelling.py` |
+| `canonical` | every `expected` and `expect_error` | `scripts/run-canonical-lean.py --write` |
+| `determinism` | every `expected` block | `scripts/run-determinism-conformance.py --write-golden --bindings lean` |
+| `tests/closed_functions` | every scenario | `scripts/run-closed-functions-lean.py --write` |
+| `interp_templates`, `datetime_templates` | every golden | `scripts/run-inline-tests-conformance.py --manifest <manifest> --write-golden --bindings lean --compiler interpreter` |
+| `relational_templates`, `geometry_templates` | the goldens of `argmin_template` and `planar_overlap` | the same |
+
+The determinism and inline-test commands need the adapter variables that
+`check_fixtures` in `scripts/formal-audit.py` sets.
+
+The model is the reference only where its answer is the specification's: exact
+arithmetic, or the document's own operations each rounded once. A document that
+integrates in time keeps its present reference, and so does one whose values
+come from a platform's math library (`spherical_fan`), which Lean checks within
+the tier's tolerance.
+
+Each command rewrites the committed files, so `git diff` shows what moved. A
+changed value is a decision, not a side effect: compare it with the specification text, find which side is wrong,
+and show it to the maintainer before committing it.
+
 ## Rules
 
 - **Properties quantify.** A statement about fixed inputs is a test, not a
@@ -276,8 +305,8 @@ number rules. The expression canonicalizer is an explicit serialization API.
 From the repository root after `lake build`, run `python3 scripts/run-canonical-lean.py`
 to check byte equality and fixture-level fixed points against the shared
 `tests/conformance/canonical/` manifest. The scorer also checks the diagnostic
-code of each rejected fixture and exercises signed zero, overflow and literal
-division by zero.
+code of each rejected fixture, the kind and sign of float tokens, and the error
+path of an overflow and of a literal division by zero.
 
 For a product with literal zero factors, the adapter preserves the type and
 sign of the first zero in the flattened, recursively canonicalized argument
