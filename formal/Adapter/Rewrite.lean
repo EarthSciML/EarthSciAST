@@ -301,51 +301,56 @@ private def putField (items : Values) (key : String) (value : Json) : Values :=
   if (items.lookup key).isSome then items.map fun (k, v) => (k, if k == key then value else v)
   else items ++ [(key, value)]
 
-/-- The field the applied view adds to an expansion's root: the arguments its
-body reads in value positions. It is not part of the document format, and
-`Adapter.Flatten` removes it. -/
-def valueArgumentsField : String := "$value_arguments"
+/-- The field the applied view adds to an expansion's root: `read`, the arguments
+its body reads in value positions, and `unread`, those it never reads. It is not
+part of the document format, and `Adapter.Flatten` removes it. -/
+def applicationField : String := "$application"
 
-/-- The operator that wraps an argument the body reads nowhere, in
-`valueArgumentsField` only. -/
-def unreadOp : String := "$unread"
+/-- The operator the applied view puts around an expansion that is a bare name,
+which has no field of its own. It denotes its operand, and `Adapter.Flatten`
+removes it. -/
+def appliedNameOp : String := "$applied_name"
 
-/-- An entry of `valueArgumentsField` for an argument the body reads nowhere. It
-makes no application elementwise, but a lift reads it at the cell like every
-scalar-role argument (§9.6.11). -/
-private def unreadArgument (value : Json) : Json :=
-  .obj [("op", .str unreadOp), ("args", .arr [value])]
+/-- The arguments an expansion's root records under `key`. -/
+def applicationArguments (tree : Json) (key : String) : List Json :=
+  match (field tree applicationField).bind (field · key) with
+  | some (.arr arguments) => arguments
+  | _ => []
 
-/-- The entries of `valueArgumentsField` on `tree`: the arguments its body reads in
-value positions, and those it reads nowhere. -/
-def applicationArguments (tree : Json) : List Json × List Json :=
-  let entries := match field tree valueArgumentsField with | some (.arr entries) => entries | _ => []
-  entries.foldr (init := ([], [])) fun entry (read, unread) =>
-    match field entry "op", field entry "args" with
-    | some (.str op), some (.arr [value]) =>
-      if op == unreadOp then (read, value :: unread) else (entry :: read, unread)
-    | _, _ => (entry :: read, unread)
+/-- The bare name an `appliedNameOp` node denotes; any other expression as it is. -/
+def appliedName (tree : Json) : Json :=
+  match (field tree "op").bind Imports.string?, field tree "args" with
+  | some name, some (.arr [operand]) => if name == appliedNameOp then operand else tree
+  | _, _ => tree
 
-private partial def textsOf : Json → List String
+/-- The operand `index` of `op` with the mark of a bare name removed where it is
+in an array position (§9.6.11). -/
+private def arrayOperand (op : String) (index : Nat) (operand : Json) : Json :=
+  if ["ic", "Pre", "D", "reshape", "transpose", "concat"].contains op || (op == "index" && index == 0)
+  then appliedName operand else operand
+
+private partial def namesIn : Json → List String
   | .str name => [name]
-  | .arr items => items.flatMap textsOf
-  | .obj fields => fields.flatMap fun (_, value) => textsOf value
+  | .arr items => items.flatMap namesIn
+  | .obj entries => entries.flatMap fun (_, value) => namesIn value
   | _ => []
 
 /-- The bare names a definition body reads in a value position (§9.6.11): through
 an elementwise operator, the `expr` and `filter` of a `faq` with no output index,
-and the subscripts of an `index`. A nested reference is its own application. -/
-private partial def valueNames : Json → List String
-  | .str name => [name]
+and the subscripts of an `index`. A name in `bound`, a loop symbol of an enclosing
+node, is not one. A nested reference is its own application. -/
+private partial def valueNames (bound : List String) : Json → List String
+  | .str name => if bound.contains name then [] else [name]
   | node@(.obj entries) =>
+    let inner := loopNames entries ++ bound
     let args := (entries.lookup "args").map (fun | .arr xs => xs | _ => []) |>.getD []
     match (field node "op").bind Imports.string? with
     | some "faq" => match entries.lookup "output_idx" with
       | some (.arr (_ :: _)) => []
-      | _ => (["expr", "filter"].filterMap fun key => entries.lookup key).flatMap valueNames
-    | some "index" => args.tail.flatMap valueNames
+      | _ => (["expr", "filter"].filterMap fun key => entries.lookup key).flatMap (valueNames inner)
+    | some "index" => args.tail.flatMap (valueNames inner)
     | some op => if ["apply_operator", "makearray", "reshape", "transpose", "concat"].contains op then []
-      else args.flatMap valueNames
+      else args.flatMap (valueNames inner)
     | none => []
   | _ => []
 
@@ -419,15 +424,26 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
             instanceOrder := currentInstance :: state.instanceOrder }
         else state
       if mode == .applied then
-        if let .obj expansion := view.tree then
-          let read := valueNames lowered.tree
-          let named := textsOf body ++ (fields (rule.constraints.getD .null)).map (·.1)
-          let valueArguments := views.filterMap fun (param, view) =>
-            if read.contains param then some view.tree
-            else if named.contains param then none
-            else some (unreadArgument view.tree)
-          if !valueArguments.isEmpty then
-            return { view with tree := .obj (putField expansion valueArgumentsField (.arr valueArguments)) }
+        let read := valueNames [] lowered.tree
+        -- Read off the definition: a rule may have dropped a parameter that fills a
+        -- scalar field, whose binding is no value.
+        let named := namesIn rule.body ++ (fields (rule.constraints.getD .null)).map (·.1)
+        let select (key : String) (keep : String → Bool) : List Json :=
+          applicationArguments view.tree key ++ (views.filter (keep ·.1)).map (·.2.tree)
+        -- A free name of the body is a trailing parameter each reference binds to
+        -- that name (§9.6.4 rule 7).
+        let free := (read.filter fun name => (views.lookup name).isNone).eraseDups
+        let read := select "read" read.contains ++ free.map .str
+        let unread := select "unread" (!named.contains ·)
+        if read.isEmpty && unread.isEmpty then return view
+        let application := Json.obj [("read", .arr read), ("unread", .arr unread)]
+        match view.tree with
+        | .obj expansion =>
+          return { view with tree := .obj (putField expansion applicationField application) }
+        | .str _ =>
+          return { view with tree := .obj [("op", .str appliedNameOp), ("args", .arr [view.tree]),
+            (applicationField, application)] }
+        | _ => pure ()
       return if materialize then view else ⟨tree, targets⟩
     else
       if scope.libraryPayload then
@@ -440,7 +456,11 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let children ← entries.mapM fun (key, value) => do
         if key == "attrs" then
           return (key, (⟨if materialize then substitute arguments.expanded value else value, []⟩ : TreeView))
-        return (key, ← expandTree mode scope arguments origins depth remaining shadowed around (path ++ [key]) value)
+        let view ← expandTree mode scope arguments origins depth remaining shadowed around (path ++ [key]) value
+        match mode, key, entries.lookup "op", view.tree with
+        | .applied, "args", some (.str op), .arr operands =>
+          return (key, { view with tree := .arr (operands.mapIdx (arrayOperand op)) })
+        | _, _, _, _ => return (key, view)
       return ⟨if materialize then .obj (children.map (fun (key, view) => (key, view.tree))) else tree,
         children.flatMap (·.2.targets)⟩
   | _ => return ⟨tree, []⟩
@@ -823,7 +843,7 @@ def resolveSource (file : System.FilePath) (authored : Json) (keepMountedDefinit
 def expandedProjection (document authored : Json) (deferred : Std.HashSet Nat := {}) : Except Failure Json :=
   documentProjection document authored .expanded deferred
 
-/-- The expanded view with `valueArgumentsField` on each expansion. -/
+/-- The expanded view with `applicationField` on each expansion. -/
 def appliedProjection (document authored : Json) (deferred : Std.HashSet Nat := {}) : Except Failure Json :=
   documentProjection document authored .applied deferred
 

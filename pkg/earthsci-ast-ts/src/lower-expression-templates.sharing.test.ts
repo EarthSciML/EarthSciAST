@@ -7,8 +7,9 @@
  * its equivalent fix). Structural sharing changes representation only — the
  * canonical serialized bytes are unchanged, which the small-depth test pins.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { loadDocument } from './parse.js'
+import { bareApplication, carryTemplateOrigin, markBareApplication } from './template-origin.js'
 
 function applyNode(name: string) {
   return { op: 'apply_operator', args: [], name, bindings: {} }
@@ -121,4 +122,27 @@ describe('nested-template expansion uses structural sharing (no exponential blow
       d === 0 ? LEAF_BODY : { op: '+', args: [inline(d - 1), inline(d - 1)] }
     expect(JSON.stringify(expandedRate(file))).toBe(JSON.stringify(inline(3)))
   })
+})
+
+it('isolates bare positions when either copy gains operands', () => {
+  const origin = { dead: [['col']] }
+  const owner = markBareApplication({}, 0, origin)
+  const copy = carryTemplateOrigin(owner, {})
+  markBareApplication(owner, 1, origin)
+  markBareApplication(copy, 2, origin)
+  expect(bareApplication(copy, 0)).toBe(origin)
+  expect(bareApplication(copy, 1)).toBeUndefined()
+  expect(bareApplication(owner, 2)).toBeUndefined()
+})
+
+it('writes each bare operand once on an unshared owner', () => {
+  const owner = {}
+  const origin = { dead: [] }
+  const writes = vi.spyOn(Map.prototype, 'set')
+  try {
+    for (let i = 0; i < 32; i++) markBareApplication(owner, i, origin)
+    expect(writes.mock.calls.filter(([, value]) => value === origin)).toHaveLength(32)
+  } finally {
+    writes.mockRestore()
+  }
 })

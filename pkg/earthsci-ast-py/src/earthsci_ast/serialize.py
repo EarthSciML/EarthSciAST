@@ -8,12 +8,14 @@ with optional file writing capability.
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 import math
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from .esm_types import (
+    AppliedName,
     EXPR_WIRE_SPEC,
     Analysis,
     Assertion,
@@ -216,6 +218,30 @@ def _json_deepcopy(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
+def _same_expansion(current: Expr | None, saved: Expr) -> bool:
+    """Whether two transforms are equal in structure and in what equality leaves
+    out, the application each part came from. A pair of shared nodes is read once."""
+    seen: set[tuple[int, int]] = set()
+
+    def same(a: Any, b: Any) -> bool:
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, ExprNode):
+            if (id(a), id(b)) in seen:
+                return True
+            seen.add((id(a), id(b)))
+            return all(same(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+        if isinstance(a, (list, tuple)):
+            return len(a) == len(b) and all(map(same, a, b))
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+        if isinstance(a, AppliedName):
+            return a == b and vars(a) == vars(b)
+        return a is b or bool(a == b)
+
+    return same(current, saved)
+
+
 def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
     """Serialize an expression to JSON-compatible format.
 
@@ -228,6 +254,8 @@ def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
     ``expr``/``filter``/``key``; ``args``/``values``). ``op``/``args`` are always emitted; every other field is
     omitted when None so nodes round-trip byte-identically.
     """
+    if isinstance(expr, AppliedName):
+        return str(expr)
     if isinstance(expr, (int, float, str)):
         return _canonical_number(expr)
     if isinstance(expr, ExprNode):
@@ -1020,7 +1048,9 @@ def _serialize_registered_function(rf) -> dict[str, Any]:
     return result
 
 
-def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
+def _serialize_coupling_entry(
+    coupling: CouplingEntry, *, transform_source: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Serialize a coupling entry to JSON-compatible format."""
     result = {}
 
@@ -1072,11 +1102,17 @@ def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
             result["from"] = coupling.from_var
         if coupling.to_var:
             result["to"] = coupling.to_var
-        if coupling.transform is not None:
+        if transform_source is not None:
+            result["transform"] = transform_source
+        elif coupling.transform is not None:
             # Expression transform (in-progress-0.8.0 widening): re-emit the
             # ExpressionNode losslessly; legacy enum strings pass through.
             if isinstance(coupling.transform, ExprNode):
                 result["transform"] = _serialize_expression(coupling.transform)
+            elif isinstance(coupling.transform, AppliedName):
+                # A plain string here denotes a named transform. Keep the
+                # expanded reference in expression form with unary plus.
+                result["transform"] = {"op": "+", "args": [str(coupling.transform)]}
             elif coupling.transform:
                 result["transform"] = coupling.transform
         if coupling.factor is not None:
@@ -1239,7 +1275,20 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
 
     # Serialize coupling
     if esm_file.coupling:
-        result["coupling"] = [_serialize_coupling_entry(coupling) for coupling in esm_file.coupling]
+        result["coupling"] = []
+        for edge in esm_file.coupling:
+            source = None
+            if isinstance(edge, VariableMapCoupling) and edge._transform_source:
+                # Expansion can erase bindings needed for elementwise shape checks.
+                target, call, expanded = edge._transform_source
+                if edge.to_var == target and _same_expansion(edge.transform, expanded):
+                    receiver = target.split(".", 1)[0]
+                    section = "models" if receiver in esm_file.models else "reaction_systems"
+                    block = esm_file.component_templates.get(f"{section}.{receiver}")
+                    if block:
+                        result[section][receiver]["operators"] = block
+                        source = call
+            result["coupling"].append(_serialize_coupling_entry(edge, transform_source=source))
 
     # Component-owned events serialize inside their model/reaction system
     # (see _serialize_model/_serialize_reaction_system); EsmFile.events holds

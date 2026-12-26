@@ -1,0 +1,64 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "indexed_filter_two_outputs": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 7
+          },
+          "rules": [
+            "observed indexed_filter_two_outputs.two_outputs: output_compiled",
+            "observed indexed_filter_two_outputs.two_outputs_swapped: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "indexed_filter_two_outputs_t1"
+        ]
+      }
+    ],
+    "pointwise_filter": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 3
+          },
+          "kernels": {
+            "box of rank 1: loop loop x2": 1,
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {},
+          "passes": {
+            "taken_branch": 2
+          },
+          "rules": [
+            "equation D(pointwise_filter.a)[i=5]: affine",
+            "equation D(pointwise_filter.b)[i=5]: affine",
+            "equation D(pointwise_filter.w)[_mo0=5]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_mat_array_cells": 5,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "pointwise_filter_t1"
+        ]
+      }
+    ]
+  }
+}

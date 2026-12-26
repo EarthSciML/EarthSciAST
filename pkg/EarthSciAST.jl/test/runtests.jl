@@ -25,20 +25,16 @@
 # corpus to its recorded results, and `:private` when that corpus has a file of
 # its own.
 #
-# `test_times.jl` describes the timing report and the ceiling per file, and
-# `threaded_checks.jl` how checks that need several threads run.
+# `ESM_TEST_WORKERS=N` spreads the files over N worker processes; unset or 1, they
+# all run in this one. N workers need N times the memory, and compile the code
+# their files share N times.
+#
+# `test_times.jl` describes the timing report and the ceiling per file,
+# `threaded_checks.jl` how checks that need several threads run, and
+# `worker_pool.jl` the workers.
 using Test
 
-include("test_times.jl")
-include("threaded_checks.jl")
-
-# Every package of the test target is loaded before the first file runs. A
-# package loaded part-way through invalidates code the earlier files compiled,
-# and the later files compile it again.
-import Pkg
-for name in Pkg.TOML.parsefile(joinpath(dirname(@__DIR__), "Project.toml"))["targets"]["test"]
-    @eval import $(Symbol(name))
-end
+include("worker_pool.jl")   # and test_times.jl and threaded_checks.jl with it
 
 const GROUPS = [
     # invalidations_test.jl is not here: it measures the package with its
@@ -48,6 +44,7 @@ const GROUPS = [
         "api_surface_test.jl",
         "error_hierarchy_test.jl",
         "test_file_prelude_test.jl",
+        "worker_pool_test.jl",
         "environments_test.jl",
         "compiler_census_test.jl",
     ],
@@ -169,6 +166,7 @@ const GROUPS = [
         "tree_walk_faq_test.jl" => :fixture,
         "faq_position_test.jl" => :private,
         "broadcast_alignment_test.jl" => :private,
+        "elementwise_operand_axes_test.jl" => :private,
         "faq_body_producer_test.jl" => :private,
         "tree_walk_inline_const_index_test.jl" => :private,
         "reference_const_array_index_test.jl" => :private,
@@ -392,27 +390,44 @@ _SCOPE in ("", "all", "fixtures") || error("ESM_TEST_SCOPE is \"all\" or \"fixtu
 _selected(group::Symbol) = isempty(_SELECTED) || group in _SELECTED
 _in_scope(class::Symbol) = _SCOPE != "fixtures" || class !== :private
 
-const _TIMES = TestTimes.start()
-const _DEFERRED = String[]
+const _WORKERS = let count = get(ENV, "ESM_TEST_WORKERS", "")
+    isempty(count) ? 1 : something(tryparse(Int, count), 0)
+end
+_WORKERS >= 1 || error("ESM_TEST_WORKERS is a number of processes, not \"$(ENV["ESM_TEST_WORKERS"])\"")
 
+const _JOBS = [
+    (; group, file, class) for (group, entries) in GROUPS if _selected(group)
+        for (file, class) in _classified.(group, entries) if _in_scope(class)
+]
+const _TIMES = TestTimes.start()
+
+_WORKERS == 1 && import_test_target()   # a worker loads it for itself
 try
     @testset verbose = true "EarthSciAST.jl Tests" begin
-        for (group, entries) in GROUPS
-            files = [e for e in _classified.(group, entries) if _in_scope(e.second)]
-            _selected(group) && !isempty(files) || continue
+        # With workers, every file has run once this returns, and the loop below
+        # collects the results in the order of the table: the summary's times
+        # are right for the files and mean nothing for the groups.
+        pool = _WORKERS == 1 ? nothing : run_in_workers(_JOBS, _WORKERS, _TIMES)
+        deferred = String[]
+        for group in unique(job.group for job in _JOBS)
             @testset verbose = true "$group" begin
-                for (f, class) in files
-                    TestTimes.timed!(_TIMES, group, f, class) do
-                        @testset "$f" begin
-                            include_in_fresh_module(joinpath(@__DIR__, f); deferred = _DEFERRED)
-                        end
+                for job in _JOBS
+                    job.group === group || continue
+                    if pool === nothing
+                        TestTimes.timed!(() -> run_file(job.file, deferred), _TIMES, job...)
+                    else
+                        report_file(pool, job.file)
                     end
                 end
             end
         end
-        isempty(_DEFERRED) || TestTimes.timed!(_TIMES, :threaded, "threaded_checks.jl", :private) do
-            @testset "threaded checks: $(join(basename.(_DEFERRED), ", "))" begin
-                run_threaded_child(_DEFERRED)
+        if pool !== nothing
+            report_rest(pool)
+        elseif !isempty(deferred)
+            TestTimes.timed!(_TIMES, :threaded, "threaded_checks.jl", :private) do
+                @testset "$(threaded_title(deferred))" begin
+                    run_threaded_child(deferred)
+                end
             end
         end
     end

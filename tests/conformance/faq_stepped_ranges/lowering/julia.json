@@ -1,0 +1,159 @@
+{
+  "binding": "julia",
+  "compiler": "native",
+  "fixtures": {
+    "stepped_definition_body": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed SteppedDefinitionBody.by_three: output_compiled",
+            "observed SteppedDefinitionBody.by_two: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_derivative_lhs": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 2
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "equation D(SteppedDerivativeLhs.w)[k=2]: array_contraction_codegen (declined: affine:range_not_unit_run)",
+            "equation D(SteppedDerivativeLhs.w)[k=3]: array_contraction_codegen (declined: affine:range_not_unit_run)"
+          ],
+          "structure": {
+            "n_array_contractions": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_join_keys": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 10
+          },
+          "rules": [
+            "observed SteppedJoinKeys.against_index_set: output_compiled",
+            "observed SteppedJoinKeys.against_unit: output_compiled",
+            "observed SteppedJoinKeys.both_stepped: output_compiled",
+            "observed SteppedJoinKeys.descending: output_compiled",
+            "observed SteppedJoinKeys.negative: output_compiled",
+            "observed SteppedJoinKeys.negative_unit: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_output_axes": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 4
+          },
+          "rules": [
+            "observed SteppedOutputAxes.grid: output_compiled_once",
+            "observed SteppedOutputAxes.overshoots: output_compiled_once",
+            "observed SteppedOutputAxes.partial_sums: output_compiled_once",
+            "observed SteppedOutputAxes.read_by_position: output_compiled",
+            "observed SteppedOutputAxes.reversed: output_compiled_once",
+            "observed SteppedOutputAxes.tens: output_compiled_once",
+            "observed SteppedOutputAxes.unit_step: output_compiled_once"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_ragged_parent": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {},
+          "rules": [
+            "observed SteppedRaggedParent.odd_rows: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "stepped_reductions": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed SteppedReductions.descending: output_compiled",
+            "observed SteppedReductions.filtered: output_compiled",
+            "observed SteppedReductions.gather: output_compiled",
+            "observed SteppedReductions.lands: output_compiled",
+            "observed SteppedReductions.largest: output_compiled",
+            "observed SteppedReductions.negative_start: output_compiled",
+            "observed SteppedReductions.nested: output_compiled",
+            "observed SteppedReductions.no_terms: output_compiled",
+            "observed SteppedReductions.offset: output_compiled",
+            "observed SteppedReductions.overshoots: output_compiled",
+            "observed SteppedReductions.product: output_compiled",
+            "observed SteppedReductions.rebound: output_compiled",
+            "observed SteppedReductions.shifted_gather: output_compiled",
+            "observed SteppedReductions.single: output_compiled",
+            "observed SteppedReductions.two_symbols: output_compiled",
+            "observed SteppedReductions.unit_step: output_compiled",
+            "observed SteppedReductions.wide: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 17
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ]
+  }
+}

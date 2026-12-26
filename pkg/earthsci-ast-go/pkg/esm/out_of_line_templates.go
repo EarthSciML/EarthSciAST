@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,21 +199,19 @@ type expandMemoEntry struct {
 	in      map[string]any
 	out     any
 	changed bool
+	// origin is set on the entry of a reference whose expansion is a bare name.
+	origin *templateOrigin
 }
 
 // ---------------------------------------------------------------------------
 // Full expansion — Expand (esm-spec §9.6.4 rule 2)
 // ---------------------------------------------------------------------------
 
-// expandAll fully expands EVERY `apply_operator` node in node by pure
+// expandAllMarked fully expands EVERY `apply_operator` node in node by pure
 // substitution to a fixpoint (innermost-first: bindings are expanded before the
 // body is instantiated, and the instantiated body is re-expanded). Deterministic
 // and sharing-preserving. Mirrors the Julia `_expand_all`.
-func expandAll(node any, named map[string]any, scope string) (any, error) {
-	return expandAllMarked(node, named, scope, nil)
-}
-
-// expandAllMarked is expandAll that, with a non-nil shapeEnv (the declared
+// With a non-nil shapeEnv (the declared
 // shapes of the component being expanded), marks the root of each expansion with
 // its templateOrigin.
 func expandAllMarked(node any, named map[string]any, scope string, shapeEnv map[string][]string) (any, error) {
@@ -276,7 +275,9 @@ func (e *expander) expand(node any) (any, bool, error) {
 					newnode["bindings"] = nb
 				}
 			}
-			body, err := expandApply(newnode, e.named, e.scope)
+			// Splice the references as written, so what holds one in the body can
+			// record its origin. Their expansions are in the memo.
+			body, err := expandApply(n, e.named, e.scope)
 			if err != nil {
 				return nil, false, err
 			}
@@ -284,13 +285,26 @@ func (e *expander) expand(node any) (any, bool, error) {
 			if err != nil {
 				return nil, false, err
 			}
-			if root, ok := res.(map[string]any); ok && e.shapeEnv != nil {
-				marked := cloneMapAny(root)
-				marked[templateOriginKey] = originOf(newnode, e.named, e.shapeEnv)
-				res = marked
+			entry := expandMemoEntry{in: n, out: res, changed: true}
+			if e.shapeEnv != nil {
+				origin := originOf(newnode, e.named, e.shapeEnv)
+				switch root := res.(type) {
+				case map[string]any:
+					marked := cloneMapAny(root)
+					if inner, ok := root[templateOriginKey].(templateOrigin); ok {
+						origin.Dead = append(slices.Clone(inner.Dead), origin.Dead...)
+					}
+					marked[templateOriginKey] = origin
+					entry.out = marked
+				case string:
+					if inner := e.bareOrigin(body); inner != nil {
+						origin.Dead = append(slices.Clone(inner.Dead), origin.Dead...)
+					}
+					entry.origin = &origin
+				}
 			}
-			e.memo[key] = expandMemoEntry{in: n, out: res, changed: true}
-			return res, true, nil
+			e.memo[key] = entry
+			return entry.out, true, nil
 		}
 		var out map[string]any
 		for _, k := range sortedKeys(n) {
@@ -309,10 +323,44 @@ func (e *expander) expand(node any) (any, bool, error) {
 			e.memo[key] = expandMemoEntry{in: n, out: n, changed: false}
 			return n, false, nil
 		}
+		if applied := e.appliedNamesOf(n); applied != nil {
+			out[appliedNamesKey] = applied
+		}
 		e.memo[key] = expandMemoEntry{in: n, out: out, changed: true}
 		return out, true, nil
 	}
 	return node, false, nil
+}
+
+// bareOrigin is the origin of the bare name the reference `node` expanded to,
+// nil for any other value.
+func (e *expander) bareOrigin(node any) *templateOrigin {
+	ref, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return e.memo[reflect.ValueOf(ref).Pointer()].origin
+}
+
+// appliedNamesOf is the appliedNames of the expanded copy of `holder`.
+func (e *expander) appliedNamesOf(holder map[string]any) appliedNames {
+	var out appliedNames
+	record := func(position string, child any) {
+		if origin := e.bareOrigin(child); origin != nil {
+			if out == nil {
+				out = appliedNames{}
+			}
+			out[position] = origin
+		}
+	}
+	for _, member := range []string{"lhs", "rhs", "transform"} {
+		record(member, holder[member])
+	}
+	args, _ := holder["args"].([]any)
+	for i, arg := range args {
+		record(strconv.Itoa(i), arg)
+	}
+	return out
 }
 
 // expandDocument fully expands every surviving `apply_operator`
@@ -326,8 +374,7 @@ func expandDocument(view map[string]any) map[string]any {
 
 // expandLoadedDocument is expandDocument for the typed load, whose Flatten needs
 // to know what came from an application (esm-spec §9.6.11): the root of each
-// expansion is marked with its templateOrigin. A coupling `transform` is not a
-// component expression, and its expansions are not marked.
+// expansion is marked with its templateOrigin.
 func expandLoadedDocument(view map[string]any) map[string]any {
 	return expandComponents(view, true)
 }
@@ -354,6 +401,11 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			compNamed[[2]string{kind, cname}] = named
 		}
 	}
+	// The shapes a coupling transform reads, by scoped name.
+	var scopedShapes map[string][]string
+	if mark {
+		scopedShapes = map[string][]string{}
+	}
 	for _, kind := range templateComponentKinds {
 		comps, _ := view[kind].(map[string]any)
 		for cname, compRaw := range comps {
@@ -363,53 +415,79 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			}
 			named := compNamed[[2]string{kind, cname}]
 			scope := kind + "." + cname
-			var shapeEnv map[string][]string
 			if mark {
-				shapeEnv = componentShapeEnv(comp)
+				addScopedShapes(scopedShapes, cname+".", comp)
 			}
-			for _, k := range sortedKeys(comp) {
-				if k == "operators" || k == "operator_imports" {
-					continue
-				}
-				res, err := expandAllMarked(comp[k], named, scope+"."+k, shapeEnv)
-				if err == nil {
-					comp[k] = res
-				}
-			}
+			own := slices.DeleteFunc(sortedKeys(comp), func(k string) bool {
+				return k == "operators" || k == "operator_imports"
+			})
+			expandComponent(comp, own, named, scope, mark)
 			delete(comp, "operators")
 		}
 	}
 	if coupling, ok := view["coupling"].([]any); ok {
 		for idx, entryRaw := range coupling {
-			entry, ok := entryRaw.(map[string]any)
+			entry, receiver, ok := expressionTransformEntry(entryRaw)
 			if !ok {
 				continue
 			}
-			if t, _ := entry["type"].(string); t != "variable_map" {
+			named, awaits := map[string]any(nil), false
+			for _, kind := range slices.Backward(templateComponentKinds) {
+				comps, _ := view[kind].(map[string]any)
+				if comp, ok := comps[receiver].(map[string]any); ok {
+					named, awaits = compNamed[[2]string{kind, receiver}], awaits || awaitsMount(comp)
+				}
+			}
+			if named == nil || awaits {
 				continue
 			}
-			tr, ok := entry["transform"].(map[string]any)
-			if !ok {
-				continue
-			}
-			to, _ := entry["to"].(string)
-			recv := to
-			if i := strings.Index(to, "."); i >= 0 {
-				recv = to[:i]
-			}
-			named, ok := compNamed[[2]string{"models", recv}]
-			if !ok {
-				named, ok = compNamed[[2]string{"reaction_systems", recv}]
-			}
-			if !ok || named == nil {
-				continue
-			}
-			if res, err := expandAll(tr, named, fmt.Sprintf("coupling[%d].transform", idx)); err == nil {
-				entry["transform"] = res
+			res, err := expandTransform(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
+			if err == nil {
+				coupling[idx] = res
 			}
 		}
 	}
 	return view
+}
+
+// addScopedShapes adds to out the declared shape of each shaped variable of the
+// raw component comp, subsystems at any depth included, by its name from comp
+// after prefix.
+func addScopedShapes(out map[string][]string, prefix string, comp map[string]any) {
+	for name, shape := range componentShapeEnv(comp) {
+		out[prefix+name] = shape
+	}
+	subsystems, _ := comp["subsystems"].(map[string]any)
+	for name, raw := range subsystems {
+		if sub, ok := raw.(map[string]any); ok {
+			addScopedShapes(out, prefix+name+".", sub)
+		}
+	}
+}
+
+// expandComponent expands every reference in fields of the raw component comp
+// against named, in place, and with mark marks each expansion, each subsystem's
+// with its own declared shapes. A field that does not expand stays as written.
+func expandComponent(comp map[string]any, fields []string, named map[string]any, scope string, mark bool) {
+	var shapeEnv map[string][]string
+	if mark {
+		shapeEnv = map[string][]string{}
+		addScopedShapes(shapeEnv, "", comp)
+	}
+	for _, k := range fields {
+		at := scope + "." + k
+		if subsystems, ok := comp[k].(map[string]any); ok && k == "subsystems" {
+			for name, raw := range subsystems {
+				if sub, ok := raw.(map[string]any); ok {
+					expandComponent(sub, sortedKeys(sub), named, at+"."+name, mark)
+				}
+			}
+			continue
+		}
+		if res, err := expandAllMarked(comp[k], named, at, shapeEnv); err == nil {
+			comp[k] = res
+		}
+	}
 }
 
 // Expand fully expands every surviving `apply_operator` reference in
