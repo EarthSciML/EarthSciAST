@@ -27,7 +27,9 @@ pub(crate) trait Elem: Float {
 impl Elem for f64 {
     #[inline(always)]
     fn flag(b: bool) -> f64 {
-        b as i32 as f64
+        // A select of two constants is one mask in a vector loop; a cast
+        // goes through the integers.
+        if b { 1.0 } else { 0.0 }
     }
     #[inline(always)]
     fn narrow(x: f64) -> f64 {
@@ -42,7 +44,7 @@ impl Elem for f64 {
 impl Elem for f32 {
     #[inline(always)]
     fn flag(b: bool) -> f32 {
-        b as i32 as f32
+        if b { 1.0 } else { 0.0 }
     }
     #[inline(always)]
     fn narrow(x: f64) -> f32 {
@@ -155,11 +157,11 @@ pub(crate) fn ge<F: Elem>(x: F, y: F) -> F {
 /// Nonzero is true; the result is a strict 1 / 0 flag.
 #[inline(always)]
 pub(crate) fn and<F: Elem>(x: F, y: F) -> F {
-    F::flag(x != F::zero() && y != F::zero())
+    F::flag((x != F::zero()) & (y != F::zero()))
 }
 #[inline(always)]
 pub(crate) fn or<F: Elem>(x: F, y: F) -> F {
-    F::flag(x != F::zero() || y != F::zero())
+    F::flag((x != F::zero()) | (y != F::zero()))
 }
 
 #[inline(always)]

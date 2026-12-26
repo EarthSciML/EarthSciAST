@@ -2788,14 +2788,14 @@ fn ab_model_file_if_available() {
 /// a periodic WRAP (two-segment roll), a Dirichlet GHOST-edge shift
 /// (uncovered edge rows read `+0.0`), and a LINEAR level-slice read
 /// (constant element stride from a deeper box). The wrap and the ghost shift
-/// run along both axes: on a box this small only a shift along the axis
+/// run along both axes: only a shift along the axis
 /// stored leading folds, which is `i` as lowered and `j` in a column-major
 /// program (`layout`). The A/B
 /// harness proves byte equality of the fused program (shifted reads) against
 /// the unfused program (materialized gathers) and the legacy interpreter.
 #[test]
 fn ab_shifted_read_folding_wrap_ghost_linear() {
-    let (ni, nj) = (8, 6);
+    let (ni, nj) = (80, 72);
     let idx2 = |var: &str, i: serde_json::Value, j: serde_json::Value| json!({"op": "index", "args": [var, i, j]});
     // Wrap Laplacian along i on u[i,j]; ghost Laplacian along i on v[i,j];
     // plus a level-slice coupling w[i,3] broadcast down the j axis via a
@@ -2886,6 +2886,60 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
     let census = super::tape_census(&prog);
     assert_eq!(census.operations["Add"], 9 * (ni * nj) as u64);
     assert_eq!(census.operations["Mul"], (5 * ni * nj + ni + nj) as u64);
+}
+
+/// A group over a small box runs in its own executor and one over a large box
+/// in the chunked loops, both to the oracle's bits (the harness also runs the
+/// small ones in the chunked loops). The small rows are no whole number of
+/// blocks, one longer than a register, and the sum folds both ways.
+#[test]
+fn ab_small_boxes_run_in_their_own_executor() {
+    let run = |ni: i64, nj: i64| {
+        let ranges = json!({"i": [1, ni], "j": [1, nj]});
+        let u = |i: serde_json::Value| json!({"op": "index", "args": ["u", i, "j"]});
+        let term = json!({"op": "ifelse", "args": [
+            {"op": ">", "args": [u(json!("i")), 0.1]},
+            {"op": "*", "args": [u(json!("i")), {"op": "exp", "args": [u(json!(2))]}]},
+            {"op": "-", "args": [u(json!("i")), {"op": "index", "args": ["s", "i"]}]}
+        ]});
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "small_boxes"},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["i", "j"]},
+                    "s": {"type": "unknown", "shape": ["i"]},
+                    "r": {"type": "unknown", "shape": ["j"]}
+                },
+                "equations": [
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "expr": {"op": "D", "args": [u(json!("i"))], "wrt": "t"},
+                        "ranges": ranges},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "ranges": ranges, "expr": term}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "expr": {"op": "D", "args": [
+                            {"op": "index", "args": ["s", "i"]}], "wrt": "t"},
+                        "ranges": {"i": [1, ni]}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": ranges, "expr": term}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["j"],
+                        "expr": {"op": "D", "args": [
+                            {"op": "index", "args": ["r", "j"]}], "wrt": "t"},
+                        "ranges": {"j": [1, nj]}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["j"],
+                        "ranges": ranges, "expr": term}}
+                ]
+            }}
+        });
+        super::exec::take_short_groups();
+        ab_check(doc, -1.0, 1.0);
+        super::exec::take_short_groups()
+    };
+    for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
+        assert!(run(ni, nj) > 0, "[{ni}, {nj}] is a small box");
+    }
+    assert_eq!(run(70, 80), 0, "[70, 80] is a large box");
 }
 
 /// Step 4 export demotion: with no explicit request, the

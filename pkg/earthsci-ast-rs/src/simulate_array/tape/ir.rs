@@ -2276,6 +2276,10 @@ pub(crate) struct FusedSpec {
     /// outer span before the spans it holds. An executor that ignores them
     /// computes every span, with the same bits.
     pub skips: Vec<MicroSkip>,
+    /// The micro-ops for a small box ([`super::exec::ShortCode`]),
+    /// worked out when the group first runs; `None` inside when its box is
+    /// larger.
+    pub short: std::sync::OnceLock<Option<super::exec::ShortCode>>,
 }
 
 /// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).
