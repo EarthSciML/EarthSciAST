@@ -104,8 +104,9 @@ function _discover_geometry_vars(
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()
     inline_vars = Set{String}()
+    published_vars = Set{String}()
     if has_setup_geometry
-        setup_vars, defs, live_tainted =
+        setup_vars, defs, live_tainted, published_vars =
             _geometry_setup_vars(
             model, g, pre_state_names, live_param_names; index_sets = index_sets
         )
@@ -158,7 +159,7 @@ function _discover_geometry_vars(
         end
     end
     return (;
-        has_setup_geometry, setup_vars, defs, inline_vars,
+        has_setup_geometry, setup_vars, defs, inline_vars, published_vars,
     )
 end
 

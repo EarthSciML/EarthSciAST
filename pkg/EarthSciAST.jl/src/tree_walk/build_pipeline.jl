@@ -186,8 +186,9 @@ function _build_lower_and_classify(
     setdiff!(fill_only_vars, mat_array_vars)
     union!(mat_array_vars, fill_only_vars)
 
+    published_vars = setdiff(geo.published_vars, geo.setup_vars, discrete_vars, recur_vars)
     return _VariableClasses(
-        equations, folded_array_obs, geo.setup_vars, geo.defs, geom_inline_vars,
+        equations, folded_array_obs, geo.setup_vars, geo.defs, published_vars, geom_inline_vars,
         array_inline_vars, discrete_vars, const_obs_vars, const_obs_arrays,
         mat_array_vars, gated_geom_vars, fill_only_vars
     )
@@ -212,6 +213,8 @@ function _build_partition_and_materialize(
         param_reads::Union{Nothing, Set{String}} = nothing,
         # The reads that decide the initial state alone.
         ic_reads::Union{Nothing, Set{String}} = param_reads,
+        # Given the values of `cls.published_vars` at the build's parameters.
+        published::Union{Nothing, Dict{String, Array{Float64}}} = nothing,
         # The start of the run and the sampler of the data-fed parameters'
         # values there (`_start_sampler`), which the `ic` right-hand sides
         # read (esm-spec §11.4.2).
@@ -248,16 +251,23 @@ function _build_partition_and_materialize(
     # Materialize the per-pair-area / A_ij setup arrays into const arrays BEFORE
     # index-set ranges are resolved.
     geom_setup_arrays = Dict{String, AbstractArray{Float64}}()
+    fill_setup(names, known) = _materialize_geometry_setup(
+        names, cls.geom_defs, model, const_arrays, index_sets, derived_extents;
+        vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
+        const_obs_arrays = known, const_array_boundaries = const_array_boundaries
+    )
     if !isempty(cls.geom_setup_vars)
         _note_host_arithmetic!("the setup-time arrays " * join(sort!(collect(cls.geom_setup_vars)), ", "))
         geom_setup_arrays = _with_param_reads(param_reads) do
-            _materialize_geometry_setup(
-                cls.geom_setup_vars,
-                cls.geom_defs, model, const_arrays, index_sets, derived_extents;
-                vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
-                const_obs_arrays = cls.const_obs_arrays,
-                const_array_boundaries = const_array_boundaries
-            )
+            fill_setup(cls.geom_setup_vars, cls.const_obs_arrays)
+        end
+    end
+    # For the record alone: outside the sink of the parameter reads, and not in
+    # `geom_setup_arrays`, so nothing the build makes reads these.
+    if published !== nothing && !isempty(cls.published_vars)
+        known = merge(Dict{String, AbstractArray{Float64}}(cls.const_obs_arrays), geom_setup_arrays)
+        for (n, arr) in fill_setup(cls.published_vars, known)
+            published[n] = _float64_array(arr)
         end
     end
     # Geometry-setup vars (per-pair area / A_ij / their bin buffers) are
@@ -1628,6 +1638,7 @@ function _build_evaluator_impl_inner(
         param_arrays = param_arrays, parameter_overrides = parameter_overrides, vi_vars = _vi_vars,
         vi_extents = _vi_extents, vi_maps = _vi_maps,
         param_reads = param_reads, ic_reads = ic_reads,
+        published = products === nothing ? nothing : products.setup_arrays,
         ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
         ic_sample = _ic_sample
     )

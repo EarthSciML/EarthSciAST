@@ -16,6 +16,7 @@
 #     `rhs!` refuses another one.
 
 using Test
+import SciMLBase: remake
 include("testutils.jl")
 
 const _SD = EarthSciAST
@@ -283,7 +284,16 @@ end
         )
     )
     for compiler in (:native, :interpreter)
-        prob = esm_problem(doc, (0.0, 1.0); compiler)
+        insp = BuildInspection()
+        prob = esm_problem(doc, (0.0, 1.0); compiler, inspect = insp)
+        # The record has `r` at the build's `k`, though the right-hand side
+        # computes it from each call's, as an output read at a state does.
+        @test insp.setup_arrays["M.A"] == [0.5 * 3.0, 3.0 * 11.0]
+        @test insp.setup_arrays["M.r"] == 3.0 .* insp.setup_arrays["M.A"]
+        @test !haskey(insp.const_arrays, "M.r")
+        moved = remake(prob; p = Dict("M.k" => 6.0))
+        read(q) = observed_field(q, "M.r"; u = q.u0, t = 0.0)
+        @test read(prob) == insp.setup_arrays["M.r"] && read(moved) == 2 .* read(prob)
         classes = parameter_classes(prob)
         @test classes["M.dt"] === :structural && classes["M.start"] === :structural && classes["M.k"] === :numeric
         prog = rhs_program(prob)

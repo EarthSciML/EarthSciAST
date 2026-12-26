@@ -57,6 +57,10 @@ struct _VariableClasses
     # Build-once setup arrays, with their definitions.
     geom_setup_vars::Set{String}
     geom_defs::Dict{String, ASTExpr}
+    # Array observeds that only a scalar parameter keeps out of the setup
+    # arrays: the right-hand side computes them, and the build publishes their
+    # values at its own parameters.
+    published_vars::Set{String}
     # Array observeds inlined into their readers: live-field geometry ones and
     # promoted ones.
     geom_inline_vars::Set{String}
@@ -253,9 +257,11 @@ are otherwise internal to the evaluator closure:
   name: the per-pair overlap-area matrix `A_ij`, its row-sums `A_j`, the
   normalized weights, and every other build-once geometry-derived array
   observed. This is the official inspection surface for conformance runners
-  that gate per-pair regridding values (CONFORMANCE_SPEC §5.8) — the arrays
-  are deliberately absent from the ODE partition, so no state/observed
-  read can reach them.
+  that gate per-pair regridding values (CONFORMANCE_SPEC §5.8). One that reads
+  a scalar parameter is recorded with the parameter's value at the build; the
+  right-hand side computes it again from the value each call has. The others
+  are deliberately absent from the ODE partition, so no state/observed read
+  can reach them.
 * `const_arrays::Dict{String,Any}` — the full const-array registry as
   registered for the build: caller-supplied arrays, `const`-op array
   observeds, keyed-factor aliases and materialized setup arrays.
