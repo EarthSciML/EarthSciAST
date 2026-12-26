@@ -7137,6 +7137,16 @@ a coverage gap indistinguishable from a missing runtime. A fixture
 that both REQUIRES and EXCLUDES the same `(binding, compiler)` is a manifest
 error the self-test rejects, because it says two things at once.
 
+**A fault fixture** carries `expected_fault` (a `code`, and `binding_codes` for
+a binding that spells it otherwise) and no golden: its conforming outcome is the
+refusal. A compiler its `required` map names passes only by declining with that
+code, and an answer to its assertions, the authored one included, is RED. A
+named exclusion there records a compiler that does NOT give the fault, and what
+it does instead: the `code` it declines with or, where there is none, an
+`outcome` that is `evaluated` (an assertion has a value) or `uncoded_failure`
+(every assertion failed with neither a value nor a code). Anything but the
+recorded one is RED. An exclusion whose compiler gives the fault is stale.
+
 An exclusion that no longer excludes anything — the binding ran the fixture
 cleanly — is reported as a **stale-exclusion note**, not a failure. Failing the
 binding that got better is the one way a ratchet can run backwards.
@@ -7171,6 +7181,7 @@ runs through the ordinary binding adapters with the same golden.
 | `datetime_templates` | the nine pure-AST calendar definitions of `lib/calendar.esm` (esm-spec §9.7.1), each applied to the scenarios of `tests/closed_functions/datetime/<fn>/expected.json` inside the definitions' domain `|t| < 2^52` s: the expanded definition reproduces the scenario's pinned `binary64` result at tolerance 0, under every compiler |
 | `relational_templates` | the pure-AST `argmin` / `argmax` definitions of `lib/relational.esm` (esm-spec §4.2, §9.7.1): on ties, signed zeros, infinities and NaN candidates the expanded definition returns the smallest index attaining the extremum, or the first NaN index, at tolerance 0, and the nearest-generator document integrates to its golden, under every compiler; `rewrites/` holds the `pair_key` / `edge_key` / `rank_of` / `rank_of_set` / `argmin_where` documents, which Python, Julia and Rust check against `rewrites/golden/<id>.json` |
 | `geometry_templates` | the pure-AST convex overlap-area definitions of `lib/geometry.esm` (esm-spec §8.6.1, §9.7.1): `overlap_area_planar` applied inside a `faq` over cell pairs, and behind the overlap join gate, gives the exact planar areas of identical, adjacent, corner-touching, nested, partially overlapping, clockwise and repeated-vertex-padded cells at tolerance 0; `overlap_area_spherical` over unit-vector stacks built with `lonlat_to_unit` gives Girard's-theorem areas of a meridian fan within the §5.8.2 band, under every compiler |
+| `build_refusals` | documents a simulating binding declines, each with the coded diagnostic the manifest's `expected_fault` names (§5.45.3): an unlowered operator nothing reads, an observed cycle, an array-valued `bool_and_or` reduction, a gather or a scalar operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, a declaration its equation contradicts |
 
 Each tier's `README.md` is its contract and records what did NOT move into it.
 The `interp_templates` and `datetime_templates` documents hold only the

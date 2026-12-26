@@ -402,30 +402,6 @@ end
         @test [r.rule for r in _pr_rows(rn, :setup_codegen)] == ["init(M.u)"]
     end
 
-    # A body that reads its OWN target's starting value is not explicit in it:
-    # `ic(u) ~ faq(2i + index(ic(u), i))` is a truly implicit initialization
-    # system (esm-spec §11.4.3), which the tree-walk evaluator, having no
-    # nonlinear solver, refuses under every compiler.
-    @testset "a self-reading faq initialization equation is an implicit system" begin
-        m = _PR.Model(
-            uvar(), [zero_eq()];
-            initialization_equations = [
-                _PR.Equation(
-                    _v("u"),
-                    faq1(_op("+", _op("*", _n(2.0), _v("i")), _idx("u", _v("i"))))
-                ),
-            ]
-        )
-        for c in (:native, :interpreter)
-            e = try
-                seed(m, c); nothing
-            catch err
-                err
-            end
-            @test e isa _PR.TreeWalkError && e.code == _PR.ERROR_CODES.UNSUPPORTED_CONSTRUCT
-        end
-    end
-
     # ── Field initial conditions answered once per field (#482) ───────────────
     @testset "a broadcast-constant field ic is evaluated once and filled" begin
         path = joinpath(
@@ -1263,20 +1239,5 @@ end
         @test unbalanced(
             () -> _PR.esm_problem(doc, (0.0, 1.0); compiler = compiler, u0 = Dict("u" => 4.0, "M.w[2]" => -1.0))
         )
-    end
-end
-
-# esm-spec §6.3.1 (user ruling): an equation whose left-hand side names a
-# parameter is refused at build by name, under every compiler, never dropped.
-@testset "esm_problem refuses an equation that defines a parameter" begin
-    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", "equation_defines_parameter.esm")
-    for compiler in (:interpreter, :native)
-        e = try
-            _PR.esm_problem(path, (0.0, 1.0); compiler = compiler); nothing
-        catch err
-            err
-        end
-        @test e isa _PR.TreeWalkError &&
-            e.code == _PR.ERROR_CODES.EQUATION_DEFINES_PARAMETER
     end
 end

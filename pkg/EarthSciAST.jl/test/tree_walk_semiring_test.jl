@@ -303,9 +303,6 @@ const _SR_REPO_ROOT = TESTUTILS_REPO_ROOT
             )
         )
         eqs = [eq, ESM.Equation(_op("D", _v("u"); wrt = "t"), _n(0))]
-        # No registry at all.
-        model0 = ESM.Model(vars, eqs)
-        @test_throws ESM.TreeWalkError EarthSciAST.Internal.build(model0)
         # Registry present but missing the referenced name.
         model1 = ESM.Model(vars, eqs)
         err = try

@@ -329,12 +329,6 @@ def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
                 f"{path}: fixtures[{fid}] declares expected_fault and a golden. A fixture whose "
                 f"conforming outcome is a fault has no reference number."
             )
-        if fx.get("named_exclusions"):
-            raise ManifestError(
-                f"{path}: fixtures[{fid}] declares expected_fault and named exclusions. The fault "
-                f"is required of every compiler `required` names; a refusal on any other code "
-                f"is a failure, not an exclusion."
-            )
         return
     if isinstance(g, str) and g:
         return
@@ -408,7 +402,7 @@ def has_golden(fx: dict) -> bool:
 def expected_fault_code(fx: dict, binding: str | None = None) -> str | None:
     """The run-time fault a fixture REQUIRES, or None.
 
-    A fault fixture (CONFORMANCE_SPEC §5.19.4) passes only when the binding
+    A fault fixture (CONFORMANCE_SPEC §5.45.3) passes only when the binding
     declines to answer with exactly this code: its authored `expected` values are
     the LAUNDERED answer a non-conforming binding would give, so a binding that
     answers its assertions, even correctly by its own predicate, is red.
@@ -423,6 +417,48 @@ def expected_fault_code(fx: dict, binding: str | None = None) -> str | None:
     return (fault.get("binding_codes") or {}).get(binding, fault["code"])
 
 
+# What a compiler that gives a fault fixture no code reported: a value for at
+# least one assertion, or a failure of every assertion with no value. The first
+# is the worse, so a named exclusion from the fault records which.
+CODELESS_FAULT_OUTCOMES = {
+    "evaluated": "answered its assertions",
+    "uncoded_failure": "failed its assertions without a value or a coded diagnostic",
+}
+
+
+def codeless_fault_outcome(produced: dict, authored: list[dict]) -> str | None:
+    """Classify only complete, well-formed assertion reports."""
+    rows = produced.get("assertions")
+    if produced.get("status") == "refused" or "error" in produced:
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    remaining = {_key(a): a for a in authored}
+    outcome = "uncoded_failure"
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("test_id"), str)
+            or type(row.get("assertion_idx")) is not int
+            or not isinstance(row.get("passed"), bool)
+            or "actual" not in row
+        ):
+            return None
+        want = remaining.pop(_key(row), None)
+        if want is None or row.get("variable") != want["variable"]:
+            return None
+        if row["actual"] is None:
+            if row["passed"]:
+                return None
+        else:
+            try:
+                _num(row["actual"])
+            except (TypeError, ValueError, OverflowError):
+                return None
+            outcome = "evaluated"
+    return None if remaining else outcome
+
+
 def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -> None:
     """The two ledgers a fixture carries, and the one contradiction between
     them that must be a manifest error rather than a run-time surprise.
@@ -432,7 +468,13 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
     with its code) answer opposite questions, so a fixture that both REQUIRES
     and EXCLUDES the same pair says two things at once. Catching it here means
     the contradiction is reported once, by the always-on self-test, rather than
-    as a confusing red in whichever stage happens to run first."""
+    as a confusing red in whichever stage happens to run first.
+
+    On a fault fixture a named exclusion says the opposite: the pair does NOT
+    decline the document with the fault. Its ``code`` is what the pair declines
+    with instead; without one, ``outcome`` says which of
+    ``CODELESS_FAULT_OUTCOMES`` it reports."""
+    is_fault = fx.get("expected_fault") is not None
     req = fx.get("required")
     if not isinstance(req, dict):
         raise ManifestError(f"{path}: fixtures[{fid}].required must be an object")
@@ -469,12 +511,20 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
             raise ManifestError(
                 f"{path}: fixtures[{fid}] named exclusion for {b!r} must list compilers"
             )
-        for key in ("code", "reason"):
+        codeless = is_fault and "code" not in ex
+        if codeless != ("outcome" in ex) or (
+            codeless and ex["outcome"] not in CODELESS_FAULT_OUTCOMES
+        ):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a code or, on a "
+                f"fault fixture only, an outcome of {tuple(CODELESS_FAULT_OUTCOMES)}, never both"
+            )
+        for key in ("reason",) if codeless else ("code", "reason"):
             if not isinstance(ex.get(key), str) or not ex[key]:
                 raise ManifestError(
                     f"{path}: fixtures[{fid}] named exclusion for {b!r} needs a {key}"
                 )
-        if ex["code"] == UNAVAILABLE_CODE:
+        if ex.get("code") == UNAVAILABLE_CODE:
             raise ManifestError(
                 f"{path}: fixtures[{fid}] named exclusion for {b!r} records "
                 f"{UNAVAILABLE_CODE!r}. That is a fact about the BINDING, answered as the "
@@ -493,8 +543,14 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                     f"`required` says that compiler must run this document; a named "
                     f"exclusion says it refuses it. One of the two is stale."
                 )
+        if is_fault and ex.get("code") == expected_fault_code(fx, b):
+            raise ManifestError(
+                f"{path}: fixtures[{fid}] excludes {b!r} from the fault with the fault's own code "
+                f"{ex['code']!r}. A compiler that declines with it belongs in `required`."
+            )
         if (
-            b in NATIVE_STRICT_BINDINGS
+            not is_fault
+            and b in NATIVE_STRICT_BINDINGS
             and "native" in compilers
             and "interpreter" not in compilers
             and ex["code"] not in NATIVE_OUT_OF_SCOPE_CODES
@@ -516,7 +572,7 @@ def _validate_ledgers(path: Path, fid: str, fx: dict, bindings_required: list) -
                     f", and for {b}, one with an out-of-scope code {NATIVE_OUT_OF_SCOPE_CODES} "
                     f"(or one that excludes the interpreter too): native is required for "
                     f"every fixture of every compiler-driven tier"
-                    if b in NATIVE_STRICT_BINDINGS
+                    if b in NATIVE_STRICT_BINDINGS and not is_fault
                     else ""
                 )
             )
@@ -802,19 +858,51 @@ def compare_fixture(
     fault = expected_fault_code(fx, binding)
     if fault is not None:
         code = str(produced.get("code") or "")
+        outcome = codeless_fault_outcome(produced, authored)
         if status == "refused" and code == fault:
-            return {"status": "ok", "outcome": "expected_fault", "code": code}
+            record = {"status": "ok", "outcome": "expected_fault", "code": code}
+            if excluded_reason(fx, binding, compiler) is not None:
+                record["stale_exclusion"] = (
+                    f"{binding}/{compiler} is excluded from the fault {fault!r} but declines with "
+                    f"it; the ledger entry is stale and should be trimmed"
+                )
+            return record
         if status == "refused":
             what = f"refused with {code!r}"
         elif "error" in produced:
             what = f"errored ({produced['error']})"
         else:
-            what = "answered its assertions"
-        if compiler not in ((fx.get("required") or {}).get(binding) or []):
+            what = CODELESS_FAULT_OUTCOMES.get(outcome, "reported no assertions")
+        ex = excluded_reason(fx, binding, compiler)
+        if ex is not None and "error" not in produced:
+            # The pair is known not to give the fault. What it does instead, a
+            # code or an outcome without one, is part of what the ledger
+            # records. An adapter error says nothing about the document, so it
+            # stays red.
+            if not (
+                status == "refused" and code == ex.get("code")
+                or not code and outcome is not None and outcome == ex.get("outcome")
+            ):
+                return {
+                    "status": "fail",
+                    "problems": [
+                        f"{binding}/{compiler} {what}; its named exclusion from the fault "
+                        f"{fault!r} records "
+                        + (f"the code {ex['code']!r}" if "code" in ex else f"{ex['outcome']!r}")
+                        + ". The outcome moved; the ledger did not."
+                    ],
+                    "code": code,
+                }
+            return {
+                "status": "ok",
+                "outcome": "named_exclusion",
+                "code": code or outcome,
+                "reason": f"{ex['reason']} It {what}.",
+            }
+        if ex is None and compiler not in ((fx.get("required") or {}).get(binding) or []):
             # Only the compilers the fixture's `required` ledger names are held
-            # to the fault; a fault fixture carries no named exclusions to
-            # excuse anyone else. What an unrequired participant did is
-            # reported, and gates nothing.
+            # to the fault. What an unrequired participant without a named
+            # exclusion did is reported, and gates nothing.
             return {
                 "status": "ok",
                 "outcome": "fault_not_required",
@@ -828,7 +916,7 @@ def compare_fixture(
             "status": "fail",
             "problems": [
                 f"{binding}/{compiler} {what}; this fixture requires the fault {fault!r} "
-                f"(CONFORMANCE_SPEC §5.19.4). A finite answer to it is a laundered read."
+                f"(CONFORMANCE_SPEC §5.45.3). A finite answer to it is a laundered read."
             ],
             "code": code,
         }
@@ -1953,7 +2041,11 @@ def self_test(manifest_path: Path) -> int:
         None,
     )
     if fx is None:
-        print("\nself-test: OK (no fixture carries a golden, so the controls do not apply)")
+        _no_golden_controls(check, manifest_path, manifest, rtol, atol)
+        if failures:
+            print(f"\nself-test: {len(failures)} FAILURE(S)")
+            return 1
+        print("\nself-test: OK (no fixture carries a golden, so the golden controls do not apply)")
         return 0
     authored, golden = _undeclared(
         authored_assertions(manifest_path, fx), read_json(golden_path(manifest_path, fx))
@@ -2126,8 +2218,14 @@ def _authored_verdict_controls(
         "a `{rel: 0, abs: 0}` band did not admit exactly the expected value and nothing else",
     )
 
-    # The fixtures that really carry no golden: the authored expectation is
-    # their whole gate, so the same lie must fail there too.
+    _no_golden_controls(check, manifest_path, manifest, rtol, atol)
+
+
+def _no_golden_controls(
+    check: Any, manifest_path: Path, manifest: dict, rtol: float, atol: float
+) -> None:
+    """The fixtures that carry no golden: the authored expectation, or the
+    expected fault, is their whole gate, so a wrong answer must fail there too."""
     for nfx in (f for f in manifest["fixtures"] if not has_golden(f)):
         n_authored = authored_assertions(manifest_path, nfx)
         honest = _oracle_entry(n_authored)
@@ -2161,7 +2259,11 @@ def _authored_verdict_controls(
             )
             # ... and ONLY of the compilers `required` names: a participant the
             # ledger leaves out is reported, never failed, whatever it answers.
-            u_bind = next(b for b in ALL_BINDINGS if "native" not in (nreq.get(b) or []))
+            u_bind = next(
+                b
+                for b in ALL_BINDINGS
+                if "native" not in (nreq.get(b) or []) and excluded_reason(nfx, b, "native") is None
+            )
             u_args = (None, n_authored, rtol, atol, u_bind, "native")
             check(
                 all(
@@ -2191,6 +2293,7 @@ def _authored_verdict_controls(
                     f"control/{nfx['id']}/expected-fault-binding-spelling",
                     f"{b} was not held to its own spelling {spelled!r} of the fault",
                 )
+            _fault_exclusion_controls(check, nfx, n_authored, honest, rtol, atol)
             continue
         dishonest = copy.deepcopy(honest)
         dishonest["assertions"][0]["actual"] = (abs(n_authored[0]["expected"]) + 1.0) * 1e3 + 7.0
@@ -2199,6 +2302,93 @@ def _authored_verdict_controls(
             and compare_fixture(nfx, dishonest, *n_args)["status"] == "fail",
             f"control/{nfx['id']}/no-golden-fixture-holds-to-the-document",
             "the document's own expectation did not gate a fixture that carries no golden",
+        )
+
+
+def _fault_exclusion_controls(
+    check: Any, fx: dict, authored: list[dict], honest: dict, rtol: float, atol: float
+) -> None:
+    """A compiler excluded from a fault is held to the outcome its entry records:
+    another outcome fails, and the fault itself makes the entry stale."""
+    binding = "python"
+    fault = {"status": "refused", "code": expected_fault_code(fx, binding), "reason": "fault"}
+    other = {"status": "refused", "code": "another_code", "reason": "no"}
+    error = {"error": "boom"}
+    rows = honest["assertions"]
+    uncoded = {"assertions": [{**a, "passed": False, "actual": None} for a in rows]}
+    wrong = {"assertions": [{**a, "passed": False, "actual": a["actual"] + 1.0} for a in rows]}
+    malformed = [
+        {"assertions": bad}
+        for bad in (
+            [],
+            [{}],
+            [None],
+            rows[:-1],
+            rows + rows[:1],
+            [{**rows[0], "assertion_idx": -1}, *rows[1:]],
+            [{**rows[0], "passed": True, "actual": None}, *rows[1:]],
+            [{**rows[0], "passed": 0, "actual": None}, *rows[1:]],
+            [{**rows[0], "actual": "invalid"}, *rows[1:]],
+        )
+    ]
+    entry = {"binding": binding, "compilers": ["native"], "reason": "a synthetic entry"}
+    for label, extra, admitted, rejected in (
+        (
+            "evaluated",
+            {"outcome": "evaluated"},
+            (honest, wrong),
+            (uncoded, other, error, *malformed),
+        ),
+        (
+            "uncoded-failure",
+            {"outcome": "uncoded_failure"},
+            (uncoded,),
+            (honest, wrong, other, error, *malformed),
+        ),
+        (
+            "with-a-code",
+            {"code": "another_code"},
+            (other,),
+            (honest, wrong, uncoded, error, *malformed),
+        ),
+    ):
+        excluded = {**fx, "named_exclusions": [{**entry, **extra}]}
+        excluded["required"] = {**(fx.get("required") or {}), binding: []}
+
+        def grade(out: dict, f: dict = excluded) -> dict:
+            return compare_fixture(f, out, None, authored, rtol, atol, binding, "native")
+
+        try:
+            _validate_ledgers(Path("<self-test>"), fx["id"], excluded, [binding])
+            valid = True
+        except ManifestError:
+            valid = False
+        check(
+            valid
+            and all(grade(o).get("outcome") == "named_exclusion" for o in admitted)
+            and all(grade(o)["status"] == "fail" for o in rejected)
+            and grade(fault)["status"] == "ok"
+            and "stale_exclusion" in grade(fault),
+            f"control/{fx['id']}/fault-exclusion-{label}",
+            "an exclusion from a fault did not hold the compiler to the outcome it records",
+        )
+    for label, extra in (
+        ("with-the-fault", {"code": fault["code"]}),
+        ("without-an-outcome", {}),
+        ("with-an-unknown-outcome", {"outcome": "refused"}),
+        ("with-a-code-and-an-outcome", {"code": "another_code", "outcome": "evaluated"}),
+    ):
+        bad = {**fx, "required": {**(fx.get("required") or {}), binding: []}}
+        bad["named_exclusions"] = [{**entry, **extra}]
+        try:
+            _validate_ledgers(Path("<self-test>"), fx["id"], bad, [binding])
+            accepted = True
+        except ManifestError:
+            accepted = False
+        check(
+            not accepted,
+            f"control/{fx['id']}/fault-exclusion-{label}-is-a-manifest-error",
+            f"an exclusion from the fault recording {extra} was accepted",
         )
 
 

@@ -84,6 +84,10 @@ tests/conformance/
 │   ├── fixtures/<id>.esm
 │   ├── golden/<id>.json            #   the Julia-INTERPRETER actual for every assertion
 │   └── pairs.json                  #   every fixture's clipped cell pairs + reference areas, for the per-binding leaf-agreement tests (scripts/gen-geometry-template-pairs.py)
+├── build_refusals/                # documents every simulating binding declines, by code (CONFORMANCE_SPEC §5.45.4)
+│   ├── README.md                   #   the contract, and the binding that misses each fault
+│   ├── manifest.json               #   `"runner": "inline_tests"`; every fixture carries `expected_fault`
+│   └── invalid/<id>.esm            #   one document per refusal; no golden
 ├── interp_templates/              # lib/interp.esm templates bit-for-bit against the interp.* scenarios (CONFORMANCE_SPEC §5.45.4)
 │   ├── README.md                   #   the contract
 │   ├── manifest.json               #   `"runner": "inline_tests"`; its three documents are REFERENCED from tests/closed_functions/interp/<fn>/template.esm

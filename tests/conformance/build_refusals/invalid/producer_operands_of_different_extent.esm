@@ -1,0 +1,125 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ProducerOperandsOfDifferentExtent",
+    "description": "A cell's body adds an anonymous producer of three elements to an element of a four-element array: the producer cannot broadcast to the enclosing `faq` (esm-spec §4.3.4).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "ProducerOperandsOfDifferentExtent": {
+      "variables": {
+        "f": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1,
+            2,
+            4,
+            8
+          ]
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            10,
+            20,
+            30,
+            40
+          ]
+        },
+        "F": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "F",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "m"
+                  ],
+                  "ranges": {
+                    "m": [
+                      1,
+                      3
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2,
+                      "m"
+                    ]
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "g",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "answers",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "F[1]",
+              "time": 0,
+              "expected": 12
+            }
+          ],
+          "description": "Not an answer: the sum at the first cell, where both have an element. The build refuses the document."
+        }
+      ]
+    }
+  }
+}
