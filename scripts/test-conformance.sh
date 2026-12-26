@@ -194,7 +194,9 @@ Usage: test-conformance.sh [--skip-binding-suites] [--jobs <n>]
                           (lowering/<binding>.json, CONFORMANCE_SPEC §5.45.6) of
                           every inline-test tier from <binding>'s own native
                           builds, print what changed, and run nothing else.
-                          <binding> is julia or rust.
+                          <binding> is julia or rust. A compiler change that
+                          moves a recorded form needs this; a new fixture does
+                          not, and is reported as unrecorded until it is run.
   -h, --help              Show this message.
 USAGE
 }
@@ -1474,7 +1476,8 @@ grade_inline_tests_julia() {
 
 # Rewrite one binding's lowering snapshot of every tier (CONFORMANCE_SPEC
 # §5.45.6) from one native launch per tier, or one for all of them where the
-# adapter takes several manifests.
+# adapter takes several manifests. A tier that scope-excludes the binding launches
+# nothing, and the runner removes any snapshot it still has.
 write_lowering_snapshots() {
     local binding="$1" raw_dir="$OUTPUT_DIR/inline_tests/lowering_$1" tier manifest rc=0
     local -a args=()
@@ -1488,12 +1491,11 @@ write_lowering_snapshots() {
         _launch_inline_tests_adapter "$binding" "$raw_dir/$tier.log" --compiler native "${args[@]}"
         args=()
     done
-    if [ "$binding" = julia ]; then
+    if [ "${#args[@]}" -gt 0 ]; then
         _launch_inline_tests_adapter julia "$raw_dir/adapter.log" --compiler native "${args[@]}"
     fi
     for tier in "${INLINE_TESTS_TIERS[@]}"; do
         manifest="$TESTS_DIR/conformance/$tier/manifest.json"
-        _inline_tests_scope_excludes "$manifest" "$binding" && continue
         python3 "$INLINE_TESTS_RUNNER" --manifest "$manifest" --bindings "$binding" \
             --compiler native --write-lowering --adapter-output "$raw_dir/$tier.json" || rc=1
     done

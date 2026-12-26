@@ -7309,8 +7309,9 @@ one rejected, by the gate and by `--write-golden`; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
-manifest excludes that property by name, and that every committed lowering
-snapshot covers exactly the fixtures it should.
+manifest excludes that property by name; that a build with no recorded lowering
+is reported and not RED; and that every committed lowering snapshot is
+well-formed.
 
 The producer stages in `scripts/test-conformance.sh` are one per tier per
 binding per compiler, named `inline-tests <tier> <compiler> producer
@@ -7375,7 +7376,7 @@ equation derives is not visible from outside it.
 | `whole_model_rhs` | the build succeeds and its right-hand side evaluates, for every test the document declares |
 | `rhs_agreement` | that right-hand side has the same state elements as the same binding's `interpreter`'s, and every element agrees within the tier's class of §5.38.2 |
 | `rhs_zero_allocation` | a call of the in-place right-hand side allocates no heap memory once warm: the least of five calls after three |
-| `lowering_snapshot` | the compiled form the build chose is the one the binding's reviewed snapshot records |
+| `lowering_snapshot` | the compiled form the build chose is the one the binding's reviewed snapshot records, where it records one for that build |
 
 `rhs_agreement` is §5.44's question, whether two compilers of one binding agree,
 asked of every inline fixture at the one state where no integrator stands
@@ -7420,7 +7421,7 @@ back to an unrolled one leaves every value alone and is visible here. The
 summary is each binding's own, in the vocabulary of its public compiler report,
 and is never compared between bindings. It also holds the form of an observed
 that is compiled when an assertion reads it, so an adapter whose binding does
-that (Julia's) takes the summary once the fixture's assertions have been read:
+that (Julia's) takes the summary once the test's assertions have been read:
 
 | Binding | Summary |
 |---|---|
@@ -7434,10 +7435,18 @@ byte size, hash order or free text.
 
 The snapshot is `lowering/<binding>.json` beside the tier's manifest. Per
 fixture it lists the distinct summaries, each with the tests whose build has it.
-It holds exactly the fixtures the property gates that conform by building, which
-the self-test checks; a build with no reviewed entry fails. A fixture whose
-conforming outcome is a fault or a named refusal has no entry (its report record
-is `refused`), and a tier of only such fixtures has no snapshot file.
+
+* A build the snapshot records has to have the recorded form.
+* A build it does not record (no file, no entry for the fixture, or an entry
+  that does not name the test) is reported as `unrecorded`, which is neither a
+  pass nor a failure. It still has to report its form.
+* A record of no build the property gates (a fixture or test that is gone, is a
+  fault or a refusal, does not require `native`, or is in a tier that
+  scope-excludes the binding) is `stale` and fails nothing.
+
+The report counts all three for each binding and, where the last two are not
+zero, names the command below. Adding, renaming or removing a fixture therefore
+needs no regeneration.
 
 A snapshot is not an oracle. It says that the compiled form did not change
 unnoticed, not that the form is the right one. A difference fails with a diff of
@@ -7445,18 +7454,20 @@ the fixture's entry. A deliberate change is accepted by regenerating the
 binding's snapshots, `./scripts/test-conformance.sh --write-lowering <binding>`,
 and committing the result with the change that caused it, so that the pull
 request shows the new form beside its cause and a reviewer accepts both. The
-command writes nothing for a tier where a build could not be described.
+command records every build and drops every stale record, and with the last one
+the file. It writes nothing for a tier where a build could not be described.
 
 **Never a silent skip.** A missing `builds`, a missing test, a missing or
 malformed value, and an `error` row are each a FAILURE of every property that
-needed them. Two outcomes are not failures, and the report counts each
+needed them. Three outcomes are not failures, and the report counts each
 separately so that neither reads as evidence:
 
 * a fixture the compiler declines has no build. Its properties are reported as
   `refused`; whether the refusal conforms is §5.45.3's question, already gated;
 * a document with no state has a right-hand side of zero elements, over which
   the properties hold trivially. What such a document computes is its observeds,
-  which §5.45.1 already gates against the interpreter's golden.
+  which §5.45.1 already gates against the interpreter's golden;
+* a build with no recorded lowering is `unrecorded` under `lowering_snapshot`.
 
 **Exclusions.** A fixture that cannot satisfy a property is excluded from it by
 name, in the convention of `named_exclusions`: its optional
@@ -7983,13 +7994,12 @@ follows and names each binding's test file.
    `RhsProgram`, `TileProgram` and `LaneProgram` after warm-up, including calls
    that alternate two forcing sets and two parameter vectors. Julia ≥ 1.12:
    `@allocated rhs!(…)` is zero after warm-up under the same alternation.
-8. **Surface.** `api-surface.json` carries the new names (Julia `forcing_set`,
+8. **Surface.** The API manifest carries the new names (Julia `forcing_set`,
    `default_forcing_set`, `replace_forcing`, `forcing_epoch`, `forcing_slots`,
    `parameter_vector`, `n_states`, `state_layout`, `ForcingSet`, `ForcingSlot`,
    `ParamSlot`, `StateBlock`; Rust `ForcingSet`, `ForcingSlot`, `SlotKind`,
    `ParamSlot`, `StateBlock`, `RhsError`; Python `forcing_set`,
-   `default_forcing_set`), and each binding's surface test checks both
-   directions.
+   `default_forcing_set`).
 
 Beside these, each binding tests what no document pins:
 
