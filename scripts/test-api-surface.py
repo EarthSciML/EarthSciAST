@@ -23,10 +23,22 @@ class ApiGateTest(unittest.TestCase):
             check=True,
         )
         subprocess.run(
-            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--",
-             PYTHON, "pkg/EarthSciAST.jl/src/EarthSciAST.jl", "pkg/earthsci-ast-ts/src/index.ts",
-             "pkg/earthsci-ast-rs/src/lib.rs", "pkg/earthsci-ast-go/pkg/esm", "MIGRATION.md"],
-            cwd=self.root, check=True,
+            [
+                "git",
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                PYTHON,
+                "pkg/EarthSciAST.jl/src/EarthSciAST.jl",
+                "pkg/earthsci-ast-ts/src/index.ts",
+                "pkg/earthsci-ast-rs/src/lib.rs",
+                "pkg/earthsci-ast-go/pkg/esm",
+                "MIGRATION.md",
+            ],
+            cwd=self.root,
+            check=True,
         )
         (self.root / "scripts").mkdir()
         for path in (ROOT / "scripts").glob("*-api-surface.py"):
@@ -41,20 +53,28 @@ class ApiGateTest(unittest.TestCase):
     def check_gate(self, status, change):
         result = subprocess.run(
             [sys.executable, "scripts/check-api-surface.py", "--base", "HEAD"],
-            cwd=self.root, capture_output=True, text=True,
+            cwd=self.root,
+            capture_output=True,
+            text=True,
             env={**os.environ, "GITHUB_STEP_SUMMARY": ""},
         )
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         self.assertIn(change, result.stdout)
 
     def test_generator_only_demotion(self):
-        self.replace(GENERATOR, "EXTENSION_OVERRIDES = {",
-                     'EXTENSION_OVERRIDES = {\n    ("validate", "function"),')
+        self.replace(
+            GENERATOR,
+            "EXTENSION_OVERRIDES = {",
+            'EXTENSION_OVERRIDES = {\n    ("validate", "function"),',
+        )
         self.check_gate(1, "changed python `validate`: stable function -> extension function")
 
     def test_kind_change(self):
-        self.replace(GENERATOR, "KIND_OVERRIDES = {",
-                     'KIND_OVERRIDES = {\n    ("python", "validate"): "type",')
+        self.replace(
+            GENERATOR,
+            "KIND_OVERRIDES = {",
+            'KIND_OVERRIDES = {\n    ("python", "validate"): "type",',
+        )
         self.check_gate(1, "changed python `validate`: stable function -> extension type")
 
     def test_extension_removal(self):

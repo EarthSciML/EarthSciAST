@@ -56,9 +56,11 @@ def manifest_at(commit: str) -> dict:
         return json.loads(git("show", f"{commit}:api-surface.json"))
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["tar", "-x", "-C", tmp], input=git("archive", commit, *SOURCES), check=True)
-        return json.loads(subprocess.check_output(
-            [sys.executable, "scripts/gen-api-surface.py", "--stdout"], cwd=tmp
-        ))
+        return json.loads(
+            subprocess.check_output(
+                [sys.executable, "scripts/gen-api-surface.py", "--stdout"], cwd=tmp
+            )
+        )
 
 
 def names(manifest: dict) -> dict[tuple[str, str], tuple[str, str]]:
