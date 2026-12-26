@@ -1546,7 +1546,7 @@ function _try_codegen_array_contraction(
                     for $k0 in 0:$_CG_ROW_FOLD_BLOCK:($nv - 1)
                         local $k1 = min($k0 + $_CG_ROW_FOLD_BLOCK, $nv) - 1
                         $(cells(ks, Expr(:block, rowfold.percell..., :(du[$outref] = $(rowfold.seed)))))
-                        $(rowfold.wrap(cells(ks, :(du[$outref] = $(rowfold.fnsym)(du[$outref], $(rowfold.term))))))
+                        $(rowfold.wrap(Expr(:block, rowfold.perrow..., cells(ks, :(du[$outref] = $(rowfold.fnsym)(du[$outref], $(rowfold.term)))))))
                     end
                 else
                     $row
@@ -1906,8 +1906,10 @@ const _CG_ROW_FOLD_BLOCK = 256
 
 # The fold as its parts, or `nothing` where it stays cell by cell: `seed`,
 # `fnsym` and `term`, `wrap` (the loops over the contracted tuples around a
-# statement, in the fold's order), and `percell`, the statements that work out
-# each cell's own subscripts ahead of the fold (`_cg_percell_sub!`).
+# statement, in the fold's order), `percell`, the statements that work out
+# each cell's own subscripts ahead of the fold (`_cg_percell_sub!`), and
+# `perrow`, the sums within a term that are the same for every cell of the row
+# (`_ac_row_sums`), worked out once per term ahead of its cells.
 function _cg_row_fold(
         ctx::_CGFunction, kc::_CGScalarCtx, body::_Node, fold, kvs::Vector{Symbol},
         outs::Vector{Int}, oside::Symbol
@@ -1929,8 +1931,18 @@ function _cg_row_fold(
     seed isa Float64 || return nothing
     always = _ac_row_term(term, outs, oside)
     always === nothing && return nothing
-    percell = Any[]
-    kc.nest.percell[] = (always = always, stmts = percell, n = length(outs))
+    percell, perrow, sums = Any[], Any[], _ac_row_sums(term, kc.nest.refs[1])
+    # The term as the cells read it, with the row's sums already held.
+    function rowterm()
+        for n in sums
+            sv = _cg_name(ctx, "rs")
+            push!(perrow, :(local $sv = $(_cg_emit_region(ctx, kc, n))))
+            kc.loops[n] = sv
+            _tally_cascade!(:row_fold_sum)
+        end
+        kc.nest.percell[] = (always = always, stmts = percell, n = length(outs))
+        return _cg_emit_region(ctx, kc, term)
+    end
     tx, wrap = try
         if fold === nothing
             kv = _cg_name(ctx, "lk")
@@ -1939,19 +1951,20 @@ function _cg_row_fold(
             lo = _cg_geo!(ctx, spec.lo, (spec, :lo))
             st = _cg_geo!(ctx, spec.step, (spec, :step), true)
             hi = _cg_geo!(ctx, spec.hi, (spec, :hi))
-            (_cg_emit_region(ctx, kc, term), stmt -> Expr(:for, :($kv = $lo:$st:$hi), Expr(:block, stmt)))
+            (rowterm(), stmt -> Expr(:for, :($kv = $lo:$st:$hi), Expr(:block, stmt)))
         else
-            (_cg_emit_region(ctx, kc, term), stmt -> _cg_fold_loops(ctx, fold, kvs, stmt))
+            (rowterm(), stmt -> _cg_fold_loops(ctx, fold, kvs, stmt))
         end
     catch err
         err isa _Decline || rethrow()
         return nothing
     finally
         kc.nest.percell[] = nothing
+        foreach(n -> delete!(kc.loops, n), sums)
         fold === nothing && (delete!(kc.loops, spec.ref); delete!(kc.spans, spec.ref))
     end
     _tally_cascade!(:row_fold)
-    return (seed = seed, fnsym = fnsym, term = tx, wrap = wrap, percell = percell)
+    return (seed = seed, fnsym = fnsym, term = tx, wrap = wrap, percell = percell, perrow = perrow)
 end
 
 # What a term folded by rows may be: arithmetic over literals, parameters,
@@ -1996,6 +2009,27 @@ function _ac_row_term(term::_Node, outs::Vector{Int}, oside::Symbol)
         return true
     end
     return ok(term, true) ? always : nothing
+end
+
+# The outermost loops over a contracted index within `term` that the term runs at
+# every cell and that do not read `row`, the counter that runs along a row: each
+# gives one number for the whole row. Run inside the loop over the cells, such a
+# loop is repeated per cell and keeps that loop scalar.
+function _ac_row_sums(term::_Node, row)
+    out, seen, memo = _Node[], _NodeIdMap{Nothing}(), IdDict{_Node, Bool}()
+    function visit(n::_Node)
+        haskey(seen, n) && return nothing
+        seen[n] = nothing
+        n.kind === _NK_CONTRACTION_LOOP && return _reads_ref(n, row, memo) ? nothing : (push!(out, n); nothing)
+        for (j, c) in enumerate(n.children)
+            n.kind === _NK_OP && _op_arg_conditional(n.op, j) && continue
+            n.kind === _NK_STATE_GATHER && j > 1 && continue
+            visit(c)
+        end
+        return nothing
+    end
+    visit(term)
+    return out
 end
 
 # A constant gather's subscript `ex` that needs its range tested, inside a fold

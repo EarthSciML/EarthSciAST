@@ -430,6 +430,61 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         @test reinterpret(UInt64, _ac_outs(dn, vn, NC)) == reinterpret(UInt64, want)
     end
 
+    # A sum inside a term that no cell of the row changes is worked out once per
+    # term, ahead of the row's cells; one that reads the cell stays inside.
+    @testset "a fold by rows with a sum the $(same ? "row shares" : "cells do not share")" for same in (true, false)
+        NC, NG, NK, NJ = 16, 2, 12, 9
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        faq(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        q(c, k) = cos(c - 3k) / k
+        a(k, j) = sin(k + 10j)
+        b(j, i) = cos(2j + 5i)
+        # `k` runs down, a fold the affine tier leaves to the nest.
+        d(r, k) = sin(r + 10k)
+        m(c) = 1 + c % 4
+        via = ix(cst([[d(r, k) for k in 1:NK] for r in 1:4]), ix(cst([Float64(m(c)) for c in 1:NC]), "c"), "k")
+        # The sum over `j` reads the group `g`, or the cell `c`.
+        B = cst([[b(j, i) for i in 1:NC] for j in 1:NJ])
+        inner = faq([], ["j" => Any[1, NJ]], op("*", ix(cst([[a(k, j) for j in 1:NJ] for k in 1:NK]), "k", "j"), ix(B, "j", same ? "g" : "c")))
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        cg = ["c" => Any[1, NC], "g" => Any[1, NG]]
+        agg = faq(["c", "g"], [cg; "k" => Any[NK, -1, 1]], op("*", op("*", ix("Q", "c", "k"), via), inner))
+        agg["semiring"] = "sum_product"
+        ddt(v, i...) = Dict("op" => "D", "args" => Any[ix(v, i...)], "wrt" => "t")
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_row_sums"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c", "g"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => faq(["c", "k"], qr, ddt("Q", "c", "k")), "rhs" => faq(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => faq(["c", "g"], cg, ddt("conc", "c", "g")), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c,$g]" => 0.0 for c in 1:NC, g in 1:NG)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        @test _ac_fired(tn) == 1
+        @test _ac_tally(tn, :row_fold) == 1
+        @test _ac_tally(tn, :row_fold_sum) == (same ? 1 : 0)
+        s(k, i) = foldl(+, [a(k, j) * b(j, i) for j in 1:NJ]; init = 0.0)
+        want = [foldl(+, [q(c, k) * d(m(c), k) * s(k, same ? g : c) for k in NK:-1:1]; init = 0.0) for c in 1:NC, g in 1:NG]
+        got = [dn[vn["R.conc[$c,$g]"]] for c in 1:NC, g in 1:NG]
+        @test reinterpret(UInt64, got) == reinterpret(UInt64, want)
+    end
+
     @testset "zero-allocation steady-state f!" begin
         NS, NR = 64, 64
         (f!, u0, p, _, _), tally = _ac_build(_ac_doc(NS, NR), _ac_ics(NS, NR))
