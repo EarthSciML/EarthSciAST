@@ -801,6 +801,74 @@ end
     end
 end
 
+# `D(u[i, j]) = -profile[j, i]·u[i, j]` over 3 by 4, with `profile` over [y, x]
+# defined by `rhs` from the live parameter `K` over [x, y].
+function _prt_alias_doc(rhs)
+    cell(e) = jfaq(e, ["i", "j"], Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y")))
+    vars = Dict{String, Any}(
+        "u" => Dict("type" => "unknown", "shape" => ["x", "y"], "default" => 1.0),
+        "K" => Dict(
+            "type" => "parameter", "shape" => ["x", "y"], "default" => [[10.0 * i + j for j in 1:4] for i in 1:3]
+        ),
+        "profile" => Dict("type" => "unknown", "shape" => ["y", "x"]),
+    )
+    eqs = Any[
+        Dict("lhs" => "profile", "rhs" => rhs),
+        Dict(
+            "lhs" => cell(jD(jidx("u", "i", "j"))),
+            "rhs" => cell(jop("*", jop("-", jidx("profile", "j", "i")), jidx("u", "i", "j")))
+        ),
+    ]
+    sets = Dict("x" => Dict("kind" => "interval", "size" => 3), "y" => Dict("kind" => "interval", "size" => 4))
+    return jdoc(vars, eqs; index_sets = sets)
+end
+
+@testset "a permuted alias of a live array follows a refresh ($compiler)" for compiler in (:interpreter, :native)
+    flat = flatten(load_document(_prt_alias_doc("K")))
+    live = esm_problem(flat, (0.0, 1.0); compiler, program_build = true, runtime_array_parameters = true)
+    prog = rhs_program(live)
+    p = parameter_vector(prog)
+    K2 = [100.0 * i + j for i in 1:3, j in 1:4]
+    first_K = [10.0 * i + j for i in 1:3, j in 1:4]
+    fs = default_forcing_set(prog)
+    at = [live.var_map["M.u[$i,$j]"] for i in 1:3, j in 1:4]
+    u = zeros(length(live.u0))
+    u[at] .= [Float64(i + 3j) for i in 1:3, j in 1:4]
+    for (K, set) in ((first_K, fs), (K2, replace_forcing(fs, 1, K2)))
+        du = fill(NaN, length(u))
+        rhs!(du, prog, rhs_workspace(prog), u, Float64[], p, 0.0, set)
+        @test du[at] == -K .* u[at]
+        compiler === :native || continue
+        # At cells, in lanes: every cell, and one lane past a chunk.
+        cp = cell_program(prog, ["x", "y"]; chunk = 5)
+        L = tile_layout(prog)
+        cells = reduce(hcat, [Int32[i, j] for j in 1:4 for i in 1:3])
+        U = zeros(length(u))
+        rhs!(U, cp, rhs_workspace(cp), u, zeros(L.n_aux), p, 0.0, set, cells)
+        @test sort(U) == sort(vec(-K .* u[at]))
+        @test U == du
+    end
+end
+
+@testset "only a bare name is an alias of a live array" begin
+    # What the build replaces by the live array `K` instead of storing it.
+    function replaced(rhs)
+        doc = _prt_ap_doc(4; array_aliases = true)
+        eqs = doc["models"]["M"]["equations"]
+        eqs[findfirst(eq -> eq["lhs"] == "profile", eqs)] = Dict("lhs" => "profile", "rhs" => rhs)
+        model = load_document(doc).models["M"]
+        _, names = EarthSciAST._fold_elementwise_array_observeds(model.equations, model; live_array_names = ["K"])
+        return names
+    end
+    @test replaced("K") == Set(["geometry", "profile"])
+    for rhs in (
+            jop("-", "K"), jop("*", 1, "K"), jop("+", "K"), jidx("K", 2),
+            jfaq(jidx("K", "i"), ["i"], Dict("i" => Dict("from" => "x"))),
+        )
+        @test replaced(rhs) == Set(["geometry"])
+    end
+end
+
 @testset "initial conditions read runtime array aliases" begin
     n = 4
     doc = _prt_ap_doc(n; array_aliases = true)

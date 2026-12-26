@@ -409,19 +409,18 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
     # `E_TREEWALK_OBSERVED_CYCLE`. These two testsets pin the distinction from
     # both sides.
     @testset "a legal recurrence is not reported as a cycle" begin
-        # It builds, under both compilers, and its sweep is what the report
-        # shows for it (recurrence_sweep_test.jl pins the values).
+        # It builds under the interpreter, whose report has one row for it.
+        # recurrence_sweep_test.jl pins the values, and the recurrence tier's
+        # lowering snapshot (CONFORMANCE_SPEC §5.45.6) the native sweep.
         path = joinpath(
             TESTUTILS_REPO_ROOT, "tests", "valid",
             "recurrence_causal_self_reference.esm"
         )
         if _require_fixture(path)
-            for c in (:native, :interpreter)
-                rep = EarthSciAST.Internal.build(load_path(path); compiler = c).report
-                rows = [r for r in rep.compiler_report.rules if endswith(r.rule, "r")]
-                @test length(rows) == 1
-                @test only(rows).tier === (c === :native ? :recurrence_sweep : :interpreter)
-            end
+            rep = EarthSciAST.Internal.build(load_path(path); compiler = :interpreter).report
+            rows = [r for r in rep.compiler_report.rules if endswith(r.rule, "r")]
+            @test length(rows) == 1
+            @test only(rows).tier === :interpreter
         end
     end
 

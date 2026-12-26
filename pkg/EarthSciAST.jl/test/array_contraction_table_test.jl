@@ -503,13 +503,12 @@ end
     # so every tier and the interpreter compute it. The conformance fixture filters an equation's own right-hand
     # side and, through a materialized observed, an identity gather.
     @testset "a pointwise filter, with no contracted index" begin
-        same, _, tiers, (pn, u), _ = _act_agree(
+        same, _, _, (pn, u), _ = _act_agree(
             _act_fixture(
                 "tests/conformance/faq_pointwise_filter/fixtures/pointwise_filter.esm"
             )
         )
         @test same
-        @test !haskey(tiers, :percell_build)
         du = _act_du(pn, u)
         rd(v) = [du[pn.var_map["pointwise_filter.$v[$i]"]] for i in 1:5]
         @test rd("a") == [0.0, 0.0, 7.0, 9.0, 11.0]

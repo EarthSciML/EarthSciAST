@@ -1,0 +1,115 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "dropped_binding_nested",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "The call pick(g, x) of dropped_binding_mismatch, now an argument: y = twice(pick(g, x)) with twice(p) = p + p. The binding of g over [col] is still read at the cell (esm-spec §9.6.11), so the lift refuses it: every equation stays as written, z = id(x) among them, for the build to refuse with array_shape_mismatch."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "pick": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": "b"
+        },
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "twice": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              "p"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "g": {
+          "type": "parameter",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            1.0,
+            2.0
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "z": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "pick",
+                "bindings": {
+                  "a": "g",
+                  "b": "x"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

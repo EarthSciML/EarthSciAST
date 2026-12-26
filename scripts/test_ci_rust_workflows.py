@@ -30,20 +30,22 @@ class RustWorkflows(unittest.TestCase):
         return matches[0]
 
     def test_compiler_cache_save_requires_successful_build(self):
+        save_tests = "Save Rust compiler cache"
         cases = (
-            ("conformance-testing", "rust-tests", "Run Rust tests"),
+            ("conformance-testing", "rust-tests", "Run Rust tests", save_tests),
             (
                 "conformance-testing",
-                "standard-conformance-testing",
+                "rust-tests",
                 "Build Rust conformance binaries",
+                "Save Rust adapter compiler cache",
             ),
-            ("xla-backends", "rust-xla", "Run Rust tests (lib + integration)"),
+            ("xla-backends", "rust-xla", "Run Rust tests (lib + integration)", save_tests),
         )
-        for workflow, job, build_name in cases:
-            with self.subTest(job=job):
+        for workflow, job, build_name, save_name in cases:
+            with self.subTest(job=job, save=save_name):
                 steps = job_steps(workflow, job)
                 build = self.step(steps, build_name)
-                save = self.step(steps, "Save Rust compiler cache")
+                save = self.step(steps, save_name)
                 self.assertLess(steps.index(build), steps.index(save))
                 self.assertIn("id", build)
                 self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
@@ -71,7 +73,7 @@ class RustWorkflows(unittest.TestCase):
         )
 
     def test_adapter_jobs_share_lockfile_keyed_cargo_downloads(self):
-        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        standard = job_steps("conformance-testing", "rust-tests")
         formal = job_steps("formal", "lean")
         restores = []
         for steps, build_name in (
@@ -101,9 +103,9 @@ class RustWorkflows(unittest.TestCase):
         )
 
     def test_adapter_compiler_cache_refreshes_for_dev_opt0(self):
-        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        standard = job_steps("conformance-testing", "rust-tests")
         formal = job_steps("formal", "lean")
-        inputs = self.step(standard, "Restore Rust compiler cache")["with"]
+        inputs = self.step(standard, "Restore Rust adapter compiler cache")["with"]
         self.assertEqual(inputs, self.step(formal, "Restore Rust compiler cache")["with"])
         self.assertEqual(inputs["profile"], "dev-opt0")
         for steps, build_name in (
@@ -115,8 +117,26 @@ class RustWorkflows(unittest.TestCase):
             self.assertIn("--features earthsci-ast/conformance-adapters", command)
             self.assertIn("--config 'profile.dev.package.earthsci-ast.opt-level=0'", command)
 
+        # Formal restores the key this leg saves.
+        restore = self.step(standard, "Restore Rust adapter compiler cache")
+        save = self.step(standard, "Save Rust adapter compiler cache")
+        self.assertEqual(save["with"]["key"], f"${{{{ steps.{restore['id']}.outputs.key }}}}")
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+
+        # One job restores the adapters' cache and then the tests' into the same
+        # directory: the first must be saved before the second replaces it, and
+        # the action must clear what the first left.
+        tests_restore = self.step(standard, "Restore Rust compiler cache")
+        self.assertNotEqual(tests_restore["with"]["scope"], inputs["scope"])
+        self.assertLess(standard.index(save), standard.index(tests_restore))
         action = WORKFLOWS.parent / "actions" / "rust-compiler-cache" / "action.yml"
         steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+        clear = next(step for step in steps if "--stop-server" in step.get("run", ""))
+        cache = next(step for step in steps if step.get("id") == "cache")
+        self.assertLess(steps.index(clear), steps.index(cache))
+        self.assertIn('rm -rf "$RUNNER_TEMP/earthsci-sccache"', clear["run"])
+        self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/earthsci-sccache")
+
         key_step = next(step for step in steps if step.get("id") == "key")
         restore = next(step for step in steps if step.get("id") == "cache")
         self.assertEqual(key_step["env"]["PROFILE"], "${{ inputs.profile }}")
