@@ -4036,14 +4036,14 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
         var_to_namespaced.setdefault(gone, survivor)
         var_to_namespaced.setdefault(gone.rsplit(".", 1)[-1], survivor)
 
-    # The authored name of an intermediate with several instances stays in scope,
-    # so that an event which gives it is refused below under that name.
-    for name in several:
+    # Keep authored names without a unique instance in scope for diagnostics.
+    nonunique = [name for name, targets in made.items() if len(targets) != 1]
+    for name in nonunique:
         var_to_namespaced.setdefault(name.rsplit(".", 1)[-1], name)
 
     names = [
         name
-        for name in (*flat.state_variables, *flat.parameters, *flat.observed_variables, *several)
+        for name in (*flat.state_variables, *flat.parameters, *flat.observed_variables, *nonunique)
         if name not in instance_names
     ]
     merged = flat.metadata.merged_variable_renames or {}
@@ -4080,7 +4080,7 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
         if made:
             names = _event_names(event, scope)
             _refuse_reader(names, path, f"the event {event.name!r}", several)
-            for name in sorted(filter(in_instance_scope, names)):
+            for name in sorted(n for n in names if n in made or in_instance_scope(n)):
                 if name not in instance_names and name not in merged:
                     raise _unresolved_instance(name, f"the event {event.name!r}")
         if isinstance(event, ContinuousEvent):
@@ -5534,7 +5534,7 @@ def _check_instance_references(
     in_instance_scope: Callable[[str], bool],
 ) -> None:
     """Refuse a reference that gives the authored name of an intermediate with
-    several instances, or a name in an instance scope that is no instance
+    zero or several instances, or a name in an instance scope that is no instance
     (esm-spec §6.4, point 5), wherever it stands: an equation, a bound, a guess,
     a parameter's ``update`` or a coupling entry. Events are checked where they
     are namespaced (:func:`_namespace_events`)."""
@@ -5546,7 +5546,9 @@ def _check_instance_references(
     def check(names: Iterable[str | None], where: str) -> None:
         if (name := _first_ambiguous(names, several)) is not None:
             raise PlaceholderInstanceAmbiguousError(name, several[name][1], where)
-        for name in sorted(n for n in names if n and n not in known and in_instance_scope(n)):
+        for name in sorted(
+            n for n in names if n and n not in known and (n in instances or in_instance_scope(n))
+        ):
             raise _unresolved_instance(name, where)
 
     for comp in components.values():

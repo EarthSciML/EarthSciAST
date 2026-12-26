@@ -339,7 +339,7 @@ def test_a_test_reads_the_authored_name_when_it_has_one_instance(name):
 
 def test_no_instances_after_the_only_state_is_merged_away():
     document = _document("state_merged_away_after")
-    del document["models"]["Diag"]
+    diag = document["models"].pop("Diag")
     chem = document["models"]["Chem"]
     del chem["variables"]["b"], chem["equations"][1]
     document["coupling"].reverse()
@@ -348,6 +348,13 @@ def test_no_instances_after_the_only_state_is_merged_away():
     assert list(flat.observed_variables) == ["Adv.twice"]
     assert len(flat.equations) == 2
     assert "_var" not in json.dumps(_equations(flat))
+
+    document["models"]["Diag"] = {
+        "variables": {"new": diag["variables"]["new"]},
+        "equations": [{"lhs": "new", "rhs": "Adv.flux"}],
+    }
+    with pytest.raises(UnresolvedScopedRefError, match=r"Adv\.flux"):
+        _flat(document)
 
 
 @pytest.mark.parametrize(
