@@ -141,6 +141,13 @@ import {
 import { conflictingDerivativeSpecies } from './validate/coupling-checks.js'
 import { validateReactionReferenceIntegrity } from './validate/reaction-checks.js'
 import { validateVariableBounds } from './validate/bounds-checks.js'
+import {
+  PLACEHOLDER_VAR,
+  instanceDeclaration,
+  lhsDependentVar,
+  namesRead,
+  placeholderDependents,
+} from './validate/placeholder-instances.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
 import {
@@ -323,6 +330,43 @@ export class OperatorComposeAmbiguousBareNameError extends FlattenError {
   constructor(message: string) {
     super(message, ERROR_CODES.OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME)
     this.name = 'OperatorComposeAmbiguousBareNameError'
+  }
+}
+
+/**
+ * An operator model has an unknown that depends on `_var`, and a subsystem whose
+ * key is the first segment of a matched state's name (esm-spec §6.4,
+ * "Intermediate equations", point 3): a path below that key could mean the
+ * subsystem or the instances' scope.
+ */
+export class PlaceholderScopeNameTakenError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.PLACEHOLDER_SCOPE_NAME_TAKEN)
+    this.name = 'PlaceholderScopeNameTakenError'
+  }
+}
+
+/**
+ * A reference gives the authored name of an operator model's intermediate that
+ * has several instances (esm-spec §6.4, "Intermediate equations", point 5).
+ */
+export class PlaceholderInstanceAmbiguousError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.PLACEHOLDER_INSTANCE_AMBIGUOUS)
+    this.name = 'PlaceholderInstanceAmbiguousError'
+  }
+}
+
+/**
+ * An operator model composed onto several states has an unknown that depends on
+ * `_var` and is no observed, or an event or update handler that reads or sets
+ * an intermediate with several instances (esm-spec §6.4, "Intermediate
+ * equations", point 7).
+ */
+export class PlaceholderUnknownNotRepeatedError extends FlattenError {
+  constructor(message: string) {
+    super(message, ERROR_CODES.PLACEHOLDER_UNKNOWN_NOT_REPEATED)
+    this.name = 'PlaceholderUnknownNotRepeatedError'
   }
 }
 
@@ -533,6 +577,13 @@ export interface FlattenMetadata {
    * which is the overwhelming majority.
    */
   mergedVariableRenames: Record<string, string>
+  /**
+   * Each intermediate of an operator model that depends on `_var`, by its
+   * authored name, with its instances in the order of the matched states
+   * (esm-spec §6.4). One with a single instance is also in
+   * {@link mergedVariableRenames}: there the authored name names the instance.
+   */
+  placeholderInstances: Record<string, string[]>
 }
 
 /** A deferred `ic` equation (esm-spec §11.4.1): an initial condition, not dynamics. */
@@ -870,19 +921,6 @@ function namespaceBound(
 }
 
 /**
- * The variable an equation's left-hand side defines or differentiates: `x` for
- * `x` and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either
- * written per element, `faq{k}(…)`. `undefined` for any other form (e.g. an
- * algebraic constraint).
- */
-function lhsDependentVar(lhs: Expression | undefined): string | undefined {
-  if (typeof lhs === 'string') return lhs
-  if (lhs === undefined || !isNode(lhs)) return undefined
-  if (lhs.op === 'faq') return lhsDependentVar((lhs as { expr?: Expression }).expr)
-  return lhs.op === 'D' || lhs.op === 'index' ? lhsDependentVar(lhs.args?.[0]) : undefined
-}
-
-/**
  * The `D` of a derivative equation's left-hand side `D(x)`, or of its per-cell
  * form `faq{k}(D(x[k]))`; `undefined` for any other left-hand side.
  */
@@ -930,18 +968,6 @@ function multiplyExprs(left: Expression, right: Expression): Expression {
   if (numericValue(right) === 1) return left
   if (numericValue(left) === 0 || numericValue(right) === 0) return 0
   return { op: '*', args: [left, right] }
-}
-
-/** True when `_var` (the operator-model placeholder, §6.4) occurs anywhere in `expr`. */
-function hasVarPlaceholder(expr: Expression): boolean {
-  if (typeof expr === 'string') return expr === '_var'
-  if (!isNode(expr)) return false
-  let found = false
-  mapChildren(expr, (child) => {
-    if (hasVarPlaceholder(child as Expression)) found = true
-    return child
-  })
-  return found
 }
 
 /** True when `name` occurs as a string leaf in a variable-reference position. */
@@ -1189,7 +1215,8 @@ function lookupReactionUnits(rs: ReactionSystem, name: string): string | undefin
 }
 
 function lookupVariableUnits(file: EsmFile, qualified: string): string | undefined {
-  const parts = qualified.split('.')
+  // An instance has the authored declaration (esm-spec §6.4).
+  const parts = (instanceDeclaration(qualified, file) ?? qualified).split('.')
   if (parts.length < 2) return undefined
   const root = parts[0]
   const tail = parts.slice(1).join('.')
@@ -1262,12 +1289,6 @@ function mergeComponent(target: ComponentSystem, other: ComponentSystem): void {
   target.equations.push(...other.equations)
   target.loaderFields.push(...other.loaderFields)
 }
-
-/**
- * The operator-model placeholder (esm-spec §6.4). A GLOBAL sentinel: it is never
- * namespaced, and it is exempt from `translate`-endpoint qualification.
- */
-const PLACEHOLDER_VAR = '_var'
 
 /** `_var` is a placeholder expanded by `operator_compose`; never namespace it. */
 const LEAVE_ALONE: ReadonlySet<string> = new Set(['t', PLACEHOLDER_VAR])
@@ -1873,37 +1894,378 @@ function placeholderTargets(
     .map(([name]) => name)
 }
 
+/** The components `[A, B]` an `operator_compose` entry names. */
+function composedPair(
+  components: Record<string, ComponentSystem>,
+  entry: CouplingEntry,
+): [ComponentSystem, ComponentSystem] | undefined {
+  const [a, b] = ((entry as { systems?: string[] }).systems ?? []).map((name) => components[name])
+  return a === undefined || b === undefined ? undefined : [a, b]
+}
+
+/**
+ * The unknowns of the operator model `b` that depend on `_var` (esm-spec §6.4),
+ * in document order. An initialization equation defines no unknown.
+ */
+function placeholderUnknowns(b: ComponentSystem): string[] {
+  const equations = b.equations
+    .filter((eq) => !isInitializationEquation(eq))
+    .map(({ lhs, rhs }) => ({ defines: lhsDependentVar(lhs), names: namesRead(lhs, rhs) }))
+  if (!equations.some(({ names }) => names.has(PLACEHOLDER_VAR))) return []
+  const unknowns = b.declaredUnknowns.filter(
+    (n) => Object.hasOwn(b.stateVars, n) || Object.hasOwn(b.observed, n),
+  )
+  return placeholderDependents(unknowns, equations)
+}
+
+/** The intermediates of the operator models of a document, as authored. */
+interface Intermediates {
+  /** The unknowns that depend on `_var`, by operator model. */
+  dependent: ReadonlyMap<string, readonly string[]>
+  /**
+   * Whether a name stands in an instance scope: its path goes from an operator
+   * model on to the name of a component, which is no subsystem of the model
+   * (esm-spec §6.4, points 2 and 3).
+   */
+  inInstanceScope: (name: string) => boolean
+}
+
+function subsystemKeys(file: EsmFile, name: string): string[] {
+  const component = (file.models?.[name] ?? file.reaction_systems?.[name]) as Model | undefined
+  return Object.keys(component?.subsystems ?? {})
+}
+
+function intermediatesOf(
+  file: EsmFile,
+  components: Record<string, ComponentSystem>,
+  composes: readonly CouplingEntry[],
+): Intermediates {
+  const dependent = new Map<string, readonly string[]>()
+  for (const entry of composes) {
+    const [, b] = composedPair(components, entry) ?? []
+    const names = b === undefined ? [] : placeholderUnknowns(b)
+    if (names.length > 0) dependent.set(b!.name, names)
+  }
+  const inInstanceScope = (name: string): boolean => {
+    const [operator, head, ...rest] = name.split('.') as [string, string?, ...string[]]
+    return (
+      head !== undefined &&
+      rest.length > 0 &&
+      dependent.has(operator) &&
+      Object.hasOwn(components, head) &&
+      !subsystemKeys(file, operator).includes(head)
+    )
+  }
+  return { dependent, inInstanceScope }
+}
+
+/**
+ * The instance for the state `state` of the unknown `name` of `operator`: the
+ * state's flattened name is a scope directly under the operator's.
+ */
+function instanceName(name: string, operator: string, state: string): string {
+  return `${operator}.${state}${name.slice(operator.length)}`
+}
+
+/**
+ * Refuse the instance scopes `operator.head.…` when `head` is a subsystem of the
+ * operator model (esm-spec §6.4, point 3).
+ */
+function refuseTakenScopeName(
+  file: EsmFile,
+  operator: string,
+  head: string,
+  intermediate: string,
+): void {
+  if (!subsystemKeys(file, operator).includes(head)) return
+  throw new PlaceholderScopeNameTakenError(
+    `${ERROR_CODES.PLACEHOLDER_SCOPE_NAME_TAKEN}: '${operator}.${head}' is a subsystem, and also ` +
+      `the start of the scope '${operator}.<state>' that holds the instances of ` +
+      `'${intermediate}', which depends on \`_var\` (esm-spec §6.4). Rename the subsystem.`,
+  )
+}
+
+/**
+ * Refuse a `translate` endpoint that names an unknown that depends on `_var`:
+ * instances are not matched, so it could have no effect (esm-spec §6.4, point 6).
+ */
+function refuseTranslatedUnknown(entry: CouplingEntry, { dependent }: Intermediates): void {
+  const unknowns = new Set([...dependent.values()].flat())
+  for (const { key, value } of qualifiedTranslatePairs(entry)) {
+    for (const endpoint of [key, value]) {
+      if (endpoint === undefined || !unknowns.has(endpoint)) continue
+      throw new FlattenError(
+        `${describeCoupling(entry)}: the translate endpoint '${endpoint}' names an unknown that ` +
+          'depends on `_var`, which takes no part in the matching (esm-spec §6.4).',
+        ERROR_CODES.UNRESOLVED_SCOPED_REF,
+        { reference: endpoint },
+      )
+    }
+  }
+}
+
 /**
  * Expand `_var` placeholders in B's equations against A's ODE states
  * (esm-spec §4.7.1): an equation like `D(_var, t) = -u·D(_var, wrt: x)` is cloned once
  * per ODE state of A, with `_var` substituted for the namespaced name.
+ *
+ * An observed unknown of B that depends on `_var` is expanded with it, into one
+ * instance per state that stands where the authored one stood (esm-spec §6.4,
+ * "Intermediate equations"). Returns the instances by authored name.
  */
 function expandOperatorComposePlaceholders(
+  file: EsmFile,
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
+): Record<string, string[]> {
+  const [a, b] = composedPair(components, entry) ?? []
+  if (a === undefined || b === undefined) return {}
+  const states = placeholderTargets(components, a)
+  if (states.length === 0) return {}
+
+  const dependent = placeholderUnknowns(b)
+  if (dependent.length > 0) {
+    for (const x of states) refuseTakenScopeName(file, b.name, x.split('.', 1)[0]!, dependent[0]!)
+  }
+  const single = dependent.filter((name) => !Object.hasOwn(b.observed, name))
+  if (single.length > 0 && states.length > 1) {
+    throw new PlaceholderUnknownNotRepeatedError(
+      `${ERROR_CODES.PLACEHOLDER_UNKNOWN_NOT_REPEATED}: operator_compose(${a.name} + ${b.name}): ` +
+        `${single.join(', ')} depends on \`_var\` and is not an observed unknown, so it has no ` +
+        `instance for each of the ${states.length} states of '${a.name}' (esm-spec §6.4).`,
+    )
+  }
+  const made = new Map(
+    dependent
+      .filter((name) => !single.includes(name))
+      .map((name) => [name, states.map((x) => instanceName(name, b.name, x))]),
+  )
+  // For each state, what stands for `_var` and for each repeated unknown.
+  const bindings = states.map((x, k) => ({
+    [PLACEHOLDER_VAR]: x,
+    ...Object.fromEntries([...made].map(([name, names]) => [name, names[k]!])),
+  }))
+
+  b.equations = b.equations.flatMap((eq) => {
+    const repeated =
+      made.has(lhsDependentVar(eq.lhs) ?? '') || namesRead(eq.lhs, eq.rhs).has(PLACEHOLDER_VAR)
+    if (!repeated) return [eq]
+    // Each clone keeps B's contributions, and so B's component as their origin.
+    return bindings.map((renames) =>
+      mapContributions(eq, (e) => renameNames(e, renames), renameNames(eq.lhs, renames)),
+    )
+  })
+  if (made.size === 0) return {}
+  const expanded = (table: FlattenedVariableMap): FlattenedVariableMap =>
+    Object.fromEntries(
+      Object.entries(table).flatMap(
+        ([name, v]) =>
+          made
+            .get(name)
+            ?.map((instance, k) => [
+              instance,
+              mapVariableBounds({ ...v, name: instance }, (e) => renameNames(e, bindings[k]!)),
+            ]) ?? [[name, v]],
+      ),
+    )
+  b.stateVars = expanded(b.stateVars)
+  b.observed = expanded(b.observed)
+  b.declaredUnknowns = b.declaredUnknowns.flatMap((name) => made.get(name) ?? [name])
+  return Object.fromEntries(made)
+}
+
+/**
+ * Rename instances, or the authored names that stand for one, everywhere in the
+ * component tables.
+ */
+function renameInstances(
+  components: Record<string, ComponentSystem>,
+  renames: Record<string, string>,
 ): void {
-  const systems = (entry as unknown as { systems?: string[] }).systems
-  if (systems === undefined || systems.length < 2) return
-  const a = components[systems[0]]
-  const b = components[systems[1]]
-  if (a === undefined || b === undefined) return
+  if (Object.keys(renames).length === 0) return
+  retargetMergedNames(components, renames)
+  const moved = (table: FlattenedVariableMap): FlattenedVariableMap =>
+    Object.fromEntries(
+      Object.entries(table).map(([name, v]) => {
+        const next = renamed(renames, name)
+        return [next, next === name ? v : { ...v, name: next }]
+      }),
+    )
+  for (const comp of Object.values(components)) {
+    comp.stateVars = moved(comp.stateVars)
+    comp.observed = moved(comp.observed)
+    comp.declaredUnknowns = [...new Set(comp.declaredUnknowns.map((n) => renamed(renames, n)))]
+  }
+}
 
-  const aStates = placeholderTargets(components, a)
-  if (aStates.length === 0) return
-
-  const next: FlattenedEquation[] = []
-  for (const eq of b.equations) {
-    if (hasVarPlaceholder(eq.lhs) || hasVarPlaceholder(eq.rhs)) {
-      // Each clone keeps B's contributions, and so B's component as their origin.
-      for (const varName of aStates) {
-        const sub = (e: Expression) => substitute(e, { _var: varName }) as Expression
-        next.push(mapContributions(eq, sub, sub(eq.lhs)))
+/**
+ * Rename the instance scope of each state that `merged` renames, so that it
+ * always carries the state's surviving name (esm-spec §6.4, point 2). Returns
+ * the instances' renames.
+ *
+ * Two states merged into one have one scope. Their instances of an unknown are
+ * then the same definition, and the first stands for both.
+ */
+function renameInstanceScopes(
+  file: EsmFile,
+  components: Record<string, ComponentSystem>,
+  instances: Record<string, string[]>,
+  merged: Record<string, string>,
+): Record<string, string> {
+  const moved: Record<string, string> = {}
+  for (const [name, names] of Object.entries(instances)) {
+    const operator = name.split('.', 1)[0]!
+    const tail = name.slice(operator.length)
+    for (const instance of names) {
+      const state = instance.slice(operator.length + 1, -tail.length)
+      if (!Object.hasOwn(merged, state)) continue
+      refuseTakenScopeName(file, operator, merged[state]!.split('.', 1)[0]!, name)
+      moved[instance] = instanceName(name, operator, merged[state]!)
+    }
+    const kept = new Set(names.filter((n) => !Object.hasOwn(moved, n)))
+    for (const instance of names) {
+      if (!Object.hasOwn(moved, instance)) continue
+      if (kept.has(moved[instance]!)) {
+        const b = components[operator]!
+        b.equations = b.equations.filter((eq) => lhsDependentVar(eq.lhs) !== instance)
       }
-    } else {
-      next.push(eq)
+      kept.add(moved[instance]!)
+    }
+    instances[name] = [...new Set(names.map((n) => renamed(moved, n)))]
+  }
+  renameInstances(components, moved)
+  return moved
+}
+
+/** The intermediates that have more than one instance. */
+function severalInstances(instances: Record<string, string[]>): Array<[string, string[]]> {
+  return Object.entries(instances).filter(([, names]) => names.length > 1)
+}
+
+/** Refuse `reader`, which gives the authored name of one of `several` in `names`. */
+function refuseAmbiguous(
+  names: ReadonlySet<string>,
+  several: ReadonlyArray<[string, string[]]>,
+  reader: string,
+): void {
+  const [name, instances] = several.find(([authored]) => names.has(authored)) ?? []
+  if (name === undefined) return
+  throw new PlaceholderInstanceAmbiguousError(
+    `${ERROR_CODES.PLACEHOLDER_INSTANCE_AMBIGUOUS}: ${reader} reads '${name}', an intermediate of ` +
+      'an operator model that has one instance per matched state (esm-spec §6.4). Name one of ' +
+      `them: ${instances!.join(', ')}.`,
+  )
+}
+
+/**
+ * {@link refuseAmbiguous} for an event or an update rule of the component at
+ * `owner`, whose names may still be local to it. One of the operator model
+ * itself is refused as not repeated (esm-spec §6.4, point 7).
+ */
+function refuseNotRepeated(
+  names: ReadonlySet<string>,
+  several: ReadonlyArray<[string, string[]]>,
+  owner: string,
+  reader: string,
+): void {
+  const root = owner.split('.', 1)[0]
+  for (const [name, instances] of several) {
+    if (name.split('.', 1)[0] !== root) continue
+    if (!names.has(name) && ![...names].some((read) => `${owner}.${read}` === name)) continue
+    throw new PlaceholderUnknownNotRepeatedError(
+      `${ERROR_CODES.PLACEHOLDER_UNKNOWN_NOT_REPEATED}: ${reader} of '${owner}' reads or sets ` +
+        `'${name}', which has one instance per matched state, and the operator model's events ` +
+        'and update handlers are not repeated (esm-spec §6.4). Name one instance: ' +
+        `${instances.join(', ')}.`,
+    )
+  }
+  refuseAmbiguous(names, several, reader)
+}
+
+/** Refuse a name in an instance scope that is no instance (esm-spec §6.4, point 5). */
+function refuseUnknownInstance(
+  names: ReadonlySet<string>,
+  metadata: FlattenMetadata,
+  { inInstanceScope }: Intermediates,
+  reader: string,
+): void {
+  const known = new Set(Object.values(metadata.placeholderInstances).flat())
+  const unknown = [...names].find(
+    (name) =>
+      !known.has(name) &&
+      !Object.hasOwn(metadata.mergedVariableRenames, name) &&
+      inInstanceScope(name),
+  )
+  if (unknown === undefined) return
+  throw new FlattenError(
+    `${reader} reads '${unknown}', but no instance of an operator model's intermediates has this ` +
+      'name (esm-spec §6.4).',
+    ERROR_CODES.UNRESOLVED_SCOPED_REF,
+    { reference: unknown },
+  )
+}
+
+/**
+ * Refuse a reference that gives the authored name of an intermediate with
+ * several instances, or a name in an instance scope that is no instance
+ * (esm-spec §6.4, point 5), wherever it stands: an equation, a bound, a
+ * parameter's `update` or a coupling entry. Events are checked where they are
+ * namespaced ({@link namespaceEvents}).
+ */
+function checkInstanceReferences(
+  components: Record<string, ComponentSystem>,
+  entries: readonly CouplingEntry[],
+  metadata: FlattenMetadata,
+  intermediates: Intermediates,
+): void {
+  const several = severalInstances(metadata.placeholderInstances)
+  if (Object.keys(metadata.placeholderInstances).length === 0) return
+  const check = (names: ReadonlySet<string>, reader: string): void => {
+    refuseAmbiguous(names, several, reader)
+    refuseUnknownInstance(names, metadata, intermediates, reader)
+  }
+  for (const comp of Object.values(components)) {
+    for (const { lhs, rhs, sourceSystem } of comp.equations) {
+      const defined = lhsDependentVar(lhs)
+      const which = defined === undefined ? 'a constraint' : `the equation for '${defined}'`
+      check(namesRead(lhs, rhs), `${which} of '${sourceSystem}'`)
+    }
+    for (const table of [comp.stateVars, comp.observed, comp.parameters]) {
+      for (const [name, v] of Object.entries(table)) {
+        check(namesRead(v.lb, v.ub), `a bound of '${name}'`)
+        for (const rule of updateRules(v.update)) {
+          const names = new Set<string>()
+          mapUpdateExpressions(rule as ParameterUpdateSpec, (expr) => {
+            namesRead(expr).forEach((read) => names.add(read))
+            return expr
+          })
+          // A handler's names stay as authored, local to the component.
+          const { handler } = rule as { handler?: { read_vars?: string[] } }
+          handler?.read_vars?.forEach((read) => names.add(read))
+          const reader = `the update of '${name}'`
+          refuseNotRepeated(names, several, v.sourceSystem ?? comp.name, reader)
+          refuseUnknownInstance(names, metadata, intermediates, reader)
+        }
+      }
     }
   }
-  b.equations = next
+  entries.forEach((entry, index) => {
+    const names = new Set<string>()
+    const add = (...exprs: unknown[]): void => {
+      namesRead(...(exprs as Expression[])).forEach((name) => names.add(name))
+    }
+    if (entry.type === 'variable_map') {
+      const { from, to, transform } = entry as { from?: string; to?: string; transform?: unknown }
+      add(from, to)
+      if (!isNamedTransform(entry, transform)) add(transform)
+    } else if (entry.type === 'couple') {
+      const { equations = [] } = (entry.connector ?? {}) as {
+        equations?: Array<{ from?: string; to?: string; expression?: Expression }>
+      }
+      for (const { from, to, expression } of equations) add(from, to, expression)
+    }
+    check(names, `coupling[${index}]`)
+  })
 }
 
 /**
@@ -1915,6 +2277,9 @@ function expandOperatorComposePlaceholders(
  * `operator_compose_partial_merge`, and throws outright when the entry declares
  * `require_match`. Preserving an unmatched equation quietly is what made
  * "merged everything" and "merged nothing" the same observable outcome.
+ *
+ * `intermediates` holds the names of operator models' intermediates and of their
+ * instances, which take no part in the matching (esm-spec §6.4, point 6).
  */
 /**
  * Fold a merge's fresh rename map into the running document-wide one.
@@ -2048,6 +2413,7 @@ function applyOperatorCompose(
   entry: CouplingEntry,
   renames: Record<string, string>,
   indexSets: Readonly<Record<string, unknown>>,
+  intermediates: ReadonlySet<string>,
 ): Record<string, string> {
   const systems = (entry as unknown as { systems?: string[] }).systems
   if (systems === undefined || systems.length < 2) return {}
@@ -2061,7 +2427,7 @@ function applyOperatorCompose(
   const aIndex: Record<string, number[]> = {}
   a.equations.forEach((eq, i) => {
     const dep = lhsDependentVar(eq.lhs)
-    if (dep !== undefined) (aIndex[dep] ??= []).push(i)
+    if (dep !== undefined && !intermediates.has(dep)) (aIndex[dep] ??= []).push(i)
   })
 
   // Whole or unresolved sides need the full sameCells search.
@@ -2104,7 +2470,7 @@ function applyOperatorCompose(
   const unmatched: string[] = []
   for (const bEq of b.equations) {
     const bDep = lhsDependentVar(bEq.lhs)
-    if (bDep === undefined) {
+    if (bDep === undefined || intermediates.has(bDep)) {
       survivingB.push(bEq)
       continue
     }
@@ -3054,7 +3420,7 @@ function applyCouplings(
   components: Record<string, ComponentSystem>,
   metadata: FlattenMetadata,
   entries: CouplingEntry[],
-): void {
+): Intermediates {
   const composes: CouplingEntry[] = []
   // `couple` and `variable_map` entries keep their position in the expanded
   // sequence: it is the `{ coupling: k }` origin of every expression they author
@@ -3089,9 +3455,11 @@ function applyCouplings(
   // Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
   // `translate` merge (§10.2) legitimately consumes one of two spellings of a
   // quantity, so checking after it ran would flag a well-formed endpoint.
+  const intermediates = intermediatesOf(file, components, composes)
   checkVariableMapEndpoints(
     components,
     varMaps.map(([, vm]) => vm),
+    intermediates.inInstanceScope,
   )
   checkTranslateEndpoints(components, composes)
 
@@ -3103,11 +3471,33 @@ function applyCouplings(
   const mergedRenames: Record<string, string> = {}
 
   const indexSets = (file.index_sets ?? {}) as Record<string, unknown>
+  const instances = metadata.placeholderInstances
+  const unmatched = new Set(
+    [...intermediates.dependent].flatMap(([operator, names]) =>
+      names.filter((name) => Object.hasOwn(components[operator]!.observed, name)),
+    ),
+  )
+  for (const oc of composes) refuseTranslatedUnknown(oc, intermediates)
   for (const oc of composes) {
-    expandOperatorComposePlaceholders(components, oc)
-    composeRenames(mergedRenames, applyOperatorCompose(components, oc, mergedRenames, indexSets))
+    const made = expandOperatorComposePlaceholders(file, components, oc)
+    Object.assign(instances, made)
+    Object.values(made).forEach((names) => names.forEach((name) => unmatched.add(name)))
+    const merged = applyOperatorCompose(components, oc, mergedRenames, indexSets, unmatched)
+    composeRenames(mergedRenames, merged)
+    const moved = renameInstanceScopes(file, components, instances, merged)
+    Object.values(moved).forEach((name) => unmatched.add(name))
+    composeRenames(mergedRenames, moved)
   }
+  // The authored name names the instance when there is exactly one.
+  const only = Object.fromEntries(
+    Object.entries(instances)
+      .filter(([, names]) => names.length === 1)
+      .map(([name, names]) => [name, names[0]!]),
+  )
+  renameInstances(components, only)
+  composeRenames(mergedRenames, only)
   Object.assign(metadata.mergedVariableRenames, mergedRenames)
+  checkInstanceReferences(components, entries, metadata, intermediates)
 
   const independent = file.domain?.independent_variable ?? 't'
   for (const [index, cp] of couples) {
@@ -3120,6 +3510,7 @@ function applyCouplings(
     const resolved = retargetPendingEntry(vm, mergedRenames)
     applyVariableMap(components, resolved, index, shapeless, replaced, independent)
   }
+  return intermediates
 }
 
 /**
@@ -3156,6 +3547,7 @@ function applyCouplings(
 function checkVariableMapEndpoints(
   components: Record<string, ComponentSystem>,
   varMaps: CouplingEntry[],
+  inInstanceScope: (name: string) => boolean,
 ): void {
   const declared = new Set<string>()
   for (const comp of Object.values(components)) {
@@ -3172,7 +3564,8 @@ function checkVariableMapEndpoints(
       ['to', toVar],
     ]
     for (const [side, endpoint] of sides) {
-      if (endpoint === '' || declared.has(endpoint)) continue
+      // An instance is not made yet; `checkInstanceReferences` checks it.
+      if (endpoint === '' || declared.has(endpoint) || inInstanceScope(endpoint)) continue
       throw new FlattenError(
         `variable_map(${fromVar} -> ${toVar}): the '${side}' endpoint '${endpoint}' resolves ` +
           'to no variable, parameter or observed in the flattened system (esm-spec §4.6, ' +
@@ -3322,8 +3715,32 @@ function namespaceEventTrigger(
 /**
  * Collect the file's events, resolving references in their declaring scopes.
  */
-function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
+function namespaceEvents(file: EsmFile, flat: FlattenedSystem, intermediates: Intermediates): void {
   const varToNamespaced: Record<string, string> = {}
+  const instances = new Set(Object.values(flat.metadata.placeholderInstances).flat())
+  const several = severalInstances(flat.metadata.placeholderInstances)
+  const checkEvent = (
+    event: ContinuousEvent | DiscreteEvent,
+    owner: string,
+    scope: Record<string, string>,
+  ): void => {
+    if (instances.size === 0) return
+    const {
+      conditions = [],
+      trigger,
+      affects,
+      affect_neg: negative,
+    } = event as Partial<ContinuousEvent & DiscreteEvent>
+    const authored = namesRead(
+      ...conditions,
+      trigger?.type === 'condition' ? trigger.expression : undefined,
+      ...[...(affects ?? []), ...(negative ?? [])].flatMap(({ lhs, rhs }) => [lhs, rhs]),
+    )
+    const reader = `the event '${event.name ?? 'unnamed'}'`
+    refuseNotRepeated(authored, several, owner, reader)
+    const names = new Set([...authored].map((name) => renamed(scope, name)))
+    refuseUnknownInstance(names, flat.metadata, intermediates, reader)
+  }
   const bind = (from: string, to: string): void => {
     if (!Object.prototype.hasOwnProperty.call(varToNamespaced, from)) varToNamespaced[from] = to
   }
@@ -3350,7 +3767,8 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
   // may never shadow a variable the system really has (CONFORMANCE_SPEC §5.35).
   for (const [gone, survivor] of Object.entries(flat.metadata.mergedVariableRenames)) {
     bind(gone, survivor)
-    bind(gone.slice(gone.lastIndexOf('.') + 1), survivor)
+    // The local name of an instance stands for all of them.
+    if (!instances.has(survivor)) bind(gone.slice(gone.lastIndexOf('.') + 1), survivor)
   }
 
   const allNames = [
@@ -3368,6 +3786,12 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
       for (const name of allNames) {
         if (name.startsWith(prefix)) scope[name.slice(prefix.length)] = name
       }
+    }
+    for (const event of [
+      ...(component.discrete_events ?? []),
+      ...(component.continuous_events ?? []),
+    ]) {
+      checkEvent(event, owner, scope)
     }
     for (const event of component.discrete_events ?? []) {
       flat.discreteEvents.push({
@@ -4444,17 +4868,18 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
     operatorApplies: [],
     callbacks: [],
     mergedVariableRenames: {},
+    placeholderInstances: {},
   }
 
   // 2. Resolve coupling entries into the per-component equation sets.
-  applyCouplings(file, components, metadata, couplingEntries)
+  const intermediates = applyCouplings(file, components, metadata, couplingEntries)
 
   // 3. Assemble one system from the per-component pieces.
   const flat = assembleSystem(file, components, metadata)
   setLoaderRecordCounts(file, couplingEntries, flat.loaderFields)
 
   // 4. Collect and namespace events.
-  namespaceEvents(file, flat)
+  namespaceEvents(file, flat, intermediates)
 
   // 4b. Pointwise spatial lift (esm-spec §10.5) over the expanded couplings.
   applyPointwiseLift(flat, couplingEntries)
