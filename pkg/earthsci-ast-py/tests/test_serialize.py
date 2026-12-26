@@ -192,6 +192,11 @@ def test_bare_transform_roundtrip():
     assert expected["B.same"]["op"] == "faq"
     assert transforms(load_string(saved)) == expected
 
+    edited = load_path(path)
+    assert edited.coupling[2].transform == edited.coupling[3].transform
+    edited.coupling[2].transform = edited.coupling[3].transform
+    assert transforms(load_string(to_json(edited)))["B.sum"] == expected["B.copied"]
+
     original.coupling[2].transform.args[1] = 1
     assert json.loads(to_json(original))["coupling"][2]["transform"]["args"][1] == 1
 

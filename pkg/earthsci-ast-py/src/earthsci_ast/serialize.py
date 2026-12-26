@@ -59,6 +59,7 @@ from .esm_types import (
     Tolerance,
     VariableMapCoupling,
 )
+from .expr_walk import walk
 from .json_walk import _is_array, _is_object
 
 
@@ -215,6 +216,16 @@ def _json_deepcopy(value: Any) -> Any:
     the emit form the hand-written serializers used for
     ``expression_template_imports``."""
     return json.loads(json.dumps(value))
+
+
+def _same_expansion(current: Expr | None, saved: Expr) -> bool:
+    # Structural equality ignores application metadata, even on bare names.
+    return current == saved and all(
+        getattr(a, "template_origin", None) == getattr(b, "template_origin", None)
+        and getattr(a, "template_dead_shapes", None) == getattr(b, "template_dead_shapes", None)
+        and getattr(a, "template_call", None) == getattr(b, "template_call", None)
+        for a, b in zip(walk(current), walk(saved), strict=True)
+    )
 
 
 def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
@@ -1256,7 +1267,7 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
             if isinstance(edge, VariableMapCoupling) and edge._transform_source:
                 # Expansion can erase bindings needed for elementwise shape checks.
                 target, call, expanded = edge._transform_source
-                if edge.to_var == target and edge.transform == expanded:
+                if edge.to_var == target and _same_expansion(edge.transform, expanded):
                     receiver = target.split(".", 1)[0]
                     section = "models" if receiver in esm_file.models else "reaction_systems"
                     block = esm_file.component_templates.get(f"{section}.{receiver}")
