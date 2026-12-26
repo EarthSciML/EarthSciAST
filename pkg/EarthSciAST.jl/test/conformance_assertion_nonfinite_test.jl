@@ -1,69 +1,12 @@
-# Conformance harness adapter — assertion_nonfinite category.
+# esm-spec §6.6.3's pass predicate at an INFINITE `expected`: finiteness is
+# judged before tolerance (CONFORMANCE_SPEC §5.20).
 #
-# esm-spec §6.6.3: an inline-test assertion passes only when `actual ==
-# expected`, or both values are FINITE and within the resolved tolerance. A
-# ±Inf or NaN actual therefore FAILS against every finite `expected`, whatever
-# the tolerance — finiteness is judged BEFORE tolerance.
-#
-# Julia is the reference binding here because it is the one that was already
-# right: `_check_assertion` delegates to `isapprox`, defined as
-#   x == y || (isfinite(x) && isfinite(y) && |x-y| <= max(atol, rtol*max(|x|,|y|)))
-# The Rust and Python re-implementations of "Julia isapprox semantics" dropped
-# the finiteness clause, and with `actual = Inf` the remaining bound is
-# vacuously satisfied (`|Inf - e| = Inf <= rtol*max(Inf, |e|) = Inf`), so an
-# assertion passed whatever it expected: an overflow, an x/0 or a log(0) turned
-# a document that computes nothing meaningful into a green test run. NaN failed
-# correctly all along (every IEEE comparison with NaN is false), which is why
-# the hole was specific to an infinity and why NaN is carried here as a control.
-#
-# The category pins VERDICTS, not actuals: ±Inf and NaN are not
-# JSON-representable, so each case in the manifest declares the class of the
-# actual (`+inf` / `-inf` / `nan` / `finite`) and the required pass/fail.
-# See tests/conformance/assertion_nonfinite/.
+# The shared documents of tests/conformance/assertion_nonfinite/ run through
+# scripts/run-inline-tests-conformance.py. A document cannot write an infinite
+# `expected`, so that half is pinned here, on the predicate itself.
 
 using Test
-using JSON3
 using EarthSciAST
-import OrdinaryDiffEqTsit5
-
-include("testutils.jl")  # conformance_manifest
-
-
-_anf_class(v) = isnan(v) ? "nan" : (v == Inf ? "+inf" : (v == -Inf ? "-inf" : "finite"))
-
-@testset "Conformance: assertion_nonfinite (manifest-driven)" begin
-    dir, manifest = conformance_manifest("assertion_nonfinite")
-    @test String(manifest.reference_binding) == "julia"
-    @test !isempty(manifest.fixtures)
-
-    for fixture in manifest.fixtures
-        id = String(fixture.id)
-        @testset "$(id)" begin
-            esm_path = joinpath(dir, String(fixture.path))
-            @test isfile(esm_path)
-            results = run_inline_tests(
-                esm_path; model_name = String(fixture.model),
-                alg = OrdinaryDiffEqTsit5.Tsit5(),
-                reltol = 1.0e-12, abstol = 1.0e-14
-            )
-            @test length(results) == length(fixture.cases)
-            by_key = Dict((r.test_id, r.assertion_idx) => r for r in results)
-            for case in fixture.cases
-                key = (String(fixture.test_id), Int(case.assertion_idx))
-                @test haskey(by_key, key)
-                r = by_key[key]
-                @test r.variable == String(case.variable)
-                @test r.actual !== nothing
-                @test _anf_class(Float64(r.actual)) == String(case.actual_class)
-                # The verdict IS the contract.
-                @test r.passed == Bool(case.passed)
-                if haskey(case, :actual)
-                    @test isapprox(Float64(r.actual), Float64(case.actual); rtol = 1.0e-9)
-                end
-            end
-        end
-    end
-end
 
 # The predicate itself, at the boundary the fixture cannot spell: JSON has no
 # infinite literal, so `expected = ±Inf` is only reachable through the API.

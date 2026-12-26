@@ -3,7 +3,7 @@
 import json
 import pytest
 
-from earthsci_ast import load_string
+from earthsci_ast import load_document, load_string
 from earthsci_ast.parse import _parse_expression, SchemaValidationError
 from earthsci_ast.esm_types import ExprNode, EsmFile
 
@@ -301,3 +301,16 @@ def test_load_comprehensive_fields():
 
     # Check coupling
     assert len(esm_file.coupling) == 2
+
+
+def test_malformed_variables_block_is_a_schema_error():
+    """The passes that run ahead of the schema leave a ``variables`` block that is
+    not an object for the schema to refuse."""
+    document = {
+        "esm": "2.5.0",
+        "metadata": {"name": "malformed"},
+        "models": {"M": {"variables": 3, "equations": []}},
+    }
+    with pytest.raises(SchemaValidationError) as raised:
+        load_document(document)
+    assert [list(e.absolute_path) for e in raised.value.schema_errors][0][:2] == ["models", "M"]

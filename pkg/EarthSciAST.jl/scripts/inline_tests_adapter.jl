@@ -170,7 +170,8 @@ struct CompilerUnavailable <: Exception
     reason::String
 end
 
-# A value as JSON carries it: a finite number, or the name `float()` reads.
+# A value as JSON carries it: a finite number (a `-0.0` keeps its sign), or one
+# of the three names of CONFORMANCE_SPEC §5.45.7.
 json_number(x::Float64) = isfinite(x) ? x : isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity"
 
 # The bytes one call of `f!` allocates once it is warm: the least of five calls
@@ -247,7 +248,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
             "assertion_idx" => r.assertion_idx,
             "variable" => r.variable,
             "passed" => r.passed,
-            "actual" => r.actual === nothing ? nothing : Float64(r.actual),
+            "actual" => r.actual === nothing ? nothing : json_number(Float64(r.actual)),
             "message" => r.message,
         ) for r in results
     ]

@@ -354,7 +354,8 @@ pub(super) fn finish_program(
         counts.note(Pass::Reroll, super::super::reroll::reroll_program(prog));
     }
     if passes.on(Pass::Narrow) {
-        let n = super::super::narrow::narrow_const_broadcasts(prog);
+        let n = super::super::narrow::narrow_const_broadcasts(prog)
+            + super::super::narrow::narrow_call_subscripts(prog);
         counts.note(Pass::Narrow, n);
     }
     if passes.on(Pass::SharedConstants) {

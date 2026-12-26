@@ -1,0 +1,924 @@
+{
+  "category": "build_refusals",
+  "runner": "inline_tests",
+  "version": "1.0",
+  "description": "Documents a simulating binding declines, each with the coded diagnostic it must decline with: an unlowered operator nothing reads, an observed cycle, a reduction with no number, a gather or an operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, and a declaration its equation contradicts. Every fixture carries `expected_fault`; its assertions hold a value a binding that missed the fault could answer.",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "python",
+    "rust"
+  ],
+  "scope_excluded": {
+    "go": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
+    "typescript": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md §3, capability profiles). This is an exclusion from the CATEGORY, not from the rule."
+  },
+  "integrators": {
+    "julia": {
+      "algorithm": "Tsit5",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    },
+    "python": {
+      "method": "LSODA",
+      "rtol": 1e-12,
+      "atol": 1e-14
+    },
+    "rust": {
+      "solver": "Erk",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    }
+  },
+  "tolerances": {
+    "golden_rtol": 0.0,
+    "golden_atol": 0.0,
+    "detail": "No fixture has a golden: the conforming outcome of each is a refusal."
+  },
+  "fixtures": [
+    {
+      "id": "unlowered_div_in_dead_observed",
+      "path": "invalid/unlowered_div_in_dead_observed.esm",
+      "model": "UnloweredDivInDeadObserved",
+      "golden": null,
+      "expected_fault": {
+        "code": "unlowered_operator",
+        "reason": "The observed `extra`, which nothing reads, calls `div`, an operator with no definition in scope. Every operator must be lowered before a build (esm-spec §9.6.3 constraint 6), in trees no equation reads as well."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "unlowered_godunov_hamiltonian_in_dead_observed",
+      "path": "invalid/unlowered_godunov_hamiltonian_in_dead_observed.esm",
+      "model": "UnloweredGodunovHamiltonianInDeadObserved",
+      "golden": null,
+      "expected_fault": {
+        "code": "unlowered_operator",
+        "reason": "The observed `extra`, which nothing reads, calls `godunov_hamiltonian`, an operator with no definition in scope. Every operator must be lowered before a build (esm-spec §9.6.3 constraint 6), in trees no equation reads as well."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "unlowered_operator_in_dead_elementwise_array",
+      "path": "invalid/unlowered_operator_in_dead_elementwise_array.esm",
+      "model": "UnloweredOperatorInDeadElementwiseArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "unlowered_operator",
+        "reason": "The arrayed observed `extra`, which nothing reads, adds 1 to an unlowered `div` elementwise. Every operator must be lowered before a build (esm-spec §9.6.3 constraint 6), in trees no equation reads as well."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "unlowered_operator_in_dead_array",
+      "path": "invalid/unlowered_operator_in_dead_array.esm",
+      "model": "UnloweredOperatorInDeadArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "unlowered_operator",
+        "reason": "The arrayed observed `extra`, which nothing reads, is one unlowered `div` of an array. The refusal names the operator, not the array's shape. Every operator must be lowered before a build (esm-spec §9.6.3 constraint 6), in trees no equation reads as well."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "unlowered_operator_in_ic",
+      "path": "invalid/unlowered_operator_in_ic.esm",
+      "model": "UnloweredOperatorInIc",
+      "golden": null,
+      "expected_fault": {
+        "code": "unlowered_operator",
+        "reason": "The initial condition of `c` calls `godunov_hamiltonian`, an operator with no definition in scope. Every operator must be lowered before a build (esm-spec §9.6.3 constraint 6), in trees no equation reads as well."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "array_observed_cycle_through_scalar",
+      "path": "invalid/array_observed_cycle_through_scalar.esm",
+      "model": "ArrayObservedCycleThroughScalar",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_OBSERVED_CYCLE",
+        "binding_codes": {
+          "python": "observed_cycle",
+          "rust": "observed_cycle"
+        },
+        "reason": "The arrayed observed `g` reads the scalar observed `s`, and `s` reads one element of `g`: an observed cycle (esm-spec §4.9.6). `g` is not a recurrence, because it reads itself only through `s`."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "scalar_observed_cycle",
+      "path": "invalid/scalar_observed_cycle.esm",
+      "model": "ScalarObservedCycle",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_OBSERVED_CYCLE",
+        "binding_codes": {
+          "python": "observed_cycle",
+          "rust": "observed_cycle"
+        },
+        "reason": "Two scalar observeds are each defined by the other: an observed cycle (esm-spec §4.9.6)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "array_bool_and_or_contraction_in_derivative",
+      "path": "invalid/array_bool_and_or_contraction_in_derivative.esm",
+      "model": "ArrayBoolAndOrContractionInDerivative",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_ARRAYOP_UNSUPPORTED_SEMIRING",
+        "reason": "The time derivative of an array state is an array-valued `bool_and_or` reduction. `or` produces an index set, so only a scalar reduction has a number (CONFORMANCE_SPEC §5.6.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build declines the reduction and says why, citing CONFORMANCE_SPEC §5.6.1, but the message carries no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build declines the reduction and says why, citing CONFORMANCE_SPEC §5.6.1, but the message carries no code."
+        }
+      ]
+    },
+    {
+      "id": "gather_with_too_many_subscripts",
+      "path": "invalid/gather_with_too_many_subscripts.esm",
+      "model": "GatherWithTooManySubscripts",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_INDEX_NDIM",
+        "reason": "A derivative reads the one-dimensional observed `w` with two subscripts. A gather names one subscript per declared axis (esm-spec §4.3.3)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build accepts the document; the solve fails on the gather, naming the two subscripts and the array's shape, with no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter"
+          ],
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: the gather reads 0."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "native"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The build declines the rule for the argument count (`arg count != source rank`), as a refusal of this compiler that recommends the interpreter, and not as the document's error."
+        }
+      ]
+    },
+    {
+      "id": "producer_operands_of_different_extent",
+      "path": "invalid/producer_operands_of_different_extent.esm",
+      "model": "ProducerOperandsOfDifferentExtent",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_BROADCAST_SHAPE",
+        "binding_codes": {
+          "rust": "E_TREEWALK_NESTED_BOX_MISMATCH"
+        },
+        "reason": "A cell's body adds an anonymous producer of three elements to an element of a four-element array: the producer cannot broadcast to the enclosing `faq` (esm-spec §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": [
+          "interpreter"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the extents nor a code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "native"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The build declines the document as a refusal of this compiler that recommends the interpreter, which declines it too."
+        }
+      ]
+    },
+    {
+      "id": "contracted_range_makes_producer_axis_ambiguous",
+      "path": "invalid/contracted_range_makes_producer_axis_ambiguous.esm",
+      "model": "ContractedRangeMakesProducerAxisAmbiguous",
+      "golden": null,
+      "expected_fault": {
+        "code": "unevaluable_operator",
+        "reason": "A cell's body multiplies a producer over `lev` by `f[j]`, and both the output index `k` and the contracted index `j` range over `lev`: the document does not say which of the two selects the producer's element (esm-spec §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the axis nor a code."
+        },
+        {
+          "binding": "python",
+          "compilers": [
+            "native"
+          ],
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: the producer is folded over its whole range."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: the producer is read at the output index."
+        }
+      ]
+    },
+    {
+      "id": "field_ic_reads_coordinate_over_empty_set",
+      "path": "invalid/field_ic_reads_coordinate_over_empty_set.esm",
+      "model": "FieldIcReadsCoordinateOverEmptySet",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+        "binding_codes": {
+          "rust": "E_TREEWALK_MISSING_INITIAL_VALUE"
+        },
+        "reason": "The `ic` equation of `f` reads the coordinate `y` and is over an index set of size 0, so its target has no element to start."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The solve declines the right-hand side, not the empty target, with no code."
+        }
+      ]
+    },
+    {
+      "id": "missing_initial_value",
+      "path": "invalid/missing_initial_value.esm",
+      "model": "MissingInitialValue",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_MISSING_INITIAL_VALUE",
+        "reason": "The state `u` has no default, no `ic` equation and no supplied value, so the run has no starting value for it."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "field_ic_over_empty_set",
+      "path": "invalid/field_ic_over_empty_set.esm",
+      "model": "FieldIcOverEmptySet",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_EQUATION",
+        "binding_codes": {
+          "python": "E_TREEWALK_MISSING_INITIAL_VALUE",
+          "rust": "E_TREEWALK_MISSING_INITIAL_VALUE"
+        },
+        "reason": "The `ic` equation of `f` is over an index set of size 0, so its target has no element to start."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "self_reading_initialization_equation",
+      "path": "invalid/self_reading_initialization_equation.esm",
+      "model": "SelfReadingInitializationEquation",
+      "golden": null,
+      "expected_fault": {
+        "code": "unsupported_construct",
+        "reason": "An initialization equation gives each element of `u` in terms of that element's own starting value: an implicit system (esm-spec §11.4.3), which needs a nonlinear solver."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "divide_with_three_operands",
+      "path": "invalid/divide_with_three_operands.esm",
+      "model": "DivideWithThreeOperands",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_ARITY",
+        "binding_codes": {
+          "python": "operator_arity",
+          "rust": "invalid_operator_arity"
+        },
+        "reason": "A derivative divides by two operands in one `/`. The operator registry allows two operands (esm-spec §4.2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "power_with_three_operands",
+      "path": "invalid/power_with_three_operands.esm",
+      "model": "PowerWithThreeOperands",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_ARITY",
+        "binding_codes": {
+          "python": "operator_arity",
+          "rust": "invalid_operator_arity"
+        },
+        "reason": "A derivative calls `^` with three operands. The operator registry allows two operands (esm-spec §4.2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "atan2_with_three_operands",
+      "path": "invalid/atan2_with_three_operands.esm",
+      "model": "Atan2WithThreeOperands",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_ARITY",
+        "binding_codes": {
+          "python": "operator_arity",
+          "rust": "invalid_operator_arity"
+        },
+        "reason": "A derivative calls `atan2` with three operands. The operator registry allows two operands (esm-spec §4.2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "template_guard_does_not_protect_argument",
+      "path": "invalid/template_guard_does_not_protect_argument.esm",
+      "model": "TemplateGuardDoesNotProtectArgument",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_CONSTARRAY_OOB",
+        "reason": "The arrayed observed `a` reads a two-element table at four nodes. Its only consumer, a defined operator, reads `a` where `j <= 2`. A consumer's guard does not protect a separately defined observed (esm-spec §4.3.3): `a` is evaluated over its whole range, so its read at the third node is out of range."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "join_key_names_nothing",
+      "path": "invalid/join_key_names_nothing.esm",
+      "model": "JoinKeyNamesNothing",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_JOIN_UNKNOWN_KEY",
+        "reason": "A join key names neither a range symbol nor a declared column nor an index set. CONFORMANCE_SPEC §5.5.8."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run declines the key, naming it, but the message carries no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: the join clause is dropped, so every pair counts."
+        }
+      ]
+    },
+    {
+      "id": "join_key_set_bound_twice",
+      "path": "invalid/join_key_set_bound_twice.esm",
+      "model": "JoinKeySetBoundTwice",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_JOIN_AMBIGUOUS_KEY",
+        "binding_codes": {
+          "python": "join_side_ambiguous"
+        },
+        "reason": "A join key names an index set that two range symbols bind, so it selects neither. CONFORMANCE_SPEC §5.5.8."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build declines the key, naming the set and its two symbols, but the message carries no code."
+        }
+      ]
+    },
+    {
+      "id": "join_keys_of_different_types",
+      "path": "invalid/join_keys_of_different_types.esm",
+      "model": "JoinKeysOfDifferentTypes",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_JOIN_KEY_TYPE",
+        "reason": "A join couples the integers of an interval with the string members of a categorical set, which have no common equality. CONFORMANCE_SPEC §5.5.8."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run declines the pair, naming the two key types, but the message carries no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "evaluated",
+          "reason": "The document is evaluated, not declined: no pair matches, so the sum is 0."
+        }
+      ]
+    },
+    {
+      "id": "join_key_float_members",
+      "path": "invalid/join_key_float_members.esm",
+      "model": "JoinKeyFloatMembers",
+      "golden": null,
+      "expected_fault": {
+        "code": "float_join_key",
+        "binding_codes": {
+          "python": "join_key_invalid_type"
+        },
+        "reason": "The members of the joined categorical set are not integers, and a join never compares floating-point keys. CONFORMANCE_SPEC §5.5.8."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build declines the member, naming its value, but the message carries no code."
+        }
+      ]
+    },
+    {
+      "id": "undeclared_index_set",
+      "path": "invalid/undeclared_index_set.esm",
+      "model": "UndeclaredIndexSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNDECLARED_INDEX_SET",
+        "reason": "A range draws from an index set the document does not declare (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The run declines the range, naming the set, but the message carries no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build declines the range, naming the set, but the message carries no code."
+        }
+      ]
+    },
+    {
+      "id": "undeclared_name_in_ic",
+      "path": "invalid/undeclared_name_in_ic.esm",
+      "model": "UndeclaredNameInIc",
+      "golden": null,
+      "expected_fault": {
+        "code": "undefined_variable",
+        "reason": "The right-hand side of an `ic` equation reads a name nothing declares (esm-spec §4.6)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "equation_defines_parameter",
+      "path": "invalid/equation_defines_parameter.esm",
+      "model": "EquationDefinesParameter",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_defines_parameter",
+        "reason": "An equation's left-hand side names the parameter `k`, whose value is its default or a supplied one (esm-spec §6.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "equation_defines_subsystem_parameter",
+      "path": "invalid/equation_defines_subsystem_parameter.esm",
+      "model": "EquationDefinesSubsystemParameter",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_defines_parameter",
+        "reason": "A model's equation assigns the parameter `L` of its subsystem `sub`, whose value is its default or a supplied one (esm-spec §6.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "inline_range_defines_declared_axis",
+      "path": "invalid/inline_range_defines_declared_axis.esm",
+      "model": "InlineRangeDefinesDeclaredAxis",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`ramp` declares the three-element axis `c`, and its definition ranges over `[1, 2]`: an explicit shape is a contract, never re-inferred (esm-spec §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "inline_range_defines_declared_scalar",
+      "path": "invalid/inline_range_defines_declared_scalar.esm",
+      "model": "InlineRangeDefinesDeclaredScalar",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`ramp` declares `shape: []`, a scalar, and its definition ranges over `[1, 2]`: an explicit shape is a contract, never re-inferred (esm-spec §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [],
+        "rust": []
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build accepts the document; reading the variable fails with `scalar state 'ramp' not found`, which names no code."
+        },
+        {
+          "binding": "rust",
+          "compilers": [
+            "interpreter",
+            "native"
+          ],
+          "outcome": "uncoded_failure",
+          "reason": "The build accepts the document; reading the variable fails with `scalar state or state-free scalar observed 'ramp' not found`, which names no code."
+        }
+      ]
+    }
+  ]
+}
