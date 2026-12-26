@@ -1,0 +1,113 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_definitions_shifted",
+    "description": "esm-libraries-spec §4.7.1: both define `index(w, k + 1)`, a left-hand side whose elements nothing gives (esm-spec §6.3.1), so whether the two agree cannot be decided. The right-hand sides cannot be added element by element, so flatten MUST refuse the entry with conflicting_derivative, not keep two definitions of w. Schema-valid, refused at FLATTEN."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              {
+                "op": "+",
+                "args": [
+                  "k",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                "k"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "A.w",
+              {
+                "op": "+",
+                "args": [
+                  "m",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3,
+                "m"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

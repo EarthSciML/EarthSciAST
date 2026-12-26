@@ -1,0 +1,217 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "compose_per_cell_placeholder",
+    "description": "esm-libraries-spec §4.7.1: `_var` in a per-element derivative is every state of A. B's `faq{m}(D(_var[m])) ~ 3*m` is added to w's 2*k and to v's k, giving 5*k and 4*k."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "A": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              1,
+              "k"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "tendency",
+          "description": "every element at t = 1, which is its constant tendency",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 5
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 10
+            },
+            {
+              "variable": "w",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 15
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 4
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 8
+            },
+            {
+              "variable": "v",
+              "time": 1.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 12
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "_var",
+                    "m"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "m"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "A",
+        "B"
+      ]
+    }
+  ]
+}

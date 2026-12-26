@@ -45,14 +45,16 @@ pub(crate) struct ComponentRefs {
     /// Per definition, the parameters its expansion never reads as an
     /// operand (spelled only in a scalar field such as `wrt`, `dim` or a
     /// `ranges` bound, or not read at all), through the references its body
-    /// makes ([`field_params`]): a bare name bound to one is scoped as such a
-    /// field scopes it (only when it names a local of the site), as the
-    /// expansion would have it.
-    pub(crate) literal: HashMap<String, HashSet<String>>,
+    /// makes ([`field_params`]), each with whether some field spells it: such a
+    /// field names an axis or an index set, so a bare name bound there stays as
+    /// written, as the expansion would have it.
+    pub(crate) literal: HashMap<String, HashMap<String, bool>>,
     /// Per definition, the names its body reads where only an index set or a
     /// loop symbol can stand undeclared ([`symbol_positions`]): a name of
     /// the site bound to one, and not declared there, is that symbol.
     pub(crate) symbols: HashMap<String, HashSet<String>>,
+    /// The component's definitions, which its references name.
+    pub(crate) operators: std::sync::Arc<crate::operator_refs::Instances>,
 }
 
 impl ComponentRefs {
@@ -63,6 +65,7 @@ impl ComponentRefs {
             && self.captures.is_empty()
             && self.literal.is_empty()
             && self.symbols.is_empty()
+            && self.operators.registry().is_empty()
     }
 
     /// `node`, a reference, binding each parameter its definition gained to
@@ -157,6 +160,7 @@ pub(crate) fn prepare(file: &EsmFile) -> FlatRegistry {
                 captures,
                 literal,
                 symbols,
+                operators: std::sync::Arc::new(crate::operator_refs::Instances::new(typed)),
             },
         );
         paths.push((compkey.clone(), cname.to_string()));
@@ -215,34 +219,37 @@ fn transitive_captures(
         .collect()
 }
 
-/// Per definition of `reg`, its parameters that its expansion never reads as
-/// an operand: not an operand of its body, and passed on to nested
-/// references only as their such parameters.
-fn field_params(reg: &crate::operator_refs::OperatorRegistry) -> HashMap<String, HashSet<String>> {
+/// Per definition of `reg`, its parameters that its expansion neither reads as
+/// an operand nor binds as a loop symbol, and passes on to nested references
+/// only as their such parameters. A parameter maps to whether some
+/// field spells it.
+fn field_params(
+    reg: &crate::operator_refs::OperatorRegistry,
+) -> HashMap<String, HashMap<String, bool>> {
     fn of(
         reg: &crate::operator_refs::OperatorRegistry,
         name: &str,
-        memo: &mut HashMap<String, HashSet<String>>,
+        memo: &mut HashMap<String, HashMap<String, bool>>,
         busy: &mut HashSet<String>,
-    ) -> HashSet<String> {
+    ) -> HashMap<String, bool> {
         if let Some(m) = memo.get(name) {
             return m.clone();
         }
         let Some(def) = reg.get(name) else {
-            return HashSet::new();
+            return HashMap::new();
         };
         let Some(body) = &def.body else {
-            return HashSet::new();
+            return HashMap::new();
         };
         if !busy.insert(name.to_string()) {
-            return HashSet::new();
+            return HashMap::new();
         }
-        let roles = def.param_roles();
-        let mut out: HashSet<String> = def
+        let role = |p: &String| def.param_roles().get(p).copied().unwrap_or_default();
+        let mut out: HashMap<String, bool> = def
             .params
             .iter()
-            .filter(|p| roles.get(*p).is_none_or(|r| !r.operand))
-            .cloned()
+            .filter(|p| !role(p).operand && !role(p).loop_symbol)
+            .map(|p| (p.clone(), role(p).literal))
             .collect();
         // A parameter passed on as a binding must be a field parameter of
         // every callee it is passed to.
@@ -253,10 +260,16 @@ fn field_params(reg: &crate::operator_refs::OperatorRegistry) -> HashMap<String,
         for (callee, bindings) in refs {
             let inner = of(reg, &callee, memo, busy);
             for (q, b) in &bindings {
-                if let Expr::Variable(v) = b
-                    && !inner.contains(q)
-                {
-                    out.remove(v);
+                let Expr::Variable(v) = b else { continue };
+                match inner.get(q) {
+                    Some(spelled) => {
+                        if let Some(o) = out.get_mut(v) {
+                            *o |= *spelled;
+                        }
+                    }
+                    None => {
+                        out.remove(v);
+                    }
                 }
             }
         }
@@ -469,7 +482,7 @@ mod tests {
             .unwrap(),
         );
         let fp = field_params(&reg);
-        assert_eq!(fp["D1"], HashSet::from(["d".to_string()]));
-        assert_eq!(fp["grad2"], HashSet::from(["dim".to_string()]));
+        assert_eq!(fp["D1"], HashMap::from([("d".to_string(), true)]));
+        assert_eq!(fp["grad2"], HashMap::from([("dim".to_string(), true)]));
     }
 }

@@ -645,3 +645,229 @@ fn an_argument_beside_a_definitions_own_array_is_placed_by_name() {
         }
     }
 }
+
+/// The refusal of a repeated output index names the variable as the document
+/// writes it.
+#[test]
+fn a_repeated_output_index_names_the_variable() {
+    let file = load_string(include_str!(
+        "../../../tests/conformance/declared_shape_cover/fixtures/definition_repeated_symbol.esm"
+    ))
+    .expect("loads");
+    let error = earthsci_ast::flatten(&file)
+        .expect_err("a repeated symbol is refused")
+        .to_string();
+    assert!(
+        error.contains("the equation of DefinitionRepeatedSymbol.h: output_idx [g, g]"),
+        "{error}"
+    );
+}
+
+/// A chain of definitions that each apply the next twice has `2^depth` paths
+/// to its last body; flatten reads each definition once. `value` is the body of
+/// the last one, `binding` what each binds to the next one's parameter.
+fn doubling_chain(value: serde_json::Value, binding: serde_json::Value) -> earthsci_ast::EsmFile {
+    use serde_json::json;
+    const DEPTH: usize = 63;
+    let apply = |k: usize, x: &serde_json::Value| json!({"op": "apply_operator", "args": [], "name": format!("s{k}"), "bindings": {"x": x}});
+    let mut operators = serde_json::Map::new();
+    for k in 1..DEPTH {
+        let next = apply(k + 1, &binding);
+        let body = json!({"op": "+", "args": [next, next]});
+        operators.insert(format!("s{k}"), json!({"params": ["x"], "body": body}));
+    }
+    operators.insert(format!("s{DEPTH}"), json!({"params": ["x"], "body": value}));
+    let doc = json!({
+        "esm": "2.5.0", "metadata": {"name": "Chain"},
+        "index_sets": {"i": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "operators": operators,
+            "variables": {"u": {"type": "unknown", "units": "1", "shape": ["i"], "default": 1.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": apply(1, &json!("u"))}]
+        }}
+    });
+    load_string(&doc.to_string()).expect("loads")
+}
+
+/// `flatten` of `file` in a thread of its own, or a failure after a minute.
+fn flatten_within_a_minute(file: earthsci_ast::EsmFile) -> Result<(), String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let _ = send.send(
+                earthsci_ast::flatten(&file)
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+            );
+        })
+        .expect("a thread");
+    receive
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("flatten ends within a minute")
+}
+
+#[test]
+fn a_doubling_chain_of_definitions_is_read_once_each() {
+    use serde_json::json;
+    let sum = json!({"op": "+", "args": ["x", 1.0]});
+    for binding in [json!("x"), json!({"op": "*", "args": ["x", 0.5]})] {
+        flatten_within_a_minute(doubling_chain(sum.clone(), binding)).expect("covers");
+    }
+}
+
+/// Two elements in the last definition of the chain are still found.
+#[test]
+fn a_mismatch_at_the_end_of_a_doubling_chain_is_refused() {
+    use serde_json::json;
+    let short = json!({"op": "+", "args": ["x", {"op": "const", "args": [], "value": [1.0, 2.0]}]});
+    let error = flatten_within_a_minute(doubling_chain(short, json!("x")))
+        .expect_err("two elements over three");
+    assert!(error.contains("array_shape_mismatch"), "{error}");
+}
+
+/// The inline tests of a model with `u` over four elements, its initial value
+/// 0.5 unless `equation` gives another, on both compilers.
+fn results_over_four(
+    operators: serde_json::Value,
+    equation: serde_json::Value,
+    expected: f64,
+) -> Vec<(earthsci_ast::Compiler, bool, String)> {
+    use serde_json::json;
+    let unknown = |default: serde_json::Value| json!({"type": "unknown", "units": "1", "shape": ["i"], "default": default});
+    let tendency = |v: &str| json!({"op": "D", "args": [v], "wrt": "t"});
+    let mut equations = vec![
+        json!({"lhs": tendency("s"), "rhs": 0.0}),
+        json!({"lhs": {"op": "ic", "args": ["s"]}, "rhs": 1.0}),
+    ];
+    if equation["lhs"] != tendency("u") {
+        equations.push(json!({"lhs": tendency("u"), "rhs": 0.0}));
+    }
+    if equation["lhs"] == json!("h") {
+        equations.push(json!({"lhs": {"op": "ic", "args": ["u"]}, "rhs": "h"}));
+    }
+    equations.push(equation);
+    let doc = json!({
+        "esm": "2.6.0", "metadata": {"name": "Four"},
+        "index_sets": {"i": {"kind": "interval", "size": 4}},
+        "models": {"M": {
+            "operators": operators,
+            "variables": {"u": unknown(json!(0.5)), "h": {"type": "unknown", "units": "1", "shape": ["i"]},
+                "s": {"type": "unknown", "units": "1"}, "g": {"type": "parameter", "units": "1", "default": 1.0},
+                "p": {"type": "parameter", "units": "1", "shape": ["i"], "default": 2.0}},
+            "equations": equations,
+            "tests": [{"id": "t", "time_span": {"start": 0, "end": 1}, "tolerance": {"rel": 1e-9},
+                "assertions": [{"variable": "u[4]", "time": 0.0, "expected": expected}]}]
+        }}
+    });
+    let mut doc = doc;
+    if !doc.to_string().contains("\"lhs\":\"h\"") {
+        let variables = doc["models"]["M"]["variables"].as_object_mut();
+        variables.expect("an object").remove("h");
+    }
+    let file = load_string(&doc.to_string()).expect("loads");
+    [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ]
+    .into_iter()
+    .map(|compiler| {
+        let options = earthsci_ast::InlineTestOptions {
+            solve: opts(),
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let results = earthsci_ast::run_inline_tests_with_options(&file, &options);
+        assert_eq!(results.len(), 1);
+        (compiler, results[0].passed, results[0].message.clone())
+    })
+    .collect()
+}
+
+/// A literal array bound to a parameter that the definition reads as a value
+/// has no index sets to say which element a cell reads (esm-spec §9.6.11).
+/// It is refused wherever the application stands.
+#[test]
+fn a_literal_argument_read_as_a_value_is_refused_in_every_position() {
+    use serde_json::json;
+    let literal = |value: serde_json::Value| json!({"op": "const", "args": [], "value": value});
+    let apply = |name: &str, bindings: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings});
+    let operators = json!({
+        "twice": {"params": ["x"], "body": {"op": "*", "args": [2, "x"]}},
+        "profile": {"params": [], "body": literal(json!([1, 2, 3, 4]))},
+        "inner": {"params": [], "body": apply("twice", json!({"x": literal(json!([1, 2, 3, 4]))}))}
+    });
+    for applied in [
+        apply("twice", json!({"x": literal(json!([7]))})),
+        apply("twice", json!({"x": literal(json!([1, 2, 3, 4]))})),
+        // What a definition computes is an argument like any other.
+        apply("twice", json!({"x": apply("profile", json!({}))})),
+        apply("inner", json!({})),
+    ] {
+        let of = |op: &str, v: &str| json!({"op": op, "args": [v]});
+        for equation in [
+            json!({"lhs": "h", "rhs": applied}),
+            json!({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": applied}),
+            json!({"lhs": of("ic", "u"), "rhs": applied}),
+            json!({"lhs": of("ic", "u"), "rhs": {"op": "*", "args": [of("ic", "s"), applied]}}),
+        ] {
+            for (compiler, _, message) in
+                results_over_four(operators.clone(), equation.clone(), 8.0)
+            {
+                assert!(
+                    message.contains("array_shape_mismatch") && message.contains("anonymous array"),
+                    "{compiler}: {equation}: {message}"
+                );
+            }
+        }
+    }
+}
+
+/// An explicit initial condition that chooses between a literal array and a
+/// number is evaluated once as one array, so the literal stays as written.
+#[test]
+fn an_initial_condition_chooses_between_a_literal_and_a_number() {
+    use serde_json::json;
+    let literal = json!({"op": "const", "args": [], "value": [1, 2, 3, 4]});
+    for (op, expected) in [(">", 8.0), ("<", 0.0)] {
+        let chosen = json!({"op": "ifelse", "args": [{"op": op, "args": ["g", 0]}, literal, 0]});
+        let equation =
+            json!({"lhs": {"op": "ic", "args": ["u"]}, "rhs": {"op": "*", "args": [2, chosen]}});
+        for (compiler, passed, message) in results_over_four(json!({}), equation, expected) {
+            assert!(passed, "{compiler}: {message}");
+        }
+    }
+}
+
+/// Beside an elementwise application, or in its definition's body, an array
+/// without named axes still needs the result's extents or one element (esm-spec
+/// §4.3.4 rule 2).
+#[test]
+fn a_short_operand_of_an_elementwise_application_is_refused() {
+    use serde_json::json;
+    let short = json!({"op": "const", "args": [], "value": [1, 2, 3]});
+    let apply = |name: &str| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"x": "p"}});
+    let operators = json!({
+        "twice": {"params": ["x"], "body": {"op": "*", "args": [2, "x"]}},
+        "scaled": {"params": ["x"], "body": {"op": "*", "args": ["x", short]}}
+    });
+    for rhs in [
+        json!({"op": "+", "args": [apply("twice"), short]}),
+        apply("scaled"),
+    ] {
+        for equation in [
+            json!({"lhs": "h", "rhs": rhs}),
+            json!({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}),
+            json!({"lhs": {"op": "ic", "args": ["u"]}, "rhs": rhs}),
+        ] {
+            for (compiler, _, message) in
+                results_over_four(operators.clone(), equation.clone(), 0.0)
+            {
+                assert!(
+                    message.contains("array_shape_mismatch"),
+                    "{compiler}: {equation}: {message}"
+                );
+            }
+        }
+    }
+}

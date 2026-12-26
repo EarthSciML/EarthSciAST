@@ -82,6 +82,8 @@ include("testutils.jl")
         # §9.6.4 rule 3 eager template expansion / rule 5 `match`-only registry drop.
         "tests/valid/advection_reaction_loaded_ic_bc.esm" =>
             "esm-spec §9.6.4 rule 3: eager expansion of the derivative templates",
+        "tests/valid/bare_index_definition_called.esm" =>
+            "esm-spec §9.6.4: a call written by the operator's name is read as an `apply_operator` reference",
         "tests/valid/derivative_trailing_boundary_operands.esm" =>
             "esm-spec §9.6.4 rule 3 + rule 5: the component's `match`-only block is REQUIRED to be dropped",
         "tests/valid/template_import_minimal.esm" =>
@@ -151,6 +153,8 @@ include("testutils.jl")
         "tests/valid/mount_chain_via_subsystem.esm" =>
             "esm-spec §4.7: the same assembly-of-an-assembly at the `subsystems.<k>` attachment point; the mounted file's own top-level edge is consumed at load just the same",
         "tests/valid/units_mount_subsystem_consistent.esm" =>
+            "esm-spec §4.7: the `subsystems.<k>` {ref} mount is replaced in place by the referenced component",
+        "tests/valid/mounted_operator_application.esm" =>
             "esm-spec §4.7: the `subsystems.<k>` {ref} mount is replaced in place by the referenced component",
         "tests/valid/version_gate_older_mounts_newer.esm" =>
             "esm-spec §4.7: the `subsystems.<k>` {ref} mount is replaced in place by the referenced component",

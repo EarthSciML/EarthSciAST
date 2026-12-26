@@ -2,11 +2,25 @@
 # left-hand sides of the equations that write it must cover its index space
 # exactly once. Checked at flatten by `_flat_balance_refusal`.
 #
-# A region is a box, one `UnitRange{Int}` per axis, or the whole variable
-# (`_WHOLE`). A bounding-box tree prunes overlap queries on all axes. A gap
-# is found by bisecting the index space against the boxes' covered volume.
+# A region is a box, one rising `_CoverAxis` per axis, or the whole variable
+# (`_WHOLE`). A bounding-box tree prunes overlap queries on all axes, and the
+# intersection of two ranges decides whether two stepped axes meet. A gap is
+# found by bisecting the index space against the boxes' covered volume. Nothing
+# here enumerates elements.
 
 const _WHOLE = :whole
+
+# The indices along one axis; the step is 1 when there is a single index.
+const _CoverAxis = StepRange{Int, Int}
+
+# The indices of `[start, step, stop]`, or `nothing` for a zero step.
+function _cover_axis(start::Integer, step::Integer, stop::Integer)
+    step == 0 && return nothing
+    r = _CoverAxis(start, step, stop)
+    length(r) == 1 && return _CoverAxis(start, 1, start)
+    return step < 0 ? reverse(r) : r
+end
+_cover_axis(start::Integer, stop::Integer) = _CoverAxis(start, 1, stop)
 
 # The region the left-hand side `lhs` writes: `_WHOLE` for the variable itself
 # (`u`, `D(u)`), a box for an `index` with integer-literal subscripts or a `faq`
@@ -41,17 +55,17 @@ end
 # The one-element box of `index(u, k₁, …, kₙ)` with integer-literal subscripts.
 function _index_region(e::OpExpr)
     _indexed_target(e) === nothing && return nothing
-    box = UnitRange{Int}[]
+    box = _CoverAxis[]
     for k in @view e.args[2:end]
         k isa IntExpr || return nothing
-        push!(box, k.value:k.value)
+        push!(box, _cover_axis(k.value, k.value))
     end
     return box
 end
 
 # The box a `faq` left-hand side writes: its `expr` is an element write (as in
 # `_lhs_region`) whose subscripts are `s`, `s + c` or `s - c`, one per output
-# index of the `faq`, each output index a unit-step integer range or a `{from}`
+# index of the `faq`, each output index an integer range or a `{from}`
 # interval set (no `of`).
 function _faq_region(f::OpExpr, index_sets::AbstractDict)
     (f.filter === nothing && f.join === nothing && f.regions === nothing) || return nothing
@@ -70,7 +84,7 @@ function _faq_region(f::OpExpr, index_sets::AbstractDict)
     subs = @view body.args[2:end]
     length(subs) == length(outs) || return nothing
     seen = Set{String}()
-    box = UnitRange{Int}[]
+    box = _CoverAxis[]
     for k in subs
         so = _offset_subscript(k)
         so === nothing && return nothing
@@ -79,7 +93,7 @@ function _faq_region(f::OpExpr, index_sets::AbstractDict)
         push!(seen, s)
         r = _faq_output_range(f, s, index_sets)
         r === nothing && return nothing
-        push!(box, (first(r) + c):(last(r) + c))
+        push!(box, r .+ c)
     end
     return box
 end
@@ -99,15 +113,13 @@ function _offset_subscript(k::ASTExpr)
     return nothing
 end
 
-# The range of the output index `s` of `f`: `[start, stop]`, `[start, 1, stop]`,
+# The range of the output index `s` of `f`: `[start, stop]`, `[start, step, stop]`,
 # or `{from: set}` (no `of`) naming an `interval` set with a size, `1:size`.
 function _faq_output_range(f::OpExpr, s::String, index_sets::AbstractDict)
     r = get(_ranges_dict(f), s, nothing)
     if r isa AbstractVector
         all(x -> x isa Integer && !(x isa Bool), r) || return nothing
-        length(r) == 2 && return Int(r[1]):Int(r[2])
-        length(r) == 3 && r[2] == 1 && return Int(r[1]):Int(r[3])
-        return nothing
+        return length(r) in (2, 3) ? _cover_axis(r...) : nothing
     end
     from, of = if r isa AbstractDict
         get(r, "from", nothing), get(r, "of", nothing)
@@ -124,19 +136,172 @@ end
 function _interval_extent(index_sets::AbstractDict, name::String)
     set = get(index_sets, name, nothing)
     (set isa IndexSet && set.kind == "interval" && set.size !== nothing) || return nothing
-    return 1:(set.size::Int)
+    return _cover_axis(1, set.size::Int)
 end
 
 _box_volume(box) = prod(length, box; init = 1)
 
-_box_intersect(a, b) = UnitRange{Int}[max(first(x), first(y)):min(last(x), last(y)) for (x, y) in zip(a, b)]
+# The indices two axes share. The least common multiple of two steps can pass an
+# `Int`, so stepped axes meet in `Int128`.
+function _axis_intersect(a::_CoverAxis, b::_CoverAxis)
+    step(a) == step(b) == 1 && return _cover_axis(max(first(a), first(b)), min(last(a), last(b)))
+    common = intersect(StepRange{Int128, Int128}(a), StepRange{Int128, Int128}(b))
+    return if isempty(common)
+        _cover_axis(first(a), first(a) - 1)
+    elseif length(common) == 1
+        _cover_axis(first(common), first(common))
+    else
+        _CoverAxis(first(common), step(common), last(common))
+    end
+end
 
-_box_show(name, box) = string(
-    name, "[",
-    join((length(r) == 1 ? string(first(r)) : "$(first(r)):$(last(r))" for r in box), ", "), "]"
-)
+_box_intersect(a, b) = _CoverAxis[_axis_intersect(x, y) for (x, y) in zip(a, b)]
+
+_axis_show(r) = length(r) == 1 ? string(first(r)) :
+    step(r) == 1 ? "$(first(r)):$(last(r))" : "$(first(r)):$(step(r)):$(last(r))"
+
+_box_show(name, box) = string(name, "[", join((_axis_show(r) for r in box), ", "), "]")
 
 _element_show(name, el) = string(name, "[", join(el, ", "), "]")
+
+"""
+    _with_own_loops(lhs, rhs, registry) -> Union{ASTExpr, Nothing}
+
+`lhs` with its loops written on it, or `nothing` when it has none to write. The
+subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by its
+right-hand side, read through references to the operators of `registry` (esm-spec
+§6.3.1), so its left-hand side alone is `faq{k…}(index(u, k…))`. Any other form is
+already complete, unless a subscript reads a loop symbol, a name with no dot, that
+nothing binds this way.
+"""
+function _with_own_loops(lhs::ASTExpr, rhs::ASTExpr, registry)::Union{ASTExpr, Nothing}
+    (lhs isa OpExpr && lhs.op == "index" && length(lhs.args) >= 2) || return lhs
+    subscripts = lhs.args[2:end]
+    any(sub -> any(!contains('.'), free_variables(sub)), subscripts) || return lhs
+    rhs = _expanded_root(rhs, registry)
+    (rhs isa OpExpr && rhs.op == "faq" && lhs.args[1] isa VarExpr) || return nothing
+    all(sub -> sub isa VarExpr, subscripts) || return nothing
+    loops = String[sub.name for sub in subscripts]
+    declared = _ranges_dict(rhs)
+    rhs.output_idx == loops && all(in(keys(declared)), loops) || return nothing
+    return OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[loops...], expr_body = lhs,
+        ranges = Dict{String, Any}(s => declared[s] for s in loops)
+    )
+end
+
+"""
+    _same_cells(a, b, shape, index_sets) -> Bool
+
+Whether the left-hand sides `a` and `b` write the same elements of one variable
+in the same loops, so their right-hand sides add element by element
+(esm-libraries-spec §4.7.1 step 3).
+
+Both name the same variable, whose declared `shape` is given when it has one.
+Equal left-hand sides do, and two whole-variable ones. A whole-variable and a
+per-cell one do when the per-cell one runs over the whole variable, one loop per
+axis in axis order. Two per-cell ones do when, pairing their output indices in
+order, the ranges visit the same indices in the same order and the subscripts are
+equal. A form this cannot decide does not.
+"""
+function _same_cells(a::ASTExpr, b::ASTExpr, shape, index_sets::AbstractDict)::Bool
+    _expr_equal(a, b) && return true
+    whole_a, whole_b = _writes_whole_variable(a), _writes_whole_variable(b)
+    whole_a && whole_b && return true
+    shape = shape === nothing || isempty(shape) ? nothing : shape
+    if whole_a || whole_b
+        cells = _lhs_cells(whole_a ? b : a)
+        return cells !== nothing && _covers_whole_variable(cells, shape, index_sets)
+    end
+    x, y = _lhs_cells(a), _lhs_cells(b)
+    (x === nothing || y === nothing) && return false
+    length(x.loops) == length(y.loops) || return false
+    length(x.subscripts) == length(y.subscripts) || return false
+    paired = Dict{String, String}(zip(y.loops, x.loops))
+    for (i, j) in zip(x.subscripts, y.subscripts)
+        j = _rename_variables(j, paired)
+        at = _offset_subscript(i)
+        _expr_equal(i, j) || (at !== nothing && at == _offset_subscript(j)) || return false
+    end
+    return all(zip(x.loops, x.ranges, y.ranges)) do (s, ours, theirs)
+        axis = shape === nothing || length(shape) != length(x.subscripts) ? nothing :
+            findfirst(k -> first(something(_offset_subscript(k), (nothing, 0))) == s, x.subscripts)
+        if theirs isa IndexSetRef
+            theirs = IndexSetRef(theirs.from; of = String[get(paired, p, p) for p in theirs.of])
+        end
+        _same_range(ours, theirs, axis === nothing ? nothing : shape[axis], index_sets)
+    end
+end
+
+# `x` or `D(x)`, not an element or a per-cell form.
+_writes_whole_variable(lhs::ASTExpr) = _without_derivative(lhs) isa VarExpr
+
+# `lhs` without one enclosing time derivative.
+_without_derivative(lhs::ASTExpr) =
+    _is_time_derivative(lhs) && !isempty(lhs.args) ? lhs.args[1] : lhs
+
+# A per-cell left-hand side as the output indices of its `faq` with their
+# ranges (none for `index(u, …)`) and the subscripts of the variable, or
+# `nothing` when it is not one or its `faq` does more than range over its
+# output indices.
+function _lhs_cells(lhs::ASTExpr)
+    node = _without_derivative(lhs)
+    node isa OpExpr || return nothing
+    loops, ranges = String[], Any[]
+    if node.op == "faq"
+        (node.filter === nothing && node.join === nothing && node.key === nothing) || return nothing
+        (node.output_idx === nothing || node.expr_body === nothing) && return nothing
+        all(s -> s isa AbstractString, node.output_idx) || return nothing
+        append!(loops, node.output_idx)
+        declared = _ranges_dict(node)
+        (allunique(loops) && issetequal(loops, keys(declared))) || return nothing
+        append!(ranges, (declared[s] for s in loops))
+        node = _without_derivative(node.expr_body)
+    end
+    (node isa OpExpr && node.op == "index" && length(node.args) >= 2) || return nothing
+    node.args[1] isa VarExpr || return nothing
+    return (; loops, ranges, subscripts = node.args[2:end])
+end
+
+function _covers_whole_variable(cells, shape, index_sets)
+    n = length(cells.loops)
+    length(cells.subscripts) == n || return false
+    shape === nothing || length(shape) == n || return false
+    return all(enumerate(cells.loops)) do (axis, s)
+        _offset_subscript(cells.subscripts[axis]) == (s, 0) || return false
+        r = cells.ranges[axis]
+        shape === nothing ||
+            return _same_range(IndexSetRef(shape[axis]), r, shape[axis], index_sets)
+        r isa IndexSetRef && return isempty(r.of)
+        # No declared extent: a range that starts at 1 may be all of it.
+        visited = _visited_indices(r, nothing, index_sets)
+        return visited !== nothing && first(visited) == 1 && step(visited) == 1
+    end
+end
+
+# Two ranges visit the same indices in the same order. Two that both name an
+# index set name the same one: a `faq` aligns by the names of its sets
+# (esm-spec §4.3.4), not by their sizes.
+function _same_range(a, b, axis, index_sets)
+    a isa IndexSetRef && b isa IndexSetRef && return a.from == b.from && a.of == b.of
+    visited = _visited_indices(a, axis, index_sets)
+    return visited !== nothing && visited == _visited_indices(b, axis, index_sets)
+end
+
+# The indices a range visits, in order, or `nothing`. A `{from}` range is read
+# only when its set is the axis's own, or the axis has none.
+function _visited_indices(r, axis, index_sets)
+    if r isa IndexSetRef
+        (isempty(r.of) && (axis === nothing || axis == r.from)) || return nothing
+        return _interval_extent(index_sets, r.from)
+    end
+    (r isa AbstractVector && length(r) in (2, 3)) || return nothing
+    all(x -> x isa Integer && !(x isa Bool), r) || return nothing
+    start, by, stop = length(r) == 2 ? (r[1], 1, r[2]) : r
+    by == 0 && return nothing
+    visited = _CoverAxis(start, by, stop)
+    return length(visited) == 1 ? _CoverAxis(start, 1, start) : visited
+end
 
 """
     _region_cover_refusal(name, var, lhss, index_sets, lifted) -> Union{String, Nothing}
@@ -160,18 +325,18 @@ function _region_cover_refusal(
     )
     regions = Any[_lhs_region(l, index_sets) for l in lhss]
     any(isnothing, regions) && return nothing
-    boxes = Vector{UnitRange{Int}}[r for r in regions if r !== _WHOLE]
+    boxes = Vector{_CoverAxis}[r for r in regions if r !== _WHOLE]
     n_whole = length(regions) - length(boxes)
     rank = isempty(boxes) ? nothing : length(boxes[1])
     all(b -> length(b) == rank, boxes) || return nothing
     space = _declared_index_space(var, index_sets)
-    space === nothing && haskey(lifted, name) && (space = UnitRange{Int}[1:n for n in lifted[name]])
+    space === nothing && haskey(lifted, name) && (space = _CoverAxis[_cover_axis(1, n) for n in lifted[name]])
     space !== nothing && rank !== nothing && length(space) != rank && return nothing
     if space === nothing && rank !== nothing
         nonempty = filter(b -> _box_volume(b) > 0, boxes)
         isempty(nonempty) && return nothing
-        space = UnitRange{Int}[
-            minimum(first(b[d]) for b in nonempty):maximum(last(b[d]) for b in nonempty)
+        space = _CoverAxis[
+            _cover_axis(minimum(first(b[d]) for b in nonempty), maximum(last(b[d]) for b in nonempty))
                 for d in 1:rank
         ]
     end
@@ -226,6 +391,7 @@ function _strips_cover(boxes, space)
     axis === nothing && return false
     ends = Dict{Int, Int}()
     for box in boxes
+        _box_dense(box) || return false
         all(d -> d == axis || box[d] == space[d], eachindex(space)) || return false
         lo, hi = first(box[axis]), last(box[axis])
         haskey(ends, lo) && return false
@@ -241,14 +407,18 @@ function _strips_cover(boxes, space)
     return false
 end
 
+_box_dense(box) = all(r -> step(r) == 1, box)
+
 # A balanced k-d tree over the lower and upper endpoints of each box axis.
 # An overlap is an orthogonal query in 2d dimensions. Nodes wholly inside it
 # contribute their earliest sweep rank without descent, for O(n^(1 - 1/(2d)))
-# visits per query at fixed box rank d.
+# visits per query at fixed box rank d. Two stepped boxes can interleave, so a
+# node holding one (`dense` is false) is searched to its leaves.
 struct _CoverBoxIndex
-    bounds::Vector{UnitRange{Int}}
+    bounds::Vector{_CoverAxis}
     inner::Vector{Tuple{Int, Int}}
     earliest::Int
+    dense::Bool
     children::Union{Nothing, Vector{_CoverBoxIndex}}
 end
 
@@ -256,7 +426,7 @@ function _cover_box_index(boxes, order, depth = 0)
     if length(order) == 1
         k = only(order)
         box = boxes[k]
-        return _CoverBoxIndex(box, [(first(r), last(r)) for r in box], k, nothing)
+        return _CoverBoxIndex(box, [(first(r), last(r)) for r in box], k, _box_dense(box), nothing)
     end
     rank = length(boxes[first(order)])
     axis = mod(depth, rank) + 1
@@ -265,13 +435,16 @@ function _cover_box_index(boxes, order, depth = 0)
     mid = length(order) ÷ 2
     left = _cover_box_index(boxes, view(order, 1:mid), depth + 1)
     right = _cover_box_index(boxes, view(order, (mid + 1):length(order)), depth + 1)
-    bounds = UnitRange{Int}[
-        min(first(a), first(b)):max(last(a), last(b)) for (a, b) in zip(left.bounds, right.bounds)
+    bounds = _CoverAxis[
+        _cover_axis(min(first(a), first(b)), max(last(a), last(b)))
+            for (a, b) in zip(left.bounds, right.bounds)
     ]
     inner = [
         (max(a[1], b[1]), min(a[2], b[2])) for (a, b) in zip(left.inner, right.inner)
     ]
-    return _CoverBoxIndex(bounds, inner, min(left.earliest, right.earliest), [left, right])
+    return _CoverBoxIndex(
+        bounds, inner, min(left.earliest, right.earliest), left.dense && right.dense, [left, right]
+    )
 end
 
 function _cover_first_before(index::_CoverBoxIndex, box, before::Int)
@@ -279,8 +452,12 @@ function _cover_first_before(index::_CoverBoxIndex, box, before::Int)
     for (a, b) in zip(index.bounds, box)
         (first(a) > last(b) || first(b) > last(a)) && return before
     end
-    all(lo <= last(b) && first(b) <= hi for ((lo, hi), b) in zip(index.inner, box)) &&
+    index.dense && _box_dense(box) &&
+        all(lo <= last(b) && first(b) <= hi for ((lo, hi), b) in zip(index.inner, box)) &&
         return index.earliest
+    if index.children === nothing
+        return any(isempty, _box_intersect(index.bounds, box)) ? before : index.earliest
+    end
     left, right = index.children
     return _cover_first_before(right, box, _cover_first_before(left, box, before))
 end
@@ -289,7 +466,7 @@ end
 # in it is an `interval` with a size; else `nothing`.
 function _declared_index_space(var, index_sets::AbstractDict)
     (var === nothing || !_is_array_shape(var.shape)) && return nothing
-    space = UnitRange{Int}[]
+    space = _CoverAxis[]
     for s in var.shape
         r = _interval_extent(index_sets, String(s))
         r === nothing && return nothing
@@ -301,7 +478,7 @@ end
 # One element of `space` that none of the disjoint `boxes` covers, or `nothing`
 # when they cover it all: halve the space along its longest axis toward a half
 # whose covered volume falls short of its own, until one element is left.
-function _first_uncovered(space::Vector{UnitRange{Int}}, boxes)
+function _first_uncovered(space::Vector{_CoverAxis}, boxes)
     covered(sp, bs) = sum((_box_volume(_box_intersect(b, sp)) for b in bs); init = 0)
     covered(space, boxes) == _box_volume(space) && return nothing
     while _box_volume(space) > 1
@@ -309,14 +486,14 @@ function _first_uncovered(space::Vector{UnitRange{Int}}, boxes)
         r = space[d]
         mid = first(r) + length(r) ÷ 2 - 1
         low = copy(space)
-        low[d] = first(r):mid
+        low[d] = _cover_axis(first(r), mid)
         meets(sp) = b -> all(!isempty, _box_intersect(b, sp))
         boxes = filter(meets(space), boxes)
         if covered(low, boxes) < _box_volume(low)
             space = low
         else
             space = copy(space)
-            space[d] = (mid + 1):last(r)
+            space[d] = _cover_axis(mid + 1, last(r))
         end
     end
     return first.(space)

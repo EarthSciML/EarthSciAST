@@ -21,7 +21,15 @@
  * The cross-language oracle is `tests/conformance/classification/`.
  */
 
-import type { Equation, Expression, ExpressionNode, Model, ModelVariable } from './types.js'
+import { inLeftHandFrame } from './expression.js'
+import type {
+  Equation,
+  Expression,
+  ExpressionNode,
+  Model,
+  ModelVariable,
+  SubsystemRef,
+} from './types.js'
 import type { ParameterUpdate, ParameterUpdateSpec } from './types.js'
 
 /** The four derived parameter categories (esm-spec §6.3.1). */
@@ -126,6 +134,66 @@ export function baseVariableName(expr: Expression): string | undefined {
   return undefined
 }
 
+export function isSubsystemRef(entry: unknown): entry is SubsystemRef {
+  return entry !== null && typeof entry === 'object' && 'ref' in (entry as object)
+}
+
+/**
+ * The child MODELS mounted on `model`. A `{ref}` stub carries no variables or
+ * equations, and from 1.0.0 a data source is not a component — neither can be
+ * flattened, so both are skipped.
+ */
+export function modelSubsystems(model: Model): Record<string, Model> {
+  const out: Record<string, Model> = {}
+  for (const [name, sub] of Object.entries(model.subsystems ?? {})) {
+    if (isSubsystemRef(sub)) continue
+    if (sub === null || typeof sub !== 'object') continue
+    if (!('variables' in sub)) continue
+    out[name] = sub as Model
+  }
+  return out
+}
+
+/**
+ * The unknowns the models of a document target by a dotted name, each by its
+ * full scoped name (esm-spec §4.6): `M.c` for `M.c ~ …` inside `M`, and `P.S.c`
+ * for `S.c ~ …` inside its parent `P`. The per-model classification reads a
+ * model's own names, so it does not see these.
+ */
+export interface DottedTargets {
+  /** Named by a bare left-hand side, so inlined. */
+  bare: Set<string>
+  /** Defined by a left-hand side of either form. */
+  defined: Set<string>
+  /** Under a time derivative. */
+  differentiated: Set<string>
+}
+
+/** The {@link DottedTargets} of `models` and their subsystems. */
+export function dottedTargets(models: Iterable<readonly [string, Model]>): DottedTargets {
+  const out: DottedTargets = { bare: new Set(), defined: new Set(), differentiated: new Set() }
+  const visit = (path: string, model: Model): void => {
+    const subsystems = modelSubsystems(model)
+    const add = (set: Set<string>, name: string): void => {
+      const [head] = name.split('.', 1)
+      if (head === undefined || head === name) return
+      // A subsystem's name is read here, any other from the top level.
+      set.add(Object.hasOwn(subsystems, head) ? `${path}.${name}` : name)
+    }
+    for (const { lhs } of equationsOf(model)) {
+      const state = derivativeTarget(lhs)
+      if (state !== undefined) add(out.differentiated, state)
+      const name = baseVariableName(lhs)
+      if (name === undefined) continue
+      add(out.defined, name)
+      if (typeof lhs === 'string') add(out.bare, name)
+    }
+    for (const [name, sub] of Object.entries(subsystems)) visit(`${path}.${name}`, sub)
+  }
+  for (const [name, model] of models) visit(name, model)
+  return out
+}
+
 /** True when any equation LHS in the model is a time derivative. */
 function hasTimeDerivative(model: Model): boolean {
   return equationsOf(model).some((eq) => derivativeTarget(eq.lhs) !== undefined)
@@ -205,7 +273,8 @@ export function observedUnknowns(model: Model): string[] {
 
 /**
  * The DEFINING EXPRESSION of every observed unknown: the RHS of the equation
- * whose LHS names it, bare (`y ~ f(…)`) or indexed (`y[i] ~ f(…)`).
+ * whose LHS names it, bare (`y ~ f(…)`) or indexed (`y[i] ~ f(…)`), as
+ * {@link inLeftHandFrame} gives it.
  *
  * An observed unknown's definition lives in the model's `equations` array, not
  * on its variable declaration; every pass that needs the definition reads it
@@ -229,7 +298,7 @@ export function observedDefinitions(
     const name = baseVariableName(eq.lhs)
     if (name === undefined) continue
     if (!observed.has(name) || defs.has(name)) continue
-    defs.set(name, eq.rhs)
+    defs.set(name, inLeftHandFrame(eq.lhs, eq.rhs))
   }
   return defs
 }

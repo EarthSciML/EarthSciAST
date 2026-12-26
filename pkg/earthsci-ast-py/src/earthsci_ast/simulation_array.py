@@ -42,7 +42,7 @@ from .compiler import (
 from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .errors import IcReadsStateError, MissingDataError, MissingInitialValueError
 from .esm_types import EsmFile, Expr, ExprNode, is_aggregate_op
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, iter_free_names, map_children, walk_once
 from .expression import UnsupportedConstructError
 from .flatten import (
     FlattenedEquation,
@@ -76,6 +76,7 @@ from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
 from .serialize import _serialize_expression
+from .shape_cover import place_in_frame
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
     ReturnCode,
@@ -643,7 +644,7 @@ def _scatter_faq_rhs(
 
     Two RHS shapes are supported:
 
-    * A SELF-CONTAINED aggregate RHS (the discretized-stencil / sum-product form,
+    * A SELF-CONTAINED RHS, usually one aggregate (the discretized-stencil / sum-product form,
       possibly carrying a named ``semiring``, ``{"from": ...}`` index sets, a
       ``join`` / ``filter`` gate, or contracted reduction indices): the full NumPy
       interpreter materializes the whole output-box array in ONE pass — reductions
@@ -651,7 +652,7 @@ def _scatter_faq_rhs(
       slot. The LHS and RHS output boxes share index symbols, so element ``multi``
       of the result maps to ``var[idx_exprs(multi)]`` (a scalar result broadcasts
       to every cell).
-    * A BARE-expression RHS that references the LHS output-index symbols: it is
+    * An expression that references the LHS output-index symbols: it is
       evaluated PER output cell with those symbols bound to the cell's index
       values, yielding one scalar per cell.
 
@@ -665,10 +666,19 @@ def _scatter_faq_rhs(
     layout_start = state_layout[head].start
     it = np.ndindex(*(len(r) for r in ranges)) if ranges else [()]
     # A self-contained aggregate binds its own output_idx internally and
-    # materializes the whole output box in one pass; a bare expression references
-    # the LHS output-index symbols and must be evaluated per cell with them bound.
-    rhs_is_box = isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op)
+    # materializes the whole output box in one pass, as does arithmetic on such
+    # aggregates (the terms `operator_compose` adds up). An expression that reads
+    # the LHS output-index symbols is evaluated per cell with them bound.
+    rhs_is_box = isinstance(rhs, ExprNode) and (
+        is_aggregate_op(rhs.op) or set(syms).isdisjoint(iter_free_names(rhs))
+    )
     result = np.asarray(eval_expr(rhs, ctx), dtype=float) if rhs_is_box else None
+    box = tuple(len(r) for r in ranges)
+    if rhs_is_box and not is_aggregate_op(rhs.op) and result.ndim and result.shape != box:
+        raise SimulationError(
+            f"D({head}): the right-hand side has shape {result.shape} for a left-hand "
+            f"side over {box}"
+        )
     prev_locals = dict(ctx.locals)
     try:
         for multi in it:
@@ -1058,13 +1068,10 @@ def _expr_referenced_names(expr: Expr) -> set[str]:
     a dependency edge hidden in a bound is never dropped.
     """
     refs: set[str] = set()
-    stack: list[Any] = [expr]
-    while stack:
-        e = stack.pop()
+    for e in walk_once(expr):
         if isinstance(e, str):
             refs.add(e)
         elif isinstance(e, ExprNode):
-            stack.extend(iter_children(e))
             # A value-equality `join` reads its key columns: an observed column
             # (a per-component bin column) must be materialized first.
             for clause in getattr(e, "join", None) or []:
@@ -3050,6 +3057,9 @@ def _align_named_operands(
 
     for name, rhs in ordered_observed:
         _refuse_unalignable_operand(name, rhs, var_axes)
+    ordered_observed = [
+        (name, _repeat_singletons(rhs, var_axes.get(name))) for name, rhs in ordered_observed
+    ]
     aligned_observed = [
         (name, align_expression(rhs, var_axes.get(name), var_axes, sizes))
         for name, rhs in ordered_observed
@@ -3067,9 +3077,17 @@ def _align_named_operands(
         ):
             target = var_axes.get(lhs.args[0])
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
-        new_rhs = align_expression(eq.rhs, target, var_axes, sizes) if target else eq.rhs
+        new_rhs = eq.rhs
+        if target:
+            new_rhs = align_expression(_repeat_singletons(eq.rhs, target), target, var_axes, sizes)
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
+
+
+def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
+    """``rhs`` with each singleton output index of an aggregation on its value
+    path repeated along the result's axis (esm-spec §4.3.1)."""
+    return place_in_frame(rhs, list(axes), by_name=False) if axes else rhs
 
 
 def _refuse_unalignable_operand(

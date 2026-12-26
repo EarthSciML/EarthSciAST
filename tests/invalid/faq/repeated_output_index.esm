@@ -1,0 +1,60 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "RepeatedOutputIndex",
+    "description": "A `faq` whose `output_idx` names the symbol `g` twice: one loop cannot give two axes different indices. Rejected with `repeated_output_index` (esm-spec §4.3.1).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "RepeatedOutputIndex": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g",
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "lev"
+              }
+            },
+            "expr": "g"
+          }
+        }
+      ]
+    }
+  }
+}

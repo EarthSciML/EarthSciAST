@@ -6,10 +6,14 @@
 //! as one equation. At flatten, where the extents are known, the regions
 //! their left-hand sides write must also cover the index space with no gap
 //! and no overlap. A bounding-box tree prunes overlap queries on all axes,
-//! and the volume check never enumerates elements.
+//! arithmetic on starts and steps decides whether two stepped axes share an
+//! index, and counts of written elements locate a gap, so no check enumerates
+//! elements.
 
 use crate::Expr;
+use crate::operator_refs::Instances;
 use crate::types::{ExpressionNode, RangeSpec};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// The variable a left-hand side writes, and whether it writes it element by
@@ -31,14 +35,119 @@ pub(crate) fn lhs_target(lhs: &Expr) -> Option<(&str, bool)> {
     }
 }
 
+/// The indices `lo, lo + step, …, hi` along one axis: `hi` is one of them,
+/// `step` is positive, and it is 1 when there is a single index. Empty when
+/// `hi < lo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Axis {
+    lo: i64,
+    hi: i64,
+    step: i64,
+}
+
+impl Axis {
+    const fn dense(lo: i64, hi: i64) -> Self {
+        Self { lo, hi, step: 1 }
+    }
+
+    /// The indices of `[start, step, stop]`; `None` for a zero step.
+    fn stepped(start: i64, step: i64, stop: i64) -> Option<Self> {
+        let span = i128::from(stop) - i128::from(start);
+        if step == 0 {
+            return None;
+        }
+        if span.signum() * i128::from(step.signum()) < 0 {
+            return Some(Self::dense(start, start.checked_sub(1)?));
+        }
+        // Between `start` and `stop`, so it fits.
+        let last = (i128::from(start) + span / i128::from(step) * i128::from(step)) as i64;
+        Some(Self {
+            lo: start.min(last),
+            hi: start.max(last),
+            step: if last == start {
+                1
+            } else {
+                step.checked_abs()?
+            },
+        })
+    }
+
+    fn shifted(self, offset: i64) -> Option<Self> {
+        Some(Self {
+            lo: self.lo.checked_add(offset)?,
+            hi: self.hi.checked_add(offset)?,
+            ..self
+        })
+    }
+
+    const fn is_empty(self) -> bool {
+        self.hi < self.lo
+    }
+
+    /// How many indices the axis holds, up to `upto`.
+    fn count(self, upto: i64) -> u128 {
+        let last = i128::from(self.hi.min(upto));
+        let span = last - i128::from(self.lo);
+        if span < 0 {
+            0
+        } else {
+            (span / i128::from(self.step) + 1) as u128
+        }
+    }
+
+    /// The axes' extents meet; when neither has a step, so do the axes.
+    const fn extent_meets(self, other: Self) -> bool {
+        self.lo <= other.hi && other.lo <= self.hi
+    }
+
+    /// The smallest index two axes share. This one's indices are `lo + step·k`;
+    /// those the other's step also reaches recur every least common multiple of
+    /// the two steps.
+    fn first_common(self, other: Self) -> Option<i64> {
+        let first = self.lo.max(other.lo);
+        let last = self.hi.min(other.hi);
+        if first > last {
+            return None;
+        }
+        if self.step == 1 && other.step == 1 {
+            return Some(first);
+        }
+        let [lo, step, other_lo, other_step] =
+            [self.lo, self.step, other.lo, other.step].map(i128::from);
+        let (divisor, inverse) = gcd_and_inverse(step, other_step);
+        if (other_lo - lo) % divisor != 0 {
+            return None;
+        }
+        // Each product is below the product of the two steps, so below 2^126.
+        let period = other_step / divisor;
+        let k =
+            ((other_lo - lo) / divisor).rem_euclid(period) * inverse.rem_euclid(period) % period;
+        let first = i128::from(first);
+        let index = first + (lo + k * step - first).rem_euclid(step * period);
+        (index <= i128::from(last)).then_some(index as i64)
+    }
+}
+
+/// `(g, x)` with `g` the greatest common divisor of `a` and `m`, both positive,
+/// and `a·x ≡ g (mod m)`.
+fn gcd_and_inverse(a: i128, m: i128) -> (i128, i128) {
+    let (mut r, mut x) = ((a, m), (1, 0));
+    while r.1 != 0 {
+        let q = r.0 / r.1;
+        r = (r.1, r.0 - q * r.1);
+        x = (x.1, x.0 - q * x.1);
+    }
+    (r.0, x.0)
+}
+
 /// The region of an arrayed unknown one left-hand side writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Region {
     /// Every element: a whole-variable left-hand side (`u`, `D(u)`).
     Whole,
-    /// The box `[lo, hi]` on each axis, inclusive.
-    Box(Vec<[i64; 2]>),
-    /// A form §4.9.4 does not analyse (a stepped or ragged range, a
+    /// The box of elements whose index is on each axis.
+    Box(Vec<Axis>),
+    /// A form §4.9.4 does not analyse (a ragged range, a
     /// subscript that is neither an integer literal nor `s`, `s + c`, `s - c`).
     Unanalysable,
 }
@@ -71,7 +180,7 @@ fn element_box(node: &ExpressionNode) -> Region {
     subscripts
         .iter()
         .map(|s| match s {
-            Expr::Integer(k) => Some([*k, *k]),
+            Expr::Integer(k) => Some(Axis::dense(*k, *k)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()
@@ -98,12 +207,12 @@ fn shifted_index(subscript: &Expr) -> Option<(&str, i64)> {
 /// The box a `faq` left-hand side writes: its `expr` is `index(u, …)` (or
 /// its `D`), each subscript an output index shifted by an integer literal,
 /// every output index used exactly once and ranging over `[start, stop]`,
-/// `[start, 1, stop]`, or a declared `interval` index set without `of`.
+/// `[start, step, stop]`, or a declared `interval` index set without `of`.
 fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -> Region {
     fn analyse(
         node: &ExpressionNode,
         interval_size: &dyn Fn(&str) -> Option<i64>,
-    ) -> Option<Vec<[i64; 2]>> {
+    ) -> Option<Vec<Axis>> {
         if !node.args.is_empty() {
             return None;
         }
@@ -131,15 +240,275 @@ fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -
             if !outputs.iter().any(|o| o == s) || !used.insert(s) {
                 return None;
             }
-            let [start, stop] = match ranges.get(s)? {
-                RangeSpec::IndexSetRef { from, of: None } => [1, interval_size(from)?],
-                other => other.bounds()?,
+            let axis = match *ranges.get(s)? {
+                RangeSpec::Interval([start, stop]) => Axis::stepped(start, 1, stop)?,
+                RangeSpec::Strided([start, step, stop]) => Axis::stepped(start, step, stop)?,
+                RangeSpec::IndexSetRef { ref from, of: None } => {
+                    Axis::dense(1, interval_size(from)?)
+                }
+                _ => return None,
             };
-            boxed.push([start.checked_add(c)?, stop.checked_add(c)?]);
+            boxed.push(axis.shifted(c)?);
         }
         (used.len() == outputs.len()).then_some(boxed)
     }
     analyse(node, interval_size).map_or(Region::Unanalysable, Region::Box)
+}
+
+/// `lhs` with its loops written on it, or `None` when it has none to write. The
+/// subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by
+/// its right-hand side, read through references (esm-spec §6.3.1), so its left-hand
+/// side alone is `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
+/// subscript reads a loop symbol, a name with no dot, that nothing binds this way.
+pub(crate) fn with_own_loops<'e>(
+    lhs: &'e Expr,
+    rhs: &Expr,
+    operators: &Instances,
+) -> Option<Cow<'e, Expr>> {
+    let Expr::Operator(index) = lhs else {
+        return Some(Cow::Borrowed(lhs));
+    };
+    let subscripts = index.args.get(1..).unwrap_or_default();
+    if index.op != "index" || !subscripts.iter().any(reads_loop_symbol) {
+        return Some(Cow::Borrowed(lhs));
+    }
+    let array = operators.expanded_root(rhs);
+    let Expr::Operator(faq) = array.as_ref() else {
+        return None;
+    };
+    let outputs = faq.output_idx.as_ref()?;
+    if !crate::faq::is_faq_op(&faq.op)
+        || !matches!(index.args[0], Expr::Variable(_))
+        || outputs.len() != subscripts.len()
+    {
+        return None;
+    }
+    let declared = faq.ranges.as_ref()?;
+    let ranges = (outputs.iter().zip(subscripts))
+        .map(|(s, subscript)| {
+            let named = matches!(subscript, Expr::Variable(name) if name == s);
+            named.then(|| Some((s.clone(), declared.get(s)?.clone())))?
+        })
+        .collect::<Option<_>>()?;
+    Some(Cow::Owned(Expr::operator(ExpressionNode {
+        op: "faq".to_string(),
+        output_idx: Some(outputs.clone()),
+        ranges: Some(ranges),
+        expr: Some(Box::new(lhs.clone())),
+        ..Default::default()
+    })))
+}
+
+/// Whether `subscript` reads a name with no dot. In a flattened equation a
+/// declared name has one.
+fn reads_loop_symbol(subscript: &Expr) -> bool {
+    match subscript {
+        Expr::Variable(name) => !name.contains('.'),
+        Expr::Operator(node) => node.args.iter().any(reads_loop_symbol),
+        _ => false,
+    }
+}
+
+/// Whether the left-hand sides `a` and `b` write the same elements of one
+/// variable in the same loops, so their right-hand sides add element by element
+/// (esm-libraries-spec §4.7.1 step 3).
+///
+/// Both name the same variable, whose declared `shape` is given when it has
+/// one. Equal left-hand sides do, and two whole-variable ones. A whole-variable
+/// and a per-cell one do when the per-cell one runs over the whole variable, one
+/// loop per axis in axis order. Two per-cell ones do when, pairing their output
+/// indices in order, the ranges visit the same indices in the same order and the
+/// subscripts are equal. A form this cannot decide does not.
+pub(crate) fn same_cells(
+    a: &Expr,
+    b: &Expr,
+    shape: Option<&[String]>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> bool {
+    let shape = shape.filter(|s| !s.is_empty());
+    match (writes_whole_variable(a), writes_whole_variable(b)) {
+        _ if a == b => true,
+        (true, true) => true,
+        (true, false) => Cells::of(b).is_some_and(|c| c.is_whole_variable(shape, interval_size)),
+        (false, true) => Cells::of(a).is_some_and(|c| c.is_whole_variable(shape, interval_size)),
+        (false, false) => match (Cells::of(a), Cells::of(b)) {
+            (Some(a), Some(b)) => a.same_as(&b, shape, interval_size),
+            _ => false,
+        },
+    }
+}
+
+/// `x` or `D(x)`, not an element or a per-cell form.
+pub(crate) fn writes_whole_variable(lhs: &Expr) -> bool {
+    matches!(strip_derivative(lhs), Some(Expr::Variable(_)))
+}
+
+/// `lhs` without one enclosing `D`.
+fn strip_derivative(lhs: &Expr) -> Option<&Expr> {
+    match lhs {
+        Expr::Operator(node) if node.op == "D" => node.args.first(),
+        _ => Some(lhs),
+    }
+}
+
+/// A per-cell left-hand side: the output indices of its `faq` with their ranges
+/// (none for `index(u, …)`), and the subscripts of the variable.
+struct Cells<'e> {
+    loops: Vec<(&'e str, &'e RangeSpec)>,
+    subscripts: &'e [Expr],
+}
+
+impl<'e> Cells<'e> {
+    /// `lhs` read as a per-cell write; `None` when it is not one, or its `faq`
+    /// does more than range over its output indices.
+    fn of(lhs: &'e Expr) -> Option<Self> {
+        let mut node = strip_derivative(lhs)?;
+        let mut loops = Vec::new();
+        if let Expr::Operator(faq) = node
+            && crate::faq::is_faq_op(&faq.op)
+        {
+            if faq.filter.is_some() || faq.join.is_some() || faq.key.is_some() {
+                return None;
+            }
+            let ranges = faq.ranges.as_ref()?;
+            for s in faq.output_idx.as_ref()? {
+                loops.push((s.as_str(), ranges.get(s)?));
+            }
+            let distinct: HashSet<&str> = loops.iter().map(|(s, _)| *s).collect();
+            if distinct.len() != loops.len() || ranges.len() != loops.len() {
+                return None;
+            }
+            node = strip_derivative(faq.expr.as_deref()?)?;
+        }
+        let Expr::Operator(index) = node else {
+            return None;
+        };
+        match index.args.split_first() {
+            Some((Expr::Variable(_), subscripts))
+                if index.op == "index" && !subscripts.is_empty() =>
+            {
+                Some(Self { loops, subscripts })
+            }
+            _ => None,
+        }
+    }
+
+    fn is_whole_variable(
+        &self,
+        shape: Option<&[String]>,
+        interval_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> bool {
+        self.subscripts.len() == self.loops.len()
+            && shape.is_none_or(|s| s.len() == self.loops.len())
+            && self.loops.iter().zip(self.subscripts).enumerate().all(
+                |(axis, ((s, range), subscript))| {
+                    shifted_index(subscript) == Some((s, 0))
+                        && match (shape, range) {
+                            (Some(shape), _) => {
+                                let whole = RangeSpec::IndexSetRef {
+                                    from: shape[axis].clone(),
+                                    of: None,
+                                };
+                                same_range(&whole, range, Some(&shape[axis]), interval_size)
+                            }
+                            (None, RangeSpec::IndexSetRef { of: None, .. }) => true,
+                            // No declared extent: a range that starts at 1 may
+                            // be all of it.
+                            (None, _) => visited(range, None, interval_size)
+                                .is_some_and(|(x, down)| !down && (x.lo, x.step) == (1, 1)),
+                        }
+                },
+            )
+    }
+
+    fn same_as(
+        &self,
+        other: &Self,
+        shape: Option<&[String]>,
+        interval_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> bool {
+        if self.loops.len() != other.loops.len() || self.subscripts.len() != other.subscripts.len()
+        {
+            return false;
+        }
+        let paired: HashMap<String, Expr> = (other.loops.iter().zip(&self.loops))
+            .map(|((theirs, _), (ours, _))| (theirs.to_string(), Expr::Variable(ours.to_string())))
+            .collect();
+        self.subscripts.iter().zip(other.subscripts).all(|(x, y)| {
+            let y = crate::substitute::substitute(y, &paired);
+            *x == y || shifted_index(x).is_some_and(|x| shifted_index(&y) == Some(x))
+        }) && (self.loops.iter().zip(&other.loops)).all(|((s, ours), (_, theirs))| {
+            let theirs = renamed_range(theirs, &paired);
+            same_range(ours, &theirs, self.axis_set(s, shape), interval_size)
+        })
+    }
+
+    /// The index set `shape` names on the axis `s` subscripts.
+    fn axis_set<'s>(&self, s: &str, shape: Option<&'s [String]>) -> Option<&'s str> {
+        let shape = shape.filter(|shape| shape.len() == self.subscripts.len())?;
+        let axis = self
+            .subscripts
+            .iter()
+            .position(|sub| shifted_index(sub).is_some_and(|(name, _)| name == s))?;
+        Some(&shape[axis])
+    }
+}
+
+/// `range` with the parents its `of` names renamed.
+fn renamed_range(range: &RangeSpec, names: &HashMap<String, Expr>) -> RangeSpec {
+    match range {
+        RangeSpec::IndexSetRef { from, of: Some(of) } => RangeSpec::IndexSetRef {
+            from: from.clone(),
+            of: Some(
+                of.iter()
+                    .map(|s| match names.get(s) {
+                        Some(Expr::Variable(name)) => name.clone(),
+                        _ => s.clone(),
+                    })
+                    .collect(),
+            ),
+        },
+        _ => range.clone(),
+    }
+}
+
+/// Two ranges visit the same indices in the same order. Two that both name an
+/// index set name the same one: a `faq` aligns by the names of its sets
+/// (esm-spec §4.3.4), not by their sizes.
+fn same_range(
+    a: &RangeSpec,
+    b: &RangeSpec,
+    axis: Option<&str>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> bool {
+    match (a, b) {
+        (RangeSpec::IndexSetRef { .. }, RangeSpec::IndexSetRef { .. }) => a == b,
+        _ => {
+            let indices = visited(a, axis, interval_size);
+            indices.is_some() && indices == visited(b, axis, interval_size)
+        }
+    }
+}
+
+/// The indices a range visits, and whether in falling order. A
+/// `{"from": <set>}` range is read only when `set` is the axis's own, or the
+/// axis has none.
+fn visited(
+    range: &RangeSpec,
+    axis: Option<&str>,
+    interval_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<(Axis, bool)> {
+    match range {
+        RangeSpec::Interval([start, stop]) => Some((Axis::stepped(*start, 1, *stop)?, false)),
+        RangeSpec::Strided([start, step, stop]) => {
+            let indices = Axis::stepped(*start, *step, *stop)?;
+            Some((indices, *step < 0 && indices.lo < indices.hi))
+        }
+        RangeSpec::IndexSetRef { from, of: None } if axis.is_none_or(|set| set == from) => {
+            Some((Axis::dense(1, interval_size(from)?), false))
+        }
+        _ => None,
+    }
 }
 
 /// Why the regions writing one arrayed unknown do not cover its index space
@@ -169,7 +538,7 @@ pub(crate) enum CoverDefect {
 /// cover of such an unknown is not checked.
 pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Option<CoverDefect> {
     let mut wholes: Vec<usize> = Vec::new();
-    let mut boxes: Vec<(usize, &[[i64; 2]])> = Vec::new();
+    let mut boxes: Vec<(usize, &[Axis])> = Vec::new();
     for (i, region) in regions.iter().enumerate() {
         match region {
             Region::Unanalysable => return None,
@@ -184,14 +553,14 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
         return None;
     }
     // A box empty on some axis writes nothing.
-    boxes.retain(|(_, b)| b.iter().all(|[lo, hi]| lo <= hi));
-    let space: Vec<[i64; 2]> = match declared {
-        Some(sizes) => sizes.iter().map(|&n| [1, n]).collect(),
+    boxes.retain(|(_, b)| !b.iter().any(|axis| axis.is_empty()));
+    let space: Vec<Axis> = match declared {
+        Some(sizes) => sizes.iter().map(|&n| Axis::dense(1, n)).collect(),
         None => (0..rank.unwrap_or(0))
             .map(|d| {
-                let lo = boxes.iter().map(|(_, b)| b[d][0]).min().unwrap_or(1);
-                let hi = boxes.iter().map(|(_, b)| b[d][1]).max().unwrap_or(1);
-                [lo, hi]
+                let lo = boxes.iter().map(|(_, b)| b[d].lo).min().unwrap_or(1);
+                let hi = boxes.iter().map(|(_, b)| b[d].hi).max().unwrap_or(1);
+                Axis::dense(lo, hi)
             })
             .collect(),
     };
@@ -199,12 +568,12 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
     // An element past a declared extent is outside the space; an undeclared
     // space holds every element written by construction.
     for &(i, b) in &boxes {
-        let outside = |[lo, hi]: &[i64; 2], [first, last]: &[i64; 2]| lo < first || hi > last;
-        if b.iter().zip(&space).any(|(x, y)| outside(x, y)) {
+        let outside = |(x, axis): (&Axis, &Axis)| x.lo < axis.lo || x.hi > axis.hi;
+        if b.iter().zip(&space).any(outside) {
             let element = b
                 .iter()
                 .zip(&space)
-                .map(|([lo, hi], [first, _])| if lo < first { *lo } else { *hi })
+                .map(|(x, axis)| if x.lo < axis.lo { x.lo } else { x.hi })
                 .collect();
             return Some(CoverDefect::Outside {
                 element,
@@ -215,7 +584,7 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
 
     // A whole-variable equation covers everything, so anything else overlaps it.
     if let Some(&whole) = wholes.first() {
-        let lower_corner = || -> Vec<i64> { space.iter().map(|[first, _]| *first).collect() };
+        let lower_corner = || -> Vec<i64> { space.iter().map(|axis| axis.lo).collect() };
         return match (wholes.get(1), boxes.first()) {
             (Some(&second), _) => Some(CoverDefect::Overlap {
                 element: lower_corner(),
@@ -223,7 +592,7 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
                 second,
             }),
             (None, Some(&(i, b))) => Some(CoverDefect::Overlap {
-                element: b.iter().map(|[lo, _]| *lo).collect(),
+                element: b.iter().map(|axis| axis.lo).collect(),
                 first: whole.min(i),
                 second: whole.max(i),
             }),
@@ -238,10 +607,10 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
     }
 
     // Preserve the first-axis sweep order for overlap diagnostics.
-    boxes.sort_by_key(|(i, b)| (b[0][0], *i));
+    boxes.sort_by_key(|(i, b)| (b[0].lo, *i));
     if boxes
         .windows(2)
-        .any(|pair| pair[0].1[0][1] >= pair[1].1[0][0])
+        .any(|pair| pair[0].1[0].hi >= pair[1].1[0].lo)
     {
         let mut order: Vec<_> = (0..boxes.len()).collect();
         let index = BoxIndex::build(&boxes, &mut order, 0);
@@ -250,7 +619,7 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
             if other < rank {
                 let (j, a) = boxes[other];
                 return Some(CoverDefect::Overlap {
-                    element: a.iter().zip(b).map(|(x, y)| x[0].max(y[0])).collect(),
+                    element: common_element(a, b).expect("the index found them to meet"),
                     first: i.min(j),
                     second: i.max(j),
                 });
@@ -268,17 +637,22 @@ pub(crate) fn check_cover(regions: &[Region], declared: Option<&[i64]>) -> Optio
         return None;
     }
     Some(CoverDefect::Gap {
-        element: first_gap(
-            &boxes.iter().map(|(_, b)| *b).collect::<Vec<_>>(),
-            &space,
-            0,
-        ),
+        element: first_gap(boxes.iter().map(|(_, b)| *b).collect(), &space),
     })
+}
+
+/// The lowest element two boxes share.
+fn common_element(a: &[Axis], b: &[Axis]) -> Option<Vec<i64>> {
+    a.iter().zip(b).map(|(x, y)| x.first_common(*y)).collect()
+}
+
+fn is_dense(b: &[Axis]) -> bool {
+    b.iter().all(|axis| axis.step == 1)
 }
 
 /// Certify an exact strip partition by chaining intervals along its only
 /// varying axis. Invalid partitions go through the usual diagnostic sweep.
-fn strips_cover(boxes: &[(usize, &[[i64; 2]])], space: &[[i64; 2]]) -> bool {
+fn strips_cover(boxes: &[(usize, &[Axis])], space: &[Axis]) -> bool {
     let [(_, first), _, ..] = boxes else {
         return false;
     };
@@ -289,19 +663,24 @@ fn strips_cover(boxes: &[(usize, &[[i64; 2]])], space: &[[i64; 2]]) -> bool {
     for &(_, b) in boxes {
         #[cfg(test)]
         tests::VISITS.with(|visits| visits.set(visits.get() + 1));
-        if b.iter()
-            .zip(space)
-            .enumerate()
-            .any(|(d, (a, s))| d != axis && a != s)
+        if !is_dense(b)
+            || b.iter()
+                .zip(space)
+                .enumerate()
+                .any(|(d, (a, s))| d != axis && a != s)
         {
             return false;
         }
-        let [lo, hi] = b[axis];
+        let Axis { lo, hi, .. } = b[axis];
         if ends.insert(lo, hi).is_some() {
             return false;
         }
     }
-    let [mut next, last] = space[axis];
+    let Axis {
+        lo: mut next,
+        hi: last,
+        ..
+    } = space[axis];
     for remaining in (0..boxes.len()).rev() {
         #[cfg(test)]
         tests::VISITS.with(|visits| visits.set(visits.get() + 1));
@@ -316,10 +695,9 @@ fn strips_cover(boxes: &[(usize, &[[i64; 2]])], space: &[[i64; 2]]) -> bool {
     false
 }
 
-fn volume(b: &[[i64; 2]]) -> u128 {
-    b.iter().fold(1, |v, &[lo, hi]| {
-        v.saturating_mul((i128::from(hi) - i128::from(lo) + 1).max(0) as u128)
-    })
+fn volume(b: &[Axis]) -> u128 {
+    b.iter()
+        .fold(1, |v, axis| v.saturating_mul(axis.count(axis.hi)))
 }
 
 /// A balanced k-d tree of the 2d endpoint coordinates of d-dimensional boxes.
@@ -327,29 +705,35 @@ fn volume(b: &[[i64; 2]]) -> u128 {
 /// at most the query's upper endpoint, and each upper endpoint at least the
 /// query's lower endpoint. Only nodes cut by a query boundary need descent,
 /// giving O(n^(1 - 1/(2d))) visits per query for fixed d. Each fully contained
-/// node returns its earliest sweep rank directly.
+/// node returns its earliest sweep rank directly. Two stepped boxes can
+/// interleave, so a node holding one (`dense` is false) is searched to its leaves.
 struct BoxIndex {
-    bounds: Vec<[i64; 2]>,
-    inner: Vec<[i64; 2]>,
+    bounds: Vec<Axis>,
+    inner: Vec<Axis>,
     earliest: usize,
+    dense: bool,
     children: Option<Box<[Self; 2]>>,
 }
 
 impl BoxIndex {
-    fn build(boxes: &[(usize, &[[i64; 2]])], order: &mut [usize], depth: usize) -> Self {
+    fn build(boxes: &[(usize, &[Axis])], order: &mut [usize], depth: usize) -> Self {
         if let [rank] = *order {
             return Self {
                 bounds: boxes[rank].1.to_vec(),
                 inner: boxes[rank].1.to_vec(),
                 earliest: rank,
+                dense: is_dense(boxes[rank].1),
                 children: None,
             };
         }
         let rank = boxes[order[0]].1.len();
         let axis = depth % rank;
-        let end = (depth / rank) % 2;
+        let upper = (depth / rank) % 2 == 1;
         let mid = order.len() / 2;
-        order.select_nth_unstable_by_key(mid, |&i| boxes[i].1[axis][end]);
+        order.select_nth_unstable_by_key(mid, |&i| {
+            let axis = boxes[i].1[axis];
+            if upper { axis.hi } else { axis.lo }
+        });
         let (left, right) = order.split_at_mut(mid);
         let left = Self::build(boxes, left, depth + 1);
         let right = Self::build(boxes, right, depth + 1);
@@ -357,86 +741,68 @@ impl BoxIndex {
             .bounds
             .iter()
             .zip(&right.bounds)
-            .map(|(a, b)| [a[0].min(b[0]), a[1].max(b[1])])
+            .map(|(a, b)| Axis::dense(a.lo.min(b.lo), a.hi.max(b.hi)))
             .collect();
         let inner = left
             .inner
             .iter()
             .zip(&right.inner)
-            .map(|(a, b)| [a[0].max(b[0]), a[1].min(b[1])])
+            .map(|(a, b)| Axis::dense(a.lo.max(b.lo), a.hi.min(b.hi)))
             .collect();
         Self {
             bounds,
             inner,
             earliest: left.earliest.min(right.earliest),
+            dense: left.dense && right.dense,
             children: Some(Box::new([left, right])),
         }
     }
 
-    fn first_before(&self, b: &[[i64; 2]], before: usize) -> usize {
+    fn first_before(&self, b: &[Axis], before: usize) -> usize {
         #[cfg(test)]
         tests::VISITS.with(|visits| visits.set(visits.get() + 1));
-        if self.earliest >= before
-            || !self
-                .bounds
-                .iter()
-                .zip(b)
-                .all(|(x, y)| x[0] <= y[1] && y[0] <= x[1])
-        {
+        let meets = |bounds: &[Axis]| bounds.iter().zip(b).all(|(x, y)| x.extent_meets(*y));
+        if self.earliest >= before || !meets(&self.bounds) {
             return before;
         }
-        if self
-            .inner
-            .iter()
-            .zip(b)
-            .all(|(x, y)| x[0] <= y[1] && y[0] <= x[1])
-        {
+        if self.dense && is_dense(b) && meets(&self.inner) {
             return self.earliest;
         }
-        let [left, right] = self.children.as_deref().expect("leaf already matched");
+        let Some([left, right]) = self.children.as_deref() else {
+            return match common_element(&self.bounds, b) {
+                Some(_) => self.earliest,
+                None => before,
+            };
+        };
         right.first_before(b, left.first_before(b, before))
     }
 }
 
-/// Track projected volumes at slab boundaries, then recurse only into the
-/// first deficient slab. Axes are visited in order for a lexicographic witness.
-fn first_gap(boxes: &[&[[i64; 2]]], space: &[[i64; 2]], axis: usize) -> Vec<i64> {
-    let [lo, hi] = space[axis];
-    let mut events = vec![(lo, true, 0)];
-    for b in boxes {
-        let [start, end] = b[axis];
-        let projected = volume(&b[axis + 1..]);
-        events.push((start, true, projected));
-        if end < hi {
-            events.push((end + 1, false, projected));
-        }
-    }
-    events.sort_unstable_by_key(|event| event.0);
-    let target = volume(&space[axis + 1..]);
-    let mut covered = 0;
-    for group in events.chunk_by(|a, b| a.0 == b.0) {
-        let at = group[0].0;
-        for &(_, entering, projected) in group {
-            if entering {
-                covered += projected;
+/// The first element of `space` that none of the disjoint `boxes` inside it
+/// writes, given that they fall short of its volume. The shortfall of the slabs
+/// up to an index only grows with the index, so bisection finds the first slab
+/// with a gap on each axis in turn, however long the axis is.
+fn first_gap(mut boxes: Vec<&[Axis]>, space: &[Axis]) -> Vec<i64> {
+    let mut element = Vec::with_capacity(space.len());
+    for (d, &axis) in space.iter().enumerate() {
+        let target = volume(&space[d + 1..]);
+        let (mut lo, mut hi) = (axis.lo, axis.hi);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let written: u128 = boxes
+                .iter()
+                .map(|b| b[d].count(mid).saturating_mul(volume(&b[d + 1..])))
+                .fold(0, u128::saturating_add);
+            if written < axis.count(mid).saturating_mul(target) {
+                hi = mid;
             } else {
-                covered -= projected;
+                lo = mid + 1;
             }
         }
-        if covered < target {
-            let mut point = vec![at];
-            if axis + 1 < space.len() {
-                let slab: Vec<_> = boxes
-                    .iter()
-                    .copied()
-                    .filter(|b| b[axis][0] <= at && at <= b[axis][1])
-                    .collect();
-                point.extend(first_gap(&slab, space, axis + 1));
-            }
-            return point;
-        }
+        element.push(lo);
+        boxes.retain(|b| b[d].first_common(Axis::dense(lo, lo)).is_some());
     }
-    unreachable!("a gap search starts with a deficient volume");
+    element
 }
 
 /// `u[9]`, `u[2, 3]`, or `u` for an element of unknown rank.
@@ -448,12 +814,19 @@ pub(crate) fn element_label(name: &str, element: &[i64]) -> String {
     format!("{name}[{}]", subscripts.join(", "))
 }
 
-/// A region as written in a message: `[2..9]`, `[1..3, 4..4]`, or `whole`.
+/// A region as written in a message: `[2..9]`, `[1..3, 4..4]`,
+/// `[1..9 step 2]`, or `whole`.
 pub(crate) fn region_label(region: &Region) -> String {
     match region {
         Region::Whole => "whole".to_string(),
         Region::Box(b) => {
-            let axes: Vec<String> = b.iter().map(|[lo, hi]| format!("{lo}..{hi}")).collect();
+            let axes: Vec<String> = b
+                .iter()
+                .map(|Axis { lo, hi, step }| match step {
+                    1 => format!("{lo}..{hi}"),
+                    _ => format!("{lo}..{hi} step {step}"),
+                })
+                .collect();
             format!("[{}]", axes.join(", "))
         }
         Region::Unanalysable => "unanalysable".to_string(),
@@ -465,7 +838,7 @@ mod tests {
     use super::*;
 
     fn b(axes: &[[i64; 2]]) -> Region {
-        Region::Box(axes.to_vec())
+        Region::Box(axes.iter().map(|&[lo, hi]| Axis::dense(lo, hi)).collect())
     }
 
     #[test]

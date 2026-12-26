@@ -407,12 +407,16 @@ def mentions(node: Any, var: str) -> bool:
         return cache[var]
 
     found = False
+    seen: set[int] = set()
     stack: list[Any] = [node]
     while stack and not found:
         e = stack.pop()
         if _op(e) is None:
             found = _is_symbol(e, var)
             continue
+        if id(e) in seen:
+            continue
+        seen.add(id(e))
         stack.extend(_args(e))
         stack.extend(_side_fields(e))
         values = _field(e, "values")

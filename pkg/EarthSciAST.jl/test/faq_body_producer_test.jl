@@ -192,21 +192,14 @@ end
     end
 end
 
-@testset "ambiguous and incompatible producer reads are refused" begin
+@testset "an ambiguous producer read is refused" begin
     # Both k and j range over lev, so the producer's lev axis is ambiguous.
     contracting = _fbp_faq(
         jop("*", _fbp_prefix(), jidx("f", "j")), ["k"], Dict("k" => _fbp_lev, "j" => _fbp_lev)
     )
-    anonymous = _fbp_faq(jop("*", 2.0, "m"), ["m"], Dict("m" => [1, _FBP_N - 1]))
-    incompatible = _fbp_cell(jop("+", anonymous, jidx("g", "k")))
     for compiler in (:native, :interpreter)
-        for (rhs, code) in (
-                (contracting, "unevaluable_operator"),
-                (incompatible, "E_TREEWALK_BROADCAST_SHAPE"),
-            )
-            err = caught(() -> esm_problem(_fbp_doc(rhs), (0.0, 1.0); compiler))
-            @test err isa EarthSciAST.TreeWalkError
-            @test err.code == code
-        end
+        err = caught(() -> esm_problem(_fbp_doc(contracting), (0.0, 1.0); compiler))
+        @test err isa EarthSciAST.TreeWalkError
+        @test err.code == "unevaluable_operator"
     end
 end

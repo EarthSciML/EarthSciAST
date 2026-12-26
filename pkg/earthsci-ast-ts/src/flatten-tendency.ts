@@ -25,7 +25,7 @@ function isStructuralTimeDerivative(e: unknown): e is ExpressionNode {
 }
 
 /** The bare name a structural `D` differentiates, or `undefined`. */
-function derivativeTarget(e: Expression): string | undefined {
+export function structuralDerivativeTarget(e: Expression): string | undefined {
   if (!isStructuralTimeDerivative(e)) return undefined
   const arg = e.args[0]
   return typeof arg === 'string' ? arg : undefined
@@ -101,7 +101,7 @@ export function resolveRhsTimeDerivatives(flat: FlattenedSystem): void {
     timeInvariant: new Set(Object.keys(flat.parameters)),
   }
   for (const eq of flat.equations) {
-    const target = derivativeTarget(eq.lhs) ?? liftedTarget(eq)
+    const target = structuralDerivativeTarget(eq.lhs) ?? liftedTarget(eq)
     if (target !== undefined) {
       // A lifted state's tendency is its lifted right-hand side, the `faq` over
       // its index sets (esm-libraries-spec §4.7.5 step 3a).
@@ -121,7 +121,7 @@ export function resolveRhsTimeDerivatives(flat: FlattenedSystem): void {
     // `D(x)/dt ~ k*D(x, t)` and `y ~ D(y, t)` terminate as unresolved rather than
     // expand forever.
     const own =
-      derivativeTarget(eq.lhs) ??
+      structuralDerivativeTarget(eq.lhs) ??
       liftedTarget(eq) ??
       (typeof eq.lhs === 'string' ? eq.lhs : undefined)
     const active = own === undefined ? [] : [own]

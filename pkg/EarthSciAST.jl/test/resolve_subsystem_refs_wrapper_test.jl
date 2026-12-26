@@ -77,3 +77,17 @@ _rsw_json(x) = JSON3.read(JSON3.write(x), Dict{String, Any})
     # Guard the scan itself: an empty corpus would pass vacuously.
     @test checked >= 3
 end
+
+@testset "resolve_subsystem_refs! keeps what a coupling transform reaches (esm-spec §10.4)" begin
+    dir = joinpath(
+        TESTUTILS_REPO_ROOT, "tests", "conformance", "expression_templates",
+        "coupling_transform_mounted_receiver"
+    )
+    # The mount below the mounted assembly, written in the host.
+    raw = JSON3.read(read(joinpath(dir, "mounted_assembly.esm"), String), Dict{String, Any})
+    assembly = JSON3.read(read(joinpath(dir, "assembly.esm"), String), Dict{String, Any})
+    raw["models"]["Asm"] = assembly["models"]["Assembly"]
+    typed = EarthSciAST.coerce_esm_file(EarthSciAST._read_json_document(JSON3.write(raw)))
+    typed = resolve_subsystem_refs!(typed, dir)
+    @test collect(keys(typed.component_templates["models.Asm"])) == ["twice"]
+end

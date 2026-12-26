@@ -293,7 +293,7 @@ end
 # ---- phase 4 -----------------------------------------------------------------
 
 # The slots of state variable `name` in `layout`, or empty.
-function _ic_var_slots(layout::StateLayout, name::String)
+function _ic_var_slots(layout::StateLayout, name::String)::Vector{Int}
     s = get(layout, name, 0)
     s != 0 && return Int[s]
     b = _layout_block(layout, name)
@@ -302,7 +302,7 @@ function _ic_var_slots(layout::StateLayout, name::String)
 end
 
 # The slots a supplied-value map names (`initial_conditions`, the caller's `u0`).
-function _ic_supplied_slots(layout::StateLayout, n::Int, sup)
+function _ic_supplied_slots(layout::AbstractDict, n::Int, sup)::Set{Int}
     sup === nothing && return Set{Int}()
     sup isa AbstractVector && return Set{Int}(1:n)
     (sup isa AbstractDict && !isempty(sup)) || return Set{Int}()
@@ -401,7 +401,7 @@ end
 
 # The slots of `name` an explicit initial condition or a seed with right-hand
 # side `rhs` sets (`_ic_cover_cells`): a cell-assigning `faq`'s cells, else all.
-function _ic_cover_slots(layout::StateLayout, name::String, rhs::ASTExpr, sizes)
+function _ic_cover_slots(layout::StateLayout, name::String, rhs::ASTExpr, sizes)::Vector{Int}
     cells = _ic_cover_cells(rhs, sizes)
     if cells !== nothing
         b = _layout_block(layout, name)
@@ -491,7 +491,9 @@ function _ic_system_finish(
     end
     caller = Set{Int}()
     for z in _strip_algebraic_names()
-        union!(caller, setdiff(slots(z), known))
+        for s in slots(z)
+            s in known || push!(caller, s)
+        end
     end
     vars = String[]
     for i in members, m in eqs[i].mentions
@@ -523,7 +525,7 @@ function _ic_system_finish(
     if !(flow == n_eq == n_unk)
         dir = n_eq > n_unk ? "over-determined" : n_eq < n_unk ? "under-determined" :
             "without an assignment of one equation to each unknown"
-        undetermined = String[vars[v] for v in eachindex(vars) if var_left[v] > 0]
+        loose_names = String[vars[v] for v in eachindex(vars) if var_left[v] > 0]
         spare = String[
             first(_ic_text(eqs[members[k]].authored), 160) for k in eachindex(members) if eq_left[k] > 0
         ]
@@ -533,7 +535,7 @@ function _ic_system_finish(
                 "the initialization system is $(dir): $(n_eq) scalar equation(s), " *
                     "$(n_unk) scalar unknown(s) (esm-spec §11.4.3). " *
                     "Unknowns no equation determines: " *
-                    (isempty(undetermined) ? "none" : join(undetermined, ", ")) * ". " *
+                    (isempty(loose_names) ? "none" : join(loose_names, ", ")) * ". " *
                     "Equations no unknown is left for: " *
                     (isempty(spare) ? "none" : join(spare, "; ")) * "." *
                     (isempty(why) ? "" : " " * join(why, "; ") * ".") *

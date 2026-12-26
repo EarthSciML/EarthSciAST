@@ -2317,12 +2317,12 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
 }
 
 /// Mark the gathers of `expr` whose array, a `faq`
-/// or an operator reference, does not depend on the loop axes, so one evaluation of
+/// a reshape, or an operator reference, does not depend on the loop axes, so one evaluation of
 /// the array serves the whole loop.
 ///
 /// Only descend through elementwise operators, which introduce no bindings.
 /// Keep the gather AST intact for the tape's scatter and scan lowering.
-pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
+fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
     let Expr::Operator(node) = expr else { return };
     if crate::op_registry::is_elementwise_node(node) {
         for arg in &node.args {
@@ -2330,16 +2330,35 @@ pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut Eva
         }
     } else if node.op == "index"
         && let Some(base @ Expr::Operator(producer)) = node.args.first()
-        // A faq is materialized in full even for broadcast or shifted subscripts.
-        // References can probe individual cells, so only cache full traversals.
+        // Positional broadcasts traverse the leading axes, fixing singleton
+        // dimensions at one. Keep arbitrary reference probes lazy.
         && (crate::faq::is_faq_op(&producer.op)
+            || producer.op == "reshape"
             || (producer.op == crate::operator_refs::APPLY_OP
-                && node.args.len() == axes.len() + 1
-                && node.args[1..]
-                    .iter()
-                    .zip(axes)
-                    .all(|(a, axis)| matches!(a, Expr::Variable(v) if v == axis))))
+                && node.args.len() > 1
+                && node.args.len() <= axes.len() + 1
+                && node.args[1..].iter().zip(axes).all(|(a, axis)| {
+                    matches!(a, Expr::Integer(1)) || matches!(a, Expr::Variable(v) if v == axis)
+                })))
     {
+        // A literal one can also be an explicit probe into a large table.
+        // Only materialize a makearray for it if that axis really is singleton.
+        if producer.op == crate::operator_refs::APPLY_OP
+            && node.args[1..].contains(&Expr::Integer(1))
+            && let Ok(instance) = ctx.ops.instance_of_node(producer)
+            && let Expr::Operator(body) = &instance.body
+            && body.op == "makearray"
+        {
+            let shape = body
+                .regions
+                .as_deref()
+                .and_then(|r| crate::types::makearray_extent(r).ok());
+            if node.args[1..].iter().enumerate().any(|(d, arg)| {
+                matches!(arg, Expr::Integer(1)) && shape.as_ref().and_then(|s| s.get(d)) != Some(&1)
+            }) {
+                return;
+            }
+        }
         let reads = super::compile::initializer_reads(base, ctx.ops);
         if axes.iter().all(|axis| !reads.contains(axis)) {
             ctx.invariant_gathers
@@ -3304,8 +3323,9 @@ enum NestedBox {
     /// The body reaches no array-producing nested `faq` through elementwise
     /// operators.
     None,
-    /// Every one it reaches is over the output box: the same output index
-    /// symbols, in order, over the same ranges.
+    /// Every one it reaches is over the output box: the same ranges in order,
+    /// whatever its loops are called, unless it names an axis of the output box
+    /// in another position.
     Same,
     /// One it reaches is over another box (described).
     Other(String),
@@ -3336,7 +3356,12 @@ fn nested_faq_box(e: &Expr, cell: &CellBox) -> NestedBox {
         }
         VecOp::Aggregate => match faq_spec(node) {
             Some(spec) if !spec.ranges.is_empty() => {
-                if spec.idx_names == cell.names && spec.ranges[..] == cell.ranges[..] {
+                let aligned = spec
+                    .idx_names
+                    .iter()
+                    .zip(cell.names)
+                    .all(|(s, axis)| s == axis || !cell.names.contains(s));
+                if aligned && spec.ranges[..] == cell.ranges[..] {
                     NestedBox::Same
                 } else {
                     NestedBox::Other(format!(
@@ -5556,6 +5581,11 @@ impl<'s> FaqCells<'s> {
             .chain(contract_names.iter())
             .map(|n| (n.clone(), ctx.loop_binds.get(n).copied()))
             .collect();
+        // Nested aggregations may depend on outer loop bindings.
+        let outer_gathers = std::mem::take(&mut ctx.invariant_gathers);
+        if contract_names.is_empty() && !idx_names.is_empty() {
+            plan_invariant_gathers(body, idx_names, ctx);
+        }
         if let Some(scan) = scan {
             let (scan_lo, scan_hi) = ranges[scan.axis];
             // Sweep the scanned axis inside; every OTHER output axis is an
@@ -5681,6 +5711,7 @@ impl<'s> FaqCells<'s> {
                 );
             }
         }
+        ctx.invariant_gathers = outer_gathers;
         for (name, saved) in saved_binds {
             match saved {
                 Some(v) => {

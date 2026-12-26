@@ -30,6 +30,8 @@ EXPANDED = (
     "rewrite_in_template_body",
     "rule_writes_reference",
     "scalar_field_param",
+    "shadowed_match_scope",
+    "where_reads_variables",
     "template_instance_variants",
     "time_axis_in_definition",
     "two_div_two_meshes",
@@ -81,6 +83,7 @@ DOCUMENTS = (
     ("mount_host_rule", "expanded"),
 )
 DOCUMENT_ERRORS = (
+    ("operator_arity_mismatch/body_used_in_subsystem.esm", "operator_arity_mismatch"),
     ("coupling_transform_rule_and_import/axis_capture.esm", "unsupported_construct"),
     ("inject_coupling_entry/neg_target_unknown.esm", "operator_inject_target_unknown"),
     ("inject_coupling_entry/neg_target_is_loader.esm", "operator_inject_target_not_component"),
@@ -254,6 +257,77 @@ def check_mounted_transform(adapter):
             reloaded = run(adapter, *command, resolved)
         if reloaded.returncode or reloaded.stdout != mounted.stdout:
             raise AssertionError(f"{mode}: reload changed mounted rewrite bytes")
+
+
+def check_bound_name_constraint(adapter):
+    """A name its node binds (esm-spec §4.3 "Shadowing") names no declaration, so a
+    `where` on the declared shape rejects it (§9.6.1)."""
+
+    def sine(name):
+        return {"op": "sin", "args": [name]}
+
+    def fired(name):
+        return {"op": "+", "args": [5, name]}
+
+    def terms(free, bound):
+        """`z` outside any binder, under two binders of it, and under a node of
+        another operator, whose `var` binds nothing; and `y` beside a binder."""
+        loop = {"output_idx": ["z"], "ranges": {"z": {"from": "c"}}}
+        bounds = {"var": "z", "lower": 0, "upper": 1}
+        return [
+            free("z"),
+            {"op": "faq", "args": [], "expr": bound("z"), **loop},
+            {"op": "integral", "args": [bound("z")], **bounds},
+            {"op": "integral", "args": [free("y")], **bounds},
+            {"op": "transform", "args": [free("z")], "var": "z"},
+        ]
+
+    shaped = {"type": "unknown", "units": "1", "shape": ["c"]}
+    rule = {
+        "params": ["p"],
+        "match": sine("p"),
+        "where": {"p": {"shape": ["c"]}},
+        "body": fired("p"),
+    }
+    document = {
+        "esm": "2.7.0",
+        "metadata": {"name": "bound_name_constraint"},
+        "index_sets": {"c": {"kind": "interval", "size": 2}},
+        "models": {
+            "A": {
+                "variables": {"u": shaped, "y": shaped, "z": shaped},
+                "equations": [{"lhs": "u", "rhs": {"op": "+", "args": terms(sine, sine)}}],
+                "operators": {"scoped": rule},
+            }
+        },
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "bound_name.esm"
+        path.write_text(json.dumps(document))
+        actual = rewrite(adapter, path, "expanded")
+    if actual.returncode:
+        raise AssertionError(actual.stderr.decode().strip())
+    result = json.loads(actual.stdout)["equations"][0]["rhs"]["args"]
+    expected = terms(fired, sine)
+    if result != expected:
+        raise AssertionError(f"expected {expected!r}, got {result!r}")
+
+
+def check_captured_free_names(adapter):
+    """A loop may not capture a variable that a called body reads (esm-spec §9.6.3
+    constraint 5)."""
+    directory = CORPUS / "captured_free_name"
+    want = json.loads((directory / "expected.json").read_bytes())
+    refused = {name: want["code"] for name in want["load_refuses"]}
+    for name in want["load_refuses"] + want["valid"]:
+        actual = run(adapter, "rewrite-templates", "--document", directory / name)
+        code = json.loads(actual.stderr)["code"] if actual.returncode else None
+        if code != refused.get(name):
+            raise AssertionError(f"{name}: expected {refused.get(name)}, got {code}")
+    for name in want["flatten_refuses"]:
+        actual = run(adapter, "flatten", directory / name)
+        if not actual.returncode or json.loads(actual.stderr)["code"] != want["code"]:
+            raise AssertionError(f"{name}: expected {want['code']} at flatten")
 
 
 def check_reaction_mounts(adapter):
@@ -519,6 +593,8 @@ def main():
             failed.append(f"{fixture.relative_to(ROOT)}: {error}")
     checks = {
         "coupling transform using mounted receiver operators": check_mounted_transform,
+        "`where` on a name its node binds": check_bound_name_constraint,
+        "variables a loop captures": check_captured_free_names,
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,
         "negative index-set sizes": check_index_set_sizes,

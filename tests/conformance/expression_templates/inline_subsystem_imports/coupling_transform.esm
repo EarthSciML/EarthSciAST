@@ -1,0 +1,92 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "coupling_transform",
+    "description": "esm-spec \u00a710.4: a coupling transform into an inline subsystem resolves with the definitions in scope there, the subsystem's imports included, and its `match` rules fire in it. Asm.Sink.F_in is 2 * Src.F + Src.F * (2 * Src.F). No equation of Sink uses the import."
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "default": 5.0
+        }
+      },
+      "equations": []
+    },
+    "Asm": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1.0
+        }
+      ],
+      "subsystems": {
+        "Sink": {
+          "variables": {
+            "g": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "F_in": {
+              "type": "parameter",
+              "units": "1",
+              "default": 1.0
+            }
+          },
+          "operator_imports": [
+            {
+              "ref": "./components/scaling.esm"
+            }
+          ],
+          "equations": [
+            {
+              "lhs": "g",
+              "rhs": {
+                "op": "*",
+                "args": [
+                  "F_in",
+                  3.0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Asm.Sink.F_in",
+      "transform": {
+        "op": "+",
+        "args": [
+          {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scale_by",
+            "bindings": {
+              "x": "Src.F",
+              "c": 2.0
+            }
+          },
+          {
+            "op": "square_it",
+            "args": [
+              "Src.F"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

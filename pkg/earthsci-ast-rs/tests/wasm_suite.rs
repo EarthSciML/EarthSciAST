@@ -253,6 +253,7 @@ mod portable;
 #[wasm_bindgen_test]
 fn whole_columns_as_lanes() {
     portable::lanes::check_whole_columns();
+    portable::lanes::check_lanes_of_many_columns();
 }
 
 #[wasm_bindgen_test]
@@ -339,6 +340,7 @@ macro_rules! inline_tier {
 }
 
 inline_tier!(inline_broadcast_alignment, "broadcast_alignment");
+inline_tier!(inline_declared_shape_cover, "declared_shape_cover");
 inline_tier!(
     inline_scalar_operator_semantics,
     "scalar_operator_semantics"

@@ -92,6 +92,7 @@ __all__ = [
     "faq_bare_exempt_names",
     "first_unalignable_operand",
     "iter_named_operands",
+    "unaligned_operands",
     "unalignable_axes",
 ]
 
@@ -189,7 +190,25 @@ def iter_named_operands(expr: Any, var_axes: dict[str, tuple[str, ...]]):
             yield name, axes
 
 
-def _elementwise_names(expr: Any) -> Iterator[str]:
+def unaligned_operands(
+    expr: Any, var_axes: dict[str, tuple[str, ...]], target_axes: tuple[str, ...]
+) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """``(name, axes, extra)`` for each of :func:`iter_named_operands` that has
+    axes, ``extra``, the result does not, at every place it occurs."""
+    unaligned = {
+        name: (name, axes, extra)
+        for name in set(_elementwise_names(expr, once=True))
+        if (axes := var_axes.get(name)) and (extra := unalignable_axes(axes, target_axes))
+    }
+    if not unaligned:
+        return []
+    return [unaligned[name] for name in _elementwise_names(expr) if name in unaligned]
+
+
+def _elementwise_names(expr: Any, once: bool = False) -> Iterator[str]:
+    """The bare names on ``expr``'s elementwise value path, left to right; with
+    ``once``, a node object that occurs again is not entered again."""
+    seen: set[int] = set()
     stack = [expr]
     while stack:
         node = stack.pop()
@@ -198,6 +217,10 @@ def _elementwise_names(expr: Any) -> Iterator[str]:
             continue
         op, args = _op_and_args(node)
         if op is not None and op in ELEMENTWISE_OPS:
+            if once:
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
             stack.extend(reversed(args))
 
 
@@ -307,7 +330,7 @@ def promoted_axes(
     }
     order = TopologicalSorter(
         {
-            name: {ref for ref in _elementwise_names(rhs) if ref in definitions}
+            name: {ref for ref in _elementwise_names(rhs, once=True) if ref in definitions}
             for name, rhs in definitions.items()
         }
     )
@@ -389,10 +412,15 @@ def faq_bare_array_operands(
     if not shaped:
         return found
 
+    # The nodes, with the names bound around them, that hold no such read: one
+    # that occurs again under the same names holds none there either.
+    clean: set[tuple[int, frozenset[str]]] = set()
+
     def walk(node: Any, bound: frozenset[str]) -> None:
         op = _faq_field(node, "op")
-        if op is None or op == "apply_operator":
+        if op is None or op == "apply_operator" or (id(node), bound) in clean:
             return
+        outer, before = bound, len(found)
         if op == "faq":
             syms = set(_faq_field(node, "output_idx") or [])
             syms |= set((_faq_field(node, "ranges") or {}).keys())
@@ -402,13 +430,15 @@ def faq_bare_array_operands(
                 if part is None:
                     continue
                 seen: set[str] = set()
-                for name, axes in iter_named_operands(part, shaped):
-                    if name in bound or name in seen:
+                for name in _elementwise_names(part, once=True):
+                    if name not in shaped or name in bound or name in seen:
                         continue
                     seen.add(name)
-                    found.append((field_name, name, axes))
+                    found.append((field_name, name, shaped[name]))
         for child in _faq_children(node):
             walk(child, bound)
+        if len(found) == before:
+            clean.add((id(node), outer))
 
     walk(expr, frozenset())
     return found

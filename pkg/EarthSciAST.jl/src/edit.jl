@@ -67,7 +67,7 @@ function remove_variable(model::Model, name::String)::Model
     dependent_equations = Int[]
     for (i, eq) in enumerate(model.equations)
         lhs_vars = free_variables(eq.lhs)
-        rhs_vars = free_variables(eq.rhs)
+        rhs_vars = free_variables(in_left_hand_frame(eq.lhs, eq.rhs))
         if name in lhs_vars || name in rhs_vars
             push!(dependent_equations, i)
         end
@@ -200,6 +200,14 @@ function remove_equation(model::Model, lhs_pattern::ASTExpr)::Model
     throw(EditError("No equation found with LHS matching: $lhs_pattern"))
 end
 
+# `bindings` as they apply to the right-hand side of an equation: a `faq` on its
+# left-hand side binds its loop symbols there too (esm-spec §4.3).
+function _right_hand_bindings(lhs::ASTExpr, bindings)
+    loops = left_hand_loop_symbols(lhs)
+    any(s -> haskey(bindings, s), loops) || return bindings
+    return filter(p -> !(first(p) in loops), bindings)
+end
+
 """
     substitute_in_equations(model::Model, bindings::AbstractDict{<:AbstractString, <:ASTExpr}) -> Model
 
@@ -213,7 +221,7 @@ function substitute_in_equations(
     new_equations = [
         Equation(
             substitute(eq.lhs, bindings),
-            substitute(eq.rhs, bindings);
+            substitute(eq.rhs, _right_hand_bindings(eq.lhs, bindings));
             _comment = eq._comment
         )
             for eq in model.equations

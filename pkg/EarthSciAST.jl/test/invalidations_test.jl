@@ -1,24 +1,28 @@
 # Code the solver stack invalidates is compiled again on first use. In a fresh
 # process, count the EarthSciAST method instances that importing SciMLBase,
-# OrdinaryDiffEqTsit5 and ForwardDiff invalidates, against a limit about 20%
-# over the count measured on each Julia minor version. The count depends on the
-# flags the package images were built with, so it is taken only under the
-# default ones (`Pkg.test` adds `--check-bounds=yes` before Julia 1.13). The
-# instances counted are the ones the package's precompile workload compiled, so
-# it is taken only with the workload on. CI's `julia-checks` job runs this file
-# that way, in the environment test/invalidations/Project.toml.
+# OrdinaryDiffEqTsit5 and ForwardDiff invalidates, against a limit for each
+# Julia minor version. The count depends on the flags the package images were
+# built with, so it is taken only under the default ones (`Pkg.test` adds
+# `--check-bounds=yes` before Julia 1.13). The instances counted are the ones
+# the package's precompile workload compiled, so it is taken only with the
+# workload on. CI's `julia-checks` job runs this file that way, in the
+# environment test/invalidations/Project.toml.
 #
-# Each shaped unary operator adds an arm to the generated scalar-operator ladder
-# (`tree_walk/op_ladder.jl`) that the workload compiles, and an arm calls a
-# function that importing ForwardDiff extends with Dual methods. So a limit
-# rises with the operator registry and with the workload itself. The Julia 1.13
-# limit is set over 3645 instances, counted on 1.13.5 in CI (commit f4c6e7d42).
+# An instance is invalidated when it was inferred over an abstract type and a
+# package loaded later adds a method it could call. The usual source is
+# build-time code that knows the state, the parameters or a document value only
+# as `Any`: it reaches the evaluators through entry points that are inferred
+# only for concrete types (the 4-argument `_eval_node`,
+# `tree_walk/scalar_walk.jl`), and `Base` functions through `_dynamic` and the
+# loops beside it (`types.jl`). On Julia 1.13 the package then holds no such
+# instance, so that limit is not a margin over a measurement: it leaves room for
+# a few narrowly used code paths, not for one that most builds go through.
 using Test
 using EarthSciAST
 using OrdinaryDiffEqTsit5: Tsit5
 using SciMLBase
 
-const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 4400)
+const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 200)
 
 @testset "solver stack invalidations" begin
     limit = get(_INVALIDATION_LIMITS, VersionNumber(VERSION.major, VERSION.minor), nothing)

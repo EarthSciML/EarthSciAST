@@ -215,7 +215,7 @@ HTML_TEMPLATE = """
             <h1>ESM Format Cross-Language Conformance Report</h1>
             <div class="subtitle">
                 Generated on {timestamp}<br>
-                Languages tested: {languages_tested}<br>
+                Languages tested: {languages_tested}<br>{not_run}
                 Overall status: <span class="status {overall_status_class}">{overall_status}</span>
             </div>
         </div>
@@ -412,6 +412,7 @@ def generate_html_report(analysis_file: Path, output_file: Path):
     # Calculate derived metrics
     num_languages = len(languages_tested)
     languages_list = ", ".join(languages_tested)
+    not_run = ", ".join(analysis_data.get("not_run", []))
     critical_divergences = len(divergence_summary.get("critical_divergences", []))
     total_categories = 2
 
@@ -427,6 +428,7 @@ def generate_html_report(analysis_file: Path, output_file: Path):
     html_content = HTML_TEMPLATE.format(
         timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC"),
         languages_tested=languages_list,
+        not_run=f"\n                Not run: {not_run}<br>" if not_run else "",
         overall_status=overall_status,
         overall_status_class=overall_status_class,
         overall_score=overall_score,

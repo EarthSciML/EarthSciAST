@@ -4,7 +4,6 @@
 import argparse
 import importlib.util
 import json
-import math
 import struct
 import subprocess
 from pathlib import Path
@@ -75,7 +74,7 @@ def run_fixture(manifest_path, fixture):
                 **key,
                 "variable": entry["variable"],
                 "passed": INLINE.within(actual, entry["expected"], entry["rtol"], entry["atol"]),
-                "actual": actual if math.isfinite(actual) else str(actual),
+                "actual": INLINE.json_number(actual),
             }
         )
     return {"assertions": assertions}

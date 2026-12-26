@@ -1,0 +1,121 @@
+{
+  "fixture": "derivative_elementwise_application",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "decay",
+      "actual": 4.852245277701153
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "decay",
+      "actual": 4.852245277701153
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "decay",
+      "actual": 4.852245277701153
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "looked",
+      "actual": 9.999999999999995
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "looked",
+      "actual": 29.99999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "looked",
+      "actual": 79.99999999999996
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "summed",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "summed",
+      "actual": 62.49999999999997
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "summed",
+      "actual": 163.99999999999991
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "field",
+      "actual": 7.499999999999997
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "field",
+      "actual": 24.99999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "field",
+      "actual": 22.499999999999993
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "field",
+      "actual": 74.99999999999997
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "field",
+      "actual": 59.99999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "field",
+      "actual": 199.99999999999991
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 16,
+      "variable": "plain",
+      "actual": 1.9999999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 17,
+      "variable": "plain",
+      "actual": 4.999999999999997
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 18,
+      "variable": "plain",
+      "actual": 7.999999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 19,
+      "variable": "scalar",
+      "actual": 19.99999999999999
+    }
+  ]
+}

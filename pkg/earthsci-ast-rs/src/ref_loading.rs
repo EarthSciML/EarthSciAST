@@ -89,6 +89,7 @@ pub fn resolve_subsystem_refs_raw(
     let staged = resolve_mounts(value, base_path, &BTreeMap::new(), &[])?;
     // This seam has no §9.7.6 close of its own to defer past — it IS just ref
     // resolution — so the staged §4.7 contributions land immediately.
+    crate::lower_expression_templates::strip_mounted_marks(value);
     apply_staged_index_sets(value, &staged, &BTreeMap::new())
 }
 
@@ -183,7 +184,8 @@ pub(crate) fn resolve_mounts(
     let mut visited = HashSet::new();
     let root_precision =
         crate::precision::omitted_element_type(value.get("esm").and_then(Value::as_str));
-    walk_top_level(
+    let mut received = Received::by_component(value);
+    let staged = walk_top_level(
         value,
         &DocScope {
             base_path,
@@ -193,10 +195,173 @@ pub(crate) fn resolve_mounts(
             caller_env: &root_meta,
             enclosing_precision: root_precision,
         },
+        &mut received,
         &mut visited,
-        None,
         recorded_lifts,
-    )
+    )?;
+    for received in received.into_values() {
+        for t in received.transforms {
+            value["coupling"][t.entry]["transform"] = t.transform;
+        }
+    }
+    Ok(staged)
+}
+
+/// A coupling expression transform of the root document, received by a
+/// component being mounted.
+struct ReceivedTransform {
+    /// Its entry's position in the root's `coupling`.
+    entry: usize,
+    /// The entry's `to`, below the receiving component.
+    path: String,
+    transform: Value,
+}
+
+/// What a component being mounted receives from the root's coupling (esm-spec
+/// §10.4).
+#[derive(Default)]
+struct Received {
+    /// The transforms the component resolves, in place.
+    transforms: Vec<ReceivedTransform>,
+    /// Whether a `coupling_import` binds the component, so a transform not
+    /// known yet may ask for any of its definitions.
+    library: bool,
+    /// The transforms an enclosing component receives. It resolves them,
+    /// against a registry this component's definitions join.
+    reads: Vec<Value>,
+}
+
+impl Received {
+    /// What each top-level component of `document` receives.
+    fn by_component(document: &Value) -> BTreeMap<String, Received> {
+        let mut out: BTreeMap<String, Received> = BTreeMap::new();
+        let Some(root) = document.as_object() else {
+            return out;
+        };
+        for (entry, name, to, transform) in
+            crate::lower_expression_templates::variable_map_transforms(root)
+        {
+            out.entry(name.to_string())
+                .or_default()
+                .transforms
+                .push(ReceivedTransform {
+                    entry,
+                    path: to[name.len()..].to_string(),
+                    transform: transform.clone(),
+                });
+        }
+        for name in crate::lower_expression_templates::library_bound_components(root) {
+            out.entry(name.to_string()).or_default().library = true;
+        }
+        out
+    }
+
+    /// Every transform that may read the component's definitions.
+    fn expressions(&self) -> impl Iterator<Item = &Value> {
+        self.reads
+            .iter()
+            .chain(self.transforms.iter().map(|t| &t.transform))
+    }
+
+    /// The definitions of the mounted `component` a transform may read.
+    fn definitions_read(&self, component: &Value) -> Vec<String> {
+        let mut names = Vec::new();
+        if self.library {
+            let block = component.get("operators").and_then(Value::as_object);
+            names.extend(block.into_iter().flat_map(|b| b.keys().cloned()));
+        }
+        for transform in self.expressions() {
+            crate::lower_expression_templates::collect_apply_names(transform, &mut names);
+        }
+        names
+    }
+
+    /// Run `resolve` with what the component's subsystem `name` receives, and
+    /// keep the transforms as it leaves them.
+    fn with_subsystem<T>(&mut self, name: &str, resolve: impl FnOnce(&mut Received) -> T) -> T {
+        let reads = self.expressions().cloned().collect();
+        let prefix = format!(".{name}");
+        let is_below = |t: &ReceivedTransform| {
+            t.path
+                .strip_prefix(&prefix)
+                .is_some_and(|p| p.starts_with('.'))
+        };
+        let (mut transforms, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.transforms)
+            .into_iter()
+            .partition(is_below);
+        self.transforms = own;
+        for t in &mut transforms {
+            t.path.drain(..prefix.len());
+        }
+        let mut below = Received {
+            transforms,
+            library: self.library,
+            reads,
+        };
+        let out = resolve(&mut below);
+        self.transforms
+            .extend(below.transforms.into_iter().map(|t| ReceivedTransform {
+                path: format!("{prefix}{}", t.path),
+                ..t
+            }));
+        out
+    }
+
+    /// Lower the mounted leaf `comp` with the transforms its component `name`
+    /// receives as entries of its `coupling`, and take them back as that
+    /// lowering wrote them. The leaf's own coupling is not its component's to
+    /// resolve.
+    fn lower_leaf(&mut self, comp: &mut Value, name: &str) -> Result<(), DiagnosticError> {
+        use crate::lower_expression_templates::{declares_templates, lower_mounted_leaf};
+        if self.transforms.is_empty() || !declares_templates(comp) {
+            lower_mounted_leaf(comp)?;
+            return Ok(());
+        }
+        let entries: Vec<Value> = self
+            .transforms
+            .iter_mut()
+            .map(|t| {
+                serde_json::json!({
+                    "type": "variable_map",
+                    "to": format!("{name}{}", t.path),
+                    "transform": t.transform.take(),
+                })
+            })
+            .collect();
+        let own = std::mem::replace(&mut comp["coupling"], Value::Array(entries));
+        lower_mounted_leaf(comp)?;
+        for (i, t) in self.transforms.iter_mut().enumerate() {
+            t.transform = comp["coupling"][i]["transform"].take();
+        }
+        if own.is_null() {
+            comp.as_object_mut()
+                .expect("a document is an object")
+                .shift_remove("coupling");
+        } else {
+            comp["coupling"] = own;
+        }
+        Ok(())
+    }
+}
+
+/// The component of the leaf `comp` a mount `edge` takes: the one the edge's
+/// selector names, else the leaf's only one. Empty when it names none, which the
+/// mount form refuses.
+fn mounted_component_name(comp: &Value, edge: &Map<String, Value>) -> String {
+    let selected = [&MODEL_MOUNT, &REACTION_SYSTEM_MOUNT]
+        .iter()
+        .find_map(|form| edge.get(form.selector).and_then(Value::as_str));
+    if let Some(name) = selected {
+        return name.to_string();
+    }
+    let mut names = ["models", "reaction_systems"]
+        .iter()
+        .filter_map(|block| comp.get(block).and_then(Value::as_object))
+        .flat_map(|components| components.keys());
+    match (names.next(), names.next()) {
+        (Some(name), None) => name.clone(),
+        _ => String::new(),
+    }
 }
 
 /// A one-line rendering of an index-set declaration for the collision message
@@ -658,8 +823,8 @@ struct MountScope<'a> {
 fn walk_top_level(
     value: &mut Value,
     doc: &DocScope<'_>,
+    received: &mut BTreeMap<String, Received>,
     visited: &mut HashSet<PathBuf>,
-    receiver: Option<&ReceivingOperators<'_>>,
     recorded_lifts: &[crate::lift_record::LiftedMount],
 ) -> Result<StagedIndexSets, DiagnosticError> {
     // esm-spec §4.7 "Working precision crosses a mount": THIS document's
@@ -748,23 +913,25 @@ fn walk_top_level(
     // systems, so the two forms' contributions stage in a fixed order.
     let mut staged = StagedIndexSets::default();
     for form in [&MODEL_MOUNT, &REACTION_SYSTEM_MOUNT] {
-        inline_toplevel_refs(form, obj, &scope, visited, &mut staged, receiver)?;
+        inline_toplevel_refs(form, obj, &scope, received, visited, &mut staged)?;
     }
 
     // Model subsystem refs stage theirs beside the top-level mounts' (esm-spec
     // §4.7). Reaction-system subsystem refs do NOT merge (Julia resolver
     // scope), so they thread `None`.
     if let Some(map) = obj.get_mut("models").and_then(|v| v.as_object_mut()) {
-        for (_name, system) in map.iter_mut() {
-            walk_subsystems(system, &scope, visited, Some(&mut staged))?;
+        for (name, system) in map.iter_mut() {
+            let received = received.entry(name.clone()).or_default();
+            walk_subsystems(system, &scope, received, visited, Some(&mut staged))?;
         }
     }
     if let Some(map) = obj
         .get_mut("reaction_systems")
         .and_then(|v| v.as_object_mut())
     {
-        for (_name, system) in map.iter_mut() {
-            walk_subsystems(system, &scope, visited, None)?;
+        for (name, system) in map.iter_mut() {
+            let received = received.entry(name.clone()).or_default();
+            walk_subsystems(system, &scope, received, visited, None)?;
         }
     }
 
@@ -871,13 +1038,6 @@ struct EdgeNouns<'a> {
     edge: &'a str,
 }
 
-/// Definitions referenced by the mounting document's transforms.
-struct ReceivingOperators<'a> {
-    block: &'a str,
-    selector: Option<&'a str>,
-    names: &'a [String],
-}
-
 /// A referenced document resolved in its own scope at a §4.7 mount edge, ready
 /// for its caller to extract the component and splice it in.
 struct MountedLeaf {
@@ -933,23 +1093,15 @@ fn resolve_mount_edge(
     ref_noun: &RefNoun,
     nouns: &EdgeNouns<'_>,
     scope: &MountScope<'_>,
+    received: &mut Received,
     visited: &mut HashSet<PathBuf>,
-    receiver: Option<ReceivingOperators<'_>>,
 ) -> Result<MountedLeaf, DiagnosticError> {
     let (canonical, mut comp) = load_ref_document(ref_str, scope.base_path, visited, ref_noun)?;
     // Read before anything below can consume the leaf's `domain`.
     let precision = declared_element_type(&comp);
     let leaf_dir = canonical.parent().unwrap_or(scope.base_path).to_path_buf();
     let result = resolve_loaded_leaf(
-        &mut comp,
-        &leaf_dir,
-        &canonical,
-        edge,
-        ref_str,
-        nouns,
-        scope,
-        visited,
-        receiver.as_ref(),
+        &mut comp, &leaf_dir, &canonical, edge, ref_str, nouns, scope, received, visited,
     );
     visited.remove(&canonical);
     let (data_sources, nested_axes) = result?;
@@ -975,8 +1127,8 @@ fn resolve_loaded_leaf(
     ref_str: &str,
     nouns: &EdgeNouns<'_>,
     scope: &MountScope<'_>,
+    received: &mut Received,
     visited: &mut HashSet<PathBuf>,
-    receiver: Option<&ReceivingOperators<'_>>,
 ) -> Result<(Option<Value>, NestedAxisEdges), DiagnosticError> {
     // A §4.7 mount MUST NOT target a template-library file — the two reference
     // mechanisms are disjoint (esm-spec §9.7.1) — nor a coupling-library file,
@@ -1060,6 +1212,8 @@ fn resolve_loaded_leaf(
     // has not closed yet, as at the root. They land in `apply_staged_index_sets` after the
     // close below.
     let leaf_env = root_metaparameter_env(comp, &bindings);
+    let name = mounted_component_name(comp, edge);
+    let mut inner = BTreeMap::from([(name.clone(), std::mem::take(received))]);
     let staged_nested = walk_top_level(
         comp,
         &DocScope {
@@ -1070,10 +1224,11 @@ fn resolve_loaded_leaf(
             caller_env: &bindings,
             enclosing_precision: scope.precision,
         },
+        &mut inner,
         visited,
-        receiver,
         &[],
     )?;
+    *received = inner.remove(&name).unwrap_or_default();
 
     // §9.7.10 form A: the edge's `expression_template_imports` inject a
     // discretization into the leaf's own scope BEFORE resolution, so the
@@ -1121,10 +1276,14 @@ fn resolve_loaded_leaf(
     // at its lowering for a subsystem mount
     // (`lower_expression_templates::hoist_mounted_templates`), or as the
     // mounted component's own registry at a top-level mount. Mirrors the Julia
-    // reference `_mounted_registries!`.
-    crate::lower_expression_templates::lower_mounted_leaf(comp)?;
-    let received = receiver.map(|receiver| (receiver.block, receiver.selector, receiver.names));
-    crate::lower_expression_templates::mounted_registries(comp, received);
+    // reference `_mounted_registries!`. The transforms the mounted component
+    // receives resolve in that same lowering (esm-spec §10.4).
+    received.lower_leaf(comp, &name)?;
+    crate::lower_expression_templates::mounted_registries(
+        comp,
+        received.expressions(),
+        received.library,
+    );
 
     // esm-spec §9.3: the leaf's `enum` ops resolve against ITS OWN `enums`
     // block, here, while that block is still at hand. The mounting document's
@@ -1279,9 +1438,9 @@ fn inline_toplevel_refs(
     form: &TopLevelMountForm,
     obj: &mut Map<String, Value>,
     scope: &MountScope<'_>,
+    received: &mut BTreeMap<String, Received>,
     visited: &mut HashSet<PathBuf>,
     staged: &mut StagedIndexSets,
-    receiver: Option<&ReceivingOperators<'_>>,
 ) -> Result<(), DiagnosticError> {
     // An entry is a mount edge only when its `ref` is a STRING (and it carries
     // no inline body). Any other `ref` value leaves the entry to the typed
@@ -1303,21 +1462,6 @@ fn inline_toplevel_refs(
     if edge_names.is_empty() {
         return Ok(());
     }
-    let mut received = crate::lower_expression_templates::received_transform_refs(obj);
-    // The outer transform belongs to the selected component. If that
-    // component is itself a mount, its registry comes from the next leaf.
-    if let Some(receiver) = receiver.filter(|r| r.block == form.block) {
-        let selected = receiver.selector.or_else(|| {
-            let systems = obj.get(form.block)?.as_object()?;
-            (systems.len() == 1).then(|| systems.keys().next().unwrap().as_str())
-        });
-        if let Some(name) = selected {
-            received
-                .entry(name.to_owned())
-                .or_default()
-                .extend_from_slice(receiver.names);
-        }
-    }
     for name in edge_names {
         let entry = obj
             .get_mut(form.block)
@@ -1332,11 +1476,6 @@ fn inline_toplevel_refs(
             .expect("edge filter admits only a string ref");
         let mount_noun = format!("top-level {} ref '{ref_str}'", form.noun);
         let sel = entry_obj.get(form.selector).and_then(Value::as_str);
-        let receiver = received.get(&name).map(|names| ReceivingOperators {
-            block: form.block,
-            selector: sel,
-            names,
-        });
         let mut leaf = resolve_mount_edge(
             entry_obj,
             ref_str,
@@ -1347,8 +1486,8 @@ fn inline_toplevel_refs(
                 edge: &mount_noun,
             },
             scope,
+            received.entry(name.clone()).or_default(),
             visited,
-            receiver,
         )?;
 
         check_toplevel_component(form, &leaf.doc, sel, ref_str, &leaf.canonical)?;
@@ -1372,14 +1511,14 @@ fn inline_toplevel_refs(
         if let Some(component_obj) = component.as_object_mut() {
             component_obj.remove("tests");
         }
-        let operators = received.get(&name).map_or(&[][..], Vec::as_slice);
+        let operators = received[&name].definitions_read(&component);
         apply_edge_lift_over(
             &mut component,
             entry_obj,
             &leaf,
             scope,
             &mount_noun,
-            operators,
+            &operators,
         )?;
         finish_mounted_component(
             &mut component,
@@ -1540,6 +1679,7 @@ fn absolutize_nested_refs(value: &mut Value, base_dir: &Path) {
 fn walk_subsystems(
     value: &mut Value,
     scope: &MountScope<'_>,
+    received: &mut Received,
     visited: &mut HashSet<PathBuf>,
     mut staged: Option<&mut StagedIndexSets>,
 ) -> Result<(), DiagnosticError> {
@@ -1555,9 +1695,11 @@ fn walk_subsystems(
     // `remove` here is a swap-remove, which reorders the map; the registry
     // merge names a shared definition after its first owner in document order,
     // esm-spec §9.6.4 rule 1).
-    for entry in subs.values_mut() {
+    for (name, entry) in subs.iter_mut() {
         let taken = std::mem::take(entry);
-        *entry = resolve_value(taken, scope, visited, staged.as_deref_mut())?;
+        *entry = received.with_subsystem(name, |received| {
+            resolve_value(taken, scope, received, visited, staged.as_deref_mut())
+        })?;
     }
 
     Ok(())
@@ -1711,6 +1853,7 @@ fn close_mount_edge(
 fn resolve_value(
     value: Value,
     scope: &MountScope<'_>,
+    received: &mut Received,
     visited: &mut HashSet<PathBuf>,
     staged: Option<&mut StagedIndexSets>,
 ) -> Result<Value, DiagnosticError> {
@@ -1731,8 +1874,8 @@ fn resolve_value(
                 edge: &mount_noun,
             },
             scope,
+            received,
             visited,
-            None,
         )?;
 
         let block = single_system_block(&leaf.doc, &leaf.canonical)?;
@@ -1741,7 +1884,8 @@ fn resolve_value(
             .and_then(|systems| systems.values_mut().next())
             .expect("checked one system")
             .take();
-        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun, &[])?;
+        let operators = received.definitions_read(&system);
+        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun, &operators)?;
         if obj.contains_key(crate::lift_over::LIFT_OVER_KEY) && !scope.lifted_siblings.is_empty() {
             let reads = crate::lift_record::components_read(&system);
             if let Some(lift) = scope
@@ -1769,7 +1913,7 @@ fn resolve_value(
     }
 
     let mut value = value;
-    walk_subsystems(&mut value, scope, visited, staged)?;
+    walk_subsystems(&mut value, scope, received, visited, staged)?;
     Ok(value)
 }
 
