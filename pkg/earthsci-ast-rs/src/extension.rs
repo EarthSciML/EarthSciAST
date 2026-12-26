@@ -6,7 +6,7 @@
 //! minor), and **private** (unreachable).
 //!
 //! The crate root is the stable tier: every `earthsci_ast::<name>` path is a
-//! `pub use` in `lib.rs` and is pinned symbol-by-symbol by `api-surface.json`.
+//! `pub use` in `lib.rs`, and CI reports any change to them (`API_SPEC.md` §9).
 //! This module is the tier-2 half of the same contract — the ONE place where a
 //! Rust-only internal is deliberately handed to a caller. Every entry here is
 //! reachable on purpose, was demanded by a real consumer, and carries **no**

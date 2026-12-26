@@ -87,6 +87,8 @@ jobs:
       JULIA_LOAD_PATH: ':${{ github.workspace }}/.github/julia-ci'
     steps:
       - uses: actions/checkout@v7
+      # The API reference's list of names, which is not committed.
+      - run: python3 scripts/gen-api-surface.py
       - uses: EarthSciML/earthsci.dev/.github/actions/api-extract@main
         with:
           binding: ${{ matrix.binding }}
@@ -148,6 +150,8 @@ jobs:
           owner: EarthSciML
           repositories: earthsci.dev
 
+      # The API reference's list of names, which is not committed.
+      - run: python3 scripts/gen-api-surface.py
       - uses: EarthSciML/earthsci.dev/.github/actions/docs-bundle@main
         with:
           dispatch-token: ${{ steps.app-token.outputs.token }}
