@@ -4248,7 +4248,7 @@ so an `actual` of `+∞`, `−∞`, or `NaN` **FAILS** against every finite `exp
 
 The `actual == expected` clause preserves the one case a non-finite value legitimately matches: the **same** infinity, with the same sign. A `.esm` document cannot spell one — JSON has no infinite literal — so *within a document* the rule reduces to "a non-finite actual always fails"; the equality clause governs a host that supplies `expected` through an API. `−0.0 == 0.0` under IEEE-754, so a signed zero is unaffected either way.
 
-The rule is pinned by the `assertion_nonfinite` conformance category (CONFORMANCE_SPEC §5.20), which compares **verdicts** rather than actuals: `±∞` and `NaN` are not JSON-representable, so a numeric golden cannot state them.
+The rule is pinned by the `assertion_nonfinite` conformance category (CONFORMANCE_SPEC §5.20), whose manifest declares each non-finite `actual` and the verdict on it: `±∞` and `NaN` are not JSON numbers, so they are written as the strings of CONFORMANCE_SPEC §5.45.7.
 
 #### 6.6.4 Tolerance Resolution Order
 

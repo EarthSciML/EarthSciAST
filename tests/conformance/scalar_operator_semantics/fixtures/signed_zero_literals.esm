@@ -1,0 +1,50 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "signed zero literals",
+    "description": "A literal -0.0 keeps its sign, and two expressions that differ only in a zero's sign are two values. `1/(p * z)` is -Infinity or +Infinity by the sign of z, so sharing one computed value (or one interned literal) between the pair fails one of them. A finite `expected` cannot equal a NaN or an infinity, so those assertions fail by design; the manifest's `cases` declares each value and verdict (CONFORMANCE_SPEC §5.45.7). `count` integrates the number of values the right-hand side itself reads as declared.",
+    "authors": ["EarthSciML Authors and Contributors"],
+    "tags": ["conformance", "scalar_operator_semantics", "inline-test", "signed-zero", "non-finite", "cse"],
+    "license": "MIT"
+  },
+  "models": {
+    "Zeros": {
+      "variables": {
+        "p": {"type": "parameter", "units": "1", "default": 2.0},
+        "one": {"type": "parameter", "units": "1", "default": 1.0},
+        "from_neg_zero": {"type": "unknown", "units": "1"},
+        "from_pos_zero": {"type": "unknown", "units": "1"},
+        "from_neg_element": {"type": "unknown", "units": "1"},
+        "from_pos_element": {"type": "unknown", "units": "1"},
+        "element_times_one": {"type": "unknown", "units": "1"},
+        "agree": {"type": "unknown", "units": "1"},
+        "count": {"type": "unknown", "units": "1", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": "from_neg_zero", "rhs": {"op": "/", "args": [1.0, {"op": "*", "args": ["p", {"op": "const", "args": [], "value": -0.0}]}]}},
+        {"lhs": "from_pos_zero", "rhs": {"op": "/", "args": [1.0, {"op": "*", "args": ["p", {"op": "const", "args": [], "value": 0.0}]}]}},
+        {"lhs": "from_neg_element", "rhs": {"op": "/", "args": [1.0, {"op": "*", "args": ["p", {"op": "index", "args": [{"op": "const", "args": [], "value": [0.0, -0.0]}, 2]}]}]}},
+        {"lhs": "from_pos_element", "rhs": {"op": "/", "args": [1.0, {"op": "*", "args": ["p", {"op": "index", "args": [{"op": "const", "args": [], "value": [0.0, 0.0]}, 2]}]}]}},
+        {"lhs": "element_times_one", "rhs": {"op": "*", "args": [{"op": "index", "args": [{"op": "const", "args": [], "value": [[-0.0, -0.0], [-0.0, -0.0]]}, 1, 1]}, "one"]}},
+        {"lhs": "agree", "rhs": {"op": "+", "args": [{"op": "<", "args": ["from_neg_zero", -1e+308]}, {"op": ">", "args": ["from_pos_zero", 1e+308]}, {"op": "<", "args": ["from_neg_element", -1e+308]}, {"op": ">", "args": ["from_pos_element", 1e+308]}, {"op": "<", "args": [{"op": "/", "args": [1.0, "element_times_one"]}, 0.0]}]}},
+        {"lhs": {"op": "D", "args": ["count"], "wrt": "t"}, "rhs": "agree"}
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {"start": 0.0, "end": 1.0},
+          "tolerance": {"rel": 0.0, "abs": 0.0},
+          "description": "Scalar constants, elements of inline tables, and a product that is itself -0.0.",
+          "assertions": [
+            {"variable": "from_neg_zero", "time": 0.0, "expected": 0.0},
+            {"variable": "from_pos_zero", "time": 0.0, "expected": 0.0},
+            {"variable": "from_neg_element", "time": 0.0, "expected": 0.0},
+            {"variable": "from_pos_element", "time": 0.0, "expected": 0.0},
+            {"variable": "element_times_one", "time": 0.0, "expected": -0.0},
+            {"variable": "count", "time": 1.0, "expected": 5.0, "tolerance": {"rel": 1e-09}}
+          ]
+        }
+      ]
+    }
+  }
+}

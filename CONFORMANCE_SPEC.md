@@ -3718,22 +3718,19 @@ because every other fixture's actuals are finite.
 
 #### 5.20.2 What is compared
 
-Each in-scope binding runs the fixture's inline test through its official
-inline-test runner (`run_inline_tests`) with the pinned integrator, and for each
-`(test_id, assertion_idx)` the manifest's `cases` entry declares:
+The category is an inline-test tier (§5.45): each in-scope binding runs the
+fixture's inline test through its official inline-test runner
+(`run_inline_tests`) with the pinned integrator, under every compiler the
+fixture's `required` map names. Every assertion but one is meant to fail, and
+the manifest's `cases` (§5.45.7) declare each of those:
 
 | Field | Contract |
 |---|---|
-| `actual_class` | `+inf` \| `-inf` \| `nan` \| `finite` — the class of the computed value. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
+| `actual` | The computed value: `"Infinity"`, `"-Infinity"`, `"NaN"`, or a finite number compared at `rtol 1e-9`. Pins that all three bindings' arithmetic produces the SAME non-finite value, not merely that they agree on a verdict. |
 | `passed` | The §6.6.3 verdict. **This is the contract.** |
-| `actual` | Present only for a `finite` case, compared at `rtol 1e-9`. |
 
-**Verdicts, not actuals, because `±Inf` and `NaN` are not
-JSON-representable.** A numeric golden of the shape §5.9/§5.14 use cannot state
-this category's expectations at all; encoding them as strings and re-parsing
-would make the golden's format the thing under test. The manifest's `cases`
-list is therefore the golden, in the shape §5.15 already uses for a category
-whose contract is a classification.
+The one assertion that passes is an ordinary one, held to the document's
+`expected` and to the golden.
 
 #### 5.20.3 Non-vacuity
 
@@ -3750,15 +3747,13 @@ that "fixed" the category by failing everything fails it.
 
 #### 5.20.4 Gate
 
-Per-binding runners drive the fixture and gate every case: **Julia** —
-`pkg/EarthSciAST.jl/test/conformance_assertion_nonfinite_test.jl`; **Python** —
-`pkg/earthsci-ast-py/tests/test_assertion_nonfinite_conformance.py`; **Rust** —
-`pkg/earthsci-ast-rs/tests/assertion_nonfinite_conformance.rs`. Each runner
-additionally pins the predicate directly at the boundary a document cannot
-spell — `expected = ±Inf`, reachable only through the API — where the same
-infinity matches and an opposite one does not. `bindings_required` is
-`["julia", "python", "rust"]`; Go and TypeScript are rewrite-only ports with no
-simulator and no assertion comparison, and are `scope_excluded` in the manifest.
+The stages of §5.45.5 run the tier for Julia, Python and Rust, whose grading of
+it is §5.45.7's. A document cannot spell the other boundary, `expected = ±Inf`,
+where the same infinity matches and an opposite one does not: §5.37 feeds it to
+each binding's predicate, and each binding's own predicate tests pin it too.
+`bindings_required` is `["julia", "python", "rust"]`; Go and TypeScript are
+rewrite-only ports with no simulator and no assertion comparison, and are
+`scope_excluded` in the manifest.
 
 **What this category does not cover.** It compares *verdicts* on a non-finite
 actual, so it is blind to a divergence in the tolerance arithmetic itself: two
@@ -3795,7 +3790,8 @@ exclusion — that their binding is named in `scope_excluded` with a reason and 
 absent from `bindings_required` — that the fixture still LOADS in their parser (a
 category whose document one binding cannot parse would be a format divergence
 hiding behind a scope exclusion), and that the case list stays non-vacuous (at
-least one must-fail non-finite case and one must-pass finite one). This is
+least one must-fail non-finite case, and at least one assertion no case
+declares, which must pass). This is
 deliberate, and it is the lesson of the shared rejection corpus that was being
 consumed by two of five bindings while reading as though it covered all five: an
 exclusion is invisible by construction, so it has to be asserted somewhere that
@@ -7054,11 +7050,13 @@ key set does not match the document's, which is what keeps a golden from
 silently surviving an edit to the fixture it is about.
 
 `--write-golden` mints only from an assertion the reference itself PASSED with a
-finite `actual`. If any assertion of any fixture failed, or carries a `null` or
-non-finite `actual`, it names each one and writes NO golden at all, so a broken
-reference run cannot half-replace the committed set. A committed golden whose
-`actual` is not a finite number is a gated failure of the fixture that reads it,
-never a crash of the runner.
+finite `actual`, or from one the manifest declares (§5.45.7) whose declared
+value and verdict the reference gave. If any other assertion of any fixture
+failed, or carries a `null` or non-finite `actual`, it names each one and writes
+NO golden at all, so a broken reference run cannot half-replace the committed
+set. A committed golden whose `actual` is neither a finite number nor the
+declared value is a gated failure of the fixture that reads it, never a crash of
+the runner.
 
 **When the reference itself refuses a fixture** there is no reference actual to
 mint, and the fixture's `golden` is `null`. That is a statement, not an
@@ -7097,7 +7095,8 @@ named exclusion.
 
 The gate:
 
-* a **failed assertion** is RED, for every compiler and every binding — on the
+* a **failed assertion** is RED, for every compiler and every binding, unless
+  the manifest declares that it fails and on which value (§5.45.7) — on the
   BINDING's own verdict, and on the runner's own §6.6.3 verdict over the
   reported `actual`. A binding that reports `passed` on a value outside the
   document's band is RED, and so is a `passed` that is not a JSON boolean or an
@@ -7155,7 +7154,8 @@ runs through the ordinary binding adapters with the same golden.
 |---|---|
 | `broadcast_alignment` | esm-spec §4.3.4 name-based operand alignment in an array-level equation, its ANONYMOUS-shape boundary, and the one-operand `broadcast` node |
 | `declared_shape_cover` | esm-spec §6.3 and §11.4.3: a right-hand side covers its unknown's declared shape, aligned by index-set name or repeated along a singleton, or is refused; an initial condition sets cells of it; and §4.3.1's distinct output symbols |
-| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES |
+| `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES, its NaN, infinite and signed-zero results included |
+| `assertion_nonfinite` | esm-spec §6.6.3's verdict on an `actual` that is NaN or an infinity (§5.20) |
 | `analytic_trajectories` | Scalar trajectory samples, conservation expressions and endpoint inequalities for first-order decay, reversible kinetics, autocatalysis and the stiff Robertson benchmark through `t = 4e4` (esm-spec §6.6.3). |
 | `analytic_trajectory_endpoints` | The conserved mass and near-equilibrium state of the stiff Robertson benchmark at `t = 4e10`, in Julia and Python. |
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
@@ -7199,7 +7199,9 @@ refusal as a named exclusion. It also asserts the runner's own §6.6.3 verdict
 the document's band, a non-boolean `passed`, a boolean, `null` or non-finite
 `actual`, and an exact `{rel: 0, abs: 0}` band) with and without a golden; that a
 malformed golden is a failure rather than a crash; that `--write-golden` refuses
-a failed, `null` or non-finite reference assertion by name; and that
+a failed, `null` or non-finite reference assertion by name; that each value a
+manifest can declare (§5.45.7) is accepted where it is declared and every other
+one rejected, by the gate and by `--write-golden`; and that
 `unavailable` is RED only where required while a per-fixture
 `compiler_unavailable` is rejected. For the build properties (§5.45.6) it asserts
 that each one's failure, and each way of not reporting it, is RED unless the
@@ -7298,8 +7300,7 @@ every call, so the property cannot hold there and is not measured.
 
 **What an adapter reports.** Beside `assertions`, a fixture's entry carries
 `builds`, one row per test: `{test_id, rhs}` with `rhs` a map from element
-name to number (a non-finite one as the string `"NaN"`, `"Infinity"` or
-`"-Infinity"`), and `allocated_bytes` where the adapter measures it. A build it
+name to number (a non-finite one in §5.45.7's spelling), and `allocated_bytes` where the adapter measures it. A build it
 could not evaluate is the row `{test_id, error}`. The adapter grades nothing and
 reads no exclusion.
 
@@ -7322,6 +7323,50 @@ makes it fail. An exclusion covers the one property it names, is printed with
 its reason on every run, never changes what the assertions are held to, and is a
 manifest error where that property does not gate that binding and compiler. One
 whose property now holds is a stale-exclusion note, as in §5.45.3.
+
+#### 5.45.7 NaN, infinities and signed zeros (normative)
+
+An assertion whose answer is NaN, an infinity, or a zero of one particular sign
+is stated in the manifest, because neither the document nor an ordinary golden
+can state it: a document writes a finite `expected`, no band can be drawn around
+a non-finite value, and §6.6.3 holds `-0.0` equal to `0.0`.
+
+**The spelling.** In an adapter's report, a golden and a manifest alike, a
+non-finite value is one of the strings `"NaN"`, `"Infinity"` and `"-Infinity"`;
+no other string is a number, and the bare tokens `NaN` and `Infinity` are not
+JSON. A zero is the JSON number `0.0` or `-0.0`. An adapter MUST report every
+`actual`, and every right-hand-side value of §5.45.6, in this spelling, with a
+zero's sign as computed.
+
+**The declaration.** A fixture's optional `cases` array holds one entry per such
+assertion, `{test_id, assertion_idx, variable, actual, passed}` with an optional
+`note`:
+
+| Field | Meaning |
+|---|---|
+| `actual` | the value every binding computes. A `"NaN"` is matched by any NaN, an infinity by the same infinity, a zero by a zero of the same sign, and a finite non-zero value within the tier's golden band |
+| `passed` | the verdict esm-spec §6.6.3 gives that value against the document's `expected`, which every binding must report. It is `false` for every non-finite value |
+
+The value is therefore the author's statement, outside every binding, as the
+document's `expected` is for an ordinary assertion. A reference run never
+introduces one: an undeclared non-finite `actual` still fails the gate and still
+stops `--write-golden` (§5.45.2), and a declared one is minted only when the
+reference gave exactly the declared value and verdict. The golden then holds the
+declared value, and the self-test holds the golden to the declaration.
+
+A case is a manifest error when it names no assertion of the document or the
+wrong variable, when its `passed` is not the verdict §6.6.3 gives, when a zero
+is written without its sign (`0`), or when it declares a passing assertion on a
+finite non-zero value, which an ordinary golden already carries. A finite value
+that the document's `expected` must fail on is declared the same way
+(`assertion_nonfinite` has one). An assertion with no case is graded as §5.45.1
+states, and a zero's sign is then free.
+
+**Writing such a fixture.** The document's `expected` for a non-finite value is a
+placeholder, conventionally `0.0`, and the assertion fails in every binding's own
+report. Where the value should also be read by the right-hand side, a state
+whose tendency counts the values that are as declared turns the same facts into
+one ordinary assertion.
 
 ### 5.46 A Data-Fed Parameter Nothing Bound: Its Default, or Missing Data (normative)
 

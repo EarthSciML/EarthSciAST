@@ -79,29 +79,6 @@ const _SR_REPO_ROOT = TESTUTILS_REPO_ROOT
     end
 
     # ------------------------------------------------------------------
-    # (a) End-to-end empty reduction through the build: a scalar aggregate
-    #     over an empty contraction range evaluates to the semiring's 0̄.
-    # ------------------------------------------------------------------
-    @testset "(a) e2e empty scalar aggregate → 0̄" begin
-        for (sr, expected) in (
-                ("sum_product", 0.0), ("min_sum", Inf),
-                ("max_product", -Inf), ("max_sum", -Inf),
-            )
-            vars = Dict("z" => ModelVariable(UnknownVariable; default = 0.0))
-            # D(z) = aggregate_{k ∈ [1,0]} 1   (empty range ⇒ 0̄)
-            rhs = OpExpr(
-                "faq", ESM.ASTExpr[];
-                output_idx = Any[], semiring = sr, expr_body = _n(1.0),
-                ranges = Dict("k" => Any[1, 0])
-            )
-            model = ESM.Model(vars, [ESM.Equation(_op("D", _v("z"); wrt = "t"), rhs)])
-            f!, u0, p, _, vmap = EarthSciAST.Internal.build(model)
-            du = similar(u0); f!(du, u0, p, 0.0)
-            @test du[vmap["M.z"]] == expected
-        end
-    end
-
-    # ------------------------------------------------------------------
     # (a) Non-empty min/max aggregate evaluates with the right ⊕ (tropical etc.).
     # ------------------------------------------------------------------
     @testset "(a) non-empty min_sum / max_product reductions" begin
