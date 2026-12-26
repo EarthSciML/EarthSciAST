@@ -72,11 +72,12 @@ from .numpy_interpreter import (
     ragged_factor_scope,
     sweep_recurrence,
 )
+from .piecewise_definitions import combine_piecewise_definitions, read_arrays_at_cells
 from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
 from .serialize import _serialize_expression
-from .shape_cover import place_in_frame
+from .shape_cover import place_in_frame, with_trailing_axes
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
     ReturnCode,
@@ -3086,8 +3087,12 @@ def _align_named_operands(
 
 def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
     """``rhs`` with each singleton output index of an aggregation on its value
-    path repeated along the result's axis (esm-spec §4.3.1)."""
-    return place_in_frame(rhs, list(axes), by_name=False) if axes else rhs
+    path repeated along the result's axis (esm-spec §4.3.1), and an array without
+    named axes along the trailing axes it leaves out (§4.3.4 rule 2)."""
+    if not axes:
+        return rhs
+    whole = with_trailing_axes(rhs, len(axes)) if isinstance(rhs, ExprNode) else rhs
+    return place_in_frame(whole, list(axes), by_name=False)
 
 
 def _refuse_unalignable_operand(
@@ -3954,7 +3959,8 @@ def _evaluate_rhs_under(
             "(pre-discretized) systems; got independent variables "
             f"{sorted(flat.independent_variables)} — an unlowered spatial operator"
         )
-    build = _build_numpy_rhs(flat, dict(parameters or {}), dict(state))
+    flat = combine_piecewise_definitions(normalize_indexed_definitions(flat))
+    build = _build_numpy_rhs(read_arrays_at_cells(flat), dict(parameters or {}), dict(state))
     dy = build.rhs_function(float(t), build.y0)
     return {name: float(val) for name, val in zip(build.elem_names, dy)}
 

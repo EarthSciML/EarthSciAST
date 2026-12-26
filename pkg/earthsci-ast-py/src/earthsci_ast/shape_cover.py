@@ -50,7 +50,10 @@ class Mismatch:
         covered = ", ".join(f"{lo}:{hi}" for lo, hi in self.covered)
         if target == WHOLE:
             what = "the right-hand side defining it"
-            rule = "a right-hand side covers its declared shape exactly (esm-spec §6.3)"
+            rule = (
+                "a right-hand side has the declared extent or one element on each axis "
+                "(esm-spec §6.3, §4.3.4)"
+            )
         else:
             what = "its initial condition"
             rule = (
@@ -194,11 +197,10 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
     rule 1), so it covers the shape in any order and repeats along the axes it
     leaves out; one the shape lacks is refused where it is placed. Any other
-    array, a ``makearray`` and a literal one included, is placed by position.
-    As the whole right-hand side it has the declared extents, or for an initial
-    condition lies within them, a singleton output index repeating along its
-    axis; as an operand it may also have one element on an axis or leave out
-    trailing axes (§4.3.4 rule 2).
+    array, a ``makearray`` and a literal one included, is placed by position: it
+    has the declared extent or one element on each axis and may leave out trailing
+    axes (§4.3.4 rule 2). As the whole of an initial condition it lies within the
+    declared extents instead, a singleton output index repeating along its axis.
     """
     if not isinstance(shape, (list, tuple)) or not shape:
         return None
@@ -207,10 +209,10 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     axes = list(shape)
     declared = [extents.get(axis) for axis in axes]
     for spans, operand in _arrays(rhs, axes, extents, target):
-        shorter = operand and len(spans) < len(axes)
+        by_position = operand or target == WHOLE
+        shorter = by_position and len(spans) < len(axes)
         if (len(spans) == len(axes) or shorter) and not any(
-            _differs(span, want, target, operand)
-            for span, want in zip(spans, declared, strict=False)
+            _differs(span, want, by_position) for span, want in zip(spans, declared, strict=False)
         ):
             continue
         wanted = tuple(n for n in declared if n is not None)
@@ -222,15 +224,13 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     return None
 
 
-def _differs(span: Span, want: int | None, target: str, operand: bool) -> bool:
+def _differs(span: Span, want: int | None, by_position: bool) -> bool:
     if span is None or want is None or isinstance(span, str):
         return False
     lo, hi = span
     extent = max(hi - lo + 1, 0)
-    if operand:
+    if by_position:
         return extent not in (want, 1)
-    if target == WHOLE:
-        return extent != want
     return extent > 0 and (lo < 1 or hi > want)
 
 
@@ -297,8 +297,8 @@ def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | N
     ]
 
 
-def _with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
-    """An operand without named axes that leaves out trailing axes of a result
+def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
+    """An array without named axes that leaves out trailing axes of a result
     of ``rank`` axes, with one element on each of them, along which it repeats
     (esm-spec §4.3.4 rule 2)."""
     own = positional_extents(node, {})
@@ -349,7 +349,7 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
         return expr
     args = [
         place_in_frame(
-            _with_trailing_axes(arg, len(axes)) if isinstance(arg, ExprNode) else arg,
+            with_trailing_axes(arg, len(axes)) if isinstance(arg, ExprNode) else arg,
             axes,
             by_name=by_name,
         )

@@ -716,9 +716,8 @@ def anonymous_extent_mismatch(
     the cells' nor 1. ``None`` when it has none."""
     produced = anonymous_extents(value, index_sets)
     if produced is not None:
-        if set(produced) <= {1} or (
-            len(produced) <= len(extents)
-            and all(n in (1, want) for n, want in zip(produced, extents))
+        if len(produced) <= len(extents) and all(
+            n in (1, want) for n, want in zip(produced, extents)
         ):
             return None
         return (
