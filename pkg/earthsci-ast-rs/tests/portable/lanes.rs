@@ -446,9 +446,9 @@ pub fn check_forms_beyond_a_column() {
 /// Levels of a column whose rates read arrays over the level (`kz`, `tab`),
 /// a scalar (`gain`) and state-free observeds of them (`kf`, `tg`, `phase`):
 /// at the lane's own level, at another the level decides (`6 - k`, `ord[k]`),
-/// and in an observed of the time (`wave`); `extra` is one more term of the
+/// and in an observed of `time` (`wave`); `extra` is one more term of the
 /// rate. `w`, `ord` and `b` are the same in every column.
-fn levels(extra: Value) -> Value {
+fn levels(extra: Value, time: Value) -> Value {
     let r = json!({"k": {"from": "lev"}, "s": {"from": "sp"}});
     let at = |v: &str, subs: &[Value]| ix(json!(v), subs);
     let (k, s) = (json!("k"), json!("s"));
@@ -483,7 +483,7 @@ fn levels(extra: Value) -> Value {
                 {"lhs": "kf", "rhs": over(op("*", json!(["gain", at("kz", std::slice::from_ref(&k))])))},
                 {"lhs": "tg", "rhs": faq(json!(["k", "s"]), r.clone(),
                     op("+", json!(["phase", at("tab", &[k.clone(), s.clone()])])))},
-                {"lhs": "wave", "rhs": over(op("*", json!([op("cos", json!(["t"])),
+                {"lhs": "wave", "rhs": over(op("*", json!([op("cos", json!([time])),
                     at("kz", std::slice::from_ref(&k))])))},
                 {"lhs": {"op": "D", "args": ["q"], "wrt": "t"}, "rhs": faq(json!(["k", "s"]), r,
                     op("+", json!([
@@ -506,6 +506,14 @@ fn levels(extra: Value) -> Value {
 /// has the bits of the whole program at its value. The parameter vectors of
 /// the lanes' calls hold NaN for it, which nothing reads.
 pub fn check_lanes_with_own_scalars() {
+    // A constant time exercises the separate time-independent rewrite,
+    // where phase must inherit lane dependence from gain.
+    for time in [json!("t"), json!(0.0)] {
+        check_held_scalars(time);
+    }
+}
+
+fn check_held_scalars(time: Value) {
     let names = ["M.kz", "M.tab", "M.w", "M.ord"].map(String::from).to_vec();
     let options = ProblemOptions {
         compiler: Some(Compiler::Native),
@@ -513,7 +521,7 @@ pub fn check_lanes_with_own_scalars() {
         ..Default::default()
     };
     let tab = ix(json!("tg"), &[json!("k"), json!("s")]);
-    let prog = rhs_program(&esm_problem(&levels(tab), (0.0, 1.0), options).expect("builds"))
+    let prog = rhs_program(&esm_problem(&levels(tab, time), (0.0, 1.0), options).expect("builds"))
         .expect("program");
     let kind = || LaneKind::Cells {
         sets: vec!["lev".into(), "sp".into()],
@@ -528,7 +536,7 @@ pub fn check_lanes_with_own_scalars() {
     let at = |e: usize| [(e % LEV + 1) as i32, (e / LEV + 1) as i32];
     let all: Vec<i32> = (0..cells).flat_map(at).collect();
     for (inputs, scalars) in [
-        (vec![], vec!["M.gain", "M.offset"]),
+        (vec![], vec!["M.gain", "M.offset", "M.gain"]),
         (vec!["M.kz", "M.tab"], vec!["M.offset", "M.gain", "M.gain"]),
         (vec!["M.kz", "M.tab", "M.offset"], vec!["M.gain"]),
     ] {
@@ -573,7 +581,8 @@ pub fn check_lanes_with_own_scalars() {
                 .map(|b| (b.name.clone(), b.offset))
                 .collect();
             let mut distinct = scalars.clone();
-            distinct.dedup();
+            let mut seen = std::collections::HashSet::new();
+            distinct.retain(|name| seen.insert(name.clone()));
             assert!(held_blocks.iter().map(|b| &b.0).eq(&distinct));
             let mut ws = lanes.new_workspace();
             let order: Vec<usize> = (0..2 * cells).map(|i| (i * 7) % (2 * cells)).collect();
@@ -653,7 +662,7 @@ pub fn check_lanes_of_many_columns() {
             runtime_array_parameters: earthsci_ast::RuntimeArrayParameters::named(names),
             ..Default::default()
         };
-        rhs_program(&esm_problem(&levels(extra), (0.0, 1.0), options).expect("builds"))
+        rhs_program(&esm_problem(&levels(extra, json!("t")), (0.0, 1.0), options).expect("builds"))
             .expect("program")
     };
     let picked = || {

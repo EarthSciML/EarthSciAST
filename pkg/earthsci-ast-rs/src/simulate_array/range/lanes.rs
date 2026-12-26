@@ -4487,8 +4487,9 @@ pub(super) fn build(
     };
     // The scalar parameters held per lane are states no rule writes, too.
     let mut held_scalars: Vec<String> = Vec::with_capacity(scalars.len());
+    let mut seen = HashSet::new();
     for name in scalars {
-        if !compiled.param_names.contains(name) {
+        if !compiled.param_index.contains_key(name) {
             return Err(build_error(format!(
                 "`lanes`: `{name}` is not a scalar parameter of this program"
             )));
@@ -4499,7 +4500,7 @@ pub(super) fn build(
                  scalar each lane holds"
             )));
         }
-        if !held_scalars.contains(name) {
+        if seen.insert(name) {
             axes.insert(name.clone(), Vec::new());
             held_scalars.push(name.clone());
         }
