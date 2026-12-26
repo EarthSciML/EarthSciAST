@@ -333,7 +333,11 @@ pub(super) fn finish_program(
     }
     match layout {
         Layout::Chosen(true) => {
-            super::super::layout::align_state_layout(prog, payloads);
+            super::super::layout::align_state_layout(
+                prog,
+                passes.state_layout_min_row() as usize,
+                payloads,
+            );
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
         }
         Layout::Chosen(false) | Layout::Forced(false) => {}

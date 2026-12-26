@@ -70,10 +70,7 @@ const (
 	// frame to sweep (esm-spec §4.3.1.1 *Rejections*).
 	//
 	// Both codes are UNEXPORTED, unlike the other structural Code* constants in
-	// codes.go, because api-surface.json (pinned by api_surface_test.go) is the
-	// cross-language record of the exported surface and is a SHARED file: an
-	// exported constant absent from it fails the build. Promoting these two is a
-	// manifest edit, not a code edit.
+	// codes.go: an exported constant is part of the public API (API_SPEC.md §3).
 	codeRecurrenceUnsupportedForm = "recurrence_unsupported_form"
 	// codeRecurrenceGroupAxisMismatch: the members of a recurrence group
 	// (esm-spec §4.3.1.2) do not share one cell frame and one recurrence axis.

@@ -335,6 +335,29 @@ class Modes(unittest.TestCase):
         self.assertEqual(self.run_script(before=before), 1, self.log)
         self.assertIn("dies ended without a verdict", self.log)
 
+    def test_write_lowering_removes_the_snapshot_of_a_scope_excluded_tier(self):
+        source = ROOT / "tests" / "conformance" / "broadcast_alignment"
+        manifest = json.loads((source / "manifest.json").read_text())
+        tests = self.work / "tests"
+        tier = tests / "conformance" / "tier"
+        (tier / "lowering").mkdir(parents=True)
+        before = f"""
+        TESTS_DIR='{tests}'
+        check_language_availability() {{ true; }}
+        _launch_inline_tests_adapter() {{ ran "launch $1"; }}
+        """
+        for binding in ("julia", "rust"):
+            with self.subTest(binding=binding):
+                manifest["scope_excluded"] = {binding: "synthetic"}
+                (tier / "manifest.json").write_text(json.dumps(manifest))
+                snapshot = tier / "lowering" / f"{binding}.json"
+                snapshot.write_bytes((source / "lowering" / snapshot.name).read_bytes())
+                self.assertEqual(
+                    self.run_script("--write-lowering", binding, before=before), 0, self.log
+                )
+                self.assertFalse(snapshot.exists(), self.log)
+                self.assertEqual(self.ran, [])
+
     def test_bad_invocations(self):
         for args in (
             ["--binding-only"],
