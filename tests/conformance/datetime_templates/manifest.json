@@ -3,7 +3,7 @@
  "runner": "inline_tests",
  "version": "1.0",
  "description": "The pure-AST calendar templates of lib/calendar.esm (`year`, `month`, `day`, `hour`, `minute`, `second`, `day_of_year`, `julian_day`, `is_leap_year`), each applied to scenarios of tests/closed_functions/datetime/<fn>/expected.json and asserted at tolerance 0, so every binding's expanded template reproduces the pinned binary64 reference values there. The instant is a parameter in seconds; the templates use no `faq`.",
- "reference_binding": "julia",
+ "reference_binding": "lean",
  "reference_compiler": "interpreter",
  "bindings_required": [
   "julia",
