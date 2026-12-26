@@ -22,6 +22,7 @@ class DeclaredCases(unittest.TestCase):
         self.manifest = runner.read_json(source)
         self.fx = self.manifest["fixtures"][0]
         self.fx["path"] = "case.esm"
+        self.fx["reference_binding"] = "julia"
         self.case = self.fx["cases"][0]
         self.fx["cases"] = [self.case]
         self.assertion = {"variable": self.case["variable"], "expected": 1.0}
