@@ -4043,7 +4043,7 @@ Advection is a model like any other — fully specified:
 }
 ```
 
-The special variable `"_var"` is a placeholder used in operator-style models. When coupled via `operator_compose`, it is substituted with each matching **ODE state** of the target system — `ode_states` (§6.3.1), never an observed or algebraic unknown.
+The special variable `"_var"` is a placeholder used in operator-style models. When coupled via `operator_compose`, it is substituted with each matching **ODE state** of the target system — `ode_states` (§6.3.1), never an observed or algebraic unknown. A species of a reaction system for which no equation is derived (esm-libraries-spec §4.6.1), which no other equation targets and no algebraic constraint reads, is matched too: what the operator model gives it is its whole tendency. Everything this section says of an ODE state of the target holds for it.
 
 `_var` is legal **wherever an ODE state is legal** — not only on an equation LHS/RHS but also on the LHS of a continuous event's `affects` / `affect_neg`, and inside a parameter update handler's `read_vars` (a flux limiter that clamps whichever variable the operator is composed over is the ordinary use). It is implicitly declared (§4.9.1): a checker MUST NOT report it as `undefined_variable` or `event_var_undeclared`.
 

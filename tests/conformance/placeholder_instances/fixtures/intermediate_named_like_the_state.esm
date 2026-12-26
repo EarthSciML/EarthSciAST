@@ -23,6 +23,11 @@
             "lev"
           ],
           "default": 1.0
+        },
+        "src": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.25
         }
       },
       "equations": [
@@ -34,7 +39,7 @@
             ],
             "wrt": "t"
           },
-          "rhs": 0
+          "rhs": "src"
         }
       ]
     },

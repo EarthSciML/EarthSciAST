@@ -2274,7 +2274,7 @@
     {
       "id": "intermediate_named_like_the_state",
       "path": "fixtures/intermediate_named_like_the_state.esm",
-      "note": "The bare-name fallback added the definition of `Loss.q` to the tendency of `Box.q`, with no error: dq/dt was 2 q - k q instead of -2 k q.",
+      "note": "The bare-name fallback added the definition of `Loss.q` to the tendency of `Box.q`, with no error: dq/dt was src + 2 q - k q instead of src - 2 k q.",
       "state_variables": [
         "Box.q"
       ],
@@ -2294,7 +2294,7 @@
           "rhs": {
             "op": "+",
             "args": [
-              0,
+              "Box.src",
               {
                 "op": "*",
                 "args": [
@@ -2324,6 +2324,189 @@
       "merged_variable_renames": {
         "Loss.q": "Loss.Box.q.q"
       }
+    },
+    {
+      "id": "species_without_an_equation",
+      "path": "fixtures/species_without_an_equation.esm",
+      "note": "`derive_odes` gives `Rx.inert` no equation (esm-libraries-spec 4.6.1); the operator's is its whole tendency. `Rx.fixed` lowers to a parameter and `Rx.C` is defined by the constraint equation, so neither has an instance.",
+      "state_variables": [
+        "Rx.A",
+        "Rx.inert",
+        "Rx.B"
+      ],
+      "observed_variables": [
+        "Adv.twice",
+        "Adv.Rx.A.flux",
+        "Adv.Rx.inert.flux",
+        "Adv.Rx.B.flux",
+        "Adv.Rx.A.slope",
+        "Adv.Rx.inert.slope",
+        "Adv.Rx.B.slope",
+        "Rx.C"
+      ],
+      "warning": "operator_compose_partial_merge",
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Rx.inert"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "Adv.Rx.inert.flux"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.u"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.A.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Rx.A.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.inert.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Rx.inert.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.B.flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "Adv.twice",
+              "Adv.Rx.B.slope"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.A.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Rx.A"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.inert.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Rx.inert"
+            ]
+          }
+        },
+        {
+          "lhs": "Adv.Rx.B.slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "Rx.B"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Rx.A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  -1,
+                  {
+                    "op": "*",
+                    "args": [
+                      "Rx.kr",
+                      "Rx.A"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Rx.A.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "Rx.B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "Rx.kr",
+                  "Rx.A"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "Adv.Rx.B.flux"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "Rx.C",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Rx.A"
+            ]
+          }
+        }
+      ],
+      "warning_names": [
+        "Rx.inert",
+        "Adv.twice"
+      ],
+      "merged_variable_renames": {}
     }
   ],
   "refusals": [
