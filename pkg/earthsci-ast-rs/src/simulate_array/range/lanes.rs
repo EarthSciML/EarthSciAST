@@ -104,6 +104,46 @@ pub struct LaneProgram {
 
 type SetLife = std::sync::Weak<[Arc<[f64]>]>;
 
+/// Each epoch points directly to its class. Class IDs remain valid even
+/// after the original set expires.
+#[derive(Default)]
+struct SharedArrayClasses {
+    sets: HashMap<u64, (SetLife, u64)>,
+    members: HashMap<u64, Vec<u64>>,
+}
+
+impl SharedArrayClasses {
+    fn class(&mut self, set: &ForcingSet) -> u64 {
+        let epoch = set.epoch();
+        if let Some(&(_, class)) = self.sets.get(&epoch) {
+            return class;
+        }
+        if self.sets.len() == self.sets.capacity() {
+            self.sets.retain(|_, (life, _)| life.strong_count() != 0);
+            self.members.retain(|_, epochs| {
+                epochs.retain(|e| self.sets.contains_key(e));
+                !epochs.is_empty()
+            });
+        }
+        self.sets.insert(epoch, (set.liveness(), epoch));
+        self.members.insert(epoch, vec![epoch]);
+        epoch
+    }
+
+    fn merge(&mut self, mut a: u64, mut b: u64) {
+        // Move the smaller class so each moved set at least doubles
+        // its class size between prunings.
+        if self.members[&a].len() < self.members[&b].len() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let moved = self.members.remove(&b).unwrap();
+        for epoch in &moved {
+            self.sets.get_mut(epoch).unwrap().1 = a;
+        }
+        self.members.get_mut(&a).unwrap().extend(moved);
+    }
+}
+
 struct LaneInner {
     id: u64,
     /// The rules rewritten over the lane axis, every hoisted read taken
@@ -116,7 +156,7 @@ struct LaneInner {
     shared: Shared,
     /// Shared slots are program-specific. Remember successful comparisons
     /// across batches without keeping either forcing set alive.
-    compatible: std::sync::Mutex<HashMap<[u64; 2], [SetLife; 2]>>,
+    compatible: std::sync::Mutex<SharedArrayClasses>,
     #[cfg(test)]
     comparisons: std::sync::atomic::AtomicUsize,
     /// The forcing slot each forcing load of `prog` and `gather` reads.
@@ -615,10 +655,10 @@ impl LaneProgram {
         if arrays.peek().is_none() {
             return Ok(());
         }
-        let mut pair = [ours.epoch(), theirs.epoch()];
-        pair.sort_unstable();
         let mut compatible = inner.compatible.lock().unwrap();
-        if compatible.contains_key(&pair) {
+        let left = compatible.class(ours);
+        let right = compatible.class(theirs);
+        if left == right {
             return Ok(());
         }
         for (k, a, b) in arrays {
@@ -640,11 +680,7 @@ impl LaneProgram {
                 });
             }
         }
-        // Prune expired epochs before growing the table.
-        if compatible.len() == compatible.capacity() {
-            compatible.retain(|_, sets| sets.iter().all(|s| s.strong_count() != 0));
-        }
-        compatible.insert(pair, [ours.liveness(), theirs.liveness()]);
+        compatible.merge(left, right);
         Ok(())
     }
 
@@ -5970,7 +6006,7 @@ mod tests {
         let prog = forced_observed_program(5);
         let lanes = prog.lanes(LaneKind::Columns { sets: vec![] }, 4).unwrap();
         let p = prog.parameter_vector(&HashMap::new()).unwrap();
-        let sources = [0, 1].map(|_| {
+        let sources: [_; 8] = std::array::from_fn(|_| {
             let set = prog
                 .default_forcing()
                 .replace(0, vec![0.25; 15].into())
@@ -5981,12 +6017,16 @@ mod tests {
                 .unwrap();
             inputs
         });
-        for batch in 0..8 {
-            let mut inputs = lanes.lane_inputs();
-            for lane in 0..4 {
-                lanes
-                    .copy_lane_inputs(&mut inputs, lane, &sources[(batch + lane) % 2], 0)
-                    .unwrap();
+        // Start with disjoint pairs, then rotate through every partner.
+        for offset in 1..sources.len() {
+            for first in 0..sources.len() {
+                let mut inputs = lanes.lane_inputs();
+                for lane in 0..4 {
+                    let source = if lane % 2 == 0 { first } else { first ^ offset };
+                    lanes
+                        .copy_lane_inputs(&mut inputs, lane, &sources[source], 0)
+                        .unwrap();
+                }
             }
         }
         assert_eq!(
@@ -5994,7 +6034,7 @@ mod tests {
                 .inner
                 .comparisons
                 .load(std::sync::atomic::Ordering::Relaxed),
-            1
+            sources.len() - 1
         );
     }
 
