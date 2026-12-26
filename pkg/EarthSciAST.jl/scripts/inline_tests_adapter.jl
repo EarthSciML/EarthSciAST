@@ -221,7 +221,7 @@ function run_fixture(manifest, fx, manifest_path, compiler)
         prob = pending[]
         prob === nothing && return
         last(builds)["lowering"] = EarthSciAST.Internal.lowering_summary(prob)
-        pending[] = nothing
+        return pending[] = nothing
     end
     results = run_inline_tests(
         file;
