@@ -2,10 +2,17 @@ package esm
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
-// placeholder_instances_test.go: what `_var` stands for (esm-spec §6.4).
+// placeholder_instances_test.go: what `_var` stands for, and where the instances
+// of an operator model's intermediate can be read (esm-spec §6.4).
 
 func jsonD(name string) map[string]any {
 	return map[string]any{"op": "D", "args": []any{name}, "wrt": "t"}
@@ -115,4 +122,190 @@ func mustEqualJSON(t *testing.T, got, want any) {
 	if string(g) != string(w) {
 		t.Errorf("got  %s\nwant %s", g, w)
 	}
+}
+
+// checkRefusal checks that err is a refusal with the diagnostic code.
+func checkRefusal(t *testing.T, err error, code string) {
+	t.Helper()
+	var refusal DiagnosticError
+	if !errors.As(err, &refusal) || refusal.DiagnosticCode() != code {
+		t.Errorf("got %v, want a refusal %s", err, code)
+	}
+}
+
+// placeholderFixture is a shared fixture as an editable document. It is edited
+// as decoded JSON, whose keys re-encode in sorted order.
+func placeholderFixture(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(placeholderInstancesDir, "fixtures", name+".esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document
+}
+
+// at walks a decoded document by keys and indices.
+func at(document any, path ...any) any {
+	for _, step := range path {
+		if i, ok := step.(int); ok {
+			document = document.([]any)[i]
+		} else {
+			document = document.(map[string]any)[step.(string)]
+		}
+	}
+	return document
+}
+
+func object(document any, path ...any) map[string]any {
+	return at(document, path...).(map[string]any)
+}
+
+func TestInstanceCouplingEndpointThatNamesNoneIsRefused(t *testing.T) {
+	for _, name := range []string{"Adv.Chem.a.nothing", "Adv.Chem.z.flux", "Adv.Chem.flux"} {
+		document := placeholderFixture(t, "read_by_full_name")
+		object(document, "coupling", 0)["from"] = name
+		if _, err := flattenDocument(t, document); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: got %v, want a refusal that names it", name, err)
+		}
+	}
+}
+
+func TestInstanceScopeRenamedOntoSubsystemIsRefused(t *testing.T) {
+	document := placeholderFixture(t, "state_merged_away_after")
+	delete(object(document, "models"), "Diag") // it reads a name below `Adv.Other`
+	object(document, "models", "Adv")["subsystems"] = map[string]any{"Other": map[string]any{
+		"variables": map[string]any{"p": map[string]any{"type": "parameter", "default": 1.0}},
+		"equations": []any{},
+	}}
+	_, err := flattenDocument(t, document)
+	checkRefusal(t, err, CodePlaceholderScopeNameTaken)
+}
+
+func TestTwoStatesMergedIntoOneHaveOneScope(t *testing.T) {
+	document := placeholderFixture(t, "state_merged_away_after")
+	again := maps.Clone(object(document, "coupling", 1))
+	again["translate"] = map[string]any{"Other.y": "Chem.b"}
+	document["coupling"] = append(document["coupling"].([]any), again)
+	delete(object(document, "models"), "Diag")
+	flat, err := flattenDocument(t, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := variableNames(flat.ObservedVariables)
+	slices.Sort(observed)
+	mustEqualJSON(t, observed, []string{"Adv.Other.y.flux", "Adv.Other.y.slope", "Adv.twice"})
+	if len(flat.Equations) != 4 {
+		t.Errorf("%d equations, want 4", len(flat.Equations))
+	}
+	for _, name := range []string{"Adv.flux", "Adv.Chem.a.flux", "Adv.Chem.b.flux"} {
+		if got := flat.Metadata.MergedVariableRenames[name]; got != "Adv.Other.y.flux" {
+			t.Errorf("%s is renamed to %q", name, got)
+		}
+	}
+}
+
+func TestEventReadsAnInstance(t *testing.T) {
+	read := func(document any) (any, error) {
+		flat, err := flattenDocument(t, document)
+		if err != nil {
+			return nil, err
+		}
+		node, _ := asExprNode(flat.ContinuousEvents[0].Conditions[0])
+		return node.Args[0], nil
+	}
+	several := placeholderFixture(t, "event_several_states")
+	source := object(several, "models", "Adv")
+	one := placeholderFixture(t, "one_state")
+	operator := object(one, "models", "Adv")
+	object(operator, "variables")["count"] = at(source, "variables", "count")
+	equations := source["equations"].([]any)
+	operator["equations"] = append(operator["equations"].([]any), equations[len(equations)-1])
+	operator["continuous_events"] = source["continuous_events"]
+	if got, err := read(one); err != nil || got != "Adv.Chem.a.flux" {
+		t.Errorf("the authored name reads %v, %v", got, err)
+	}
+
+	args := at(source, "continuous_events", 0, "conditions", 0, "args").([]any)
+	args[0] = "Adv.Chem.b.flux"
+	if got, err := read(several); err != nil || got != "Adv.Chem.b.flux" {
+		t.Errorf("the full name reads %v, %v", got, err)
+	}
+	args[0] = "Adv.Chem.c.flux"
+	_, err := read(several)
+	checkRefusal(t, err, ErrorUnresolvedScopedRef)
+
+	// A merge that renames one of the scopes leaves the local name ambiguous.
+	args[0] = "flux"
+	merged := placeholderFixture(t, "state_merged_away_after")
+	object(several, "models")["Other"] = at(merged, "models", "Other")
+	several["coupling"] = append(several["coupling"].([]any), at(merged, "coupling", 1))
+	_, err = read(several)
+	checkRefusal(t, err, CodePlaceholderUnknownNotRepeated)
+}
+
+func TestUpdateReadsTheOneInstance(t *testing.T) {
+	for name, update := range map[string]map[string]any{
+		"when":       {"kind": "condition", "when": jsonOp(">", "flux", 1), "expression": 2},
+		"expression": {"kind": "schedule", "times": []any{1}, "expression": "flux"},
+		"read_vars": {"kind": "schedule", "times": []any{1}, "handler": map[string]any{
+			"handler_id": "h", "read_vars": []any{"flux"}, "read_params": []any{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			updating := func(fixture string) (*FlattenedSystem, error) {
+				document := placeholderFixture(t, fixture)
+				document["index_sets"] = map[string]any{"cell": map[string]any{"kind": "interval", "size": 2}}
+				object(document, "models", "Adv", "variables")["held"] = map[string]any{
+					"type": "parameter", "units": "1/s", "shape": []any{"cell"}, "default": 0.0, "update": update,
+				}
+				return flattenDocument(t, document)
+			}
+			_, err := updating("several_states")
+			checkRefusal(t, err, CodePlaceholderUnknownNotRepeated)
+			flat, err := updating("one_state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range flat.Parameters {
+				if v.Name != "Adv.held" || name == "read_vars" {
+					continue
+				}
+				rule := v.UpdateRules()[0]
+				if !namesRead(rule.When, rule.Expression)["Adv.Chem.a.flux"] {
+					t.Errorf("the update reads %v, %v", rule.When, rule.Expression)
+				}
+			}
+		})
+	}
+}
+
+func TestEachInstanceHasItsOwnBound(t *testing.T) {
+	document := placeholderFixture(t, "several_states")
+	object(document, "models", "Adv", "variables", "flux")["ub"] = "slope"
+	flat, err := flattenDocument(t, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range flat.ObservedVariables {
+		if v.Name == "Adv.Chem.b.flux" && v.UB != "Adv.Chem.b.slope" {
+			t.Errorf("the bound is %v", v.UB)
+		}
+	}
+}
+
+func TestInstancesDoNotDependOnTheOrderOfTheEntries(t *testing.T) {
+	document := placeholderFixture(t, "read_by_full_name")
+	first, err := flattenDocument(t, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(document["coupling"].([]any))
+	second, err := flattenDocument(t, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustEqualJSON(t, first.Equations, second.Equations)
 }

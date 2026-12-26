@@ -42,6 +42,11 @@ func resolveScopedReference(scopedRef string, file *ESMFile, currentSystem strin
 	// Absolute: the head is a top-level model or reaction system.
 	remainingPath := parts[1:]
 	if model, exists := file.Models[systemName]; exists {
+		// An instance of an operator model's intermediate stands in a scope that
+		// no `subsystems` map holds (esm-spec §6.4).
+		if instanceDeclaration(file, scopedRef) != "" {
+			return parts[len(parts)-1], true
+		}
 		return resolveScopedInModel(remainingPath, &model)
 	}
 

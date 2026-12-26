@@ -653,6 +653,11 @@ type FlattenMetadata struct {
 	// merge moved out from under it. Nil for a document with no renaming merge,
 	// which is the overwhelming majority.
 	MergedVariableRenames map[string]string
+	// PlaceholderInstances lists each intermediate of an operator model that
+	// depends on `_var`, with its instances (esm-spec §6.4). One with a single
+	// instance is also in MergedVariableRenames: there the authored name names
+	// the instance. Nil for a document without one.
+	PlaceholderInstances []PlaceholderInstances
 }
 
 // FlattenedSystem is a coupled system flattened into a single system — the
@@ -2143,36 +2148,6 @@ func placeholderTargets(components map[string]*componentSystem, a *componentSyst
 	return out
 }
 
-// expandOperatorComposePlaceholders expands `_var` placeholders in B's equations
-// against A's ODE states (esm-spec §4.7.1): an equation like
-// `D(_var, t) = -u·D(_var, wrt: x)` is cloned once per ODE state of A, with
-// `_var` substituted for the actual namespaced name.
-func expandOperatorComposePlaceholders(components map[string]*componentSystem, entry OperatorComposeCoupling) {
-	a, aok := components[entry.Systems[0]]
-	b, bok := components[entry.Systems[1]]
-	if !aok || !bok {
-		return
-	}
-	states := placeholderTargets(components, a)
-	if len(states) == 0 {
-		return
-	}
-	var out []FlattenedEquation
-	for _, eq := range b.equations {
-		if !exprHasVarPlaceholder(eq.LHS) && !exprHasVarPlaceholder(eq.RHS) {
-			out = append(out, eq)
-			continue
-		}
-		// Each clone keeps B's contributions, and so B's component as their origin.
-		for _, varName := range states {
-			bindings := map[string]Expression{operatorPlaceholderVar: varName}
-			sub := func(e Expression) Expression { return substituteExpr(e, bindings) }
-			out = append(out, mapContributions(eq, sub, sub(eq.LHS)))
-		}
-	}
-	b.equations = out
-}
-
 // applyOperatorCompose merges B's equations into A by matching dependent
 // variables (esm-spec §4.7.1): for each B equation with LHS `D(x, t)`, find A's
 // equation with the same dependent variable (translation-aware) and SUM the two
@@ -2346,9 +2321,11 @@ func declaredShape(components map[string]*componentSystem, name string) []string
 // applyOperatorCompose merges B's equations into A, returning every state
 // spelling the merge DELETED mapped onto the survivor it was folded into, for
 // the caller's running document-wide rename (issue #230). sizes holds the
-// document's interval index sets of known size.
+// document's interval index sets of known size; unmatched the names of operator
+// models' intermediates and of their instances, which take no part in the
+// matching (esm-spec §6.4, point 6).
 func applyOperatorCompose(components map[string]*componentSystem, entry OperatorComposeCoupling,
-	renames map[string]string, sizes map[string]int64) (map[string]string, error) {
+	renames map[string]string, sizes map[string]int64, intermediates map[string]bool) (map[string]string, error) {
 	a, aok := components[entry.Systems[0]]
 	b, bok := components[entry.Systems[1]]
 	if !aok || !bok {
@@ -2363,7 +2340,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 	var aOrder []string
 	for i, eq := range a.equations {
 		dep := lhsDependentVar(eq.LHS)
-		if dep == "" {
+		if dep == "" || intermediates[dep] {
 			continue
 		}
 		if _, seen := aIndex[dep]; !seen {
@@ -2413,7 +2390,7 @@ func applyOperatorCompose(components map[string]*componentSystem, entry Operator
 	var unmatched []string
 	for _, bEq := range b.equations {
 		bDep := lhsDependentVar(bEq.LHS)
-		if bDep == "" {
+		if bDep == "" || intermediates[bDep] {
 			surviving = append(surviving, bEq)
 			continue
 		}
@@ -3148,7 +3125,11 @@ func isImplicitLHS(lhs Expression) bool {
 // PARAMETER rather than an unknown. tests/valid/scoped_refs_coupling.esm maps
 // `param_to_var` onto a declared unknown, and tightening that is a separate
 // question from whether the endpoint resolves at all.
-func checkVariableMapEndpoints(declared map[string]bool, coupling []CouplingEntry) error {
+//
+// An endpoint in an instance scope (esm-spec §6.4) names nothing yet: its
+// instances are made by the `operator_compose` entries, after which
+// intermediates.checkReferences checks it.
+func checkVariableMapEndpoints(declared map[string]bool, inInstanceScope func(string) bool, coupling []CouplingEntry) error {
 	for _, entry := range coupling {
 		vm, ok := entry.(VariableMapCoupling)
 		if !ok {
@@ -3157,7 +3138,7 @@ func checkVariableMapEndpoints(declared map[string]bool, coupling []CouplingEntr
 		for _, side := range []struct{ name, endpoint string }{
 			{"from", vm.From}, {"to", vm.To},
 		} {
-			if side.endpoint == "" || declared[side.endpoint] {
+			if side.endpoint == "" || declared[side.endpoint] || inInstanceScope(side.endpoint) {
 				continue
 			}
 			return &variableMapUnresolvedEndpointError{
@@ -3665,7 +3646,8 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 		OperatorApplies: []string{},
 		Callbacks:       []string{},
 	}
-	if err := applyCouplings(file, components, order, &metadata, coupling); err != nil {
+	im, err := applyCouplings(file, components, order, &metadata, coupling)
+	if err != nil {
 		return nil, err
 	}
 
@@ -3678,7 +3660,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 			flat.LoaderFields[i].RecordsPerSample = n
 		}
 	}
-	namespaceEvents(file, flat)
+	if err := namespaceEvents(file, flat, im); err != nil {
+		return nil, err
+	}
 	if err := applyPointwiseLift(flat, coupling); err != nil {
 		return nil, err
 	}
@@ -3935,16 +3919,23 @@ func collectComponents(file *ESMFile) (map[string]*componentSystem, []string, er
 // `variable_map` substitution rewrites the dependent variable names out from
 // under it.
 func applyCouplings(file *ESMFile, components map[string]*componentSystem, order []string,
-	metadata *FlattenMetadata, coupling []CouplingEntry) error {
+	metadata *FlattenMetadata, coupling []CouplingEntry) (intermediates, error) {
+	var composes []OperatorComposeCoupling
+	for _, entry := range coupling {
+		if c, ok := entry.(OperatorComposeCoupling); ok {
+			composes = append(composes, c)
+		}
+	}
+	im := intermediatesOf(file, components, composes)
 	// Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
 	// `translate` merge (§10.2) legitimately consumes one of two spellings of a
 	// quantity, so checking after it ran would flag a well-formed endpoint.
 	declared := declaredVariableNames(components, order)
-	if err := checkVariableMapEndpoints(declared, coupling); err != nil {
-		return err
+	if err := checkVariableMapEndpoints(declared, im.inInstanceScope, coupling); err != nil {
+		return im, err
 	}
 	if err := checkTranslateEndpoints(file, declared, coupling); err != nil {
-		return err
+		return im, err
 	}
 
 	// `couple` and `variable_map` entries keep their position in the expanded
@@ -3958,13 +3949,10 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 		index int
 		entry VariableMapCoupling
 	}
-	var composes []OperatorComposeCoupling
 	var couples []indexedCouple
 	var varMaps []indexedVariableMap
 	for i, entry := range coupling {
 		switch c := entry.(type) {
-		case OperatorComposeCoupling:
-			composes = append(composes, c)
 		case CouplingCouple:
 			couples = append(couples, indexedCouple{i, c})
 		case VariableMapCoupling:
@@ -3982,24 +3970,21 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// accumulates across the `operator_compose` pass and is applied to the
 	// by-name endpoints of every entry that has not run yet, so an entry naming
 	// a merged-away spelling resolves to the survivor instead of dangling.
-	mergedRenames := map[string]string{}
-	sizes := intervalSizes(file.IndexSets)
-
-	for _, oc := range composes {
-		expandOperatorComposePlaceholders(components, oc)
-		made, err := applyOperatorCompose(components, oc, mergedRenames, sizes)
-		if err != nil {
-			return err
-		}
-		composeRenames(mergedRenames, made)
+	mergedRenames, instances, err := im.apply(composes, intervalSizes(file.IndexSets))
+	if err != nil {
+		return im, err
 	}
 	if len(mergedRenames) > 0 {
 		metadata.MergedVariableRenames = mergedRenames
 	}
+	metadata.PlaceholderInstances = instances
+	if err := im.checkReferences(order, coupling, metadata); err != nil {
+		return im, err
+	}
 	independent := fileIndepVar(file)
 	for _, cp := range couples {
 		if err := applyCouple(components, order, retargetPendingCouple(cp.entry, mergedRenames), cp.index, independent); err != nil {
-			return err
+			return im, err
 		}
 	}
 	shapeless := dataFedWithoutShape(file)
@@ -4007,10 +3992,10 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	for _, vm := range varMaps {
 		resolved := retargetPendingVariableMap(vm.entry, mergedRenames)
 		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced, independent); err != nil {
-			return err
+			return im, err
 		}
 	}
-	return nil
+	return im, nil
 }
 
 // assembleSystem folds the per-component pieces into one FlattenedSystem,
@@ -4069,7 +4054,8 @@ func assembleSystem(file *ESMFile, components map[string]*componentSystem, order
 
 // namespaceEvents collects the components' events in document order,
 // resolving references in the scope of the model or subsystem that owns them.
-func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
+func namespaceEvents(file *ESMFile, flat *FlattenedSystem, im intermediates) error {
+	var refused error
 	bare := map[string]Expression{}
 	for _, table := range [][]FlattenedVariable{flat.StateVariables, flat.Parameters} {
 		for _, v := range table {
@@ -4111,7 +4097,8 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 		if idx := strings.LastIndex(short, "."); idx >= 0 {
 			short = short[idx+1:]
 		}
-		if _, seen := bare[short]; !seen {
+		// The local name of an instance stands for all of them.
+		if _, seen := bare[short]; !seen && !im.inInstanceScope(survivor) {
 			bare[short] = survivor
 		}
 	}
@@ -4134,7 +4121,20 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 				}
 			}
 		}
+		check := func(name string, names map[string]bool, affects ...AffectEquation) {
+			for _, affect := range affects {
+				maps.Copy(names, namesRead(affect.LHS, affect.RHS))
+			}
+			if refused == nil {
+				refused = im.checkEvent(&flat.Metadata, names, scope, owner, fmt.Sprintf("the event '%s'", name))
+			}
+		}
 		for _, de := range discrete {
+			names := map[string]bool{}
+			if de.Trigger.Type == "condition" {
+				names = namesRead(de.Trigger.Expression)
+			}
+			check(de.Name, names, de.Affects...)
 			out := de
 			out.Affects = namespaceAffects(de.Affects, scope)
 			// A `condition` trigger names variables the same way an affect RHS
@@ -4148,6 +4148,11 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 			flat.DiscreteEvents = append(flat.DiscreteEvents, out)
 		}
 		for _, ce := range continuous {
+			name := "unnamed"
+			if ce.Name != nil {
+				name = *ce.Name
+			}
+			check(name, namesRead(ce.Conditions...), slices.Concat(ce.Affects, ce.AffectNeg)...)
 			out := ce
 			conditions := make([]Expression, len(ce.Conditions))
 			for i, c := range ce.Conditions {
@@ -4186,6 +4191,7 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 	for _, name := range orderedKeys(file.ReactionSystems, file.declarationOrder("/reaction_systems")) {
 		reactionEvents(file.ReactionSystems[name], name, "/reaction_systems/"+name)
 	}
+	return refused
 }
 
 // namespaceAffects rewrites each affect's LHS name and RHS expression to
