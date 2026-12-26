@@ -65,7 +65,7 @@ The cross-language oracle is ``tests/conformance/classification/``.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import product
@@ -590,6 +590,24 @@ def inline_array_shape_fault(
     return None
 
 
+def faq_range_bounds(name: str, spec: Any, index_sets: Any) -> tuple[int, int]:
+    """Resolve one static FAQ range, including a contracted index."""
+    if isinstance(spec, Mapping) and "from" in spec:
+        entry = (index_sets or {}).get(spec["from"])
+        n = index_set_extent(entry) if entry is not None else None
+        if n is None:
+            raise ValueError(f"output index {name!r}: index set {spec['from']!r} has no size")
+        return (1, n)
+    elif (
+        isinstance(spec, (list, tuple))
+        and len(spec) == 2
+        and all(isinstance(b, int) and not isinstance(b, bool) for b in spec)
+    ):
+        return (int(spec[0]), int(spec[1]))
+    else:
+        raise ValueError(f"output index {name!r} has no static [lo, hi] range")
+
+
 def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     """The 1-based inclusive ``(lo, hi)`` of each output index of ``node``, a
     ``faq`` with output indices, in ``output_idx`` order: a singleton ``1``,
@@ -608,20 +626,7 @@ def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
             box.append((1, 1))
             continue
         spec = ranges.get(name) if isinstance(ranges, Mapping) else None
-        if isinstance(spec, Mapping) and "from" in spec:
-            entry = (index_sets or {}).get(spec["from"])
-            n = index_set_extent(entry) if entry is not None else None
-            if n is None:
-                raise ValueError(f"output index {name!r}: index set {spec['from']!r} has no size")
-            box.append((1, n))
-        elif (
-            isinstance(spec, (list, tuple))
-            and len(spec) == 2
-            and all(isinstance(b, int) and not isinstance(b, bool) for b in spec)
-        ):
-            box.append((int(spec[0]), int(spec[1])))
-        else:
-            raise ValueError(f"output index {name!r} has no static [lo, hi] range")
+        box.append(faq_range_bounds(name, spec, index_sets))
     return box
 
 
@@ -759,7 +764,9 @@ def cells_set(value: Any, extents: tuple[int, ...], index_sets: Any) -> list[int
     return box_offsets(box, extents)
 
 
-def box_offsets(box: list[tuple[int, int]], extents: tuple[int, ...]) -> list[int]:
+def box_offsets(
+    box: list[tuple[int, int]], extents: tuple[int, ...], subscripts: Iterable[Any] | None = None
+) -> list[int]:
     """Row-major offsets for a 1-based inclusive box."""
     if len(box) != len(extents):
         raise ValueError(f"{len(box)} output indices for a {len(extents)}-D unknown")
@@ -767,10 +774,15 @@ def box_offsets(box: list[tuple[int, int]], extents: tuple[int, ...]) -> list[in
         if lo < 1 or hi > n:
             raise ValueError(f"the output range [{lo}, {hi}] is outside 1..{n}")
     out: list[int] = []
-    for multi in product(*(range(lo, hi + 1) for lo, hi in box)):
+    # Repeated subscripts share one loop coordinate (e.g. the diagonal).
+    keys = list(subscripts) if subscripts is not None else list(range(len(box)))
+    bounds = dict(zip(keys, box, strict=True))
+    positions = {key: i for i, key in enumerate(bounds)}
+    projection = [positions[key] for key in keys]
+    for multi in product(*(range(lo, hi + 1) for lo, hi in bounds.values())):
         lin = 0
-        for i, n in zip(multi, extents):
-            lin = lin * n + (i - 1)
+        for axis, n in zip(projection, extents):
+            lin = lin * n + (multi[axis] - 1)
         out.append(lin)
     return out
 

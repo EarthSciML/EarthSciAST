@@ -41,7 +41,7 @@ import numpy as np
 from .classification import (
     box_offsets,
     cells_set,
-    faq_output_box,
+    faq_range_bounds,
     equation_shape,
     ic_as_values,
     ic_target,
@@ -451,7 +451,7 @@ def plan_initialization(
                         break
                 else:
                     try:
-                        offsets = box_offsets(box, shapes.get(name, ()))
+                        offsets = box_offsets(box, shapes.get(name, ()), expr.args[1:])
                     except ValueError:
                         pass  # Keep the whole-state check for nonconforming indices.
                     else:
@@ -459,16 +459,11 @@ def plan_initialization(
                         return all(start + i in determined for i in offsets)
         if expr.op == "faq":
             ranges = {}
-            try:
-                bounds = faq_output_box(expr, index_sets)
-            except ValueError:
-                bounds = None
-            if bounds:
-                ranges = {
-                    idx: bound
-                    for idx, bound in zip(expr.output_idx or (), bounds, strict=True)
-                    if isinstance(idx, str)
-                }
+            for idx, spec in (expr.ranges or {}).items():
+                try:
+                    ranges[idx] = faq_range_bounds(idx, spec, index_sets)
+                except ValueError:
+                    continue  # Dynamic indices retain whole-state dependencies.
         return all(ready(child, ranges) for child in iter_children(expr))
 
     done: set[int] = set()

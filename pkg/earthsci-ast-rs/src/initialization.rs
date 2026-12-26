@@ -264,29 +264,41 @@ pub(crate) fn mark_coverage(
     mask: &mut [bool],
 ) {
     match faq_box(rhs, size) {
-        FaqBox::Box(b) if b.len() == ext.len() => visit_box(&b, ext, |i| mask[i] = true),
+        FaqBox::Box(b) if b.len() == ext.len() => visit_box(&b, ext, &[], |i| mask[i] = true),
         _ => mask.fill(true),
     }
 }
 
 /// Visit only the covered cells, first axis fastest.
-fn visit_box(ranges: &[(usize, usize)], ext: &[usize], mut visit: impl FnMut(usize)) {
-    let ranges: Vec<_> = ranges
-        .iter()
-        .zip(ext)
-        .map(|(&(lo, hi), &n)| (lo, hi.min(n)))
-        .collect();
-    if ranges.iter().any(|(lo, hi)| lo >= hi) {
+fn visit_box(
+    ranges: &[(usize, usize)],
+    ext: &[usize],
+    subscripts: &[Expr],
+    mut visit: impl FnMut(usize),
+) {
+    // A repeated symbol advances all its axes together, adding their strides.
+    let mut axes: Vec<(usize, usize, usize)> = Vec::new();
+    let mut symbols = HashMap::<&str, usize>::new();
+    let mut stride = 1;
+    for (d, (&(lo, hi), &n)) in ranges.iter().zip(ext).enumerate() {
+        let axis = match subscripts.get(d) {
+            Some(Expr::Variable(name)) => *symbols.entry(name).or_insert(axes.len()),
+            _ => axes.len(),
+        };
+        if axis == axes.len() {
+            axes.push((lo, hi.min(n), stride));
+        } else {
+            axes[axis].1 = axes[axis].1.min(n);
+            axes[axis].2 += stride;
+        }
+        stride *= n;
+    }
+    if axes.iter().any(|(lo, hi, _)| lo >= hi) {
         return;
     }
-    let mut cell: Vec<usize> = ranges.iter().map(|r| r.0).collect();
+    let mut cell: Vec<usize> = axes.iter().map(|r| r.0).collect();
     loop {
-        let mut flat_ix = 0usize;
-        let mut stride = 1usize;
-        for (d, &c) in cell.iter().enumerate() {
-            flat_ix += c * stride;
-            stride *= ext[d];
-        }
+        let flat_ix = cell.iter().zip(&axes).map(|(c, axis)| c * axis.2).sum();
         visit(flat_ix);
         let mut d = 0;
         loop {
@@ -294,10 +306,10 @@ fn visit_box(ranges: &[(usize, usize)], ext: &[usize], mut visit: impl FnMut(usi
                 return;
             }
             cell[d] += 1;
-            if cell[d] < ranges[d].1 {
+            if cell[d] < axes[d].1 {
                 break;
             }
-            cell[d] = ranges[d].0;
+            cell[d] = axes[d].0;
             d += 1;
         }
     }
@@ -637,7 +649,7 @@ fn collect_reads(
                 .entry(w.to_owned())
                 .or_insert_with(|| Some(Vec::new()))
             {
-                visit_box(&b, ext, |i| cells.push(i));
+                visit_box(&b, ext, &n.args[1..], |i| cells.push(i));
             }
             return;
         }
@@ -726,7 +738,7 @@ impl InitSystem {
                 match faq_box(raw_value(u), &size) {
                     FaqBox::Box(b) if b.len() == ext.len() => {
                         let mut cells = Vec::new();
-                        visit_box(&b, ext, |i| cells.push(i));
+                        visit_box(&b, ext, &[], |i| cells.push(i));
                         cells
                     }
                     _ => (0..ext.iter().product()).collect(),
@@ -887,20 +899,23 @@ impl InitSystem {
         self.balance(&vars, &unknown_cells, &known_by_supply)?;
 
         // Order the effective solved equations by dependency.
-        let mut done: HashMap<&str, HashSet<usize>> = HashMap::new();
-        let left = |done: &HashMap<&str, HashSet<usize>>, w: &str| -> Vec<usize> {
-            let set = done.get(w);
-            let open = |i: &&usize| !set.is_some_and(|d| d.contains(*i));
-            unknown_cells[w].iter().filter(open).copied().collect()
-        };
+        // Held cells also block reads, but are absent from the compact unknown list.
+        let mut pending = HashMap::new();
+        for (&w, cells) in &unknown_cells {
+            let mut mask = vec![held(w); self.extent(w)];
+            for &i in cells {
+                mask[i] = true;
+            }
+            let count = if held(w) { mask.len() } else { cells.len() };
+            pending.insert(w, (mask, count));
+        }
         let mut placed = vec![false; self.equations.len()];
         let mut order = Vec::new();
         loop {
             let mut progressed = false;
             for (k, (e, is_placed)) in self.equations.iter().zip(placed.iter_mut()).enumerate() {
                 let Some(me) = target_of(k) else { continue };
-                let taken = |i: &usize| done.get(me).is_some_and(|d| d.contains(i));
-                if *is_placed || e.covers.iter().any(taken) {
+                if *is_placed || e.covers.iter().any(|&i| !pending[me].0[i]) {
                     continue;
                 }
                 let ready = e.mentions.iter().all(|w| {
@@ -908,21 +923,21 @@ impl InitSystem {
                     if w == me {
                         return true;
                     }
-                    let written = |i: &usize| done.get(w).is_some_and(|d| d.contains(i));
+                    let (mask, count) = &pending[w];
                     if let Some(Some(cells)) = e.reads.get(w) {
-                        cells.iter().all(|i| {
-                            written(i) || (!held(w) && unknown_cells[w].binary_search(i).is_err())
-                        })
-                    } else if held(w) {
-                        done.get(w).is_some_and(|d| d.len() == self.extent(w))
+                        cells.iter().all(|&i| !mask[i])
                     } else {
-                        unknown_cells[w].iter().all(written)
+                        *count == 0
                     }
                 });
                 if ready {
                     *is_placed = true;
                     order.push(k);
-                    done.entry(me).or_default().extend(&e.covers);
+                    let (mask, count) = pending.get_mut(me).unwrap();
+                    for &i in &e.covers {
+                        mask[i] = false;
+                    }
+                    *count -= e.covers.len();
                     progressed = true;
                 }
             }
@@ -931,12 +946,17 @@ impl InitSystem {
             }
         }
         let removed: Vec<usize> = (0..self.equations.len()).filter(|&k| !placed[k]).collect();
-        let mut unknowns: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for &k in &removed {
-            for w in &self.equations[k].mentions {
-                let cells = left(&done, w);
+        let mentioned: HashSet<&str> = removed
+            .iter()
+            .flat_map(|&k| self.equations[k].mentions.iter().map(String::as_str))
+            .collect();
+        let mut unknowns = BTreeMap::new();
+        for (w, mut cells) in unknown_cells {
+            if mentioned.contains(w) {
+                let (mask, _) = &pending[w];
+                cells.retain(|&i| mask[i]);
                 if !cells.is_empty() {
-                    unknowns.insert(w.clone(), cells);
+                    unknowns.insert(w.to_owned(), cells);
                 }
             }
         }
@@ -1264,10 +1284,56 @@ mod tests {
         assert_eq!(ic_subject(&sys), "a");
     }
 
+    fn partial_system(n: usize, cycle: bool) -> InitSystem {
+        use serde_json::json;
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/ic_system/fixtures/solved_partial_disjoint_reads.esm"
+        ))
+        .unwrap();
+        doc["index_sets"]["lat"]["size"] = json!(n);
+        let equations = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+        let pair = equations.split_off(2);
+        if cycle {
+            for i in 1..=n {
+                for mut e in pair.clone() {
+                    e["rhs"]["ranges"]["i"] = json!([i, i]);
+                    equations.push(e);
+                }
+            }
+        } else {
+            equations.extend(pair);
+            equations[2]["rhs"]["ranges"]["i"] = json!([1, n / 2]);
+            equations[3]["rhs"]["ranges"]["i"] = json!([n / 2 + 1, n]);
+        }
+        let file = crate::load_string(&doc.to_string()).unwrap();
+        InitSystem::of(&crate::flatten(&file).unwrap())
+    }
+
+    #[test]
+    fn disjoint_reads_scale_with_grid_size() {
+        for n in [1024, 65536] {
+            let sys = partial_system(n, false);
+            let plan = sys.plan(&HashMap::new(), false).unwrap();
+            assert_eq!(plan.order, [0, 1]);
+            assert!(plan.unknowns.is_empty());
+        }
+    }
+
+    #[test]
+    fn stripped_cell_cycles_list_each_state_once() {
+        let sys = partial_system(64, true);
+        let plan = sys.plan(&HashMap::new(), false).unwrap();
+        assert_eq!(plan.removed.len(), 128);
+        assert_eq!(plan.unknowns.len(), 2);
+        for cells in plan.unknowns.values() {
+            assert!(cells.iter().copied().eq(0..64));
+        }
+    }
+
     #[test]
     fn partial_box_visits_only_covered_columns() {
         let mut cells = Vec::new();
-        visit_box(&[(1, 3), (2, 4)], &[10000, 10000], |i| cells.push(i));
+        visit_box(&[(1, 3), (2, 4)], &[10000, 10000], &[], |i| cells.push(i));
         assert_eq!(cells, [20001, 20002, 30001, 30002]);
     }
 
