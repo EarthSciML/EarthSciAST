@@ -72,7 +72,7 @@ from .error_handling import (
 # is imported at module level (see :func:`_component_registry`): the former lazy
 # back-import is gone now that the shared primitives are in a common leaf, so
 # there is no longer a module cycle to dodge.
-from .esm_types import AppliedName
+from .esm_types import EXPR_WIRE_SPEC, AppliedName
 from .json_walk import (  # noqa: F401 — re-exported for the historical import path
     APPLY_OP,
     TEMPLATE_LITERALS_KEY,
@@ -93,6 +93,10 @@ from .serialize import (
     emit_esm_string,  # noqa: F401 — re-exported historical path
 )
 from .template_imports import _collect_apply_names, _compose_template_bodies
+
+_EXPR_SLOTS = frozenset(
+    wire for _, wire, kind, _ in EXPR_WIRE_SPEC if kind in ("expr", "expr_list")
+)
 
 
 def _assert_no_nested_apply(body: Any, template_name: str, path: str) -> None:
@@ -1217,6 +1221,9 @@ def _expand(
         one, that expanded to a literal, by its position."""
         found = {}
         for k, v in holder.items():
+            # Structural fields such as reshape dimensions must stay literal.
+            if isinstance(holder.get("op"), str) and k not in _EXPR_SLOTS:
+                continue
             if id(v) in literals:
                 found[pointer_token(k)] = literals[id(v)][1]
             elif _is_array(v):
