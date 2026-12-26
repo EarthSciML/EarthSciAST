@@ -187,6 +187,58 @@ class Modes(unittest.TestCase):
                     self.run_script("--binding-only", "go", before=before), 1, self.log
                 )
 
+    def test_binding_only_ignores_conflicting_lean_results(self):
+        self.produce("go")
+        (self.out / "go").rename(self.out / "lean")
+        self.break_verdict("lean")
+        self.produce("go")
+        self.assertEqual(self.analysis()["languages_tested"], ["go"])
+        self.assertTrue((self.out / "lean" / "results.json").exists())
+
+    def test_property_driver_save_and_replay(self):
+        corpus = self.work / "expressions"
+        corpus.mkdir()
+        (corpus / "expr_0.json").write_text("42")
+        driver = self.work / "julia"
+        driver.write_text(
+            "#!/bin/sh\n"
+            'case "$2" in */expr_0.json) ;; *) exit 1 ;; esac\n'
+            """echo '{"expr_0.json":{"ok":true,"value":42}}'\n"""
+        )
+        driver.chmod(0o755)
+        command = [
+            sys.executable,
+            str(SCRIPTS / "run-property-corpus-conformance.py"),
+            "--corpus",
+            str(corpus),
+        ]
+        env = {"PATH": str(self.work)}
+        subprocess.run(
+            command + ["--bindings", "julia", "--save-outputs", str(self.out)], env=env, check=True
+        )
+        saved = self.out / "julia" / "property_corpus.json"
+        self.assertEqual(json.loads(saved.read_text()), {"expr_0.json": {"ok": True, "value": 42}})
+        replay = command + [
+            "--saved-outputs",
+            str(self.out),
+            "--required-bindings",
+            "julia",
+            "--fail-on-source-mismatch",
+            "--fail-on-divergence",
+            "--output",
+            str(self.work / "report.json"),
+        ]
+        env["EARTHSCI_PROPERTY_CORPUS_ADAPTER_LEAN"] = "/bin/false"
+        subprocess.run(replay, env=env, check=True)
+        del env["EARTHSCI_PROPERTY_CORPUS_ADAPTER_LEAN"]
+        (self.out / "lean").mkdir()
+        (self.out / "lean" / saved.name).write_text(saved.read_text())
+        self.break_round_trip("lean")
+        self.assertEqual(subprocess.run(replay, env=env).returncode, 1)
+        report = json.loads((self.work / "report.json").read_text())
+        self.assertIn("lean", report["summary"]["bindings"])
+        self.assertEqual(report["summary"]["diverged_count"], 1)
+
     def test_binding_only_does_not_grade_an_earlier_output(self):
         self.produce("go")
         before = "run_go_tests() { return 1; }"
@@ -287,6 +339,7 @@ class Modes(unittest.TestCase):
         for args in (
             ["--binding-only"],
             ["--binding-only", "fortran"],
+            ["--binding-only", "julia typescript"],
             ["--compare-only"],
             ["--compare-only", ""],
             ["--compare-only", "julia,fortran"],

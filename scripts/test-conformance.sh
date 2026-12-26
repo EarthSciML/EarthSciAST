@@ -465,7 +465,12 @@ REQUIRED_BINDINGS=("${ALL_BINDINGS[@]}")
 compare_outputs() {
     log "Comparing cross-language outputs..."
 
+    local -a optional=()
+    if [ -n "$BINDING_ONLY" ]; then
+        optional=(--optional-languages)
+    fi
     python3 "$SCRIPT_DIR/compare-conformance-outputs.py" \
+        "${optional[@]}" \
         --output-dir "$OUTPUT_DIR" \
         --languages "${COMPARED_BINDINGS[@]}" \
         --required-languages "${REQUIRED_BINDINGS[@]}" \
@@ -1571,7 +1576,7 @@ run_property_corpus_producer() {
 
 compare_property_corpus() {
     log "Comparing property-corpus round trips..."
-    # Naming no binding selects all five and any configured optional participant.
+    # Naming no binding selects all five and any saved optional participant.
     local -a only=()
     if [ -n "$BINDING_ONLY" ]; then
         only=(--bindings "$BINDING_ONLY")
@@ -1829,9 +1834,12 @@ finish_run() {
 
 # A name outside the five is a broken invocation, not a binding that did not run.
 require_binding_name() {
-    case " ${ALL_BINDINGS[*]} " in
-        *" ${2:-?} "*) return 0 ;;
-    esac
+    local name
+    for name in "${ALL_BINDINGS[@]}"; do
+        if [ "$2" = "$name" ]; then
+            return 0
+        fi
+    done
     error "$1: '$2' is not a binding. Expected one of: ${ALL_BINDINGS[*]}"
     exit 2
 }
@@ -1954,6 +1962,13 @@ main() {
     for binding in "${run_bindings[@]}"; do
         run_binding_stages "$binding"
     done
+
+    if [ -z "$BINDING_ONLY$COMPARE_ONLY" ] && {
+        [ -n "${EARTHSCI_PROPERTY_CORPUS_ADAPTER_LEAN:-}" ] ||
+            command -v earthsci-property-corpus-adapter-lean >/dev/null
+    }; then
+        run_stage "property-corpus producer (lean)" run_property_corpus_producer lean
+    fi
 
     # The comparison runs even when a binding failed: a binding whose test suite
     # is red may still have written its outputs, and one that wrote none is
