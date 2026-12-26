@@ -11,7 +11,14 @@
 
 use super::interp::{Cx, ScalarSrc, scalar_get, scalar_src};
 use super::resolve::{Slab, resolve_scalar};
+use super::short::{self, ShortScratch};
 use super::*;
+
+/// The 1 / 0 encoding of a comparison.
+#[inline(always)]
+pub(super) fn flag(b: bool) -> f64 {
+    <f64 as super::super::super::scalar_ops::Elem>::flag(b)
+}
 
 // ---------------------------------------------------------------------------
 // Step 4: fused-group execution.
@@ -629,6 +636,57 @@ macro_rules! dispatch_un_kernel {
 }
 pub(super) use dispatch_un_kernel;
 
+/// Dispatch a [`MicroOp::Bin2`] pair to `$apply!(kernel1, kernel2)` with
+/// monomorphized closures, for every pair fusion makes (`bin2_pair_ok`).
+macro_rules! with_bin2_kernels {
+    ($op1:expr, $op2:expr, $apply:ident) => {{
+        use BinCode::{Add, Div, Ge, Gt, Le, Lt, Max, Min, Mul, Sub};
+        let add = |x: f64, y: f64| x + y;
+        let sub = |x: f64, y: f64| x - y;
+        let mul = |x: f64, y: f64| x * y;
+        let div = |x: f64, y: f64| x / y;
+        let min = crate::faq::nan_min;
+        let max = crate::faq::nan_max;
+        let gt = |x: f64, y: f64| flag(x > y);
+        let ge = |x: f64, y: f64| flag(x >= y);
+        let lt = |x: f64, y: f64| flag(x < y);
+        let le = |x: f64, y: f64| flag(x <= y);
+        match ($op1, $op2) {
+            (Add, Add) => $apply!(add, add),
+            (Add, Sub) => $apply!(add, sub),
+            (Add, Mul) => $apply!(add, mul),
+            (Add, Div) => $apply!(add, div),
+            (Sub, Add) => $apply!(sub, add),
+            (Sub, Sub) => $apply!(sub, sub),
+            (Sub, Mul) => $apply!(sub, mul),
+            (Sub, Div) => $apply!(sub, div),
+            (Mul, Add) => $apply!(mul, add),
+            (Mul, Sub) => $apply!(mul, sub),
+            (Mul, Mul) => $apply!(mul, mul),
+            (Mul, Div) => $apply!(mul, div),
+            (Div, Add) => $apply!(div, add),
+            (Div, Sub) => $apply!(div, sub),
+            (Div, Mul) => $apply!(div, mul),
+            (Div, Div) => $apply!(div, div),
+            // Step 4b extended pairs (`bin2_pair_ok`): the
+            // multiply-into-mask and min/max clamp idioms the
+            // adjacency histogram showed material.
+            (Mul, Gt) => $apply!(mul, gt),
+            (Mul, Ge) => $apply!(mul, ge),
+            (Mul, Lt) => $apply!(mul, lt),
+            (Mul, Le) => $apply!(mul, le),
+            (Min, Max) => $apply!(min, max),
+            (Max, Min) => $apply!(max, min),
+            (Mul, Min) => $apply!(mul, min),
+            (Min, Mul) => $apply!(min, mul),
+            (Mul, Max) => $apply!(mul, max),
+            (Max, Mul) => $apply!(max, mul),
+            other => unreachable!("Bin2 pair not monomorphized ({other:?})"),
+        }
+    }};
+}
+pub(super) use with_bin2_kernels;
+
 /// A fused group's operands resolved for one execution: its scalar values,
 /// its array inputs' base pointers and its live-outs' store pointers. The
 /// per-call vectors have room for the largest group, and cached locations
@@ -868,6 +926,7 @@ pub(super) struct RunCursor {
     /// next.
     carries: Vec<f64>,
     reads: Vec<ChunkRead>,
+    short: ShortScratch,
 }
 
 /// A chunk gather's eligible repeat period (zero for an ordinary gather)
@@ -915,6 +974,7 @@ impl RunCursor {
             in_off: Vec::with_capacity(n_shifted),
             carries: Vec::with_capacity(n_scans),
             reads: Vec::with_capacity(n_inputs),
+            short: ShortScratch::default(),
         }
     }
 
@@ -938,6 +998,7 @@ impl RunCursor {
             in_off: room(n_shifted),
             carries: room(n_scans),
             reads: room(n_inputs),
+            short: ShortScratch::default(),
         }
     }
 
@@ -962,9 +1023,9 @@ pub(super) struct IndexTable {
     /// How a data position becomes a source offset.
     fi: FoldedIndex,
     /// One position per element of the group box, or [`GATHER_GHOST`].
-    pos: Vec<u32>,
+    pub(super) pos: Vec<u32>,
     /// No position is the ghost, so the gather is a plain indexed load.
-    all_in: bool,
+    pub(super) all_in: bool,
 }
 
 /// Per fused group, per input: the [`IndexTable`] of every folded
@@ -1044,9 +1105,11 @@ impl IndexTable {
 /// box, and the scratch box the group's input base points at.
 #[derive(Clone, Copy)]
 pub(super) struct WholeFill {
-    gather: *const ChunkGather,
-    src: *const f64,
-    dst: *mut f64,
+    /// The input whose plan it is.
+    pub(super) input: usize,
+    pub(super) gather: *const ChunkGather,
+    pub(super) src: *const f64,
+    pub(super) dst: *mut f64,
 }
 
 /// The whole-read gathers a fused group's chunks read ([`fill_whole`] reads
@@ -1311,6 +1374,9 @@ pub(super) unsafe fn run_pre_tiled(
     if lo == 0 && hi == period && period <= step {
         unsafe {
             pre_fold(pre, pt, 0, period);
+            if short::run_group(g, &mut cursor.short, fregs.as_mut_ptr()) {
+                return;
+            }
             fill_whole(fs, g.whole_src, 0, fs.n_elems(), 0);
             run_fused_window(g, red, fregs, cursor, Window::all(g.node_elems));
         }
@@ -1443,7 +1509,12 @@ pub(super) unsafe fn resolve_fused<'a>(
             // the retained box holds n_elems and is disjoint from the source.
             unsafe { gather.fill(src, 0, n_elems, dst) };
         } else {
-            fills.push(WholeFill { gather, src, dst });
+            fills.push(WholeFill {
+                input: f.input,
+                gather,
+                src,
+                dst,
+            });
         }
     }
     if refill {
@@ -1558,6 +1629,10 @@ pub(super) unsafe fn exec_fused(spec: usize, cx: &Cx, scratch: &mut FusedScratch
         && !seeds_itself(fs)
     {
         unsafe { std::slice::from_raw_parts_mut(g.red, r.n_inner).fill(r.init) };
+    }
+    // A small group runs without the machinery of windows and chunks.
+    if unsafe { short::run_group(&g, &mut cursor.short, fregs.as_mut_ptr()) } {
+        return;
     }
     unsafe { fill_whole(fs, g.whole_src, 0, fs.n_elems(), 0) };
     // A group with a reverse scan visits its rows from the last.
@@ -1685,7 +1760,7 @@ pub(super) unsafe fn run_fused_window(
 /// no seeding pass (see [`seeds_itself`]).
 #[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
-unsafe fn fold_chunk(
+pub(super) unsafe fn fold_chunk(
     acc: *mut f64,
     n_inner: usize,
     at: usize,
@@ -1725,7 +1800,7 @@ unsafe fn fold_chunk(
 /// folds no longer bounds the loop.
 #[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
-unsafe fn fold_chunk_trail(
+pub(super) unsafe fn fold_chunk_trail(
     acc: *mut f64,
     trail: usize,
     at: usize,
@@ -2034,6 +2109,7 @@ unsafe fn exec_fused_runs(
         in_off,
         carries,
         reads,
+        ..
     } = cursor;
     // Every scan restarts at the first element of a lane the walk visits,
     // so the carries need no reset here; size them only. A group that visits
@@ -2534,12 +2610,12 @@ unsafe fn exec_fused_runs(
                         (Sub, Mul) => ff!(sub, mul),
                         (Mul, Mul) => ff!(mul, mul),
                         (Div, Mul) => ff!(div, mul),
-                        (Eq, Add) => ff!(|x, y| (x == y) as i32 as f64, add),
-                        (Ne, Add) => ff!(|x, y| (x != y) as i32 as f64, add),
-                        (Lt, Add) => ff!(|x, y| (x < y) as i32 as f64, add),
-                        (Le, Add) => ff!(|x, y| (x <= y) as i32 as f64, add),
-                        (Gt, Add) => ff!(|x, y| (x > y) as i32 as f64, add),
-                        (Ge, Add) => ff!(|x, y| (x >= y) as i32 as f64, add),
+                        (Eq, Add) => ff!(|x, y| flag(x == y), add),
+                        (Ne, Add) => ff!(|x, y| flag(x != y), add),
+                        (Lt, Add) => ff!(|x, y| flag(x < y), add),
+                        (Le, Add) => ff!(|x, y| flag(x <= y), add),
+                        (Gt, Add) => ff!(|x, y| flag(x > y), add),
+                        (Ge, Add) => ff!(|x, y| flag(x >= y), add),
                         other => unreachable!("unsupported folded reduction ({other:?})"),
                     }
                 } else if r.trail != 1 {
@@ -2729,7 +2805,6 @@ unsafe fn bin2_chunk(
         }
         return;
     }
-    use BinCode::{Add, Div, Ge, Gt, Le, Lt, Max, Min, Mul, Sub};
     // Monomorphized composition of the same two kernel
     // bodies, applied in the same order (t = op1(a, b);
     // out = swap ? op2(c, t) : op2(t, c)).
@@ -2742,48 +2817,7 @@ unsafe fn bin2_chunk(
             }
         };
     }
-    let add = |x: f64, y: f64| x + y;
-    let sub = |x: f64, y: f64| x - y;
-    let mul = |x: f64, y: f64| x * y;
-    let div = |x: f64, y: f64| x / y;
-    let min = crate::faq::nan_min;
-    let max = crate::faq::nan_max;
-    let gt = |x: f64, y: f64| (x > y) as i32 as f64;
-    let ge = |x: f64, y: f64| (x >= y) as i32 as f64;
-    let lt = |x: f64, y: f64| (x < y) as i32 as f64;
-    let le = |x: f64, y: f64| (x <= y) as i32 as f64;
-    match (op1, op2) {
-        (Add, Add) => b2!(add, add),
-        (Add, Sub) => b2!(add, sub),
-        (Add, Mul) => b2!(add, mul),
-        (Add, Div) => b2!(add, div),
-        (Sub, Add) => b2!(sub, add),
-        (Sub, Sub) => b2!(sub, sub),
-        (Sub, Mul) => b2!(sub, mul),
-        (Sub, Div) => b2!(sub, div),
-        (Mul, Add) => b2!(mul, add),
-        (Mul, Sub) => b2!(mul, sub),
-        (Mul, Mul) => b2!(mul, mul),
-        (Mul, Div) => b2!(mul, div),
-        (Div, Add) => b2!(div, add),
-        (Div, Sub) => b2!(div, sub),
-        (Div, Mul) => b2!(div, mul),
-        (Div, Div) => b2!(div, div),
-        // Step 4b extended pairs (`bin2_pair_ok`): the
-        // multiply-into-mask and min/max clamp idioms the
-        // adjacency histogram showed material.
-        (Mul, Gt) => b2!(mul, gt),
-        (Mul, Ge) => b2!(mul, ge),
-        (Mul, Lt) => b2!(mul, lt),
-        (Mul, Le) => b2!(mul, le),
-        (Min, Max) => b2!(min, max),
-        (Max, Min) => b2!(max, min),
-        (Mul, Min) => b2!(mul, min),
-        (Min, Mul) => b2!(min, mul),
-        (Mul, Max) => b2!(mul, max),
-        (Max, Mul) => b2!(max, mul),
-        other => unreachable!("Bin2 pair not monomorphized ({other:?})"),
-    }
+    with_bin2_kernels!(op1, op2, b2);
 }
 
 /// Baseline-codegen instantiation of the fused chunk loop.

@@ -1947,6 +1947,21 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             }
         }
         Instr::Gather { src, plan, out } => {
+            if let Some(at) = &env.prep.plan_positions[*plan as usize] {
+                let sv = resolve_src(src, env, slab);
+                debug_assert_eq!(
+                    sv.shape,
+                    &prog.tables.plans[*plan as usize].src_shape[..],
+                    "gather source shape mismatch"
+                );
+                let dst = slab.at(slab.off(*out));
+                for (k, &p) in at.iter().enumerate() {
+                    // SAFETY: the plan's positions lie in its source box,
+                    // stored row-major, and `out` holds its output box.
+                    unsafe { *dst.add(k) = *sv.ptr.add(p as usize) };
+                }
+                return;
+            }
             let full = env.prep.plan_full[*plan as usize];
             let plan = &prog.tables.plans[*plan as usize];
             let sv = resolve_src(src, env, slab);

@@ -305,6 +305,12 @@ pub(super) fn ab_harness(compiled: &ArrayCompiled, opts: &AbOptions) -> AbOutcom
                     let mut dy = vec![0.0f64; n];
                     compiled.debug_eval_rhs_into(&state, t, &pv, &mut dy, scratch, &mut stats);
                     assert_bits_eq(&dy, &oracle, &format!("{what} fast executor"));
+                    // The groups over small boxes, in the chunked loops.
+                    let mut dy = vec![0.0f64; n];
+                    super::exec::without_short_groups(|| {
+                        compiled.debug_eval_rhs_into(&state, t, &pv, &mut dy, scratch, &mut stats)
+                    });
+                    assert_bits_eq(&dy, &oracle, &format!("{what} chunked executor"));
                 }
                 // Every instruction split three wide, whatever its size, is
                 // the serial executor bit for bit.
