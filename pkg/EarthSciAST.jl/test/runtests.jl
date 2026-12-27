@@ -175,6 +175,7 @@ const GROUPS = [
         "column_derived_forms_test.jl" => :private,
         "runtime_gather_rounding_test.jl" => :fixture,
         "tree_walk_elementwise_obs_gather_test.jl" => :private,
+        "computed_array_gather_test.jl" => :private,
         "tree_walk_indexed_observed_lhs_test.jl" => :private,
         "tree_walk_vectorized_test.jl" => :private,
         "access_kernel_foundation_test.jl" => :private,

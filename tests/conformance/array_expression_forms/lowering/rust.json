@@ -386,6 +386,34 @@
         ]
       }
     ],
+    "computed_array_past_extent": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 18,
+            "shared_constants": 4
+          },
+          "rules": [
+            "observed ComputedArrayPastExtent.m: const, taped",
+            "observed ComputedArrayPastExtent.x: const, taped",
+            "state derivative D(ComputedArrayPastExtent.in_operator): continuous, taped",
+            "state derivative D(ComputedArrayPastExtent.in_sum): continuous, taped",
+            "state derivative D(ComputedArrayPastExtent.of_loop_symbol): continuous, taped",
+            "state derivative D(ComputedArrayPastExtent.of_reduction): continuous, taped",
+            "state derivative D(ComputedArrayPastExtent.operator_argument): continuous, taped",
+            "state derivative D(ComputedArrayPastExtent.two_axes): continuous, taped"
+          ]
+        },
+        "tests": [
+          "past_extent"
+        ]
+      }
+    ],
     "concat_1d": [
       {
         "lowering": {

@@ -713,24 +713,6 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
         p === nothing || _refuse_unread_body_producer("/equations/$(i - 1)/rhs", eq.lhs, p)
         rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
     end
-    return _guard_model_inline_gathers(model, index_sets, derived_extents)
-end
-
-# `_guard_inline_gathers` over a model. The right-hand side of an equation with a `faq`
-# left-hand side is read at each of its cells, so it sees that `faq`'s loop symbols.
-function _guard_model_inline_gathers(model::Model, index_sets, derived_extents)
-    seen = IdDict{OpExpr, Bool}()
-    memos = Dict{_LoopSpans, IdDict{OpExpr, ASTExpr}}()
-    guard(e) = _guard_inline_gathers(e, _LoopSpans(), seen, memos, index_sets, derived_extents)
-    model = map_expressions(guard, model)
-    for (i, eq) in enumerate(model.equations)
-        l = eq.lhs
-        (l isa OpExpr && _is_faq_op(l.op) && _holds_inline_gather(eq.rhs, seen)) || continue
-        framed = guard(
-            OpExpr("faq", ASTExpr[]; output_idx = l.output_idx, ranges = l.ranges, expr_body = eq.rhs)
-        )
-        model.equations[i] = Equation(l, framed.expr_body; _comment = eq._comment)
-    end
     return model
 end
 

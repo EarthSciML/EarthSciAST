@@ -1228,6 +1228,78 @@
      "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
     }
    ]
+  },
+  {
+   "id": "computed_array_past_extent",
+   "path": "fixtures/computed_array_past_extent.esm",
+   "model": "ComputedArrayPastExtent",
+   "golden": "golden/computed_array_past_extent.json",
+   "tags": [
+    "index",
+    "esm-spec-4.3.3"
+   ],
+   "note": "Authored here: a complete gather of a computed array expression at a position outside its extent is 0, whatever the arrays in it would do there.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
+  },
+  {
+   "id": "computed_array_past_extent_operands",
+   "path": "fixtures/computed_array_past_extent_operands.esm",
+   "model": "ComputedArrayPastExtentOperands",
+   "golden": "golden/computed_array_past_extent_operands.json",
+   "tags": [
+    "index",
+    "esm-spec-4.3.3"
+   ],
+   "note": "Authored here: as `computed_array_past_extent`, for arrays that are read by a table, a state or a conditional, that have extents of their own, or that a shape operator or a `broadcast` makes.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
   }
  ]
 }

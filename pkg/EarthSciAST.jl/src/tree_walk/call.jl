@@ -443,7 +443,14 @@ function _call_target(ct::_CallTable, call::OpExpr)
         cap = _call_captured_reads(ct.tt, def.name, inl)
         isempty(cap) || (ibody = _call_capture_subscripts(ct.tt, ibody, cap, IdDict{OpExpr, ASTExpr}()))
     end
-    isempty(ainl) || (ibody = _call_subst_arrays(ibody, _call_array_skels(ainl), IdDict{OpExpr, ASTExpr}()))
+    if !isempty(ainl)
+        # A read of an array expression past its extent is 0 (esm-spec §4.3.3).
+        named = Dict{String, Vector{Any}}(
+            sn => _output_ranges(_ranges_dict(v::OpExpr), v.output_idx) for (sn, v) in ainl
+        )
+        ibody = _guard_computed_reads(_ReadGuards(ct.tt; named), ibody)
+        ibody = _call_subst_arrays(ibody, _call_array_skels(ainl), IdDict{OpExpr, ASTExpr}())
+    end
     arrslots = sort!(collect(keys(arrkind)))
     # Scalar slots: the argument sentinels in the order the body first reads
     # them (so two instances whose bodies have one structure have one slot
@@ -1319,9 +1326,8 @@ function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
         end
         body === nothing && return nothing
         slots = Dict{String, ASTExpr}(_tpl_binding_sentinel(k) => v for (k, v) in b)
-        return _tpl_resolve_ranges(
-            tt, _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
-        )
+        ex = _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
+        return _guard_computed_reads(_ReadGuards(tt), _tpl_resolve_ranges(tt, ex))
     end
     return _tpl_resolve_ranges(tt, _expand_array_call(tt, call))
 end
@@ -1343,7 +1349,7 @@ function _expand_array_call(tt::_TplTable, call::OpExpr)
         (v isa VarExpr && v.name == n) || (m[n] = v)
     end
     isempty(m) || (ex = _tpl_subst_scoped(ex, m, IdDict{OpExpr, ASTExpr}()))
-    return ex
+    return _guard_computed_reads(_ReadGuards(tt), ex)
 end
 
 # ---- Walk ------------------------------------------------------------------------
@@ -1682,6 +1688,7 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
         nd["body"] = pb
         _tpl_reg_add!(tt, pn, nd)
     end
+    _record_part_loops!(tt, name, h)
     return memo[String(name)] = (h, length(parts))
 end
 
@@ -2387,7 +2394,10 @@ end
 # refused with the reason (`_tpl_refuse_uncompiled`). The template table is
 # installed in the build state, so the compilers and build-time evaluators
 # compile a reference as a call. Returns `(model, calls)`.
-function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = true)
+function _tpl_prepare_model!(
+        model, reg, index_sets, vi_extents; refuse::Bool = true,
+        guard = (m, tt) -> _guard_model_reads(m, index_sets, vi_extents; tt)
+    )
     calls = _CallTable(reg)
     # The index-set registry a call body's `{"from": S}` range reads.
     calls.tt.root_memos[:index_sets] = index_sets
@@ -2402,6 +2412,9 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     # `_eval_through_call` (no call target needed): they pass `refuse = false`,
     # and the build entry refuses.
     refuse && _tpl_refuse_uncompiled(calls.tt, model)
+    # A gather of a computed array reads 0 past its extent, decided while an
+    # element read of an array-valued reference still names the array.
+    model = guard(model, calls.tt)
     # Every name a body reads from its caller becomes a binding of the
     # reference (`_tpl_augment`), so a phase that asks which names an
     # expression reads sees the body's reads.

@@ -546,6 +546,56 @@
         ]
       }
     ],
+    "computed_array_past_extent": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 6,
+            "affine_subtree_tbl": 2,
+            "cg_call_fn": 2,
+            "cg_shared_nest": 4,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 5,
+            "share_subtrees": 1,
+            "stencil_indexed_contraction_unroll": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x1, loop loop x2": 1,
+            "box of rank 1: const box x2, loop loop x1": 1,
+            "box of rank 1: loop loop x1": 2,
+            "listed cells: const box x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "ComputedArrayPastExtent.m",
+              "ComputedArrayPastExtent.x"
+            ]
+          },
+          "passes": {
+            "class_merge": 1,
+            "interning": 5,
+            "taken_branch": 5
+          },
+          "rules": [
+            "equation D(ComputedArrayPastExtent.in_operator)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtent.in_sum)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtent.of_loop_symbol)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtent.of_reduction)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtent.operator_argument)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtent.two_axes)[_lp0=3]: affine"
+          ],
+          "structure": {
+            "n_acc_cse_slots": 1,
+            "n_acc_kernels": 5,
+            "n_classmerge_in": 6
+          }
+        },
+        "tests": [
+          "past_extent"
+        ]
+      }
+    ],
     "concat_1d": [
       {
         "lowering": {

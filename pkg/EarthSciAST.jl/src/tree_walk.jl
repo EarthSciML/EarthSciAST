@@ -114,6 +114,7 @@ include("tree_walk/lhs_cells.jl")        #      array variables, LHS cells, mode
 include("tree_walk/setup_fill.jl")       # §5e  construction-time fills through the cascade
 include("tree_walk/range_hooks.jl")      #      the seams of a range-restricted build
 include("tree_walk/operand_axes.jl")          #      the axes of an elementwise definition's operands
+include("tree_walk/computed_reads.jl")        #      a gather of a computed array past its extent
 include("tree_walk/build_equation_prep.jl")   #      broadcast lowering, observed LHS, lifts, folds
 include("tree_walk/build_refusals.jl")        #      refusals at the build entry
 include("tree_walk/build_classify.jl")        # §2b  pre-lowering + variable classification
