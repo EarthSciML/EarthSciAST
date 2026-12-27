@@ -48,7 +48,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -69,7 +69,7 @@ from .compiler import (
     use_policy,
 )
 from .elementwise_lift import lift_elementwise_applications
-from .error_handling import CALLBACK_UNREGISTERED, FLOAT32_UNSUPPORTED, JOIN_KEY_KIND
+from .error_handling import CALLBACK_UNREGISTERED, JOIN_KEY_KIND
 from .errors import MissingDataError
 from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, walk_once
@@ -94,6 +94,12 @@ from .numpy_interpreter import (
 from .parse import load_document, load_path, wire_old_spellings
 from .passes import document_pass_records, pass_switches, resolve_pushdown_switch
 from .power_lowering import lower_flattened
+from .precision import (
+    Float32UnsupportedError,
+    check_precisions,
+    effective_element_types,
+    refuse_tolerance,
+)
 from .pushdown_rewrite import (
     _inject_pushdown_aliases,
     _pushdown_coupling_pairs,
@@ -105,9 +111,7 @@ from .sharing import sharing_expressions
 from .simplification import simplify_flattened
 from .simulation_array import (
     BuildInspection,
-    _build_numpy_rhs,
     _differentiated_lhs_target,
-    _element_names,
     _fill_build_inspection,
     _NumpyRhsBuild,
     _resolve_index_set_shape,
@@ -117,10 +121,12 @@ from .simulation_array import (
     probe_output_time_observeds,
     refuse_ic_reads_state,
     rule_label,
+    single_build,
 )
 from .simulation_common import (
     SCIPY_AVAILABLE,
     ReturnCode,
+    IntegratorPrecision,
     Solution,
     _failure_result,
     _limit_iters,
@@ -148,7 +154,14 @@ from .simulation_scalar import (
 # under `DEFAULT_ALG`): nothing in this module names them any more, because no
 # entry point may default to a concrete tolerance — that would occupy level 1 of
 # the §2.2.2 chain and the document could never win. Hence the `noqa`.
-from .solver import DEFAULT_ABSTOL, DEFAULT_RELTOL, resolve_tolerances  # noqa: F401
+from .solver import (  # noqa: F401
+    DEFAULT_ABSTOL,
+    DEFAULT_RELTOL,
+    reltol_source,
+    resolve_tolerances,
+)
+from .state_precision import storing_states
+from .solver_backend import SolveBackend, resolve_backend
 from .sympy_bridge import SimulationError, _unbalanced
 from .template_imports import resolve_template_machinery
 
@@ -447,6 +460,8 @@ class EsmProblem:
     #: or ``None`` when the Problem was built without ``strip`` (API_SPEC §5.8,
     #: "Strip and expose").
     stripped: Any = None
+    #: Which shaped parameters are inputs of the compiled programs.
+    runtime_array_parameters: bool | frozenset[str] = False
     #: Per-axis gather policies supplied for fixed arrays.
     const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
@@ -495,6 +510,7 @@ def esm_problem(
     compiler: str | None = None,
     strip: Iterable[str] = (),
     passes: Mapping[str, bool] | str | None = None,
+    runtime_array_parameters: bool | Collection[str] = False,
 ) -> EsmProblem:
     """Build a document into a runnable :class:`EsmProblem` (esm-libraries-spec §2.5.2).
 
@@ -573,7 +589,7 @@ def esm_problem(
     compiler:
         WHICH strategy builds the right-hand side, over §5.8's closed
         vocabulary — ``"native"``, ``"interpreter"``, ``"xla"``, ``"mtk"``,
-        ``"sympy"``. ``None`` means ``"native"``, and the default is STRICT.
+        ``"sympy"``, ``"jax"``. ``None`` means ``"native"``, and the default is STRICT.
 
         * ``"native"`` — whole-box vectorized NumPy for EVERY document, scalar
           ones included. A rule the vectorized tiers cannot express is a BUILD
@@ -600,6 +616,11 @@ def esm_problem(
           array document (an array op anywhere, or a resolvable declared
           ``shape``) and an algebraic constraint it cannot solve. ``cse``
           applies to this compiler and no other.
+        * ``"jax"`` — the whole document lowered to typed array operations and
+          compiled with JAX. Needs the ``jax`` extra, Python 3.12 and JAX's
+          64-bit mode (``compiler_unavailable`` otherwise). Strict: a rule it
+          cannot lower is ``compiler_refused_rule`` at construction, and nothing
+          runs on NumPy instead.
         * ``"xla"`` / ``"mtk"`` — in the vocabulary, not provided here:
           ``compiler_unavailable``, never answered by building something else.
 
@@ -614,8 +635,9 @@ def esm_problem(
         ``"discrete_events"``, ``"parameter_updates"``, ``"algebraic"``. Empty,
         the default, changes nothing. Read what was removed with
         :func:`~earthsci_ast.strip.stripped`; :func:`solve` and :func:`init`
-        refuse a Problem anything was removed from. ``"native"`` and
-        ``"interpreter"`` only; the input must be a path, a ``dict`` or an ``EsmFile``.
+        refuse a Problem anything was removed from. ``"native"``,
+        ``"interpreter"`` and ``"jax"`` only; the input must be a path, a ``dict``
+        or an ``EsmFile``.
     passes:
         Switch optimization passes on or off for this build (esm-libraries-spec
         §2.5.14): a mapping of pass name to bool, or the text
@@ -623,6 +645,12 @@ def esm_problem(
         passes (:func:`~earthsci_ast.passes.optimization_passes`) and no backend
         pass; an unknown name is refused. ``prob.compiler_report.passes`` says
         which ran.
+    runtime_array_parameters:
+        The shaped parameters whose values are inputs of the compiled programs
+        (API_SPEC §5.8), so that :func:`remake` or another forcing set changes
+        them without compiling: ``True`` for every one with a value and no
+        ``update``, or the flattened names of some. With ``False``, the default,
+        all are part of the program. Only ``"jax"`` provides it.
 
     Raises
     ------
@@ -647,6 +675,7 @@ def esm_problem(
     pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
     power_lowering = switches.get("power_lowering", True)
     simplification = switches.get("simplification", True)
+    array_parameters = _array_parameter_option(runtime_array_parameters, chosen_compiler)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -671,11 +700,13 @@ def esm_problem(
             pushdown_rewrite=pushdown_rewrite,
             compiler=compiler,
             passes=passes,
+            runtime_array_parameters=array_parameters,
         )
     policy = CompilerPolicy(
         compiler=chosen_compiler,
         strict=chosen_compiler == "native",
         every_tier_off=chosen_compiler == "interpreter",
+        runtime_array_parameters=array_parameters,
     )
     with use_policy(policy), phase_scope("construction"):
         return _esm_problem_under(
@@ -702,13 +733,24 @@ def esm_problem(
         )
 
 
+def _array_parameter_option(wanted: bool | Collection[str], compiler: str) -> bool | frozenset[str]:
+    """``runtime_array_parameters`` as a build keeps it."""
+    if isinstance(wanted, str):
+        raise TypeError("`runtime_array_parameters` is a bool or a collection of names")
+    if wanted is not False and compiler != "jax":
+        raise CompilerUnavailableError(
+            compiler, "`runtime_array_parameters` needs compiler='jax' (API_SPEC §5.8)"
+        )
+    return wanted if isinstance(wanted, bool) else frozenset(wanted)
+
+
 def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -> EsmProblem:
     """:func:`esm_problem` with ``strip`` non-empty (API_SPEC §5.8): load the
     document (its ``{ref}`` mounts resolved, as Julia and Rust strip it), remove
     the classes' constructs, build what remains, and keep what was removed."""
-    if chosen not in ("native", "interpreter"):
+    if chosen not in ("native", "interpreter", "jax"):
         raise CompilerUnavailableError(
-            chosen, "`strip` serves the native and interpreter compilers (API_SPEC §5.8)"
+            chosen, "`strip` serves the native, interpreter and jax compilers (API_SPEC §5.8)"
         )
     t0 = float(kw["sample_time"]) if kw.get("sample_time") is not None else float(tspan[0])
     metaparameters, _ = _discover_loader_extents(
@@ -984,7 +1026,10 @@ def _esm_problem_under(
 
     # CONFORMANCE_SPEC §5.18.2: a binary32 declaration this evaluator does not
     # honour is refused, never evaluated in binary64.
-    _refuse_unhonoured_float32(flat)
+    if policy.compiler == "jax":
+        check_precisions(flat)
+    else:
+        _refuse_unhonoured_float32(flat)
 
     # A declared shape over an undeclared index set, on a state nothing sizes.
     _assert_shaped_states_have_extent(flat)
@@ -1050,10 +1095,10 @@ def _esm_problem_under(
         else:
             merged[k] = np.asarray(_provider_sample_field(prov, t0), dtype=float)
 
-    # ---- caller keys for a shaped parameter (esm-spec §6.6.2) ----
+    # ---- caller keys for a shaped or data-fed parameter (esm-spec §6.6.2) ----
     merged = canonicalize_const_array_keys(
         merged,
-        [n for n, v in flat.parameters.items() if v.shape],
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1143,7 +1188,7 @@ def _esm_problem_under(
     scalar_build: _ScalarRhsBuild | None = None
     scalar_build_error: Exception | None = None
     if engine == "array":
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1162,7 +1207,7 @@ def _esm_problem_under(
         # the observed graph, which is exactly what `observed_field` reads back.
         # Materialize it through the NumPy interpreter — the same build the
         # pre-EsmProblem `prepare` did for exactly these documents.
-        build = _build_numpy_rhs(
+        build = single_build(policy.compiler)(
             flat,
             p,
             u0,
@@ -1280,6 +1325,7 @@ def _esm_problem_under(
         callbacks=CallbackSet(callback),
         static_cache=static_cache,
         segment_seed=segment_seed,
+        runtime_array_parameters=policy.runtime_array_parameters,
     )
 
 
@@ -1393,11 +1439,9 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     in :func:`canonicalize_const_array_keys`, whose resolution this reuses."""
     if not providers:
         return providers
-    names = {n for n, v in flat.parameters.items() if v.shape}
-    names.update(n for n, _src in _data_fed_parameters(flat))
     resolved = canonicalize_const_array_keys(
         {k: k for k in providers},
-        sorted(names),
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1406,6 +1450,14 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     out = {k: v for k, v in providers.items() if k not in claimed}
     out.update({key: providers[orig] for key, orig in renamed.items()})
     return out
+
+
+def _parameters_bound_to_arrays(flat: FlattenedSystem) -> list[str]:
+    """The parameters a caller may supply as an array: those with a shape, and the
+    data-fed ones, whose sample may be 0-d."""
+    names = {n for n, v in flat.parameters.items() if v.shape}
+    names.update(n for n, _src in _data_fed_parameters(flat))
+    return sorted(names)
 
 
 def _data_fed_parameters(flat: FlattenedSystem) -> list[tuple[str, str]]:
@@ -1666,7 +1718,12 @@ def exercise_every_evaluation(
     at ``(u0, p, t0)`` — one still waiting for a provider, say — has always been
     allowed to build here and fail at ``solve``. Turning those into build errors
     would be a different change, made by accident.
+
+    ``jax`` decides everything when it lowers, and runs its right-hand side once
+    as it builds, so it leaves nothing to exercise.
     """
+    if not isinstance(build, _NumpyRhsBuild):
+        return
     try:
         with phase_scope("rhs"):
             build.rhs_function(float(t0), build.y0)
@@ -2021,15 +2078,6 @@ def _refuse_unregistered_callback_reads(file: EsmFile) -> None:
         visit(model, name)
 
 
-class Float32UnsupportedError(SimulationError):
-    """A variable whose working precision is binary32 reached an evaluator that
-    would compute it in binary64 (CONFORMANCE_SPEC §5.18.2,
-    ``float32_unsupported``)."""
-
-    #: Stable cross-binding diagnostic code.
-    code = FLOAT32_UNSUPPORTED
-
-
 def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
     """Refuse every variable whose effective working precision is binary32 and
     that this binding does not evaluate in binary32 (CONFORMANCE_SPEC §5.18.2:
@@ -2047,12 +2095,8 @@ def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
     """
     from .recurrence import is_recurrence_candidate
 
-    domain = getattr(flat, "domain", None)
-    document = (getattr(domain, "element_type", None) if domain is not None else None) or "Float64"
-    tables = (flat.state_variables, flat.observed_variables, flat.parameters)
-    if document != "Float32" and not any(
-        getattr(v, "element_type", None) == "Float32" for t in tables for v in t.values()
-    ):
+    types = effective_element_types(flat)
+    if not types:
         return
     swept: set[str] = set()
     for eq in flat.equations:
@@ -2062,17 +2106,13 @@ def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
             shaped = bool(getattr(var, "shape", None)) if var is not None else False
             if is_recurrence_candidate(lhs, eq.rhs, array_shaped=shaped):
                 swept.add(lhs)
-    for table in tables:
-        for name, var in table.items():
-            effective = getattr(var, "element_type", None) or document
-            if effective != "Float32" or name in swept:
-                continue
+    for name, element_type in types.items():
+        if element_type == "Float32" and name not in swept:
             raise Float32UnsupportedError(
-                f"{FLOAT32_UNSUPPORTED}: variable '{name}' is declared binary32 "
-                f'(element_type "Float32"), but this binding evaluates it in binary64; '
-                f"refusing the build rather than returning a binary64 answer "
-                f"(CONFORMANCE_SPEC §5.18.2). Evaluate the document with a binding that "
-                f'implements binary32, or declare the variable "Float64"'
+                f"variable '{name}' is declared binary32 (element_type \"Float32\"), but this "
+                "compiler evaluates it in binary64; refusing the build rather than returning a "
+                "binary64 answer (CONFORMANCE_SPEC §5.18.2). Build with compiler='jax', which "
+                'implements binary32, or declare the variable "Float64"'
             )
 
 
@@ -2393,6 +2433,7 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
         strict=prob.compiler == "native",
         every_tier_off=prob.compiler == "interpreter",
         report=prob.compiler_report,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 
@@ -2404,13 +2445,14 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
 def solve(
     prob: EsmProblem | EnsembleProblem,
     *,
-    alg: str = DEFAULT_ALG,
+    alg: str | None = None,
     abstol: float | None = None,
     reltol: float | None = None,
     saveat: Any = None,
     callback: Any = None,
     maxiters: int | None = None,
     trajectories: int | None = None,
+    backend: SolveBackend | str | None = None,
 ) -> Solution | list[Solution]:
     """Run ``prob`` to completion and return its :class:`Solution`.
 
@@ -2432,7 +2474,8 @@ def solve(
         back).
     alg:
         The solver algorithm. This binding's ecosystem has no first-class
-        algorithm object, so a SciPy method name is accepted (§2.5.3).
+        algorithm object, so a SciPy method name is accepted (§2.5.3). ``None``
+        is :data:`DEFAULT_ALG`, or a ``backend``'s own default.
     abstol, reltol:
         Absolute and relative INTEGRATION tolerances. ``None`` (the default)
         means "not given" and resolves per esm-spec §2.2.2, most-specific
@@ -2454,6 +2497,14 @@ def solve(
         Budget of right-hand-side evaluations. When spent, the run stops and
         reports :attr:`ReturnCode.MaxIters`. ``None`` (the default) is
         unbudgeted.
+    backend:
+        The integrator that runs the Problem in place of SciPy: a function of the
+        form :class:`~earthsci_ast.solver_backend.SolveBackend`, or the name of an
+        installed package that provides one, such as ``"earthsci_integrator"``.
+        Only a Problem built with ``compiler="jax"`` can be handed over; any other,
+        or a package that is not installed, is ``compiler_unavailable``. Callbacks
+        run only with SciPy, so naming both is an error. Segmented runs with
+        loaders or discrete providers also require SciPy.
 
     Returns
     -------
@@ -2481,14 +2532,15 @@ def solve(
             saveat=saveat,
             callback=callback,
             maxiters=maxiters,
+            backend=backend,
         )
 
     # esm-spec §2.2.2: caller > document `solver` block > binding default. Read
     # from the typed block the EsmProblem captured at construction, so the order
     # holds however the problem was built (`prob.doc` is populated only on the
     # pushdown-rewrite path).
-    abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
-    if not SCIPY_AVAILABLE:
+    abstol, reltol = _integration_tolerances(prob, abstol, reltol)
+    if backend is None and not SCIPY_AVAILABLE:
         return _failure_result(_scipy_missing_message("solve"))
 
     # §2.5.4: an explicit `callback` REPLACES the EsmProblem's set. `None` means
@@ -2497,7 +2549,63 @@ def solve(
     cb = cbs if cbs else None
 
     with use_policy(policy_for(prob)), phase_scope("solve"):
-        return _solve_engine(prob, alg, reltol, abstol, saveat, cb, maxiters)
+        if backend is not None:
+            run = resolve_backend(backend, prob.compiler)
+            if prob.engine in ("loaders", "discrete_providers"):
+                raise ValueError("solve: segmented problems cannot run with a backend")
+            if cb is not None:
+                raise ValueError(
+                    "solve: callbacks do not run with a backend; give one or the other"
+                )
+            times = _saveat_times(saveat, *prob.tspan)
+            sol = run(
+                prob,
+                alg=alg,
+                abstol=abstol,
+                reltol=reltol,
+                saveat=None if times is None else times.tolist(),
+                maxiters=maxiters,
+            )
+            return _with_merged_renames(prob, sol)
+        sol = _solve_engine(
+            prob, DEFAULT_ALG if alg is None else alg, reltol, abstol, saveat, cb, maxiters
+        )
+        if sol.nfev:
+            sol.precision = _integrator_precision(prob)
+        return sol
+
+
+def _integration_tolerances(
+    prob: EsmProblem, abstol: float | None, reltol: float | None
+) -> tuple[float, float]:
+    """The tolerances ``prob`` is integrated to (esm-spec §2.2.2). Refuses a relative
+    one that its binary32 states cannot reach (§11.3.2)."""
+    source = reltol_source(prob.solver, reltol)
+    abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
+    if prob.tspan[1] > prob.tspan[0]:
+        refuse_tolerance(reltol, source, _narrow_states(prob)[0])
+    return abstol, reltol
+
+
+def _narrow_states(prob: EsmProblem) -> tuple[list[str], int]:
+    """The integrated states stored in binary32, and the number of all of them. A
+    state over an empty index set stores nothing and is neither."""
+    build = prob.build
+    if build is None and prob.segment_seed is not None:
+        build = prob.segment_seed.build
+    if build is None:
+        return [], 0
+    narrow, slots = build.narrow_states, build.state_layout
+    if narrow is None:
+        return [], len(build.state_names)
+    stored = [n for n in build.state_names if narrow[slots[n]].size]
+    return [n for n in stored if narrow[slots[n]].all()], len(stored)
+
+
+def _integrator_precision(prob: EsmProblem) -> IntegratorPrecision:
+    narrow, count = _narrow_states(prob)
+    state = "Float64" if not narrow else "Float32" if len(narrow) == count else "mixed"
+    return IntegratorPrecision(state=state)
 
 
 def _solve_engine(
@@ -2673,7 +2781,11 @@ def remake(
 
     A substitution the EsmProblem cannot honour without a rebuild RAISES, naming
     the parameter and the class that makes it un-substitutable, rather than
-    silently rebuilding or silently ignoring it.
+    silently rebuilding or silently ignoring it. Under ``compiler="jax"`` that
+    includes a parameter whose value shaped the compiled program (one that a join
+    key or a range reads, or an array that ``runtime_array_parameters`` does not
+    name); any other parameter is an argument of the program, and substituting it
+    compiles nothing.
     """
     # Resolve merged-away spellings before anything reads the keys, exactly as
     # `esm_problem` does at the build front door (issue #230): `prob.p` /
@@ -2722,43 +2834,60 @@ def remake(
     rebind = p is not None or u0 is not None or new_start
     build = prob.build
     scalar_build = prob.scalar_build
+    # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
+    # rebinds any of them must not start from it. Dropping it costs the new
+    # problem one segment-0 build at its first run, which is what an
+    # unseeded segmented problem has always paid.
+    segment_seed = None if rebind or tspan is not None else prob.segment_seed
     # The rebuild is the SAME compiler's: a remake that quietly changed strategy
     # would make `prob.compiler` describe the original build only.
     # A stripped Problem's rebuild strips what its construction stripped: the
     # implicit initialization system stays the caller's (API_SPEC §5.8).
     with use_policy(policy_for(prob)), phase_scope("construction"), _strip_taken(prob):
         if rebind and prob.engine == "array":
-            build = _build_numpy_rhs(
+            ic_sampler = _ic_start_samples(
                 prob.flat,
-                new_p,
-                new_u0,
-                loader_arrays=prob.const_arrays,
-                static_cache=prob.static_cache,
-                sample_time=prob.sample_time,
-                build_only=True,
-                start_time=new_tspan[0],
-                const_array_boundaries=prob.const_array_boundaries,
-                ic_start_samples=_ic_start_samples(
-                    prob.flat,
-                    prob.providers,
-                    prob.const_arrays,
-                    {
-                        *prob.gated_provider_keys,
-                        *(
-                            str(k)
-                            for k, v in (prob.providers or {}).items()
-                            if _provider_is_discrete(v)
-                        ),
-                    },
-                    new_tspan[0],
-                    prob.sample_time,
-                ),
+                prob.providers,
+                prob.const_arrays,
+                {
+                    *prob.gated_provider_keys,
+                    *(
+                        str(k)
+                        for k, v in (prob.providers or {}).items()
+                        if _provider_is_discrete(v)
+                    ),
+                },
+                new_tspan[0],
+                prob.sample_time,
             )
-            exercise_every_evaluation(prob.flat, build, prob.sample_time)
+            if prob.compiler == "jax":
+                build = prob.build.rebound(
+                    new_p, new_u0, start_time=new_tspan[0], ic_start_samples=ic_sampler
+                )
+            else:
+                build = single_build(prob.compiler)(
+                    prob.flat,
+                    new_p,
+                    new_u0,
+                    loader_arrays=prob.const_arrays,
+                    static_cache=prob.static_cache,
+                    sample_time=prob.sample_time,
+                    build_only=True,
+                    start_time=new_tspan[0],
+                    const_array_boundaries=prob.const_array_boundaries,
+                    ic_start_samples=ic_sampler,
+                )
+                exercise_every_evaluation(prob.flat, build, prob.sample_time)
         elif rebind and prob.engine == "scalar":
             scalar_build = _build_scalar_rhs(
                 prob.flat, new_p, new_u0, cse=prob.cse, t0=new_tspan[0]
             )
+        elif rebind and prob.compiler == "jax" and prob.segment_seed is not None:
+            # A new span has other boundaries, so its first segment is set up again,
+            # but a parameter that shaped the program is refused all the same.
+            seeded = prob.segment_seed.build.rebound(new_p, new_u0)
+            if tspan is None:
+                segment_seed = replace(prob.segment_seed, build=seeded)
 
     return EsmProblem(
         flat=prob.flat,
@@ -2768,11 +2897,7 @@ def remake(
         compiler=prob.compiler,
         compiler_report=prob.compiler_report,
         engine=prob.engine,
-        # The seed was built for the ORIGINAL p / u0 / tspan, so a remake that
-        # rebinds any of them must not start from it. Dropping it costs the new
-        # problem one segment-0 build at its first run, which is what an
-        # unseeded segmented problem has always paid.
-        segment_seed=None if rebind or tspan is not None else prob.segment_seed,
+        segment_seed=segment_seed,
         build=build,
         scalar_build=scalar_build,
         scalar_build_error=None if scalar_build is not None else prob.scalar_build_error,
@@ -2795,6 +2920,7 @@ def remake(
         # substituted here: a remade stripped Problem is still refused by
         # `solve` and `init`.
         stripped=prob.stripped,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 
@@ -2897,7 +3023,7 @@ class Integrator:
         # passed that value, and the document could never win. The chain tests
         # ``is not None`` rather than truthiness, so a declared ``0.0`` — a
         # value the author SET — is not swallowed.
-        abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
+        abstol, reltol = _integration_tolerances(prob, abstol, reltol)
         rhs, y0, names = _rhs_of(prob)
         # Every step runs under the problem's own compiler. `solve` installs the
         # policy once around the whole run; a stepping integrator has no such
@@ -2914,7 +3040,8 @@ class Integrator:
         self.callbacks: CallbackSet = prob.callbacks if callback is None else CallbackSet(callback)
         self.retcode: ReturnCode | None = None
         self.message: str = ""
-        self._solver = getattr(_si, alg)(
+        narrow = None if prob.build is None else prob.build.narrow_states
+        self._solver = storing_states(getattr(_si, alg), narrow)(
             _limit_iters(rhs, maxiters),
             float(prob.tspan[0]),
             np.asarray(y0, dtype=float),
@@ -3000,6 +3127,7 @@ class Integrator:
             nfev=int(getattr(self._solver, "nfev", 0)),
             njev=int(getattr(self._solver, "njev", 0)),
             nlu=int(getattr(self._solver, "nlu", 0)),
+            precision=_integrator_precision(self.prob),
         )
 
     def __iter__(self) -> Integrator:
@@ -3018,7 +3146,7 @@ def _rhs_of(prob: EsmProblem) -> tuple[Callable, np.ndarray, list[str]]:
     """The compiled ``(rhs, u0, element names)`` a EsmProblem steps."""
     if prob.engine == "array" and prob.build is not None:
         build = prob.build
-        return build.rhs_function, build.y0, _element_names(build.state_names, build.shapes)
+        return build.rhs_function, build.y0, list(build.elem_names)
     build_s = prob.scalar_build
     if build_s is None:
         # `bare assert` would vanish under -O; this is a real reachable state

@@ -44,6 +44,13 @@
       ],
       "bindings_optional": [],
       "note": "Python only; scalar documents only."
+    },
+    "jax": {
+      "bindings_required": [
+        "python"
+      ],
+      "bindings_optional": [],
+      "note": "Python only; needs JAX (the package's `jax` extra, Python 3.12 or newer) with its 64-bit mode on. The compiler is held to native's standard, so every fixture's `required` map names it for python and a REFUSAL is red. The stage is gated in the `python-jax` job of .github/workflows/conformance-testing.yml rather than in the default run of `scripts/test-conformance.sh`, which installs no JAX."
     }
   },
   "scope_excluded": {
@@ -127,7 +134,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -186,7 +194,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -240,7 +249,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -289,7 +299,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -338,7 +349,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -387,7 +399,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -432,7 +445,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     },
@@ -478,7 +492,8 @@
           "native"
         ],
         "python": [
-          "native"
+          "native",
+          "jax"
         ]
       }
     }
