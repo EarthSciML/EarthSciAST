@@ -1501,10 +1501,14 @@ impl OperatorRegistry {
         let mut join = roles.join;
         for (callee, cp, read) in &roles.forwards {
             self.instance_params_of(callee, out, visiting, roles_of);
-            if out.written(callee).contains(cp) {
-                lit.extend(read.iter().cloned());
-            } else if out.all.get(callee).is_some_and(|ps| ps.contains(cp)) {
-                join.extend(read.iter().cloned());
+            if out.all.get(callee).is_some_and(|ps| ps.contains(cp)) {
+                let written = out.as_written.get(callee);
+                let names = if written.is_none_or(|ps| ps.contains(cp)) {
+                    &mut lit
+                } else {
+                    &mut join
+                };
+                names.extend(read.iter().cloned());
             }
         }
         let ordered = |names: &HashSet<String>| {
@@ -2456,6 +2460,18 @@ mod tests {
         }));
         assert_eq!(r.instance_params("outer"), ["a", "b"]);
         assert_eq!(r.as_written_params("outer"), ["a"]);
+    }
+
+    /// Only the `join` field of an expression node names variables: a loop
+    /// symbol may be called `join` too, and its `from` is a literal position.
+    #[test]
+    fn a_range_symbol_named_join_is_not_a_join() {
+        let r = reg(
+            json!({"f": {"params": ["x"], "body": {"op": "sum", "expr": "x",
+            "ranges": {"join": {"from": "x"}}}}}),
+        );
+        assert_eq!(r.instance_params("f"), ["x"]);
+        assert_eq!(r.as_written_params("f"), ["x"]);
     }
 
     #[test]

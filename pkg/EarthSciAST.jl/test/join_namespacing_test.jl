@@ -194,6 +194,32 @@ end
         @test written == Set(["axis"])
     end
 
+    @testset "a forwarded join name can also be a literal" begin
+        block = Dict(
+            "inner" => Dict(
+                "params" => ["x", "y"],
+                "body" => Dict(
+                    "op" => "faq", "args" => [], "expr" => "y", "output_idx" => [],
+                    "ranges" => Dict("i" => Dict("from" => "x")),
+                    "join" => [Dict("on" => [["x", "y"]])]
+                )
+            ),
+            "outer" => Dict(
+                "params" => ["a", "b"],
+                "body" => Dict(
+                    "op" => "apply_operator", "args" => [], "name" => "inner",
+                    "bindings" => Dict("x" => "a", "y" => "b")
+                )
+            )
+        )
+        structural, written = Dict{String, Set{String}}(), Dict{String, Set{String}}()
+        ESS._template_structural!(
+            structural, block, "outer", block["outer"]; as_written = written
+        )
+        @test structural["outer"] == Set(["a", "b"])
+        @test written["outer"] == Set(["a"])
+    end
+
     @testset "a call whose argument a join names stays a reference" begin
         # The body reads `x` and `w` as operands and names them in the join's
         # overlap. Both take the prefix, so one spelling serves them, directly
