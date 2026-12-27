@@ -257,6 +257,20 @@ def faq_axes(node: ExprNode) -> list[str] | None:
     return axes
 
 
+def is_anonymous_array(node: ExprNode) -> bool:
+    """Whether ``node`` is an array with no index sets, or not one for each axis: a
+    ``const`` array literal, a ``reshape`` result, or an array-valued ``faq`` with
+    an output index over an inline interval (dense or stepped, whatever part of an
+    index set it covers) or a singleton ``1`` (esm-spec §4.3.4 rule 2)."""
+    if node.op == "faq":
+        ranges = node.ranges or {}
+        return not is_reduction(node) and any(
+            not isinstance(s, str) or isinstance(ranges.get(s), (list, tuple))
+            for s in node.output_idx or []
+        )
+    return node.op == "reshape" or (node.op == "const" and isinstance(node.value, list))
+
+
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:
     """``_p0 … _p{n-1}``, each with one more ``_`` prefixed until none is a name
     ``exprs`` read or bind in any field (esm-spec §9.6.11): a variable, a loop

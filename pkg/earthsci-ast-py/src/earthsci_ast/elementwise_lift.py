@@ -37,7 +37,7 @@ import dataclasses
 from collections.abc import Callable, Iterable
 
 from .esm_types import AppliedName, Expr, ExprNode
-from .expr_walk import faq_axes, fresh_loops, is_reduction
+from .expr_walk import faq_axes, fresh_loops, is_anonymous_array, is_reduction
 from .flatten import (
     Contribution,
     FlattenedEquation,
@@ -96,8 +96,8 @@ def _visit(
     operand if it is an array: every name inside one, an array-valued ``faq`` that
     an argument puts there, and at depth 2 any array-valued ``faq``. At depth 1
     one the body computes itself, over an array it reads whole, does not count. ``on_anonymous(node)`` is called for
-    an anonymous array (a ``const`` array literal, a ``reshape`` result) that an
-    argument puts in a value position inside an application, and for one of the
+    an anonymous array (:func:`is_anonymous_array`) that an argument puts in a value
+    position inside an application, and for a ``const`` or ``reshape`` of the
     body's own where only one value fits; elsewhere the body's own stands for
     what it is, an operand placed by position. An ``index`` base and every operand an
     op consumes whole are array positions, not visited. Each node is visited
@@ -124,6 +124,9 @@ def _visit(
     produced = faq_axes(expr)
     if produced is not None:
         on_read(tuple(produced), depth == 2 or bool(depth and expr.template_argument))
+    elif is_anonymous_array(expr):
+        if depth and (expr.template_argument or (depth == 2 and op != "faq")):
+            on_anonymous(expr)
     elif op == "index":
         if depth:
             for a in expr.args[1:]:
@@ -134,10 +137,6 @@ def _visit(
             for b in (expr.expr, expr.filter):
                 if b is not None:
                     rec(b, inner, 2)
-    elif op in ("const", "reshape"):
-        anonymous = op == "reshape" or isinstance(expr.value, list)
-        if anonymous and (depth == 2 or (depth and expr.template_argument)):
-            on_anonymous(expr)
     elif _is_elementwise(expr):
         for a in expr.args:
             rec(a)
@@ -150,11 +149,18 @@ def _reads(expr: Expr, target: str) -> list[tuple[Operand, bool]]:
     sets, so nothing says which element each cell reads (esm-spec §9.6.11)."""
 
     def refuse(node: ExprNode) -> None:
+        array, instead = f"a `{node.op}` node", ""
+        if node.op == "faq":
+            array = "a `faq` with an output index over an inline interval"
+            instead = (
+                "; range each output index of the `faq` over a declared index set "
+                '({"from": <index set>})'
+            )
         raise ElementwiseLiftError(
             f"array_shape_mismatch: '{target}': a template application reads an anonymous "
-            f"array (a `{node.op}` node) where its body reads a scalar; an array "
+            f"array ({array}) where its body reads a scalar; an array "
             "argument of an elementwise application must be declared over index sets, so "
-            "each cell knows which element it reads (esm-spec §9.6.11)"
+            f"each cell knows which element it reads (esm-spec §9.6.11){instead}"
         )
 
     out: list[tuple[Operand, bool]] = []

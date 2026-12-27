@@ -307,6 +307,38 @@
         ]
       }
     ],
+    "interval_faq_beside_application": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 1,
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.x"
+            ]
+          },
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "observed M.alone: output_compiled",
+            "observed M.next_to: output_compiled",
+            "observed M.own: output_compiled",
+            "observed M.unread: output_compiled_once"
+          ],
+          "structure": {
+            "n_obs_inlined": 3
+          }
+        },
+        "tests": [
+          "interval_faq_beside_application_t0"
+        ]
+      }
+    ],
     "lin1d_composite": [
       {
         "lowering": {
@@ -631,6 +663,73 @@
         },
         "tests": [
           "template_array_args_searchsorted_array_t0"
+        ]
+      }
+    ],
+    "union_axis_order": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 4,
+            "cg_call_shared": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2,
+            "geo_kernel": 4,
+            "share_subtrees": 3
+          },
+          "kernels": {
+            "box of rank 2: const box x2, state affine x1": 2
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.e",
+              "M.x",
+              "Spread.c",
+              "Spread.x",
+              "SpreadSquare.e",
+              "SpreadSquare.x"
+            ]
+          },
+          "passes": {
+            "interning": 38
+          },
+          "rules": [
+            "equation D(Spread.spread)[_p0=2,_p1=3]: affine",
+            "equation D(SpreadSquare.spread_square)[_p0=3,_p1=3]: affine",
+            "observed M.beside_out: output_compiled",
+            "observed M.beside_square_out: output_compiled",
+            "observed M.first_second_out: output_compiled",
+            "observed M.first_second_square_out: output_compiled",
+            "observed M.free_name_last_out: output_compiled",
+            "observed M.free_name_last_square_out: output_compiled",
+            "observed M.in_a_reduction_out: output_compiled_once",
+            "observed M.in_a_reduction_square_out: output_compiled_once",
+            "observed M.inside_an_argument_out: output_compiled",
+            "observed M.inside_an_argument_square_out: output_compiled",
+            "observed M.nested_out: output_compiled",
+            "observed M.nested_square_out: output_compiled",
+            "observed M.own_array_first_out: output_compiled",
+            "observed M.own_array_first_square_out: output_compiled",
+            "observed M.plain_out: output_compiled",
+            "observed M.plain_square_out: output_compiled",
+            "observed M.read_again_out: output_compiled",
+            "observed M.read_again_square_out: output_compiled",
+            "observed M.second_first_out: output_compiled",
+            "observed M.second_first_square_out: output_compiled",
+            "observed M.two_arrays_out: output_compiled",
+            "observed M.two_arrays_square_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_obs_inlined": 40
+          }
+        },
+        "tests": [
+          "union_axis_order_t0"
         ]
       }
     ],

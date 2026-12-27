@@ -102,6 +102,27 @@ end
         @test occursin("anonymous array", sprint(showerror, err))
     end
 
+    @testset "an argument over an inline interval is refused with the remedy" begin
+        dir = joinpath(_TAA_DIR, "refused")
+        paths = filter(startswith("interval_faq_"), readdir(dir))
+        @test length(paths) == 10
+        for path in paths, compiler in (:interpreter, :native)
+            err = try
+                EarthSciAST.esm_problem(
+                    EarthSciAST.load_path(joinpath(dir, path)), (0.0, 1.0); compiler = compiler
+                )
+                nothing
+            catch e
+                e
+            end
+            @test err isa EarthSciAST.DimensionPromotionError
+            text = sprint(showerror, err)
+            @test occursin("array_shape_mismatch: '", text)
+            @test occursin("over an inline interval", text)
+            @test occursin("over a declared index set", text)
+        end
+    end
+
     @testset "a template over whole-array operands is not lifted ($compiler)" for compiler in (:interpreter, :native)
         # Both rings are array-role (the body gathers from them), so binding
         # arrays to them is not an elementwise application.

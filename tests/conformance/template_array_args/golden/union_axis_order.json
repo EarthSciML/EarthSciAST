@@ -1,0 +1,997 @@
+{
+  "fixture": "union_axis_order",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 1,
+      "variable": "plain_out",
+      "actual": 8.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 2,
+      "variable": "plain_out",
+      "actual": 7.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 3,
+      "variable": "plain_out",
+      "actual": 6.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 4,
+      "variable": "plain_out",
+      "actual": 18.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 5,
+      "variable": "plain_out",
+      "actual": 17.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 6,
+      "variable": "plain_out",
+      "actual": 16.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 7,
+      "variable": "second_first_out",
+      "actual": 8.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 8,
+      "variable": "second_first_out",
+      "actual": 7.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 9,
+      "variable": "second_first_out",
+      "actual": 6.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 10,
+      "variable": "second_first_out",
+      "actual": 18.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 11,
+      "variable": "second_first_out",
+      "actual": 17.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 12,
+      "variable": "second_first_out",
+      "actual": 16.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 13,
+      "variable": "first_second_out",
+      "actual": -8.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 14,
+      "variable": "first_second_out",
+      "actual": -18.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 15,
+      "variable": "first_second_out",
+      "actual": -7.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 16,
+      "variable": "first_second_out",
+      "actual": -17.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 17,
+      "variable": "first_second_out",
+      "actual": -6.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 18,
+      "variable": "first_second_out",
+      "actual": -16.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 19,
+      "variable": "nested_out",
+      "actual": 17.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 20,
+      "variable": "nested_out",
+      "actual": 15.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 21,
+      "variable": "nested_out",
+      "actual": 13.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 22,
+      "variable": "nested_out",
+      "actual": 37.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 23,
+      "variable": "nested_out",
+      "actual": 35.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 24,
+      "variable": "nested_out",
+      "actual": 33.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 25,
+      "variable": "free_name_last_out",
+      "actual": 11.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 26,
+      "variable": "free_name_last_out",
+      "actual": 12.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 27,
+      "variable": "free_name_last_out",
+      "actual": 13.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 28,
+      "variable": "free_name_last_out",
+      "actual": 21.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 29,
+      "variable": "free_name_last_out",
+      "actual": 22.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 30,
+      "variable": "free_name_last_out",
+      "actual": 23.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 31,
+      "variable": "own_array_first_out",
+      "actual": 21.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 32,
+      "variable": "own_array_first_out",
+      "actual": 22.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 33,
+      "variable": "own_array_first_out",
+      "actual": 23.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 34,
+      "variable": "own_array_first_out",
+      "actual": 41.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 35,
+      "variable": "own_array_first_out",
+      "actual": 42.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 36,
+      "variable": "own_array_first_out",
+      "actual": 43.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 37,
+      "variable": "in_a_reduction_out",
+      "actual": 90.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 38,
+      "variable": "in_a_reduction_out",
+      "actual": 150.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 39,
+      "variable": "in_a_reduction_out",
+      "actual": 210.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 40,
+      "variable": "in_a_reduction_out",
+      "actual": 180.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 41,
+      "variable": "in_a_reduction_out",
+      "actual": 300.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 42,
+      "variable": "in_a_reduction_out",
+      "actual": 420.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 43,
+      "variable": "two_arrays_out",
+      "actual": 8.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 44,
+      "variable": "two_arrays_out",
+      "actual": 7.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 45,
+      "variable": "two_arrays_out",
+      "actual": 6.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 46,
+      "variable": "two_arrays_out",
+      "actual": 18.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 47,
+      "variable": "two_arrays_out",
+      "actual": 17.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 48,
+      "variable": "two_arrays_out",
+      "actual": 16.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 49,
+      "variable": "beside_out",
+      "actual": 20.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 50,
+      "variable": "beside_out",
+      "actual": 21.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 51,
+      "variable": "beside_out",
+      "actual": 21.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 52,
+      "variable": "beside_out",
+      "actual": 40.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 53,
+      "variable": "beside_out",
+      "actual": 41.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 54,
+      "variable": "beside_out",
+      "actual": 41.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 55,
+      "variable": "inside_an_argument_out",
+      "actual": 4.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 56,
+      "variable": "inside_an_argument_out",
+      "actual": 3.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 57,
+      "variable": "inside_an_argument_out",
+      "actual": 3.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 58,
+      "variable": "inside_an_argument_out",
+      "actual": 9.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 59,
+      "variable": "inside_an_argument_out",
+      "actual": 8.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 60,
+      "variable": "inside_an_argument_out",
+      "actual": 8.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 61,
+      "variable": "read_again_out",
+      "actual": 9.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 62,
+      "variable": "read_again_out",
+      "actual": 8.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 63,
+      "variable": "read_again_out",
+      "actual": 7.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 64,
+      "variable": "read_again_out",
+      "actual": 19.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 65,
+      "variable": "read_again_out",
+      "actual": 18.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 66,
+      "variable": "read_again_out",
+      "actual": 17.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 67,
+      "variable": "plain_square_out",
+      "actual": 98.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 68,
+      "variable": "plain_square_out",
+      "actual": 97.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 69,
+      "variable": "plain_square_out",
+      "actual": 96.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 70,
+      "variable": "plain_square_out",
+      "actual": 198.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 71,
+      "variable": "plain_square_out",
+      "actual": 197.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 72,
+      "variable": "plain_square_out",
+      "actual": 196.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 73,
+      "variable": "plain_square_out",
+      "actual": 398.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 74,
+      "variable": "plain_square_out",
+      "actual": 397.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 75,
+      "variable": "plain_square_out",
+      "actual": 396.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 76,
+      "variable": "second_first_square_out",
+      "actual": 98.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 77,
+      "variable": "second_first_square_out",
+      "actual": 97.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 78,
+      "variable": "second_first_square_out",
+      "actual": 96.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 79,
+      "variable": "second_first_square_out",
+      "actual": 198.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 80,
+      "variable": "second_first_square_out",
+      "actual": 197.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 81,
+      "variable": "second_first_square_out",
+      "actual": 196.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 82,
+      "variable": "second_first_square_out",
+      "actual": 398.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 83,
+      "variable": "second_first_square_out",
+      "actual": 397.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 84,
+      "variable": "second_first_square_out",
+      "actual": 396.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 85,
+      "variable": "first_second_square_out",
+      "actual": -98.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 86,
+      "variable": "first_second_square_out",
+      "actual": -198.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 87,
+      "variable": "first_second_square_out",
+      "actual": -398.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 88,
+      "variable": "first_second_square_out",
+      "actual": -97.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 89,
+      "variable": "first_second_square_out",
+      "actual": -197.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 90,
+      "variable": "first_second_square_out",
+      "actual": -397.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 91,
+      "variable": "first_second_square_out",
+      "actual": -96.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 92,
+      "variable": "first_second_square_out",
+      "actual": -196.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 93,
+      "variable": "first_second_square_out",
+      "actual": -396.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 94,
+      "variable": "nested_square_out",
+      "actual": 197.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 95,
+      "variable": "nested_square_out",
+      "actual": 195.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 96,
+      "variable": "nested_square_out",
+      "actual": 193.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 97,
+      "variable": "nested_square_out",
+      "actual": 397.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 98,
+      "variable": "nested_square_out",
+      "actual": 395.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 99,
+      "variable": "nested_square_out",
+      "actual": 393.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 100,
+      "variable": "nested_square_out",
+      "actual": 797.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 101,
+      "variable": "nested_square_out",
+      "actual": 795.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 102,
+      "variable": "nested_square_out",
+      "actual": 793.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 103,
+      "variable": "free_name_last_square_out",
+      "actual": 101.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 104,
+      "variable": "free_name_last_square_out",
+      "actual": 102.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 105,
+      "variable": "free_name_last_square_out",
+      "actual": 103.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 106,
+      "variable": "free_name_last_square_out",
+      "actual": 201.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 107,
+      "variable": "free_name_last_square_out",
+      "actual": 202.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 108,
+      "variable": "free_name_last_square_out",
+      "actual": 203.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 109,
+      "variable": "free_name_last_square_out",
+      "actual": 401.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 110,
+      "variable": "free_name_last_square_out",
+      "actual": 402.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 111,
+      "variable": "free_name_last_square_out",
+      "actual": 403.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 112,
+      "variable": "own_array_first_square_out",
+      "actual": 201.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 113,
+      "variable": "own_array_first_square_out",
+      "actual": 202.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 114,
+      "variable": "own_array_first_square_out",
+      "actual": 203.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 115,
+      "variable": "own_array_first_square_out",
+      "actual": 401.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 116,
+      "variable": "own_array_first_square_out",
+      "actual": 402.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 117,
+      "variable": "own_array_first_square_out",
+      "actual": 403.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 118,
+      "variable": "own_array_first_square_out",
+      "actual": 801.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 119,
+      "variable": "own_array_first_square_out",
+      "actual": 802.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 120,
+      "variable": "own_array_first_square_out",
+      "actual": 803.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 121,
+      "variable": "in_a_reduction_square_out",
+      "actual": 900.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 122,
+      "variable": "in_a_reduction_square_out",
+      "actual": 1500.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 123,
+      "variable": "in_a_reduction_square_out",
+      "actual": 2100.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 124,
+      "variable": "in_a_reduction_square_out",
+      "actual": 1800.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 125,
+      "variable": "in_a_reduction_square_out",
+      "actual": 3000.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 126,
+      "variable": "in_a_reduction_square_out",
+      "actual": 4200.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 127,
+      "variable": "in_a_reduction_square_out",
+      "actual": 3600.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 128,
+      "variable": "in_a_reduction_square_out",
+      "actual": 6000.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 129,
+      "variable": "in_a_reduction_square_out",
+      "actual": 8400.0
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 130,
+      "variable": "two_arrays_square_out",
+      "actual": 98.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 131,
+      "variable": "two_arrays_square_out",
+      "actual": 97.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 132,
+      "variable": "two_arrays_square_out",
+      "actual": 96.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 133,
+      "variable": "two_arrays_square_out",
+      "actual": 198.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 134,
+      "variable": "two_arrays_square_out",
+      "actual": 197.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 135,
+      "variable": "two_arrays_square_out",
+      "actual": 196.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 136,
+      "variable": "two_arrays_square_out",
+      "actual": 398.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 137,
+      "variable": "two_arrays_square_out",
+      "actual": 397.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 138,
+      "variable": "two_arrays_square_out",
+      "actual": 396.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 139,
+      "variable": "beside_square_out",
+      "actual": 200.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 140,
+      "variable": "beside_square_out",
+      "actual": 201.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 141,
+      "variable": "beside_square_out",
+      "actual": 201.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 142,
+      "variable": "beside_square_out",
+      "actual": 400.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 143,
+      "variable": "beside_square_out",
+      "actual": 401.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 144,
+      "variable": "beside_square_out",
+      "actual": 401.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 145,
+      "variable": "beside_square_out",
+      "actual": 800.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 146,
+      "variable": "beside_square_out",
+      "actual": 801.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 147,
+      "variable": "beside_square_out",
+      "actual": 801.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 148,
+      "variable": "inside_an_argument_square_out",
+      "actual": 49.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 149,
+      "variable": "inside_an_argument_square_out",
+      "actual": 48.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 150,
+      "variable": "inside_an_argument_square_out",
+      "actual": 48.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 151,
+      "variable": "inside_an_argument_square_out",
+      "actual": 99.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 152,
+      "variable": "inside_an_argument_square_out",
+      "actual": 98.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 153,
+      "variable": "inside_an_argument_square_out",
+      "actual": 98.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 154,
+      "variable": "inside_an_argument_square_out",
+      "actual": 199.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 155,
+      "variable": "inside_an_argument_square_out",
+      "actual": 198.75
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 156,
+      "variable": "inside_an_argument_square_out",
+      "actual": 198.25
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 157,
+      "variable": "read_again_square_out",
+      "actual": 99.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 158,
+      "variable": "read_again_square_out",
+      "actual": 98.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 159,
+      "variable": "read_again_square_out",
+      "actual": 97.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 160,
+      "variable": "read_again_square_out",
+      "actual": 199.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 161,
+      "variable": "read_again_square_out",
+      "actual": 198.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 162,
+      "variable": "read_again_square_out",
+      "actual": 197.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 163,
+      "variable": "read_again_square_out",
+      "actual": 399.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 164,
+      "variable": "read_again_square_out",
+      "actual": 398.5
+    },
+    {
+      "test_id": "union_axis_order_t0",
+      "assertion_idx": 165,
+      "variable": "read_again_square_out",
+      "actual": 397.5
+    }
+  ]
+}

@@ -1097,8 +1097,9 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
 
 
 def _mark_argument(binding: Any) -> Any:
-    """``binding`` with each anonymous array and array-valued ``faq`` on its value
-    path (itself, or an operand of its elementwise operators) marked as an
+    """``binding`` with each anonymous array and array-valued ``faq`` in one of its
+    value positions (itself, an operand of its elementwise operators, a subscript
+    of an ``index``, or the body or filter of a reduction) marked as an
     argument's."""
     from .op_registry import resolve_alias, scalar_fn_names
 
@@ -1118,10 +1119,16 @@ def _mark_argument(binding: Any) -> Any:
         computed = op == "faq" and any(isinstance(s, str) for s in e.get("output_idx") or [])
         if op == "reshape" or literal or computed:
             return e if e.get(TEMPLATE_ARGUMENT_KEY) else {**e, TEMPLATE_ARGUMENT_KEY: True}
+        if op == "faq":
+            parts = {k: walk(e[k]) for k in ("expr", "filter") if e.get(k) is not None}
+            return {**e, **parts} if any(v is not e[k] for k, v in parts.items()) else e
         fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
-        if not isinstance(fn, str) or not (fn in elementwise or resolve_alias(fn) in elementwise):
+        whole = 1 if op == "index" else 0
+        if op != "index" and not (
+            isinstance(fn, str) and (fn in elementwise or resolve_alias(fn) in elementwise)
+        ):
             return e
-        args = [walk(a) for a in e.get("args") or []]
+        args = [a if i < whole else walk(a) for i, a in enumerate(e.get("args") or [])]
         changed = any(new is not old for new, old in zip(args, e.get("args") or [], strict=True))
         return {**e, "args": args} if changed else e
 

@@ -34,8 +34,17 @@ function _faq_bound(e::OpExpr, bound::Set{String})
     return union(bound, Set{String}(String(k) for k in keys(e.ranges)))
 end
 
-_is_anonymous_array(e::OpExpr) =
-    e.op == "reshape" || (e.op == "const" && e.value isa AbstractVector)
+# An array with no index sets, or not one for each axis: a `const` array literal,
+# a `reshape` result, or an array-valued `faq` with an output index over an inline
+# interval (dense or stepped, whatever part of an index set it covers) or a
+# singleton `1` (esm-spec §4.3.4 rule 2).
+function _is_anonymous_array(e::OpExpr)
+    _is_faq_op(e.op) || return e.op == "reshape" || (e.op == "const" && e.value isa AbstractVector)
+    return !_is_rank0_faq(e) && any(e.output_idx) do s
+        s isa AbstractString || return true
+        e.ranges !== nothing && get(e.ranges, String(s), nothing) isa AbstractVector
+    end
+end
 
 # An array read in a value position: a name, or the index sets of an array-valued
 # `faq` over named ones.
@@ -69,9 +78,8 @@ end
 
 # What template `name`'s body reads in value positions, each once: `(operand,
 # applied)` as `_ew_visit` reports them, a parameter among the names (memoized per
-# template). Parameters come first and other names next, each in name order, and
-# then the computed arrays in the order the body has them; a result that declares
-# no shape takes its axes in this order.
+# template), in the order the body reads them: a result that declares no shape
+# takes its axes in order of first appearance (esm-spec §4.3.4).
 function _ew_body_reads(ctx, name::AbstractString)::Vector{Tuple{_EwOperand, Bool}}
     return get!(ctx.reads, String(name)) do
         out = Tuple{_EwOperand, Bool}[]
@@ -80,10 +88,21 @@ function _ew_body_reads(ctx, name::AbstractString)::Vector{Tuple{_EwOperand, Boo
         seen = Set{Tuple{_EwOperand, Bool}}()
         on_read(o, applied) = (o, applied) in seen || (push!(seen, (o, applied)); push!(out, (o, applied)))
         _ew_visit(last(t), ctx, Set{String}(), true, false, on_read)
-        rank(o::String) = (o in first(t) ? 0 : 1, o)
-        rank(::Vector{String}) = (2, "")
-        # Stable, so the computed arrays keep their order.
-        return sort!(out; by = r -> rank(first(r)), alg = MergeSort)
+        return out
+    end
+end
+
+# The anonymous arrays `_ew_visit` reports in template `name`'s body: those it
+# binds to a parameter read as a value, and, where the reference to it is itself
+# an argument, those on its value path (memoized per template).
+function _ew_body_anonymous(ctx, name::AbstractString, argument::Bool)::Vector{OpExpr}
+    return get!(ctx.anonymous, (String(name), argument)) do
+        out = OpExpr[]
+        t = _ew_template(ctx, name)
+        t === nothing || _ew_visit(
+            last(t), ctx, Set{String}(), true, argument, (_, _) -> nothing, n -> push!(out, n)
+        )
+        return out
     end
 end
 
@@ -100,10 +119,10 @@ end
 # elementwise, if it is an array: every name inside one, and a `faq` that an
 # application is given (`argument`); one a definition's own body computes, over an
 # array it reads whole, does not. Whether a name is an array is the caller's to
-# decide. `on_anonymous(node)` is called for an anonymous array (a `const` array
-# literal, a `reshape` result) in a value position inside an application. An
-# `index` base and every operand an op consumes whole are array positions, not
-# visited.
+# decide. `on_anonymous(node)` is called for an anonymous array
+# (`_is_anonymous_array`) that an application is given in a value position; one of
+# a definition's own body is an operand placed by position. An `index` base and
+# every operand an op consumes whole are array positions, not visited.
 #
 # Each node is visited once per `(bound, inside, argument)`: `seen` records the
 # visits made, by node identity. Expansions share their subtrees (a template that
@@ -130,6 +149,7 @@ function _ew_visit(
     op = expr.op
     if op == "apply_operator"
         _ew_template(ctx, expr.name) === nothing && return
+        on_anonymous === nothing || foreach(on_anonymous, _ew_body_anonymous(ctx, expr.name, argument))
         for (operand, applied) in _ew_body_reads(ctx, expr.name)
             if operand isa Vector{String}
                 on_read(String[_ew_axis_at_call(expr, a) for a in operand], applied || argument)
@@ -145,10 +165,10 @@ function _ew_visit(
     axes = _ew_faq_axes(expr, ctx)
     if axes !== nothing
         on_read(axes, argument)
+    elseif _is_anonymous_array(expr)
+        argument && on_anonymous !== nothing && on_anonymous(expr)
     elseif op == "index"
         inside && foreach(rec, expr.args[2:end])
-    elseif op == "const" || op == "reshape"
-        inside && on_anonymous !== nothing && _is_anonymous_array(expr) && on_anonymous(expr)
     elseif op in _ARRAY_PRODUCER_OPS
         (inside && _is_rank0_faq(expr)) || return
         inner = _faq_bound(expr, bound)
@@ -185,12 +205,19 @@ function _refuse_anonymous_arrays(rhs::ASTExpr, lhs, ctx)
     )
     isempty(found) && return
     name = lhs isa VarExpr ? lhs.name : sprint(show, lhs)
+    op = found[1].op
+    array, instead = _is_faq_op(op) ?
+        (
+            "a `faq` with an output index over an inline interval",
+            "; range each output index of the `faq` over a declared index set ({\"from\": <index set>})",
+        ) :
+        ("a `$(op)` node", "")
     throw(
         DimensionPromotionError(
             "array_shape_mismatch: '$(name)': a template application reads an anonymous " *
-                "array (a `$(found[1].op)` node) where its body reads a scalar; an array " *
+                "array ($(array)) where its body reads a scalar; an array " *
                 "argument of an elementwise application must be declared over index sets, so " *
-                "each cell knows which element it reads (esm-spec §9.6.11)"
+                "each cell knows which element it reads (esm-spec §9.6.11)$(instead)"
         )
     )
 end

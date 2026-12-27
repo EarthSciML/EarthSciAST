@@ -1,0 +1,1 @@
+{"equations":[{"lhs":"M.y","rhs":{"args":[],"bindings":{"p":{"args":[],"expr":{"args":[2,{"args":["M.x","i"],"op":"index"}],"op":"*"},"op":"faq","output_idx":["i"],"ranges":{"i":[1,3]}}},"name":"half","op":"apply_operator"}}],"field_ics":[],"templates":{"half":{"body":{"args":[0.5,"p"],"op":"*"},"defines":"half","params":["p"]}}}
