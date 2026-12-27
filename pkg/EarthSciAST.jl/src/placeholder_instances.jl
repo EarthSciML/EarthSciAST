@@ -181,12 +181,13 @@ end
 function _collect_only(file::EsmFile, roots)
     only_roots(table) = table === nothing ? nothing :
         OrderedDict(name => c for (name, c) in table if name in roots)
-    return _collected_state(
-        reconstruct(
-            file; models = only_roots(file.models),
-            reaction_systems = only_roots(file.reaction_systems), coupling = CouplingEntry[]
-        )
+    only = reconstruct(
+        file; models = only_roots(file.models),
+        reaction_systems = only_roots(file.reaction_systems), coupling = CouplingEntry[]
     )
+    # Dynamic: every reference check can come here, and would otherwise keep a
+    # backedge into flatten's collection (`_dynamic`).
+    return _dynamic(_collected_state, only)::FlattenState
 end
 
 # ----------------------------------------------------------------------------
