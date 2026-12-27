@@ -139,6 +139,15 @@
       "note": "A fully qualified operator intermediate resolves through its per-state instance scope regardless of coupling entry order."
     },
     {
+      "id": "spec.6.4.placeholder-shape-index-sets",
+      "section": "6.4",
+      "quote": "Every entry MUST be a declared index set (`undefined_index_set`), and an index-set rename (§4.7, §9.7.7) rewrites this `shape` with those of the model's variables.",
+      "class": "later",
+      "phase": 5,
+      "area": "coupling",
+      "note": "The shape an operator model declares for _var names declared index sets, and an index-set rename rewrites it as it rewrites the shapes of the model's variables."
+    },
+    {
       "id": "spec.6.6.tests-dropped-at-mount",
       "section": "6.6",
       "quote": "the mounted component's `tests` array MUST be **dropped at load**: it is not part of the mounting document, and a runner whose test target is that document MUST NOT run it.",
