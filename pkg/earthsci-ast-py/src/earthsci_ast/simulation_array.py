@@ -514,12 +514,13 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n and arr.ndim != len(shape):
+                elif arr.size == n and arr.shape == shape[: arr.ndim]:
+                    # It leaves out trailing axes of one cell (esm-spec §4.3.4 rule 2).
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
-                        f"state of shape {shape} ({n} cells)"
+                        f"array_shape_mismatch: D({inner}): the right-hand side has the shape "
+                        f"{arr.shape} and the state has the shape {shape}"
                     )
                 return
             val = float(eval_expr(rhs, ctx))
