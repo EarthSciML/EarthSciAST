@@ -255,7 +255,7 @@ impl<'m> TapeBuilder<'m> {
         // gather reads it (the payload's own array): one CONST-section literal. It
         // is lowered here and nowhere else in a box, where an array value in
         // an elementwise position would mean something else per cell.
-        let arg0 = match &node.args[0] {
+        let mut arg0 = match &node.args[0] {
             // A makearray [`Self::lower_index_of_makearray`] left here is the
             // same array at every cell.
             Expr::Operator(ma)
@@ -310,7 +310,7 @@ impl<'m> TapeBuilder<'m> {
             base => self.lower_expr(base, bx)?,
         };
         let n = node.args.len() - 1;
-        let Some((src_shape, src_origin)) = self.lv_box(&arg0) else {
+        let Some((mut src_shape, mut src_origin)) = self.lv_box(&arg0) else {
             return if n == 0 {
                 Ok(arg0)
             } else {
@@ -394,13 +394,51 @@ impl<'m> TapeBuilder<'m> {
                 _ => return self.lower_data_gather(node, bx, &arg0),
             }
         }
-        // A table and a runtime subscript are two computed axes. Read both
-        // directly so the table never expands the other source dimensions.
+        // Beside a data subscript, the source is first copied with the table's
+        // positions alone, at the source's own cadence, and the read of the
+        // copy follows the box: two segment-wise reads in place of one that
+        // computes every position. A source that is fixed between calls is
+        // copied once. One that changes at each call would be copied each
+        // time, whole, however little the box reads of it: where that copy
+        // is larger than the box, both subscripts are read directly.
         if data_axis.is_some() && tables.iter().any(Option::is_some) {
             if self.tile_source(&arg0).is_some() {
                 bail_tape!("index: a position table beside a data subscript of a tile");
             }
-            return self.lower_data_gather(node, bx, &arg0);
+            let mut copy = src_shape.clone();
+            for (at, m) in tables.iter().zip(&mapped) {
+                if let (Some(at), Some((d, _))) = (at, m) {
+                    copy[*d] = at.len();
+                }
+            }
+            if self.lv_cadence(&arg0) == Cadence::Continuous
+                && copy.iter().product::<usize>() > bx.shape.iter().product::<usize>()
+            {
+                return self.lower_data_gather(node, bx, &arg0);
+            }
+            let mut segs: SmallVec<[SmallVec<[(usize, usize, usize); 2]>; 4]> = src_shape
+                .iter()
+                .map(|&n| SmallVec::from_elem((0, n, 0), 1))
+                .collect();
+            for a in 0..out_ndim {
+                if let Some(at) = tables[a].take() {
+                    let d = mapped[a].as_ref().expect("a table maps its axis").0;
+                    segs[d] = short_pattern::table_segs(&at, src_origin[d], src_shape[d]);
+                    src_origin[d] = bx.lo[a];
+                }
+            }
+            src_shape = copy;
+            let dims: SmallVec<[usize; 4]> = (0..src_shape.len()).collect();
+            let flags = SmallVec::from_elem(true, src_shape.len());
+            arg0 = self.emit_gather(
+                &arg0,
+                SmallVec::new(),
+                &dims,
+                flags,
+                segs,
+                &src_shape,
+                &src_origin,
+            );
         }
         let read = IndexRead {
             src_shape: &src_shape,

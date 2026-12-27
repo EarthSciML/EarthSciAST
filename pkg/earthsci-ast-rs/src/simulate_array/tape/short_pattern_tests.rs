@@ -262,3 +262,55 @@ fn table_and_runtime_subscripts_read_the_original_source_once() {
         }
     }
 }
+
+/// Beside a runtime subscript a small source is copied with the table's
+/// positions, so no element's position is computed on its own.
+#[test]
+fn table_beside_a_runtime_subscript_copies_a_small_source() {
+    let sign = json!({"op": "sign", "args": [idx(json!("u"), &[json!("c"), json!(1)])]});
+    let cell = json!({"op": "+", "args": [2, sign]});
+    let read = idx(json!("u"), &[cell, json!("i")]);
+    let d = doc(
+        &table([2; ROWS]),
+        fold("+", json!({"op": "*", "args": [k(), read]})),
+    );
+    assert_eq!(fired(&d), 1);
+    let (prog, _) = oracle_ab(d);
+    let general = |i: &super::ir::Instr| matches!(i, super::ir::Instr::DataGather { .. });
+    assert!(!prog.instrs.iter().any(general), "{:?}", prog.instrs);
+}
+
+/// A source fixed between calls is copied once with the table's positions,
+/// however much larger than the box it is.
+#[test]
+fn table_beside_a_runtime_subscript_copies_a_fixed_source_once() {
+    const LONG: usize = 40;
+    let sign = json!({"op": "sign", "args": [idx(json!("u"), &[json!("c"), json!(1)])]});
+    let cell = json!({"op": "+", "args": [2, sign]});
+    let read = idx(json!("S"), &[cell, json!("i")]);
+    let mut d = doc(
+        &table([2; ROWS]),
+        fold("+", json!({"op": "*", "args": [k(), read, u()]})),
+    );
+    let held: Vec<Vec<f64>> = (0..LONG)
+        .map(|r| (0..TERMS).map(|i| 0.5 + (r * TERMS + i) as f64).collect())
+        .collect();
+    let m = &mut d["models"]["M"];
+    m["variables"]["H"] = json!({"type": "unknown", "shape": ["h", "i"]});
+    m["variables"]["S"] = json!({"type": "unknown", "shape": ["h", "i"]});
+    m["variables"]["p"] = json!({"type": "parameter", "default": 1.5});
+    let scaled = json!({"op": "faq", "args": [], "output_idx": ["h", "i"],
+        "ranges": {"h": [1, LONG], "i": [1, TERMS]},
+        "expr": {"op": "*", "args": ["p", idx(json!("H"), &[json!("h"), json!("i")])]}});
+    m["equations"].as_array_mut().unwrap().splice(
+        0..0,
+        [
+            json!({"lhs": "H", "rhs": {"op": "const", "args": [], "value": held}}),
+            json!({"lhs": "S", "rhs": scaled}),
+        ],
+    );
+    assert_eq!(fired(&d), 1);
+    let (prog, _) = oracle_ab(d);
+    let general = |i: &super::ir::Instr| matches!(i, super::ir::Instr::DataGather { .. });
+    assert!(!prog.instrs.iter().any(general), "{:?}", prog.instrs);
+}
