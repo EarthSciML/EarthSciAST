@@ -83,10 +83,9 @@ the reference is not expanded. Julia refused it until it learned to (an
 internal array observed the call reads as its argument); Rust and Python
 already passed it.
 
-A symbolic subscript through a `reshape` that reorders elements, or on the
-joined axis of a `concat`, needs integer division or a per-cell choice of
-operand, which has no gather form; Julia refuses both by name
-(`E_TREEWALK_SHAPE_OP`), and no fixture here asks for them.
+A symbolic subscript through a `reshape` that reorders elements needs integer
+division, which has no gather form; Julia refuses it by name
+(`E_TREEWALK_SHAPE_OP`), and no fixture here asks for it.
 
 ## Named exclusions
 

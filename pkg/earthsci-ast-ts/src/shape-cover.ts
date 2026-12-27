@@ -4,10 +4,9 @@
  * symbols once (§4.3.1).
  *
  * `region-cover.ts` reads the left-hand sides of the equations writing an
- * unknown and counts a whole-variable one (`u`, `D(u)`) as covering everything.
- * This module reads the right-hand side of such an equation: an array it builds
- * has extents of its own, and they must be the declared ones. Called at flatten
- * and by `validate`. It also puts an initial condition's aggregations on the
+ * unknown. This module reads the right-hand sides: an array one builds has extents
+ * of its own, and they must fit the cells the left-hand side writes (§4.3.4).
+ * Called at flatten and by `validate`. It also puts an initial condition's aggregations on the
  * axes their index sets name ({@link placeInFrame}). Mirrors Rust's
  * `shape_cover`.
  */
@@ -17,14 +16,105 @@ import { forEachChild, isExprNode } from './expression.js'
 import type { Expr } from './expression.js'
 import { isFloatLit, numericValue } from './numeric-literal.js'
 import { isElementwiseNode } from './op-registry.js'
+import { integerLiteral, shiftedIndex, stripD } from './region-cover.js'
 import type { Expression, ExpressionNode } from './types.js'
 
 /**
  * What a right-hand side gives values to: every element of the unknown (a
- * definition, or `D(u)`), or the elements an initial condition sets, which may
- * be some of them (esm-spec §11.4.3).
+ * definition, or `D(u)`), the `cells` an indexed left-hand side ranges over, or the
+ * elements an initial condition sets, which may be some of them (esm-spec §11.4.3).
  */
-export type CoverTarget = 'whole' | 'initial'
+export type CoverTarget = 'whole' | 'cells' | 'initial'
+
+/**
+ * What a right-hand side aligns with (esm-spec §4.3.4): the axes of the cells of the
+ * unknown `name` it gives values to, each with its index set and its extent,
+ * `undefined` where it has none or it is not known.
+ */
+export interface ValueFrame {
+  readonly name: string
+  readonly target: CoverTarget
+  readonly sets: ReadonlyArray<string | undefined>
+  readonly extents: ReadonlyArray<number | undefined>
+}
+
+type Shape = readonly string[]
+type Extents = ReadonlyMap<string, number>
+
+/** The frame of the whole of the unknown `name` over `shape`. */
+export function declaredFrame(
+  name: string,
+  shape: Shape,
+  target: CoverTarget,
+  extents: Extents,
+): ValueFrame {
+  return { name, target, sets: shape, extents: shape.map((set) => extents.get(set)) }
+}
+
+/** The index sets of `frame` when every axis has one. */
+export function namedAxes(frame: ValueFrame): string[] | undefined {
+  const sets = frame.sets.filter((s): s is string => s !== undefined)
+  return sets.length === frame.sets.length ? sets : undefined
+}
+
+/**
+ * The frame of the right-hand side of a definition or a derivative, from its
+ * left-hand side (esm-spec §4.3.4, §6.3.1); `undefined` for a left-hand side with no
+ * axes to align with, or of a form not read here. `shapeOf` gives each unknown's
+ * declared shape.
+ *
+ * Under `w` or `D(w)` it is the whole of `w`. Under `faq{k…}(w[…])` it is one axis per
+ * output index, over the index set its range names, else the one `w` declares where
+ * the index is a subscript. A bare `w[k…]` takes its ranges from the right-hand
+ * `faq`, so only its index sets are known.
+ */
+export function equationFrame(
+  lhs: Expression,
+  rhs: Expression,
+  shapeOf: (name: string) => Shape | undefined,
+  extents: Extents,
+): ValueFrame | undefined {
+  const node = stripD(lhs)
+  if (typeof node === 'string') {
+    const shape = shapeOf(node) ?? []
+    return shape.length === 0 ? undefined : declaredFrame(node, shape, 'whole', extents)
+  }
+  if (!isExprNode(node)) return undefined
+  const faq = node.op === 'faq' ? node : undefined
+  if (faq !== undefined) {
+    if (faq.expr === undefined || faq.filter != null || faq.join != null || faq.key != null) {
+      return undefined
+    }
+  }
+  const target = faq === undefined ? node : stripD(faq.expr as Expression)
+  const loops = faq ?? rhs
+  if (!isExprNode(target) || target.op !== 'index') return undefined
+  if (!isExprNode(loops) || loops.op !== 'faq') return undefined
+  const [name, ...subscripts] = target.args ?? []
+  if (typeof name !== 'string') return undefined
+  const shape = shapeOf(name) ?? []
+  const declared = new Map<string, string | undefined>()
+  for (const [d, sub] of subscripts.entries()) {
+    if (integerLiteral(sub) !== undefined) continue
+    const symbol = shiftedIndex(sub)?.[0]
+    if (symbol === undefined || declared.has(symbol)) return undefined
+    declared.set(symbol, shape.length === subscripts.length ? shape[d] : undefined)
+  }
+  const outputs = outputsOf(loops as Faq)
+  if (outputs.length === 0 || outputs.length !== declared.size) return undefined
+  if (!outputs.every((s): s is string => typeof s === 'string' && declared.has(s))) return undefined
+  return {
+    name,
+    target: 'cells',
+    sets: outputs.map(
+      (s) => rangeSetName((faq as Faq | undefined)?.ranges?.[s]) ?? declared.get(s),
+    ),
+    extents: outputs.map((s) => {
+      const span = faq === undefined ? undefined : spanOf(s, faq as Faq, extents, false)
+      return Array.isArray(span) ? Math.max(span[1] - span[0] + 1, 0) : undefined
+    }),
+  }
+}
 
 /**
  * The inclusive positions an array covers on one axis; `repeats` for a
@@ -32,9 +122,9 @@ export type CoverTarget = 'whole' | 'initial'
  */
 type Span = readonly [number, number] | 'repeats' | undefined
 
-/** An array whose extents are not the declared ones. */
+/** An array whose extents do not fit its frame. */
 export interface ShapeMismatch {
-  readonly declared: readonly number[]
+  readonly frame: ValueFrame
   readonly covered: ReadonlyArray<readonly [number, number]>
 }
 
@@ -44,45 +134,41 @@ type Faq = ExpressionNode & {
   ranges?: Record<string, unknown>
 }
 
-/** The refusal's text for the unknown shown as `name` over `shape`. */
-export function mismatchMessage(
-  found: ShapeMismatch,
-  name: string,
-  shape: readonly string[],
-  target: CoverTarget,
-): string {
-  const covered = found.covered.map(([lo, hi]) => `${lo}:${hi}`).join(', ')
-  const [what, rule] =
-    target === 'whole'
-      ? [
-          'the right-hand side defining it',
-          'a right-hand side covers its declared shape exactly (esm-spec §6.3)',
-        ]
-      : [
-          'its initial condition',
-          'an initial condition sets elements of its declared shape only (esm-spec §11.4.3)',
-        ]
-  return (
-    `'${name}' declares shape [${shape.join(', ')}] with extents ` +
-    `[${found.declared.join(', ')}], but ${what} covers [${covered}]; ${rule}`
-  )
-}
-
-/** The refusal's `details` payload. */
-export function mismatchDetails(
-  found: ShapeMismatch,
-  name: string,
-  shape: readonly string[],
-): Record<string, unknown> {
-  return {
-    variable: name,
-    result_shape: [...shape],
-    declared_extents: [...found.declared],
-    covered: found.covered.map((span) => [...span]),
+/** The refusal's text for the unknown shown as `name`. */
+export function mismatchMessage({ frame, covered }: ShapeMismatch, name: string): string {
+  const over = `[${frame.sets.join(', ')}] with extents [${frame.extents.join(', ')}]`
+  const defining = `but the right-hand side defining it covers`
+  const spans = `[${covered.map(([lo, hi]) => `${lo}:${hi}`).join(', ')}]`
+  switch (frame.target) {
+    case 'whole':
+      return (
+        `'${name}' declares shape ${over}, ${defining} ${spans}; a right-hand side has the ` +
+        'declared extent or one element on each axis (esm-spec §6.3, §4.3.4)'
+      )
+    case 'cells':
+      return (
+        `'${name}' is written over ${over}, ${defining} ${spans}; a right-hand side has the ` +
+        'extent written or one element on each axis (esm-spec §4.3.4)'
+      )
+    case 'initial':
+      return (
+        `'${name}' declares shape ${over}, but its initial condition covers ${spans}; an ` +
+        'initial condition sets elements of its declared shape only (esm-spec §11.4.3)'
+      )
   }
 }
 
-const allDistinct = (names: readonly string[]): boolean => new Set(names).size === names.length
+/** The refusal's `details` payload. */
+export function mismatchDetails({ frame, covered }: ShapeMismatch): Record<string, unknown> {
+  return {
+    variable: frame.name,
+    result_shape: [...frame.sets],
+    declared_extents: [...frame.extents],
+    covered: covered.map((span) => [...span]),
+  }
+}
+
+const allDistinct = (names: readonly unknown[]): boolean => new Set(names).size === names.length
 
 function outputsOf(node: Faq): unknown[] {
   return Array.isArray(node.output_idx) ? node.output_idx : []
@@ -90,11 +176,17 @@ function outputsOf(node: Faq): unknown[] {
 
 const isSingleton = (sym: unknown): boolean => typeof sym !== 'string' && numericValue(sym) === 1
 
-/** The index set a range names with `{from}`, when it has no `of`. */
+/** The index set a range names with `{from}`. */
 function rangeSet(range: unknown): string | undefined {
   if (typeof range !== 'object' || range === null || Array.isArray(range)) return undefined
   const { from } = range as { from?: unknown }
   return typeof from === 'string' ? from : undefined
+}
+
+/** The index set a `{"from": X}` range names, when it has no `of`. */
+export function rangeSetName(range: unknown): string | undefined {
+  const name = rangeSet(range)
+  return name !== undefined && (range as { of?: unknown }).of === undefined ? name : undefined
 }
 
 /**
@@ -253,7 +345,7 @@ function assembledExtents(node: ExpressionNode): number[] | undefined {
 /** The spans of an aggregation placed by position, or `undefined` for one that is not. */
 function aggregationSpans(
   node: Faq,
-  shape: readonly string[],
+  shape: ReadonlyArray<string | undefined>,
   extents: ReadonlyMap<string, number>,
   cells: boolean,
 ): Span[] | undefined {
@@ -273,61 +365,77 @@ function aggregationSpans(
 }
 
 /**
- * The first array on the value path of `rhs` whose extents are not those of the
- * declared `shape`; `undefined` when there is none or an extent is unknown.
- * `extents` gives each index set's.
+ * The first array on the value path of `rhs` whose extents do not fit `frame`;
+ * `undefined` when there is none or an extent is unknown. `extents` gives each index
+ * set's.
  *
  * The value path is `rhs` itself and the operands of its elementwise operators.
  * An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
- * rule 1), so it covers the shape in any order and repeats along the axes it
- * leaves out; one the shape lacks is refused where it is placed. Any other
- * array, a `makearray` and a literal one included, is placed by position. As the
- * whole right-hand side it has the declared extents, or for an initial condition
- * lies within them, a singleton output index repeating along its axis; as an
- * operand it may also have one element on an axis or leave out trailing axes
- * (§4.3.4 rule 2).
+ * rule 1), so it covers the frame in any order and repeats along the axes it
+ * leaves out; one the frame lacks is refused where it is placed. Any other array, a
+ * `makearray` and a literal one included, is placed by position: it has the frame's
+ * extent or one element on each axis and may leave out trailing axes (§4.3.4
+ * rule 2). As the whole of an initial condition it lies within the declared extents
+ * instead, a singleton output index repeating along its axis.
  */
 export function shapeMismatch(
   rhs: Expression,
-  shape: readonly string[],
-  target: CoverTarget,
-  extents: ReadonlyMap<string, number>,
+  frame: ValueFrame,
+  extents: Extents,
 ): ShapeMismatch | undefined {
-  if (shape.length === 0) return undefined
-  const declared = shape.map((axis) => extents.get(axis))
-  const differs = (span: Span, want: number | undefined, operand: boolean): boolean => {
+  const rank = frame.sets.length
+  if (rank === 0) return undefined
+  const differs = (span: Span, want: number | undefined, byPosition: boolean): boolean => {
     if (span === undefined || span === 'repeats' || want === undefined) return false
     const [lo, hi] = span
     const extent = Math.max(hi - lo + 1, 0)
-    if (operand) return extent !== want && extent !== 1
-    return target === 'whole' ? extent !== want : extent > 0 && (lo < 1 || hi > want)
+    if (byPosition) return extent !== want && extent !== 1
+    return extent > 0 && (lo < 1 || hi > want)
   }
-  const find = (e: Expr, operand: boolean): ShapeMismatch | undefined => {
-    if (!isExprNode(e)) return undefined
-    const assembled = assembledExtents(e as ExpressionNode)
-    if (e.op === 'faq' || assembled !== undefined) {
-      const spans =
-        assembled?.map((n): Span => [1, n]) ??
-        aggregationSpans(e as Faq, shape, extents, target !== 'whole' && !operand)
-      if (spans === undefined) return undefined
-      const fits = spans.length === shape.length || (operand && spans.length < shape.length)
-      if (fits && !spans.some((span, d) => differs(span, declared[d], operand))) return undefined
-      const known = declared.filter((n): n is number => n !== undefined)
-      const covered = spans.flatMap((span): Array<readonly [number, number]> =>
-        span === undefined ? [] : [span === 'repeats' ? [1, 1] : span],
-      )
-      return known.length === declared.length && covered.length === spans.length
-        ? { declared: known, covered }
-        : undefined
+  for (const e of valuePathArrays(rhs)) {
+    const byPosition = e !== rhs || frame.target !== 'initial'
+    const assembled = assembledExtents(e)
+    const spans =
+      assembled?.map((n): Span => [1, n]) ??
+      (e.op === 'faq' ? aggregationSpans(e as Faq, frame.sets, extents, !byPosition) : undefined)
+    if (spans === undefined) continue
+    const fits = spans.length === rank || (byPosition && spans.length < rank)
+    if (fits && !spans.some((span, d) => differs(span, frame.extents[d], byPosition))) continue
+    const covered = spans.flatMap((span): Array<readonly [number, number]> =>
+      span === undefined ? [] : [span === 'repeats' ? [1, 1] : span],
+    )
+    if (!frame.extents.includes(undefined) && covered.length === spans.length) {
+      return { frame, covered }
     }
-    if (!isElementwiseNode(e)) return undefined
-    for (const arg of e.args ?? []) {
-      const found = find(arg as Expr, true)
-      if (found !== undefined) return found
-    }
-    return undefined
   }
-  return find(rhs as Expr, false)
+  return undefined
+}
+
+/**
+ * The operator nodes that end the value path of `expr`: `expr` itself, or what the
+ * operands of its elementwise operators lead to, each shared node once.
+ */
+function valuePathArrays(expr: Expression): Set<ExpressionNode> {
+  const seen = new Set<ExpressionNode>()
+  const ends = new Set<ExpressionNode>()
+  const visit = (e: Expression): void => {
+    if (!isExprNode(e) || seen.has(e)) return
+    seen.add(e)
+    if (isElementwiseNode(e)) (e.args ?? []).forEach(visit)
+    else ends.add(e)
+  }
+  visit(expr)
+  return ends
+}
+
+/**
+ * Refuse an aggregation on the value path of `expr` over an index set that a target
+ * over `axes` lacks (esm-spec §4.3.4 rule 1).
+ *
+ * @throws {@link ForeignSetError}
+ */
+export function checkSetsInFrame(expr: Expression, axes: readonly string[]): void {
+  for (const e of valuePathArrays(expr)) if (e.op === 'faq') setsToPlace(e as Faq, axes)
 }
 
 /** The first symbol `outputs` names twice (`1` is a singleton axis, not a symbol). */
@@ -425,21 +533,30 @@ export function cellsSet(
   } as unknown as Expression
 }
 
+/**
+ * The index sets by which `node` is placed over `axes`, or `undefined` when it keeps
+ * its own frame.
+ *
+ * @throws {@link ForeignSetError}
+ */
+function setsToPlace(node: Faq, axes: readonly string[]): string[] | undefined {
+  const sets = namedSets(node)
+  if (sets === undefined || sets.length === 0) return undefined
+  if (sets.length === axes.length && sets.every((s, d) => s === axes[d])) return undefined
+  if (!allDistinct(sets) || !allDistinct(axes)) return undefined
+  const foreign = sets.find((s) => !axes.includes(s))
+  if (foreign !== undefined) throw new ForeignSetError(sets, foreign)
+  return sets
+}
+
 function aggregationInFrame(node: Faq, axes: readonly string[]): Expression {
   const outputs = outputsOf(node)
   let own: unknown[]
   if (outputs.length === axes.length && outputs.some(isSingleton)) {
     own = outputs.map((sym) => (isSingleton(sym) ? undefined : sym))
   } else {
-    const sets = namedSets(node)
-    if (sets === undefined || sets.length === 0 || !allDistinct(sets) || !allDistinct(axes)) {
-      return node as Expression
-    }
-    if (sets.length === axes.length && sets.every((s, d) => s === axes[d])) {
-      return node as Expression
-    }
-    const foreign = sets.find((s) => !axes.includes(s))
-    if (foreign !== undefined) throw new ForeignSetError(sets, foreign)
+    const sets = setsToPlace(node, axes)
+    if (sets === undefined) return node as Expression
     own = axes.map((axis) => (sets.includes(axis) ? outputs[sets.indexOf(axis)] : undefined))
   }
   const used = new Set<string>()

@@ -382,26 +382,6 @@ fn interpreter_reuses_broadcast_faq_arrays() {
 }
 
 #[test]
-fn shifted_definition_cannot_use_implicit_zero_fill() {
-    let doc = model(
-        json!({"x":{"kind":"interval","size":4}}),
-        json!({
-            "u":{"type":"unknown","units":"1","shape":["x"],"default":0},
-            "F":{"type":"unknown","units":"1","shape":["x"]}
-        }),
-        json!([
-            {"lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":[2,4]},
-                "expr":ix("F",vec![json!({"op":"-","args":["i",1]})])},"rhs":7},
-            {"lhs":ix("F",vec![json!(4)]),"rhs":0},
-            faq_eq(d_of(ix("u",vec![json!("i")])),ix("F",vec![json!("i")]),json!({"i":[1,4]}),&["i"])
-        ]),
-    );
-    let err = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default())
-        .expect_err("shifted split definition");
-    assert_eq!(err.code(), Some("indexed_definition_unsupported_form"));
-}
-
-#[test]
 fn select_follows_an_observed_defined_over_part_of_its_set() {
     // `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ 0`.
     let n = 4;

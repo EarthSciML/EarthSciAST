@@ -1,0 +1,259 @@
+{
+  "fixture": "indexed_rhs_faq_by_name_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "same_order[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "same_order[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "same_order[1,3]",
+      "actual": 12.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "same_order[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "same_order[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "same_order[2,3]",
+      "actual": 22.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "transposed[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "transposed[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "transposed[1,3]",
+      "actual": 12.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "transposed[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "transposed[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "transposed[2,3]",
+      "actual": 22.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "swapped_symbols[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "swapped_symbols[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "swapped_symbols[1,3]",
+      "actual": 12.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "swapped_symbols[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "swapped_symbols[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "swapped_symbols[2,3]",
+      "actual": 22.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "one_axis[1,1]",
+      "actual": 0.9999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "one_axis[1,2]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "one_axis[1,3]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "one_axis[2,1]",
+      "actual": 0.9999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "one_axis[2,2]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "one_axis[2,3]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "inline[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "inline[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "inline[1,3]",
+      "actual": 12.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "inline[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "inline[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "inline[2,3]",
+      "actual": 22.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "inline_left[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
+      "variable": "inline_left[1,2]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 33,
+      "variable": "inline_left[1,3]",
+      "actual": 12.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 34,
+      "variable": "inline_left[2,1]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 35,
+      "variable": "inline_left[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 36,
+      "variable": "inline_left[2,3]",
+      "actual": 22.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 37,
+      "variable": "inline_left_one_axis[1,1]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 38,
+      "variable": "inline_left_one_axis[1,2]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 39,
+      "variable": "inline_left_one_axis[1,3]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 40,
+      "variable": "inline_left_one_axis[2,1]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 41,
+      "variable": "inline_left_one_axis[2,2]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 42,
+      "variable": "inline_left_one_axis[2,3]",
+      "actual": 5.999999999999999
+    }
+  ]
+}

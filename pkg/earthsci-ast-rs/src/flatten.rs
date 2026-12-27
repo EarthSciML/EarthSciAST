@@ -1476,7 +1476,7 @@ fn check_region_cover<'e>(
     name: &str,
     equations: impl Iterator<Item = &'e Equation>,
 ) -> Result<(), FlattenError> {
-    use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
+    use crate::region_cover::{check_cover, lhs_region};
     let interval_size = |set: &str| interval_size(&flat.index_sets, set);
     let regions: Vec<_> = equations
         .map(|eq| lhs_region(&eq.lhs, &interval_size))
@@ -1491,47 +1491,12 @@ fn check_region_cover<'e>(
     let Some(defect) = check_cover(&regions, declared.as_deref()) else {
         return Ok(());
     };
-    let (kind, element, message) = match &defect {
-        CoverDefect::Gap { element } => (
-            "gap",
-            element,
-            format!(
-                "no equation writes {} (esm-spec §4.9.4)",
-                element_label(name, element)
-            ),
-        ),
-        CoverDefect::Overlap {
-            element,
-            first,
-            second,
-        } => (
-            "overlap",
-            element,
-            format!(
-                "{} is written twice, by the regions {} and {} (esm-spec §4.9.4)",
-                element_label(name, element),
-                region_label(&regions[*first]),
-                region_label(&regions[*second])
-            ),
-        ),
-        CoverDefect::Outside { element, equation } => (
-            "outside",
-            element,
-            format!(
-                "the region {} writes {}, outside its index space (esm-spec §4.9.4)",
-                region_label(&regions[*equation]),
-                element_label(name, element)
-            ),
-        ),
-    };
     Err(balance_refusal(
-        format!(
-            "the equations writing the arrayed unknown {name} do not cover it exactly once: {message}"
-        ),
+        defect.message(name, &regions),
         serde_json::json!({
             "unknown": name,
-            "element": element,
-            "defect": kind,
+            "element": defect.element(),
+            "defect": defect.kind(),
         }),
     ))
 }
@@ -3431,7 +3396,7 @@ fn place_initial_value(
     let even =
         crate::shape_cover::arms_of_one_shape(value, crate::operator_refs::Instances::empty());
     let value = even.as_ref().unwrap_or(value);
-    match crate::shape_cover::place_in_frame(value, shape, &size, literals) {
+    match crate::shape_cover::place_in_frame(value, shape, &size, &HashMap::new(), literals) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
             crate::validate::StructuralError {

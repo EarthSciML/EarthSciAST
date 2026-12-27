@@ -14,7 +14,7 @@ singleton output index stands for (:func:`place_in_frame`). Mirrors Rust's
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -50,7 +50,10 @@ class Mismatch:
         covered = ", ".join(f"{lo}:{hi}" for lo, hi in self.covered)
         if target == WHOLE:
             what = "the right-hand side defining it"
-            rule = "a right-hand side covers its declared shape exactly (esm-spec §6.3)"
+            rule = (
+                "a right-hand side has the declared extent or one element on each axis "
+                "(esm-spec §6.3, §4.3.4)"
+            )
         else:
             what = "its initial condition"
             rule = (
@@ -198,11 +201,10 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     An aggregation over distinct index sets is placed by name (esm-spec §4.3.4
     rule 1), so it covers the shape in any order and repeats along the axes it
     leaves out; one the shape lacks is refused where it is placed. Any other
-    array, a ``makearray`` and a literal one included, is placed by position.
-    As the whole right-hand side it has the declared extents, or for an initial
-    condition lies within them, a singleton output index repeating along its
-    axis; as an operand it may also have one element on an axis or leave out
-    trailing axes (§4.3.4 rule 2).
+    array, a ``makearray`` and a literal one included, is placed by position: it
+    has the declared extent or one element on each axis and may leave out trailing
+    axes (§4.3.4 rule 2). As the whole of an initial condition it lies within the
+    declared extents instead, a singleton output index repeating along its axis.
     """
     if not isinstance(shape, (list, tuple)) or not shape:
         return None
@@ -211,10 +213,10 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     axes = list(shape)
     declared = [extents.get(axis) for axis in axes]
     for spans, operand in _arrays(rhs, axes, extents, target):
-        shorter = operand and len(spans) < len(axes)
+        by_position = operand or target == WHOLE
+        shorter = by_position and len(spans) < len(axes)
         if (len(spans) == len(axes) or shorter) and not any(
-            _differs(span, want, target, operand)
-            for span, want in zip(spans, declared, strict=False)
+            _differs(span, want, by_position) for span, want in zip(spans, declared, strict=False)
         ):
             continue
         wanted = tuple(n for n in declared if n is not None)
@@ -226,15 +228,13 @@ def mismatch(rhs: Any, shape: Any, target: str, extents: dict[str, int]) -> Mism
     return None
 
 
-def _differs(span: Span, want: int | None, target: str, operand: bool) -> bool:
+def _differs(span: Span, want: int | None, by_position: bool) -> bool:
     if span is None or want is None or isinstance(span, str):
         return False
     lo, hi = span
     extent = max(hi - lo + 1, 0)
-    if operand:
+    if by_position:
         return extent not in (want, 1)
-    if target == WHOLE:
-        return extent != want
     return extent > 0 and (lo < 1 or hi > want)
 
 
@@ -278,18 +278,25 @@ class ForeignSetError(ValueError):
         self.foreign = foreign
 
 
-def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | None:
+def positional_extents(
+    node: Any, sizes: dict[str, int], shapes: Mapping[str, Sequence[str]] | None = None
+) -> list[int | None] | None:
     """The extents of an array without named axes, ``None`` where one is not a
-    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, or an
-    aggregation with an output index over an inline interval. ``None`` for any
-    other node."""
-    if _op(node) == "reshape":
+    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, an
+    aggregation with an output index over an inline interval, or a ``transpose`` or
+    ``concat`` of arrays of known extents, a variable's from the index sets ``shapes``
+    gives it. ``None`` for any other node."""
+    op = _op(node)
+    if op == "reshape":
         shape = _slot(node, "shape", "shape")
         return list(shape) if shape and all(type(n) is int and n >= 0 for n in shape) else None
-    found = assembled_extents(node)
-    if found is not None:
-        return list(found)
-    if _op(node) != "faq" or not _outputs(node) or _named_sets(node) is not None:
+    if op in ("transpose", "concat"):
+        found = _Extents(sizes, shapes or {}).of(node)
+        return list(found.extents) if found else None
+    assembled = assembled_extents(node)
+    if assembled is not None:
+        return list(assembled)
+    if op != "faq" or not _outputs(node) or _named_sets(node) is not None:
         return None
     ranges = _slot(node, "ranges", "ranges") or {}
     spans = [_span(sym, ranges, sizes, False) for sym in _outputs(node)]
@@ -301,8 +308,136 @@ def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | N
     ]
 
 
-def _with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
-    """An operand without named axes that leaves out trailing axes of a result
+@dataclass(frozen=True)
+class _Known:
+    """The extents of an operand, and the index sets its axes name, if any."""
+
+    extents: tuple[int, ...]
+    sets: tuple[str, ...] = ()
+
+
+class _Extents:
+    """The extents of the operands of a ``transpose`` or ``concat`` (esm-spec
+    §4.3.5), ``None`` where they are not known here or do not fit together."""
+
+    def __init__(self, sizes: dict[str, int], shapes: Mapping[str, Sequence[str]]) -> None:
+        self.sizes = sizes
+        self.shapes = shapes
+        self.memo: dict[int, _Known | None] = {}  # by node object: a shared one is read once
+
+    def of(self, e: Any) -> _Known | None:
+        if isinstance(e, str):
+            return self._over(self.shapes.get(e))
+        op = _op(e)
+        if op is None:
+            return _Known(()) if isinstance(e, (int, float)) else None
+        if id(e) not in self.memo:
+            self.memo[id(e)] = self._of_node(e, op)
+        return self.memo[id(e)]
+
+    def _over(self, sets: Sequence[str] | None) -> _Known | None:
+        extents = tuple(self.sizes[s] for s in sets or () if s in self.sizes)
+        if sets is None or len(extents) != len(sets):
+            return None
+        return _Known(extents, tuple(sets))
+
+    def _of_node(self, e: Any, op: str) -> _Known | None:
+        if op in ("transpose", "concat") or op in ELEMENTWISE_OPS:
+            operands = [self.of(arg) for arg in _args(e)]
+            known = [a for a in operands if a is not None]
+            if not known or len(known) != len(operands):
+                return None
+            if op == "transpose":
+                return _transposed(known, _slot(e, "perm", "perm"))
+            if op == "concat":
+                return _concatenated([a.extents or (1,) for a in known], _slot(e, "axis", "axis"))
+            return _broadcast(known)
+        if op == "index" and _args(e):
+            base = self.of(_args(e)[0])
+            return _Known(base.extents[len(_args(e)) - 1 :]) if base else None
+        if op == "faq":
+            if not _outputs(e):
+                return _Known(())
+            if (sets := _named_sets(e)) is not None:
+                return self._over(sets)
+        if op == "const" and not isinstance(_slot(e, "value", "value"), (list, tuple)):
+            return _Known(())
+        found = positional_extents(e, self.sizes, self.shapes)
+        known_extents = tuple(n for n in found or () if n is not None)
+        return _Known(known_extents) if found and len(known_extents) == len(found) else None
+
+
+def _transposed(operands: list[_Known], perm: list[int] | None) -> _Known | None:
+    extents = operands[0].extents
+    order = list(range(len(extents)))[::-1] if perm is None else list(perm)
+    if len(operands) != 1 or sorted(order) != list(range(len(extents))):
+        return None
+    return _Known(tuple(extents[d] for d in order))
+
+
+def _concatenated(operands: list[tuple[int, ...]], axis: int | None) -> _Known | None:
+    axis = axis or 0
+    first = operands[0]
+    if not 0 <= axis < len(first):
+        return None
+    before, after = first[:axis], first[axis + 1 :]
+    if any(len(n) != len(first) or n[:axis] + n[axis + 1 :] != before + after for n in operands):
+        return None
+    return _Known((*before, sum(n[axis] for n in operands), *after))
+
+
+def _broadcast(operands: list[_Known]) -> _Known | None:
+    """Aligned by position (esm-spec §4.3.4 rule 2); operands over different index
+    sets align by name, which is not read here."""
+    if len({a.sets for a in operands if a.sets}) > 1:
+        return None
+    out: list[int] = []
+    for d in range(max(len(a.extents) for a in operands)):
+        seen = {a.extents[d] for a in operands if d < len(a.extents)} - {1}
+        if len(seen) > 1:
+            return None
+        out.append(seen.pop() if seen else 1)
+    return _Known(tuple(out), next((a.sets for a in operands if a.sets), ()))
+
+
+def anonymous_extent_mismatch(
+    name: str,
+    extents: Sequence[int],
+    value: Any,
+    sizes: dict[str, int],
+    shapes: Mapping[str, Sequence[str]],
+) -> str | None:
+    """Why ``value``, the right-hand side of an equation writing cells of ``name``
+    over ``extents``, has no element for some cell, or no cell for some element: it
+    is, or combines elementwise, an array without named axes
+    (:func:`positional_extents`) with more axes, or with an extent that is neither
+    the cells' nor 1. ``None`` when it has none."""
+    # An expression may hold one object many times; it is asked about once.
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        produced = positional_extents(node, sizes, shapes)
+        if produced is None:
+            if _op(node) in ELEMENTWISE_OPS:
+                stack.extend(reversed(_args(node)))
+        elif None not in produced and (
+            len(produced) > len(extents)
+            or any(n not in (1, want) for n, want in zip(produced, extents))
+        ):
+            return (
+                f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
+                f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
+                f"(esm-spec §4.3.4)"
+            )
+    return None
+
+
+def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
+    """An array without named axes that leaves out trailing axes of a result
     of ``rank`` axes, with one element on each of them, along which it repeats
     (esm-spec §4.3.4 rule 2)."""
     own = positional_extents(node, {})
@@ -357,7 +492,7 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
             if isinstance(arg, ExprNode):
                 key = id(arg)
                 if key not in placed:
-                    placed[key] = in_frame(_with_trailing_axes(arg, len(axes)))
+                    placed[key] = in_frame(with_trailing_axes(arg, len(axes)))
                 arg = placed[key]
             args.append(arg)
         if all(new is old for new, old in zip(args, node.args, strict=True)):

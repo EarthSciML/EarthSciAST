@@ -1,0 +1,187 @@
+{
+  "fixture": "indexed_rhs_reads_cell_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "inside[1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "inside[2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "inside[3]",
+      "actual": 32.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "inside[4]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "inside[5]",
+      "actual": 54.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "beside[1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "beside[2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "beside[3]",
+      "actual": 32.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "beside[4]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "beside[5]",
+      "actual": 54.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "shifted[1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "shifted[2]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "shifted[3]",
+      "actual": 31.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "shifted[4]",
+      "actual": 42.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "shifted[5]",
+      "actual": 53.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "descending[1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "descending[2]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "descending[3]",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "descending[4]",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "descending[5]",
+      "actual": 49.99999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "descending_array[1]",
+      "actual": 49.99999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "descending_array[2]",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "descending_array[3]",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "descending_array[4]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "descending_array[5]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "descending_inside[1]",
+      "actual": 50.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "descending_inside[2]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "descending_inside[3]",
+      "actual": 32.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "descending_inside[4]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "descending_inside[5]",
+      "actual": 14.999999999999993
+    }
+  ]
+}

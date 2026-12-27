@@ -151,15 +151,23 @@ _lower_broadcast_model(model::Model)::Model = map_expressions(_lower_broadcast, 
 # rather than left to fall through to a shape error. A value-invention output
 # (`vi_vars`) is materialized by its own engine and filtered out of the ODE
 # later, so its definitions are left exactly as authored.
+#
+# Before any of that, an unknown defined in pieces (`w[1] ~ a` beside
+# `faq{k in 2..5}(w[k]) ~ b`) gets the one whole-array definition they make up
+# (piecewise_definitions.jl), and afterwards an array without index sets that a
+# whole-array equation reads is spread over the equation's target (esm-spec §4.3.4).
 function _normalize_indexed_observed_lhs(
         eqs::Vector{Equation}, model::Model;
-        vi_vars::Set{String} = Set{String}(), index_sets = nothing
+        vi_vars::Set{String} = Set{String}(), index_sets = nothing, derived_extents = _EMPTY_DERIVED_EXTENTS
     )
     observed_here = Set{String}(observed_unknowns(model))
-    isempty(observed_here) && return eqs
+    shapes(name) = _declared_axes(model.variables, name)
+    sets = something(index_sets, Dict{String, IndexSet}())
+    eqs = _combine_piecewise_definitions(
+        eqs, setdiff(observed_here, vi_vars), keys(model.variables), shapes, sets, derived_extents
+    )
+    eqs = _read_derivatives_at_cells(eqs, keys(model.variables), shapes, sets, derived_extents)
     out = nothing
-    defined = Set{String}()
-    split = nothing
     for (i, eq) in enumerate(eqs)
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"
             _rewrite_bare_index_observed_lhs(eq, model, observed_here, vi_vars, index_sets)
@@ -171,28 +179,9 @@ function _normalize_indexed_observed_lhs(
         else
             out === nothing && (out = Equation[eqs[j] for j in 1:(i - 1)])
             push!(out, rewritten)
-            name = (rewritten.lhs::VarExpr).name
-            (name in defined || _has_stepped_range(eq.lhs)) && (split = name)
-            push!(defined, name)
         end
     end
-    # Several indexed definitions may cover an unknown exactly once between them,
-    # and the cells a stepped one writes are not analysed (esm-spec §4.9.4), but a
-    # rewritten one defines the whole of its unknown in order. Checked last: a frame
-    # that is not the declared shape is reported as that.
-    split === nothing || throw(
-        TreeWalkError(
-            ERROR_CODES.UNSUPPORTED_CONSTRUCT,
-            "'$split' is defined by indexed left-hand sides over some of its cells " *
-                "each; this evaluator runs one definition of the whole array " *
-                "(esm-spec §6.3.1)"
-        )
-    )
-    return out === nothing ? eqs : out
-end
-
-_has_stepped_range(frame::OpExpr) = frame.ranges !== nothing && any(values(frame.ranges)) do r
-    r isa AbstractVector && length(r) == 3 && r[2] != 1
+    return _spread_whole_array_rhs(something(out, eqs), shapes, sets, derived_extents)
 end
 
 # An indexed observed definition covers the entire declared array. Compare
@@ -417,7 +406,10 @@ function _rewrite_bare_index_observed_lhs(
                 "(esm-spec §6.3.1)"
         )
     )
-    var === nothing || _check_indexed_observed_extents(name, var.shape, rhs::OpExpr, index_sets)
+    if var !== nothing && _is_array_shape(var.shape)
+        _check_indexed_observed_extents(name, var.shape, rhs::OpExpr, index_sets)
+        rhs = _place_named_producers(rhs, name, String[String(s) for s in var.shape])
+    end
     return Equation(VarExpr(name), rhs; _comment = eq._comment)
 end
 

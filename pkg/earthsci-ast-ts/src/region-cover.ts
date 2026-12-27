@@ -51,14 +51,14 @@ const UNANALYSABLE: Region = { kind: 'unanalysable' }
 const FAQ_RESTRICTING_KEYS: readonly string[] = ['filter', 'join', 'key', 'reduce']
 
 /** An integer literal's value, or `undefined` (a float literal `2.0` is not one). */
-function integerLiteral(e: unknown): number | undefined {
+export function integerLiteral(e: unknown): number | undefined {
   if (isFloatLit(e)) return undefined
   const v = numericValue(e)
   return v !== undefined && Number.isInteger(v) ? v : undefined
 }
 
 /** `e` without one enclosing `D`. */
-function stripD(e: Expression): Expression {
+export function stripD(e: Expression): Expression {
   return isExprNode(e) && e.op === 'D' && e.args?.[0] !== undefined ? e.args[0] : e
 }
 
@@ -123,7 +123,7 @@ function pointInterval(sub: Expression): Interval | undefined {
 }
 
 /** A subscript `s`, `s + c`, `c + s` or `s - c`, as `[s, c]` (`[s, -c]` for `s - c`). */
-function shiftedIndex(sub: Expression): [string, number] | undefined {
+export function shiftedIndex(sub: Expression): [string, number] | undefined {
   if (typeof sub === 'string') return [sub, 0]
   if (!isExprNode(sub) || (sub.op !== '+' && sub.op !== '-')) return undefined
   const args = sub.args ?? []

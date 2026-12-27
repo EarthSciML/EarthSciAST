@@ -631,7 +631,7 @@
       "interpreter"
      ],
      "code": "unsupported_construct",
-     "reason": "The Lean inline-test runner evaluates no operator applications and no integrated state. Lean scores the lifted equations in the flatten corpus."
+     "reason": "The authored assertions require an integrated state. Lean scores the lifted equations in the flatten corpus."
     }
    ]
   },

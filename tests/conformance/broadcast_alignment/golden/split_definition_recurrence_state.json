@@ -1,0 +1,199 @@
+{
+  "fixture": "split_definition_recurrence_state",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "by_time[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "by_time[2]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "by_time[3]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "by_time[4]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "by_state[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "by_state[2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "by_state[3]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "by_state[4]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "by_observed[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "by_observed[2]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "by_observed[3]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "by_observed[4]",
+      "actual": 13.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "seeded[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "seeded[2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "seeded[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "seeded[4]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "by_time[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "by_time[2]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "by_time[3]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "by_time[4]",
+      "actual": 13.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "by_state[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "by_state[2]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "by_state[3]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "by_state[4]",
+      "actual": 18.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "by_observed[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "by_observed[2]",
+      "actual": 6.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "by_observed[3]",
+      "actual": 18.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "by_observed[4]",
+      "actual": 36.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "seeded[1]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "seeded[2]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "seeded[3]",
+      "actual": 6.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
+      "variable": "seeded[4]",
+      "actual": 7.999999999999999
+    }
+  ]
+}
