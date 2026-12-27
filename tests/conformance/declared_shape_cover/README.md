@@ -52,7 +52,7 @@ definition. For a definition and an `ic(u)`, `*_operand_beside_application` has
 them beside or inside an elementwise application (§9.6.11). A literal array bound
 to a parameter that is read as a value is refused; `template_array_args` has that
 case.
-Julia evaluates some of these (#1184). The manifest holds the thirteen it
+Julia does not evaluate these yet (#1184). The manifest holds the fifteen it
 refuses by code. Rust's `portable` tests and Python's `test_operand_repeats.py`
 run all eighteen.
 
