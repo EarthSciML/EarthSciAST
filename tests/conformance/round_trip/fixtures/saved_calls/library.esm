@@ -1,0 +1,18 @@
+{
+  "esm": "2.7.0",
+  "metadata": {"name": "library"},
+  "operators": {
+    "half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
+    "quarter": {
+      "defines": "quarter",
+      "params": ["a"],
+      "body": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "half",
+        "bindings": {"a": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}}
+      }
+    },
+    "unused": {"defines": "unused", "params": ["a"], "body": {"op": "+", "args": ["a", 3]}}
+  }
+}

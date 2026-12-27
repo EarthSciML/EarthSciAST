@@ -100,6 +100,9 @@ type ExprNode struct {
 	argument bool
 	// applied is origin for each operand that is a bare name.
 	applied appliedNames
+	// leafCalls is the call of each name and literal in the node that an
+	// application expanded to, for a save. See saved_calls.go.
+	leafCalls leafCalls
 }
 
 // Expression represents the union type: number | string | ExprNode
@@ -127,6 +130,8 @@ type Equation struct {
 	// applied is load provenance: which of "lhs" and "rhs" is a bare name an
 	// application expanded to. See template_origin.go.
 	applied appliedNames
+	// leafCalls is as for an ExprNode.
+	leafCalls leafCalls
 }
 
 // AffectEquation represents an equation that affects a variable (for events)
@@ -957,8 +962,8 @@ type VariableMapCoupling struct {
 	// expanded to a bare name, an Expression rather than a named kind. See
 	// template_origin.go.
 	applied *templateOrigin
-	// source is the transform as written, when the load expanded it.
-	source *transformSource
+	// leafCalls is as for an ExprNode.
+	leafCalls leafCalls
 }
 
 func (v VariableMapCoupling) CouplingType() string { return v.Type }
@@ -1011,7 +1016,7 @@ func (c CallbackCoupling) CouplingType() string { return c.Type }
 type EventCoupling struct {
 	Type         string                `json:"type"`       // "event"
 	EventType    string                `json:"event_type"` // "continuous" or "discrete"
-	Name         string                `json:"name"`
+	Name         string                `json:"name,omitempty"`
 	Conditions   []Expression          `json:"conditions,omitempty"` // for continuous events
 	Trigger      *DiscreteEventTrigger `json:"trigger,omitempty"`    // for discrete events
 	Affects      []AffectEquation      `json:"affects,omitempty"`
@@ -1398,11 +1403,19 @@ type ESMFile struct {
 	// componentTemplates holds each component's `operators` block
 	// as it stood AFTER import resolution and BEFORE Expand-at-build stripped
 	// it, keyed "models.<name>" / "reaction_systems.<name>" -- the same key
-	// shape Python's EsmFile.component_templates and Julia's use. Flatten
+	// shape Python's EsmFile.component_templates and Julia's use. A save
+	// writes each as its component's `operators` (saved_calls.go). Flatten
 	// merges these into the normative `template_registry` field; a registry
 	// cannot be merged from a document that has already thrown its inputs
 	// away.
 	componentTemplates map[string]*orderedMap
+	// definitionRenames is, per key of componentTemplates, the names a mount
+	// resolved after the load gave the component's own definitions, by the
+	// names its calls were expanded under.
+	definitionRenames map[string]map[string]string
+	// leafCalls is, per key of componentTemplates, what takeLeafCalls took
+	// from the component.
+	leafCalls map[string]map[string]leafCalls
 	// templateOrigins holds the load provenance of the inline subsystems'
 	// nodes (template_origin.go).
 	templateOrigins markedMaps

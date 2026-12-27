@@ -10,7 +10,8 @@
 
 use crate::binders::left_hand_loop_symbols;
 use crate::types::{
-    AffectEquation, ContinuousEvent, DiscreteEvent, DiscreteEventTrigger, Equation, Reaction,
+    AffectEquation, ContinuousEvent, DiscreteEvent, DiscreteEventTrigger, Equation, ExpressionNode,
+    RangeSpec, Reaction,
 };
 use crate::{EsmFile, Expr, Model, ReactionSystem};
 use std::collections::HashMap;
@@ -53,6 +54,80 @@ fn substitute_scoped(
             out
         }
     }
+}
+
+/// [`substitute`], a shared subtree rewritten once and one that nothing changes
+/// kept as it is. A nested range whose parent (`of`) is a substituted name takes
+/// the new one; `None` when that is not a name.
+pub(crate) fn substitute_shared(expr: &Expr, by: &HashMap<String, Expr>) -> Option<Expr> {
+    type Memo = HashMap<(*const ExpressionNode, Vec<String>), Expr>;
+    fn go(
+        expr: &Expr,
+        by: &HashMap<String, Expr>,
+        bound: &mut Vec<String>,
+        memo: &mut Memo,
+    ) -> Option<Expr> {
+        let node = match expr {
+            Expr::Variable(name) if !bound.contains(name) => {
+                return Some(by.get(name).unwrap_or(expr).clone());
+            }
+            Expr::Operator(node) => node,
+            _ => return Some(expr.clone()),
+        };
+        let depth = bound.len();
+        node.for_each_binder(crate::binders::Binders::SCOPE, |n| {
+            if by.contains_key(n) && !bound.iter().any(|b| b == n) {
+                bound.push(n.to_string());
+            }
+        });
+        let key = (std::sync::Arc::as_ptr(node), bound.clone());
+        if let Some(done) = memo.get(&key) {
+            bound.truncate(depth);
+            return Some(done.clone());
+        }
+        let mut changed = false;
+        let mut whole = true;
+        let mut out = node.map_children(&mut |child| {
+            let new = go(child, by, bound, memo).unwrap_or_else(|| {
+                whole = false;
+                child.clone()
+            });
+            changed |= match (child, &new) {
+                (Expr::Operator(a), Expr::Operator(b)) => !std::sync::Arc::ptr_eq(a, b),
+                (Expr::Variable(a), Expr::Variable(b)) => a != b,
+                (Expr::Variable(_), _) => true,
+                _ => false,
+            };
+            new
+        });
+        for range in out.ranges.iter_mut().flat_map(|r| r.values_mut()) {
+            let (RangeSpec::IndexSetRef { of: Some(of), .. } | RangeSpec::RaggedDyn { of, .. }) =
+                range
+            else {
+                continue;
+            };
+            for parent in of.iter_mut().filter(|p| !bound.contains(p)) {
+                match by.get(parent) {
+                    Some(Expr::Variable(to)) => parent.clone_from(to),
+                    Some(_) => whole = false,
+                    None => continue,
+                }
+                changed = true;
+            }
+        }
+        bound.truncate(depth);
+        if !whole {
+            return None;
+        }
+        let out = if changed {
+            Expr::operator(out)
+        } else {
+            expr.clone()
+        };
+        memo.insert(key, out.clone());
+        Some(out)
+    }
+    go(expr, by, &mut Vec::new(), &mut Memo::new())
 }
 
 // Structure-preserving expression maps over the container types. Each applies

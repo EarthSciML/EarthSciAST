@@ -296,11 +296,14 @@ pub(super) fn scoped_ragged_factor<V>(
 ///    restricted system may no longer decide it — `RhsProgram::select` keeps
 ///    a state a kept summand reads but drops its `D` equation, and an
 ///    unshaped state with no `D` equation has no rank the inference can read;
-/// 2. an expression template applied elementwise over an array argument
+/// 2. an array defined in pieces takes the one whole-array definition they make
+///    up (esm-spec §6.3.1), and an indexed derivative reads its arrays at the
+///    cells it writes ([`crate::piecewise_definitions`]);
+/// 3. an expression template applied elementwise over an array argument
 ///    (esm-spec §9.6.11) is lifted to a per-cell `faq`
 ///    ([`crate::elementwise_lift`]); a variable declared without a `shape`
 ///    that the lift defines takes the lift's index sets;
-/// 3. a variable with no declared `shape` whose value is an array on one arm
+/// 4. a variable with no declared `shape` whose value is an array on one arm
 ///    of an `ifelse` and a scalar on the other takes the array arm's shape
 ///    (esm-spec §4.3.4, [`crate::flatten::conditional_shape_promotions_with`]),
 ///    written into its declaration. `flatten` does not record this shape in
@@ -308,7 +311,7 @@ pub(super) fn scoped_ragged_factor<V>(
 ///    variable whose shape only data can decide (its only arrays are
 ///    unshaped data-fed parameters) is left undeclared, and the build records
 ///    it on the variable's rule ([`AlgebraicRule::Scalar`]'s `data_shaped`);
-/// 4. the bare-array-operand check on the lifted equations
+/// 5. the bare-array-operand check on the lifted equations
 ///    ([`refuse_faq_bare_array_operands`]), whose declared-or-inferred axes
 ///    of every variable the table records.
 #[cfg(test)]
@@ -338,6 +341,7 @@ pub(crate) fn apply_shape_rewrites_with(
         let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
         i64::try_from(extent).ok()
     };
+    crate::piecewise_definitions::place_indexed_equations(model, index_sets, &size, registry)?;
     let lifted =
         crate::elementwise_lift::lift_elementwise_applications_with(model, &size, registry)
             .map_err(CompileError::build_err)?;
@@ -1033,6 +1037,7 @@ impl ArrayCompiled {
             any_index,
             ops,
             derived_extents,
+            invention_params,
         } = resolve_for_compile(
             model,
             &mut flat_ics,
@@ -1198,6 +1203,7 @@ impl ArrayCompiled {
             declared_forcing_shapes,
             forcing_defaults,
             unvalued_shaped_params,
+            invention_params,
             unread_broadcasts,
             held_at_ic: held_at_ic_names,
             tape_cache: tape::TapeCache::new(),
@@ -1227,6 +1233,8 @@ struct ResolvedModel {
     /// resolved by the same passes as the model's expressions.
     ops: std::sync::Arc<crate::operator_refs::Instances>,
     derived_extents: HashMap<String, i64>,
+    /// The scalar parameters value invention read.
+    invention_params: Vec<String>,
 }
 
 /// Resolve a [`NormalizedModel`]'s data-dependent structure for the compile:
@@ -1305,6 +1313,8 @@ fn resolve_for_compile(
     let derived = materialize_derived_extents(&model, &index_sets, supplied, &vi_ops);
     refuse_derived_axis_mismatches(&derived_axis_arrays, &index_sets, &derived.extents)?;
     bind_member_factors(&mut model, &derived.member_factors);
+    let invention_params =
+        crate::value_invention::invention_parameters(&model, &index_sets, &vi_ops);
     // Drop value-invention (relational) scaffolding — `distinct` producers
     // and membership sets over `kind: "derived"` index sets — plus the
     // `join.on` gates keyed on them, BEFORE join/range resolution. The
@@ -1373,7 +1383,7 @@ fn resolve_for_compile(
     // Range resolution erases the index-set names a producer's output
     // indices range over, so a producer an equation reads elementwise is put
     // in its target's frame by those names first.
-    place_named_producers(&mut model, shapes, &vi_ops)?;
+    place_named_producers(&mut model, shapes, &index_sets, &vi_ops)?;
     let census = OpCensus::of(&model);
     if census.ranges {
         crate::faq::resolve_aggregate_ranges_with_extents(
@@ -1420,6 +1430,7 @@ fn resolve_for_compile(
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
         derived_extents: derived.extents,
+        invention_params,
     })
 }
 
@@ -1444,19 +1455,6 @@ fn validate_stepped_frames(
         output_symbols(node)
             .iter()
             .find_map(|sym| Some((sym.as_str(), ranges.get(sym)?.stepped()?)))
-    }
-    fn sequence(range: &crate::types::RangeSpec) -> Option<(i64, i64, i64)> {
-        let count = range.count()?;
-        let (start, step) = if let Some(r) = range.stepped() {
-            (r.start(), r.step())
-        } else {
-            (range.bounds()?[0], 1)
-        };
-        Some((
-            count,
-            if count > 0 { start } else { 0 },
-            if count > 1 { step } else { 0 },
-        ))
     }
     let refuse = |(sym, range): (&str, crate::types::SteppedRange), why: &str| {
         Err::<(), _>(crate::faq::stepped_range_refusal(sym, &range, why))
@@ -1515,23 +1513,12 @@ fn validate_stepped_frames(
                  the others without a value",
             )?;
         }
-        let mut align = Vec::new();
+        let range = |node: &ExpressionNode, s| node.ranges.as_ref()?.get(s).cloned();
         let same_axes = faq_node(&eq.rhs).is_some_and(|r| {
             output_symbols(l) == output_symbols(r)
                 && output_symbols(l).iter().all(|s| {
-                    let a = l.ranges.as_ref().and_then(|m| m.get(s));
-                    let b = r.ranges.as_ref().and_then(|m| m.get(s));
-                    if a == b || ![a, b].into_iter().flatten().any(|r| r.stepped().is_some()) {
-                        return true;
-                    }
-                    if let (Some(a), Some(b)) = (a, b)
-                        && let Some(seq) = sequence(a)
-                        && sequence(b) == Some(seq)
-                    {
-                        align.push((s.clone(), a.clone()));
-                        return true;
-                    }
-                    false
+                    let (a, b) = (range(l, s), range(r, s));
+                    a == b || ![a, b].iter().flatten().any(|r| r.stepped().is_some())
                 })
         });
         let free = crate::binders::free_names(&eq.rhs, Binders::SCOPE);
@@ -1545,12 +1532,6 @@ fn validate_stepped_frames(
                 "the two sides of an equation with an indexed left-hand side must range over \
                  the same axis",
             )?;
-        }
-        // A singleton spelled as an interval binds its value, while the same
-        // stepped singleton binds its position. Lower both sides in the LHS frame.
-        if same_axes && !align.is_empty() {
-            let ranges = eq.rhs.node_mut().unwrap().ranges.as_mut().unwrap();
-            ranges.extend(align);
         }
     }
     Ok(())
@@ -1591,12 +1572,17 @@ fn extent_mismatch(
 /// index sets, so it aligns with `w` by position (esm-spec §4.3.4 rule 2), and
 /// there is no element for some cell of `w`, or no cell for some element.
 ///
-/// An array of fewer axes, or of one element along an axis, is not decided
-/// here. A stepped axis (esm-spec §4.3.1) must have exactly `w`'s extent.
+/// An array of fewer axes, or of one element along an axis, repeats along the
+/// rest ([`crate::shape_cover::place_right_hand_side`]).
 fn refuse_whole_array_mismatches(
     model: &Model,
     index_sets: &HashMap<String, IndexSet>,
 ) -> Result<(), CompileError> {
+    let set_size = |set: &str| {
+        let extents = resolve_declared_shape(&[set.to_string()], index_sets)?;
+        i64::try_from(extents[0]).ok()
+    };
+    let shapes = crate::structural::promoted_var_shapes(model);
     for eq in &model.equations {
         let name = match &eq.lhs {
             Expr::Variable(v) => v,
@@ -1613,7 +1599,7 @@ fn refuse_whole_array_mismatches(
             .filter(|shape| !shape.is_empty())
             .and_then(|shape| resolve_declared_shape(shape, index_sets));
         if let Some(declared) = declared {
-            refuse_unalignable_arrays(&eq.rhs, name, &declared, index_sets)?;
+            refuse_unalignable_arrays(&eq.rhs, name, &declared, &set_size, &shapes)?;
         }
     }
     Ok(())
@@ -1623,52 +1609,33 @@ fn refuse_unalignable_arrays(
     expr: &Expr,
     name: &str,
     declared: &[usize],
-    index_sets: &HashMap<String, IndexSet>,
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
 ) -> Result<(), CompileError> {
     let Expr::Operator(node) = expr else {
         return Ok(());
     };
-    let axis = |sym: &String| {
-        let range = node.ranges.as_ref()?.get(sym)?;
-        let extent = match range {
-            crate::types::RangeSpec::IndexSetRef { from, of: None } => {
-                resolve_declared_shape(std::slice::from_ref(from), index_sets)?[0] as i64
-            }
-            range => range.count()?,
-        };
-        Some((extent, range.stepped().is_some()))
-    };
-    let produced: Option<Vec<(i64, bool)>> = if is_faq_op(&node.op) {
-        // Index sets align by name, not by position.
-        if crate::structural::producer_index_sets(node).is_some() {
-            return Ok(());
-        }
-        output_symbols(node).iter().map(axis).collect()
-    } else if node.op == "const" {
-        node.value.as_ref().and_then(|v| v.as_dense()).map(|a| {
-            let extent = |&n: &usize| (n as i64, false);
-            a.shape().iter().map(extent).collect()
-        })
-    } else {
+    // Index sets align by name, not by position.
+    if is_faq_op(&node.op) && crate::structural::producer_index_sets(node).is_some() {
+        return Ok(());
+    }
+    let produced = crate::shape_cover::unnamed_extents(node, &[], set_size, shapes);
+    let Some(produced) = produced.and_then(|n| n.into_iter().collect::<Option<Vec<i64>>>()) else {
         if crate::op_registry::is_elementwise_node(node) {
             for arg in &node.args {
-                refuse_unalignable_arrays(arg, name, declared, index_sets)?;
+                refuse_unalignable_arrays(arg, name, declared, set_size, shapes)?;
             }
         }
-        return Ok(());
-    };
-    let Some(produced) = produced else {
         return Ok(());
     };
     let aligns = produced.len() <= declared.len()
         && produced
             .iter()
             .zip(declared)
-            .all(|(&(n, stepped), &want)| n == want as i64 || (n == 1 && !stepped));
+            .all(|(&n, &want)| n == want as i64 || n == 1);
     if aligns {
         return Ok(());
     }
-    let produced: Vec<i64> = produced.into_iter().map(|(n, _)| n).collect();
     Err(extent_mismatch(name, declared, &produced))
 }
 
@@ -1706,9 +1673,9 @@ fn indexed_target(l: &ExpressionNode) -> Option<(&String, &[Expr], bool)> {
 ///
 /// # Errors
 ///
-/// `array_shape_mismatch` when the two frames differ in extent, or the right-hand
-/// side has more axes. An array of fewer axes, or of one element along an axis,
-/// is gathered explicitly for derivatives.
+/// `array_shape_mismatch` when the two frames differ in extent. An array that
+/// broadcasts onto the cells the left-hand side names is read at them already
+/// ([`crate::piecewise_definitions`]).
 fn match_indexed_frames(
     model: &mut Model,
     index_sets: &HashMap<String, IndexSet>,
@@ -1739,30 +1706,6 @@ fn match_indexed_frames(
         let cells: Vec<i64> = l_box.iter().map(count).collect();
         let elements: Vec<i64> = r_box.iter().map(count).collect();
         if cells != elements {
-            let aligns = elements.len() <= cells.len()
-                && elements.iter().zip(&cells).all(|(&n, c)| n == *c || n == 1);
-            if aligns {
-                if derivative {
-                    // Read the RHS in its own frame. Singleton axes always
-                    // take position one, and missing axes need no subscript.
-                    let mut args = vec![eq.rhs.clone()];
-                    for ((sym, [lo, _]), n) in l_syms.iter().zip(&l_box).zip(elements) {
-                        let mut pos = Expr::Variable(sym.clone());
-                        if n == 1 {
-                            pos = Expr::Integer(1);
-                        } else {
-                            crate::faq::shift_symbol(&mut pos, sym, 1 - lo);
-                        }
-                        args.push(pos);
-                    }
-                    model.equations[i].rhs = Expr::operator(ExpressionNode {
-                        op: "index".into(),
-                        args,
-                        ..Default::default()
-                    });
-                }
-                continue;
-            }
             return Err(CompileError::coded_build_err(
                 crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
                 format!(
@@ -3852,7 +3795,7 @@ fn lhs_identity_gather(e: &Expr, var: &str, idx_names: &[String]) -> bool {
 /// When there is nothing left to contract or gate, the restriction IS the body,
 /// so the wrapper is dropped — the common shape (`s[k] = f(s[k-1])`) then walks
 /// one expression per cell rather than re-deriving an empty contraction.
-pub(super) fn cell_restrict_aggregate(node: &ExpressionNode, idx_names: &[String]) -> Expr {
+pub(crate) fn cell_restrict_aggregate(node: &ExpressionNode, idx_names: &[String]) -> Expr {
     let body = node
         .expr
         .as_deref()
@@ -3978,14 +3921,12 @@ pub(super) fn lower_recurrence(
         .iter()
         .position(|n| n == super::recurrence_group::MEMBER_SYM)
         .map(|d| (d, ranges[d].1));
-    let fold = causal_self_read::classify_self_reads(
-        &found.reads,
-        var,
-        &idx_names,
-        &frame_env,
-        member_axis,
-    )
-    .map_err(|defect| recurrence_defect_error(var, &idx_names, defect))?;
+    let axes: Vec<_> = (idx_names.iter())
+        .map(|n| causal_self_read::CellAxis::own(n))
+        .collect();
+    let fold =
+        causal_self_read::classify_self_reads(&found.reads, var, &axes, &frame_env, member_axis)
+            .map_err(|defect| recurrence_defect_error(var, &idx_names, defect))?;
     let Some(axis) = fold.axis else {
         // Every read is a stacked group's same-cell read of an earlier member,
         // which names no axis to fold along.
@@ -4117,26 +4058,31 @@ fn build_observed_rules(
         // A bare-index LHS (`index(V, k…) ~ rhs`, esm-spec §6.3.1) binds none of
         // its subscripts, so it runs only in the form whose range the RHS
         // supplies; see [`check_bare_index_definition`].
-        let check_bare_index = |eq: &crate::types::Equation, check_extent: bool| match &eq.lhs {
+        let check_bare_index = |eq: &crate::types::Equation| match &eq.lhs {
             Expr::Operator(lhs) if lhs.op == "index" => {
                 let declared = declared.get_or_init(|| model.variables.keys().cloned().collect());
                 let array = ops.expanded_root(&eq.rhs);
                 check_bare_index_definition(name, lhs, &array, array_axes, declared)?;
-                if check_extent && let Expr::Operator(rhs) = array.as_ref() {
+                if let Expr::Operator(rhs) = array.as_ref() {
                     check_observed_frame_extent(model, name, rhs, index_sets)?;
                 }
                 Ok::<(), CompileError>(())
             }
             _ => Ok(()),
         };
-        if !others.is_empty() && !others_are_zero_fill(model, name, eq, others, index_sets) {
-            let equations = &def_eqs[name.as_str()];
-            equations
-                .iter()
-                .try_for_each(|eq| check_bare_index(eq, false))?;
-            return Err(split_definition_refusal(model, name, equations, index_sets));
+        // Definitions of some cells each are one by now
+        // ([`crate::piecewise_definitions`]).
+        if !others.is_empty() {
+            let code = crate::diagnostic::codes::EQUATION_COUNT_MISMATCH;
+            return Err(CompileError::coded_build_err(
+                code,
+                format!(
+                    "{code}: {} equations define the whole of '{name}' (esm-spec §4.9.4)",
+                    others.len() + 1
+                ),
+            ));
         }
-        check_bare_index(eq, true)?;
+        check_bare_index(eq)?;
         // A CAUSAL SELF-REFERENCE (esm-spec §4.3.1.1) is recognized before
         // either ordinary lowering, because both of them would compile the
         // self-read as a gather on a variable that is not bound anywhere — the
@@ -4226,79 +4172,6 @@ fn build_observed_rules(
         }
     }
     dependency_order_observed(observed_rules)
-}
-
-/// Whether `eq`, the first of several definitions of `name`, gives it its
-/// values on its own: every other one sets its cells to 0, and `eq`'s frame ends
-/// where `name` does. The array a rule builds from such a frame holds 0 in the
-/// cells before it.
-fn others_are_zero_fill(
-    model: &Model,
-    name: &str,
-    eq: &crate::types::Equation,
-    others: &[&crate::types::Equation],
-    index_sets: &HashMap<String, IndexSet>,
-) -> bool {
-    let zero = |e: &Expr| match e {
-        Expr::Number(v) => *v == 0.0,
-        Expr::Integer(v) => *v == 0,
-        _ => false,
-    };
-    let declared = model
-        .variables
-        .get(name)
-        .and_then(|v| resolve_declared_shape(v.shape.as_deref()?, index_sets));
-    use crate::region_cover::{Region, check_cover, lhs_region};
-    let (Some(declared), Some(rule)) = (declared, extract_algebraic_faq(&eq.lhs, &eq.rhs)) else {
-        return false;
-    };
-    let shape: Vec<_> = declared.iter().map(|&n| n as i64).collect();
-    if rule.ranges.len() != shape.len()
-        || !rule
-            .ranges
-            .iter()
-            .zip(&shape)
-            .all(|(&(lo, hi), &n)| 1 <= lo && lo <= hi && hi == n)
-        || !others.iter().all(|other| zero(&other.rhs))
-    {
-        return false;
-    }
-    // check_cover skips unknown regions and inconsistent ranks. Require
-    // concrete boxes so success proves the zeros fill exactly the gaps.
-    let regions: Vec<_> = std::iter::once(eq)
-        .chain(others.iter().copied())
-        .map(|e| lhs_region(&e.lhs, &|_| None))
-        .collect();
-    regions
-        .iter()
-        .all(|r| matches!(r, Region::Box(b) if b.len() == shape.len()))
-        && check_cover(&regions, Some(&shape)).is_none()
-}
-
-/// The refusal of an observed unknown whose cells several equations define
-/// between them. The definitions may cover it exactly once and balance
-/// (esm-spec §4.9.4), but each rule built here defines the whole of its
-/// unknown, so one of them would be dropped: `array_shape_mismatch`, as for any
-/// definition whose frame starts at 1 and is not the declared shape
-/// (CONFORMANCE_SPEC §5.36.2), and `unsupported_construct` where no frame says.
-fn split_definition_refusal(
-    model: &Model,
-    name: &str,
-    equations: &[&crate::types::Equation],
-    index_sets: &HashMap<String, IndexSet>,
-) -> CompileError {
-    equations
-        .iter()
-        .filter_map(|eq| faq_node(&eq.lhs))
-        .find_map(|frame| check_observed_frame_extent(model, name, frame, index_sets).err())
-        .unwrap_or_else(|| CompileError::UnsupportedConstruct {
-            construct: crate::compile_error::SPLIT_DEFINITION,
-            evaluator: crate::compile_error::ARRAY_EVALUATOR,
-            detail: format!(
-                "of '{name}': {} equations each define some of its cells",
-                equations.len()
-            ),
-        })
 }
 
 fn check_observed_frame_extent(
@@ -6513,9 +6386,15 @@ pub(super) fn inline_region_aggregates(node: &ExpressionNode, loops: &[String]) 
 fn place_named_producers(
     model: &mut Model,
     shapes: &ShapeTable,
+    index_sets: &HashMap<String, IndexSet>,
     operators: &Instances,
 ) -> Result<(), CompileError> {
     use crate::shape_cover::Literals;
+    let set_size = |set: &str| {
+        let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
+        i64::try_from(extent).ok()
+    };
+    let declared = shapes.declared_map(|_| true);
     for eq in &mut model.equations {
         let indexed_frame = faq_node(&eq.lhs).filter(|_| faq_node(&eq.rhs).is_some());
         let (target, literals) = match &eq.lhs {
@@ -6540,12 +6419,12 @@ fn place_named_producers(
         if indexed_frame.is_some() && (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
             continue;
         }
-        // Index sets an indexed left-hand side's frame lacks leave the two
-        // sides to `match_indexed_frames`.
+        // A right-hand side without index sets leaves the two sides to
+        // `match_indexed_frames`.
         if indexed_frame.is_some()
             && faq_node(&eq.rhs)
                 .and_then(crate::structural::producer_index_sets)
-                .is_none_or(|sets| sets.is_empty() || sets.iter().any(|s| !axes.contains(s)))
+                .is_none_or(|sets| sets.is_empty())
         {
             continue;
         }
@@ -6558,14 +6437,20 @@ fn place_named_producers(
         if let Some(rhs) = unnamed {
             eq.rhs = rhs;
         }
-        let placed = crate::shape_cover::place_in_frame(&eq.rhs, &axes, &size, literals).map_err(
-            |foreign| CompileError::UnalignableArrayShape {
-                operand: format!("faq over [{}]", foreign.sets.join(", ")),
-                axis: foreign.set,
-                result: target.to_string(),
-                result_axes: axes.to_vec(),
-            },
-        )?;
+        let placed = match indexed_frame {
+            Some(_) => {
+                crate::shape_cover::place_in_frame(&eq.rhs, &axes, &size, &declared, literals)
+            }
+            None => crate::shape_cover::place_right_hand_side(
+                &eq.rhs, &axes, &set_size, &declared, literals,
+            ),
+        }
+        .map_err(|foreign| CompileError::UnalignableArrayShape {
+            operand: format!("faq over [{}]", foreign.sets.join(", ")),
+            axis: foreign.set,
+            result: target.to_string(),
+            result_axes: axes.to_vec(),
+        })?;
         if let Some(rhs) = placed {
             eq.rhs = rhs;
         }

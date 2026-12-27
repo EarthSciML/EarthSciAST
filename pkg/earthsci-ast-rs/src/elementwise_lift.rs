@@ -228,6 +228,31 @@ impl<'r> EwContext<'r> {
         }
     }
 
+    /// The arrays `e` combines elementwise, or is: the index sets of each with
+    /// named axes, a variable's from `shapes` unless `bound` holds it, and
+    /// whether there is one without.
+    pub(crate) fn arrays_combined(
+        &mut self,
+        e: &Expr,
+        bound: &BTreeSet<String>,
+        shapes: &HashMap<String, Vec<String>>,
+    ) -> (Vec<Vec<String>>, bool) {
+        let mut named = Spans::new();
+        self.computed_axes(e, &mut named, false);
+        walk(
+            self,
+            e,
+            bound,
+            Position::default(),
+            &mut HashSet::new(),
+            &mut |operand, _| named.extend(operand.axes(shapes).map(<[String]>::to_vec)),
+        );
+        named.retain(|axes| !axes.is_empty());
+        let mut unnamed = Extents::new();
+        self.unnamed_from(e, shapes, &mut unnamed, &mut HashSet::new());
+        (named.into_iter().collect(), !unnamed.is_empty())
+    }
+
     /// The index sets of an array-valued `faq` over named ones, or of a reference
     /// whose definition computes one, as the call names them. A reference to a
     /// definition that is a parameter (`id(p) = p`) computes none: what it is
@@ -305,8 +330,22 @@ impl<'r> EwContext<'r> {
 
     /// The index sets of every `faq` over named index sets that `e` computes
     /// in elementwise position, through references and their bindings.
+    /// Each shared node is visited once.
     fn computed_axes(&mut self, e: &Expr, out: &mut Spans, include_unread: bool) {
+        self.computed_axes_within(e, out, include_unread, &mut HashSet::new());
+    }
+
+    fn computed_axes_within(
+        &mut self,
+        e: &Expr,
+        out: &mut Spans,
+        include_unread: bool,
+        seen: &mut HashSet<usize>,
+    ) {
         let Expr::Operator(node) = e else { return };
+        if !seen.insert(node_key(node)) {
+            return;
+        }
         if let Some(axes) = self.faq_axes(node) {
             out.insert(axes);
         } else if node.op == APPLY_OP {
@@ -319,10 +358,10 @@ impl<'r> EwContext<'r> {
             for axes in self.body_axes(name, include_unread).iter() {
                 out.insert(axes.iter().map(|a| axis_at_call(node, a)).collect());
             }
-            self.bound_axes(node, &roles, out, include_unread);
+            self.bound_axes(node, &roles, out, include_unread, seen);
         } else if crate::op_registry::is_elementwise_node(node) {
             for a in &node.args {
-                self.computed_axes(a, out, include_unread);
+                self.computed_axes_within(a, out, include_unread, seen);
             }
         }
     }
@@ -335,6 +374,7 @@ impl<'r> EwContext<'r> {
         roles: &EwRoles,
         out: &mut Spans,
         include_unread: bool,
+        seen: &mut HashSet<usize>,
     ) {
         let mut bindings: Vec<_> = node.bindings.iter().flatten().collect();
         bindings.sort_by_key(|(k, _)| *k);
@@ -344,7 +384,7 @@ impl<'r> EwContext<'r> {
             let role = roles.of(k);
             if matches!(role, Role::Value | Role::Mixed) || (include_unread && role == Role::Unread)
             {
-                self.computed_axes(v, out, include_unread);
+                self.computed_axes_within(v, out, include_unread, seen);
             }
         }
     }
@@ -358,14 +398,22 @@ impl<'r> EwContext<'r> {
         }
         let mut out = Extents::new();
         if let Some(t) = self.template(name) {
-            self.unnamed_within(&t.1, &mut out);
+            self.unnamed_from(&t.1, &HashMap::new(), &mut out, &mut HashSet::new());
         }
         let out = Rc::new(out);
         self.body_extents.insert(name.to_string(), Rc::clone(&out));
         out
     }
 
-    fn unnamed_within(&mut self, e: &Expr, out: &mut Extents) {
+    /// Adds to `out` the extents of the arrays without named axes that `e` combines.
+    /// Each shared node, one in `seen`, is visited once.
+    fn unnamed_from(
+        &mut self,
+        e: &Expr,
+        shapes: &HashMap<String, Vec<String>>,
+        out: &mut Extents,
+        seen: &mut HashSet<usize>,
+    ) {
         let mut add = |extents: &Extents| {
             for (d, seen) in extents.iter().enumerate() {
                 if d == out.len() {
@@ -375,7 +423,11 @@ impl<'r> EwContext<'r> {
             }
         };
         let Expr::Operator(node) = e else { return };
-        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size) {
+        if !seen.insert(node_key(node)) {
+            return;
+        }
+        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size, shapes)
+        {
             add(&spread(&extents));
         } else if node.op == APPLY_OP {
             let name = node.name.as_deref().unwrap_or_default();
@@ -385,12 +437,12 @@ impl<'r> EwContext<'r> {
             add(&self.body_extents(name));
             for (p, v) in node.bindings.iter().flatten() {
                 if matches!(roles.of(p), Role::Value | Role::Mixed | Role::Unread) {
-                    self.unnamed_within(v, out);
+                    self.unnamed_from(v, shapes, out, seen);
                 }
             }
         } else if crate::op_registry::is_elementwise_node(node) {
             for a in &node.args {
-                self.unnamed_within(a, out);
+                self.unnamed_from(a, shapes, out, seen);
             }
         }
     }
@@ -763,7 +815,8 @@ impl<'r> EwContext<'r> {
             return index_at(e, axes.iter().map(|a| m.axes[a].clone()));
         }
         if !m.positions.is_empty()
-            && let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size)
+            && let Some(extents) =
+                crate::shape_cover::unnamed_extents(node, &[], self.set_size, &HashMap::new())
         {
             return crate::shape_cover::read_by_position(e, &extents, &m.positions);
         }
@@ -1395,7 +1448,17 @@ pub(crate) struct Lift<'c, 'r, 'a> {
     loops: &'a [String],
     shapes: &'a HashMap<String, Vec<String>>,
     lhs: &'a str,
+    /// Where an array without named axes is read, when not at `loops`.
+    positions: Option<&'a [CellPosition]>,
     memo: HashMap<(usize, bool, Vec<String>), Expr>,
+}
+
+/// One axis along which arrays without named axes are read by position.
+pub(crate) struct CellPosition {
+    /// The loop that numbers its elements from 1.
+    pub(crate) symbol: String,
+    /// How many there are, where known.
+    pub(crate) extent: Option<i64>,
 }
 
 impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
@@ -1413,7 +1476,23 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             loops,
             shapes,
             lhs,
+            positions: None,
             memo: HashMap::new(),
+        }
+    }
+
+    /// The same lift for an equation that writes some of the cells: `positions`
+    /// are the axes of those, along which it reads arrays without named axes.
+    pub(crate) fn over_cells(mut self, positions: &'a [CellPosition]) -> Self {
+        self.positions = Some(positions);
+        self
+    }
+
+    /// The loops an array without named axes is read at.
+    fn position_loops(&self) -> Vec<String> {
+        match self.positions {
+            Some(positions) => positions.iter().map(|p| p.symbol.clone()).collect(),
+            None => self.loops.to_vec(),
         }
     }
 
@@ -1462,13 +1541,17 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if let Some(axes) = self.ctx.faq_axes(node) {
             return self.gather(expr, &axes);
         }
+        let axes = if self.positions.is_some() {
+            &[]
+        } else {
+            self.axes
+        };
         if let Some(extents) =
-            crate::shape_cover::unnamed_extents(node, self.axes, self.ctx.set_size)
+            crate::shape_cover::unnamed_extents(node, axes, self.ctx.set_size, self.shapes)
         {
             self.fits(expr, &spread(&extents))?;
-            return Ok(crate::shape_cover::read_by_position(
-                expr, &extents, self.loops,
-            ));
+            let at = self.position_loops();
+            return Ok(crate::shape_cover::read_by_position(expr, &extents, &at));
         }
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
@@ -1591,8 +1674,8 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     .ok_or_else(|| self.misaligned(expr, std::slice::from_ref(&axis), &axis))?;
                 nb.insert(at.clone(), Expr::Variable(l));
             }
-            for (at, l) in m.positions.iter().zip(self.loops) {
-                nb.insert(at.clone(), Expr::Variable(l.clone()));
+            for (at, l) in m.positions.iter().zip(self.position_loops()) {
+                nb.insert(at.clone(), Expr::Variable(l));
             }
             out.name = Some(vn);
         }
@@ -1603,10 +1686,14 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
     /// `array_shape_mismatch` when an array without named axes that `expr`
     /// computes, with `extents` other than 1, does not have the result's.
     fn fits(&self, expr: &Expr, extents: &Extents) -> Result<(), String> {
-        let differs = |(axis, seen): (&String, &BTreeSet<i64>)| {
-            (self.ctx.set_size)(axis).is_some_and(|n| seen.iter().any(|m| *m != n))
+        let sizes: Vec<Option<i64>> = match self.positions {
+            Some(positions) => positions.iter().map(|p| p.extent).collect(),
+            None => self.axes.iter().map(|a| (self.ctx.set_size)(a)).collect(),
         };
-        if extents.len() <= self.axes.len() && !self.axes.iter().zip(extents).any(differs) {
+        let differs = |(size, seen): (&Option<i64>, &BTreeSet<i64>)| {
+            size.is_some_and(|n| seen.iter().any(|m| *m != n))
+        };
+        if extents.len() <= sizes.len() && !sizes.iter().zip(extents).any(differs) {
             return Ok(());
         }
         Err(format!(
@@ -1913,21 +2000,16 @@ impl Place<'_, '_, '_> {
     /// target's in order, one it computes and binds, or one without named axes
     /// beside it, which is read by position.
     fn misaligned(&mut self, e: &Expr) -> bool {
-        let mut spans = Spans::new();
-        self.ctx.computed_axes(e, &mut spans, false);
         if self.loops.is_some() {
+            let mut spans = Spans::new();
+            self.ctx.computed_axes(e, &mut spans, false);
             return !spans.is_empty() && spans.iter().all(|s| self.named(s));
         }
-        for (operand, _) in reads_of(self.ctx, e) {
-            spans.extend(operand.axes(self.shapes).map(<[String]>::to_vec));
-        }
-        spans.retain(|s| !s.is_empty());
+        let (spans, unnamed) = self.ctx.arrays_combined(e, &BTreeSet::new(), self.shapes);
         if spans.is_empty() || !spans.iter().all(|s| self.named(s)) {
             return false;
         }
-        let mut unnamed = Extents::new();
-        self.ctx.unnamed_within(e, &mut unnamed);
-        !unnamed.is_empty() || spans.iter().any(|s| s != self.axes) || self.binds_computed(e)
+        unnamed || spans.iter().any(|s| s != self.axes) || self.binds_computed(e)
     }
 
     /// Whether the reference `e` binds an array it computes to a parameter its
@@ -1937,7 +2019,8 @@ impl Place<'_, '_, '_> {
         if let Expr::Operator(node) = e
             && let Some(roles) = self.ctx.roles(node.name.as_deref())
         {
-            self.ctx.bound_axes(node, &roles, &mut spans, false);
+            let seen = &mut HashSet::new();
+            self.ctx.bound_axes(node, &roles, &mut spans, false, seen);
         }
         !spans.is_empty()
     }

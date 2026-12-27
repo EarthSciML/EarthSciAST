@@ -241,7 +241,7 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # intervals takes its shape from those ranges (esm-spec §6.3): each axis is
     # named by the index set of that extent the output symbol names, or else by
     # an anonymous interval index set registered here. A declared shape must
-    # agree with the ranges' extents, including for mixed ranges.
+    # fit the ranges' extents, including for mixed ranges.
     index_sets = flat.index_sets
     added = false
     for (name, rhs) in defs
@@ -590,7 +590,7 @@ end
 # index sets, so it aligns with `w` by position (esm-spec §4.3.4 rule 2), its
 # elements numbered from 1 wherever its ranges start (§4.3.1), and there is no
 # element for some cell of `w`, or no cell for some element. An array of fewer
-# axes, or of one element along an axis, is not decided here.
+# axes, or of one element along an axis, broadcasts.
 function _refuse_unalignable_arrays(eq::Equation, shapes, index_sets)
     lhs = eq.lhs
     if lhs isa OpExpr && lhs.op == "D" && length(lhs.args) == 1
@@ -608,8 +608,7 @@ function _refuse_unalignable_arrays(eq::Equation, shapes, index_sets)
     _foreach_elementwise_operand(eq.rhs, IdDict{OpExpr, Nothing}()) do operand
         produced = _anonymous_extents(operand, index_sets)
         produced === nothing && return nothing
-        length(produced) <= length(declared) &&
-            all(((n, want),) -> n == want || n == 1, zip(produced, declared)) && return nothing
+        _broadcasts_onto(produced, declared) && return nothing
         throw(
             DimensionPromotionError(
                 "array_shape_mismatch: '$(lhs.name)' declares shape $(shape) with extents " *
@@ -620,6 +619,11 @@ function _refuse_unalignable_arrays(eq::Equation, shapes, index_sets)
     end
     return nothing
 end
+
+# Whether an array of `extents` fits cells of the extents `want` by position: an axis
+# of one element repeats and missing trailing axes are padded (esm-spec §4.3.4 rule 2).
+_broadcasts_onto(extents, want) = length(extents) <= length(want) &&
+    all(((n, w),) -> n == w || n == 1, zip(extents, want))
 
 # `f` on each node `e` combines elementwise, `e` itself when it is not an
 # elementwise operator. Each shared node is visited once.
@@ -670,13 +674,12 @@ function _check_declared_producer_extents(
             push!(produced, axis)
         end
     end
-    ext == produced && return nothing
+    _broadcasts_onto(produced, ext) && return nothing
     throw(
         DimensionPromotionError(
             "array_shape_mismatch: '$(name)' declares shape $(declared) with extents $(ext), " *
                 "but the faq defining it ranges over extents $(produced) " *
-                "(esm-spec §6.3: a variable defined over inline ranges takes its shape from " *
-                "them, and a declared shape must agree)"
+                "(esm-spec §6.3: the ranges fit a declared shape by position)"
         )
     )
 end

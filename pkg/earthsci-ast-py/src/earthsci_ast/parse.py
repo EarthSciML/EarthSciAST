@@ -115,6 +115,7 @@ from .esm_types import (
 )
 from .ic_migration import check_ic_arguments, migrate_initialization_equations
 from .json_walk import (
+    TEMPLATE_LITERALS_KEY,
     APPLY_OP,
     ExpressionTemplateError,
     decode_document,
@@ -412,6 +413,10 @@ def _parse_expression(
             raise ParseError("Operator 'const' requires 'value' field to be specified")
 
         node = ExprNode(**kwargs)
+        if op == APPLY_OP:
+            # A reference no component expands, in a coupling entry (esm-spec
+            # §10.4). The node has no place for its bindings, and a save writes them.
+            node.template_source = expr_data
         # Keep the raw dict alive alongside the memo entry so its id is stable.
         memo[id(expr_data)] = (expr_data, node)
         return node
@@ -422,8 +427,12 @@ def _parse_equation(eq_data: dict[str, Any]) -> Equation:
     """Parse an equation from JSON data."""
     lhs = _parse_expression(eq_data["lhs"])
     rhs = _parse_expression(eq_data["rhs"])
-    comment = eq_data.get("_comment")
-    return Equation(lhs=lhs, rhs=rhs, _comment=comment)
+    return Equation(
+        lhs=lhs,
+        rhs=rhs,
+        _comment=eq_data.get("_comment"),
+        _template_literals=eq_data.get(TEMPLATE_LITERALS_KEY),
+    )
 
 
 def _parse_affect_equation(affect_data: dict[str, Any]) -> AffectEquation:
@@ -1993,7 +2002,7 @@ def _load_ref_data(
 
     # Resolve the referenced document's §9.7 machinery under the effective
     # metaparameter close, then run the §9.6.3 rewrite fixpoint so the inlined
-    # component carries only normal Expression ASTs (Option A round-trip).
+    # component carries only normal Expression ASTs.
     # `mounted_leaf=True`: this IS a §4.7 mount edge. The leaf resolves in its
     # own scope, but its `index_sets` then merge into the MOUNTING document's
     # registry and close there, so an axis sized by a name only the assembler
@@ -2073,6 +2082,7 @@ def _load_ref_data(
     templates = _LeafTemplates(ref_data, lowered, finish)
     with marking_template_origins():
         ref_data = expand_document(lowered)
+    del ref_data[TEMPLATE_LITERALS_KEY]  # the mounting document's expansion gives them
     ref_data = finish(ref_data)
 
     return ref_data, new_base, leaf_env, forward, templates
@@ -2239,7 +2249,9 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
             pre_comp = (templates.pre.get(section) or {}).get(key)
             if _declares_definition(pre_comp):
                 with marking_template_origins():
-                    expanded = templates.finish(expand_document(lowered))
+                    expanded = expand_document(lowered)
+                del expanded[TEMPLATE_LITERALS_KEY]
+                expanded = templates.finish(expanded)
                 _graft_mounted_rewrites(pre_comp, (expanded.get(section) or {}).get(key), component)
         lowered = templates.finish(
             mounted_registries(lowered, received.expressions(), received.library)
@@ -2495,55 +2507,41 @@ def _graft_component_expressions(dst: Any, raw: dict[str, Any]) -> None:
         _graft_component_expressions(t, raw_sub)
 
 
-def _graft_rule_rewrites_into_mounts(pre: dict[str, Any], lowered: Any, esm_file: Any) -> None:
-    """For each top-level component of the root document ``pre`` (before its
-    fixpoint) that declares definitions, take its mounted subsystems' typed
-    expressions from the Expand image of ``lowered`` (the fixpoint run with the
-    mounts spliced in; :func:`_graft_mounted_rewrites`)."""
-    from .lower_expression_templates import expand_document, marking_template_origins
-
-    expanded = None
+def _graft_mounts(pre: dict[str, Any], expanded: dict[str, Any], esm_file: Any) -> None:
+    """Take the typed expressions of each component mounted in the root document
+    ``pre`` (before its fixpoint) from ``expanded``, the Expand image of the
+    fixpoint run with the mounts spliced in. That fixpoint applied the mounting
+    component's definitions to them (:func:`_graft_mounted_rewrites`), and
+    its references name the definitions as the merged registry does, which a save
+    writes (:mod:`.saved_calls`)."""
     for section in ("models", "reaction_systems"):
-        comps = pre.get(section)
-        typed = getattr(esm_file, section, None)
-        if not isinstance(comps, dict) or not isinstance(typed, dict):
-            continue
-        for name, comp in comps.items():
-            if not _declares_definition(comp):
+        typed = getattr(esm_file, section, None) or {}
+        for name, comp in (pre.get(section) or {}).items():
+            t, raw = typed.get(name), (expanded.get(section) or {}).get(name)
+            keeps = f"{section}.{name}" in esm_file.component_templates
+            if t is None or not (keeps or _declares_definition(comp)):
                 continue
-            if expanded is None:
-                with marking_template_origins():
-                    expanded = expand_document(lowered)
-            t = typed.get(name)
-            if t is not None:
-                _graft_mounted_rewrites(comp, (expanded.get(section) or {}).get(name), t)
+            if not _is_ref_entry(comp):
+                _graft_mounted_rewrites(comp, raw, t)
+            elif isinstance(raw, dict) and not _is_ref_entry(raw):
+                _graft_component_expressions(t, raw)
 
 
-def _graft_mounted_receiver_transforms(pre: dict[str, Any], lowered: Any, esm_file: Any) -> None:
+def _graft_mounted_receiver_transforms(
+    pre: dict[str, Any], expanded: dict[str, Any], esm_file: Any
+) -> None:
     """Take each ``variable_map`` transform whose receiving component is, or
-    holds, a ``{ref}`` mount of the root document ``pre`` from the Expand image of
-    ``lowered``, the fixpoint run with the mounts spliced in: the transform resolves
-    against the receiving component's definitions (esm-spec §10.4), which the
-    document's own fixpoint ran without."""
-    from .lower_expression_templates import (
-        _variable_map_transforms,
-        awaits_mount,
-        expand_document,
-        marking_template_origins,
-    )
+    holds, a ``{ref}`` mount of the root document ``pre`` from ``expanded``
+    (:func:`_graft_mounts`): the transform resolves against the receiving
+    component's definitions (esm-spec §10.4), which the document's own fixpoint
+    ran without."""
+    from .lower_expression_templates import _variable_map_transforms, awaits_mount
 
     receivers = {**(pre.get("reaction_systems") or {}), **(pre.get("models") or {})}
-    mounted = [
-        idx
-        for idx, _entry, name in _variable_map_transforms(pre)
-        if awaits_mount(receivers.get(name))
-    ]
-    if not mounted:
-        return
-    with marking_template_origins():
-        expanded = expand_document(lowered)["coupling"]
-    for idx in mounted:
-        esm_file.coupling[idx].transform = _parse_expression(expanded[idx]["transform"])
+    for idx, _entry, name in _variable_map_transforms(pre):
+        if awaits_mount(receivers.get(name)):
+            transform = expanded["coupling"][idx]["transform"]
+            esm_file.coupling[idx].transform = _parse_expression(transform)
 
 
 def _iter_mounted_states(esm_file: Any) -> Iterator[dict[str, Any]]:
@@ -4171,9 +4169,8 @@ def _load_data(
         root_meta_env.update({str(k): v for k, v in metaparameters.items()})
 
     # Top-level `expression_templates` / `metaparameters` are DECLARATIONS
-    # (esm-spec §9.7.1), peers of `index_sets` — not `apply_expression_template`
-    # call sites. Option A expands the call sites; it does NOT delete the
-    # declarations (§9.6.4 rule 5), and they survive `parse -> emit` VERBATIM.
+    # (esm-spec §9.7.1), peers of `index_sets`, and they survive `parse -> emit`
+    # VERBATIM (§9.6.4 rule 5).
     # Both §9.7 resolution and template lowering consume them, so they must be
     # captured HERE, on the raw document, while they are still visible.
     _raw_expression_templates = copy.deepcopy(data.get("operators") or {})
@@ -4313,6 +4310,7 @@ def _load_data(
     # travels only into emit (§9.6.4 rule 5, `emit_document`).
     with marking_template_origins():
         data = expand_document(data)
+    _template_literals = data.pop(TEMPLATE_LITERALS_KEY) if isinstance(data, dict) else {}
     if sharing_is_on():
         data = share_expressions(data)
 
@@ -4324,6 +4322,7 @@ def _load_data(
     esm_file.coupling_roles = _raw_coupling_roles
     esm_file.metaparameters = _raw_metaparameters
     esm_file.component_templates = _raw_component_templates
+    esm_file.template_literals = _template_literals
     if _raw_index_sets is not None:
         esm_file.index_sets = _raw_index_sets
 
@@ -4383,8 +4382,11 @@ def _load_data(
             # A component's definitions apply to the content of the models it
             # mounts (esm-spec §9.6.3), which the typed mounts above took from
             # each leaf's own Expand image.
-            _graft_rule_rewrites_into_mounts(_pre_lower, _lowered_shadow, esm_file)
-            _graft_mounted_receiver_transforms(_pre_lower, _lowered_shadow, esm_file)
+            with marking_template_origins():
+                _expanded = expand_document(_lowered_shadow)
+            esm_file.template_literals = _expanded.pop(TEMPLATE_LITERALS_KEY)
+            _graft_mounts(_pre_lower, _expanded, esm_file)
+            _graft_mounted_receiver_transforms(_pre_lower, _expanded, esm_file)
             # The esm-2.4.0 floor of an `operators` block (see above), now that
             # the mounts' definitions have joined the registries.
             if esm_file.component_templates:
@@ -4423,17 +4425,6 @@ def _load_data(
     from .enums import lower_enums_mut
 
     lower_enums_mut(esm_file)
-
-    if join_document is not None:
-        from .lower_expression_templates import _variable_map_transforms
-        from .template_imports import _collect_apply_names
-
-        for idx, entry, _ in _variable_map_transforms(join_document):
-            source = entry["transform"]
-            if _collect_apply_names([], source):
-                edge = esm_file.coupling[idx]
-                assert isinstance(edge, VariableMapCoupling) and edge.transform is not None
-                edge._transform_source = (entry["to"], source, copy.deepcopy(edge.transform))
 
     # Append top-level events that were stripped earlier
     if top_continuous_events:

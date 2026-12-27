@@ -1,0 +1,115 @@
+{
+  "fixture": "derivative_transposed_array",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "whole[1,1]",
+      "actual": 0.9999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "whole[1,2]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "whole[1,3]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "whole[2,1]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "whole[2,2]",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "whole[2,3]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "operand[1,1]",
+      "actual": 1.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "operand[1,2]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "operand[1,3]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "operand[2,1]",
+      "actual": 7.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "operand[2,2]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "operand[2,3]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "declared[1,1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "declared[1,2]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "declared[1,3]",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "declared[2,1]",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "declared[2,2]",
+      "actual": 49.99999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "declared[2,3]",
+      "actual": 59.99999999999997
+    }
+  ]
+}

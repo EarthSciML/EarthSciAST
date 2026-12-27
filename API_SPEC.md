@@ -1410,6 +1410,7 @@ here except where that section says otherwise.
 | threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | `prog.n_states`, `prog.state_layout`, `prog.from_problem_state(y)` |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | `prog.parameters`, `parameter_vector(prog, overrides=None) -> ndarray` |
+| parameters read | — | `RhsProgram::parameter_reads(&self) -> Option<Vec<usize>>`: the positions of the scalar parameters a `native` program may read | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | `prog.forcing_slots` |
 | forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | `forcing_set(prog, bufs) -> ForcingSet` |
 | default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | `default_forcing_set(prog) -> ForcingSet` |
@@ -1451,6 +1452,7 @@ pub enum RhsError {
     NotGathered,
     StatePrecision { variable: String, declared: Precision },
     MixedTimes { detail: String },
+    FixedParameter { parameter: String, detail: String },
     Runtime { compiler: &'static str, detail: String },
 }
 ```
@@ -1578,6 +1580,12 @@ when every entry of it is, else binary64.
    and `ArgumentError` for a set or workspace that does not belong. A Python
    call raises `SimulationError`, with the fault's `code` for a fault; a fragment
    raises nothing and returns the record of its checks.
+
+   In Julia, `rhs!` throws an `ArgumentError` naming the parameter if `p`
+   changes a value the program retained at build time. This applies to
+   parameters that determine an index set, the rows of a join or an array
+   filled at setup. Parameters used only to compute the initial state are
+   exempt.
 8. **No internal threads.** By default, an evaluation never spawns threads,
    joins threads, or runs on a global pool. In Julia this applies to `rhs!`
    (the Problem's own `f!`, used by `solve`, may use Polyester chunking). In
@@ -1651,6 +1659,13 @@ when every entry of it is, else binary64.
   override key that names no parameter, is an error naming it. Rust's lenient
   resolution stays behind the hidden `SolveRhs` handle. Rust's `parameter_names` and
   `default_parameters` are folded into `parameters()`.
+  A scalar parameter whose value the build used up (one a join's key column or
+  `overlap` envelope factor reads, or one a derived index set was sized with,
+  directly or through observeds) stays in `p`, but `p` MUST hold the value the
+  program was built with. Rust refuses another value, in every evaluation and
+  in `gather_lane_inputs`, with `RhsError::FixedParameter` naming the
+  parameter, as `remake` refuses it: the match set and the set's size are
+  computed once, so the program cannot answer for a new value.
 - Derived programs (`select`, `tile`, `lanes`) have the parent's `parameters`
   and the parent's `forcing_slots`, in the same order, so one `p` and one
   forcing set serve a whole decomposition.
@@ -2383,6 +2398,16 @@ keep their global 1-based values.
   the gather cannot find (one a state picks, or another cell inside an operator's
   body), where an observed of `t` with no lane form reads one, and for a name that
   is neither a scalar parameter nor a forcing slot.
+- **Scalars held by each lane (Rust).** `lanes_with_scalars(kind, capacity,
+  inputs, scalars)` is `lanes_with_inputs` whose lanes may also differ in the
+  scalar parameters named in `scalars`, such as a step length that each lane
+  chooses for itself. A lane holds each as it holds a state: a block of the lane
+  layout's `aux` with no axis of its own, after the program's and in the order
+  named, which a call is given with the lane's state. What depends on one is
+  computed per lane in the call, as what depends on `t` is, and is never among
+  the gathered values, so a new value costs no gather. The entry of the
+  parameter vector is not read. A name that is no scalar parameter, or that is
+  also in `inputs`, is a build error.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`

@@ -2,7 +2,7 @@
   "category": "declared_shape_cover",
   "runner": "inline_tests",
   "version": "1.0",
-  "description": "The right-hand side of a definition or of a time derivative covers the unknown's declared shape exactly (esm-spec §6.3 `shape`), an initial condition sets cells of it (§11.4.3), and an `output_idx` names each symbol once (§4.3.1). An aggregation over index sets is aligned by their names (§4.3.4 rule 1) and a singleton output index repeats along its axis, so both may leave an axis out; anything else has the declared extents or is refused. Before EarthSciML/EarthSciAST#1177 a short right-hand side was read as zero where it covers nothing (Rust), evaluated outside its ranges (Julia) or failed at the solve (Python).",
+  "description": "The right-hand side of a definition or of a time derivative covers the unknown's declared shape exactly (esm-spec §6.3 `shape`), an initial condition sets cells of it (§11.4.3), and an `output_idx` names each symbol once (§4.3.1). An aggregation over index sets is aligned by their names (§4.3.4 rule 1) and a singleton output index repeats along its axis. Anything else is placed by position (rule 2): an axis of one element repeats and missing trailing axes are padded, and any other extent than the declared one is refused. Before EarthSciML/EarthSciAST#1177 a short right-hand side was read as zero where it covers nothing (Rust), evaluated outside its ranges (Julia) or failed at the solve (Python).",
   "reference_binding": "julia",
   "reference_compiler": "interpreter",
   "bindings_required": [
@@ -248,7 +248,7 @@
       "golden": null,
       "expected_fault": {
         "code": "array_shape_mismatch",
-        "reason": "The right-hand side of a definition with one axis over an inline interval, which has no index set to align by, in a result with two."
+        "reason": "The right-hand side of a definition with one axis of 3 elements over an inline interval, in a result with two axes of 4 and 3. It lies along the first axis (esm-spec §4.3.4 rule 2), which it does not fit."
       },
       "tags": [
         "fault",
@@ -794,7 +794,7 @@
       "golden": null,
       "expected_fault": {
         "code": "array_shape_mismatch",
-        "reason": "The right-hand side of a time derivative with one axis over an inline interval, which has no index set to align by, in a result with two."
+        "reason": "The right-hand side of a time derivative with one axis of 3 elements over an inline interval, in a result with two axes of 4 and 3. It lies along the first axis (esm-spec §4.3.4 rule 2), which it does not fit."
       },
       "tags": [
         "fault",

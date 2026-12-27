@@ -66,6 +66,9 @@ import { isExprNode } from './expression.js'
 import { qualifiedName } from './json-pointer.js'
 import { numericValue } from './numeric-literal.js'
 import { canonicalize } from './canonicalize.js'
+import { deepEqual } from './operator-definitions.js'
+import { integerLiteral, shiftedIndex } from './region-cover.js'
+import { rangeSetName } from './shape-cover.js'
 import { ERROR_CODES } from './errors.js'
 import type { Model, ExpressionNode, EsmFile, IndexSet } from './types.js'
 import type { Expr } from './expression.js'
@@ -344,6 +347,12 @@ interface SelfRead {
 }
 
 /**
+ * The nodes one scope of index symbols has met, outside and inside a construct that
+ * cannot be restricted to one cell. A node met again there reads the same cells.
+ */
+type ScopeNodes = readonly [Set<ExpressionNode>, Set<ExpressionNode>]
+
+/**
  * Collect every `index(var, ...)` read in an expression, tracking the index
  * symbols in scope and whether the read sits under an unsequenceable carrier.
  * Also latches `bare`: a read of `var` as a plain leaf, NOT through `index`.
@@ -378,17 +387,22 @@ function collectSelfReads(
   blocked: boolean,
   out: SelfRead[],
   state: { bare: boolean },
+  seen: ScopeNodes = [new Set(), new Set()],
 ): void {
   if (!isExprNode(e)) {
     if (typeof e === 'string' && names.has(e)) state.bare = true
     return
   }
+  const visited = seen[blocked ? 1 : 0]
+  if (visited.has(e)) return
+  visited.add(e)
 
   // A `faq` binds its `ranges` symbols over its own body; an inner
   // binding shadows an outer one of the same name, which the ordered array plus
   // insertion-ordered snapshot below reproduces.
   const pushed = e.op === 'faq' ? rangeBounds(e, esmFile) : []
   env.push(...pushed)
+  const inScope: ScopeNodes = pushed.length === 0 ? seen : [new Set(), new Set()]
 
   const head = (e.args ?? [])[0]
   const isSelfIndex = e.op === 'index' && typeof head === 'string' && names.has(head)
@@ -404,7 +418,7 @@ function collectSelfReads(
   const blockedChildren = blocked || OPS_BLOCKING_CELL_RESTRICTION.has(e.op)
   const recurse = (child: Expr | undefined, childBlocked: boolean): void => {
     if (child === undefined) return
-    collectSelfReads(child, names, esmFile, env, childBlocked, out, state)
+    collectSelfReads(child, names, esmFile, env, childBlocked, out, state, inScope)
   }
 
   // `args[0]` of a self-read names the variable; every other arg is an operand.
@@ -422,6 +436,14 @@ function collectSelfReads(
   env.length -= pushed.length
 }
 
+/** What an equation defines: the variable, its left-hand side and that side's frame. */
+interface RecurrenceTarget {
+  varName: string
+  lhs: Expr
+  frame?: (string | 1)[]
+  frameRanges?: unknown
+}
+
 /**
  * The variable an equation DEFINES, with the cell frame its LHS declares (if
  * any): a bare variable, or the §4.3 indexed-`faq` LHS form
@@ -432,16 +454,14 @@ function collectSelfReads(
  * solver's state, not a self-reference, and must not be dragged through the
  * well-foundedness table.
  */
-function recurrenceLhsTarget(
-  lhs: Expr,
-): { varName: string; frame?: (string | 1)[]; frameRanges?: unknown } | undefined {
-  if (typeof lhs === 'string') return { varName: lhs }
+function recurrenceLhsTarget(lhs: Expr): RecurrenceTarget | undefined {
+  if (typeof lhs === 'string') return { varName: lhs, lhs }
   if (!isExprNode(lhs) || lhs.op !== 'faq') return undefined
   const inner = lhs.expr
   if (!isExprNode(inner) || inner.op !== 'index') return undefined
   const target = (inner.args ?? [])[0]
   if (typeof target !== 'string') return undefined
-  return { varName: target, frame: lhs.output_idx, frameRanges: lhs.ranges }
+  return { varName: target, lhs, frame: lhs.output_idx, frameRanges: lhs.ranges }
 }
 
 /**
@@ -491,6 +511,7 @@ export function validateRecurrenceEquations(
     const found = checkRecurrenceEquation(
       equation.rhs as Expr,
       target,
+      model.variables?.[target.varName]?.shape ?? [],
       `${componentPath}/equations/${eqIdx}/rhs`,
       esmFile,
       group,
@@ -594,10 +615,11 @@ function firstCycle(graph: ReadonlyMap<string, string[]>): string[] | undefined 
 export function recurrenceGroups(model: Model, esmFile?: EsmFile): Array<Set<string>> {
   const defs = observedDefinitions(model)
   if (defs.size < 2) return []
+  const candidates = recurrenceCandidateNames(model, esmFile)
   const graph = new Map<string, Set<string>>()
   for (const [name, rhs] of defs) {
     const refs = new Set(unboundReferences(rhs).filter((ref) => defs.has(ref)))
-    if (refs.has(name) && isRecurrenceCandidate(model, name, esmFile)) refs.delete(name)
+    if (candidates.has(name)) refs.delete(name)
     graph.set(name, refs)
   }
   const out: Array<Set<string>> = []
@@ -735,14 +757,18 @@ function isArrayShaped(model: Model, varName: string): boolean {
  * and so can never qualify.
  */
 export function isWellFoundedRecurrence(model: Model, varName: string, esmFile?: EsmFile): boolean {
-  const candidate = recurrenceCandidate(model, varName, esmFile)
-  if (candidate === undefined) return false
-  // The path is unused: only the COUNT of findings matters here.
-  return checkRecurrenceEquation(candidate.rhs, candidate.target, '', esmFile).length === 0
+  if (!isRecurrenceCandidate(model, varName, esmFile)) return false
+  const shape = model.variables?.[varName]?.shape ?? []
+  return (model.equations ?? []).every(({ lhs, rhs }) => {
+    const target = recurrenceLhsTarget(lhs as Expr)
+    if (target?.varName !== varName) return true
+    // The path is unused: only the COUNT of findings matters here.
+    return checkRecurrenceEquation(rhs as Expr, target, shape, '', esmFile).length === 0
+  })
 }
 
 /**
- * Whether `varName`'s defining equation is in the RECURRENCE CHECKER'S
+ * Whether a defining equation of `varName` is in the RECURRENCE CHECKER'S
  * JURISDICTION: array-shaped, with at least one `index` self-read in its own
  * RHS — well founded or not.
  *
@@ -765,32 +791,39 @@ export function isWellFoundedRecurrence(model: Model, varName: string, esmFile?:
  * DISTINCT variables never reaches this predicate.
  */
 export function isRecurrenceCandidate(model: Model, varName: string, esmFile?: EsmFile): boolean {
-  return recurrenceCandidate(model, varName, esmFile) !== undefined
+  return recurrenceCandidateNames(model, esmFile).has(varName)
 }
 
 /**
- * The defining equation of `varName` when it is a recurrence candidate: the
- * variable is array-shaped and its RHS carries at least one `index` self-read.
- * The single place the two predicates above agree on what a candidate IS.
+ * Every variable {@link isRecurrenceCandidate} holds for, whose self-edge `V -> V`
+ * the cycle checks drop: array-shaped, with an `index` self-read in one of its
+ * equations. An array defined in pieces has several (esm-spec §6.3.1).
+ *
+ * An equation for one element, `V[3] ~ …`, counts when its self-reads all name
+ * earlier cells. The recurrence check reports nothing for it, so a read that is not
+ * earlier stays with the cycle checks.
  */
-function recurrenceCandidate(
-  model: Model,
-  varName: string,
-  esmFile: EsmFile | undefined,
-): { rhs: Expr; target: { varName: string; frame?: (string | 1)[] } } | undefined {
-  if (!isArrayShaped(model, varName)) return undefined
+export function recurrenceCandidateNames(model: Model, esmFile?: EsmFile): Set<string> {
+  const names = new Set<string>()
+  const elements = new Map<string, boolean>()
   for (const equation of model.equations ?? []) {
-    const target = recurrenceLhsTarget(equation.lhs as Expr)
-    if (target === undefined || target.varName !== varName) continue
-    const rhs = equation.rhs as Expr
-    // A definition with no `index` self-read is not a recurrence however clean
-    // the rest of it is, and `checkRecurrenceEquation` reports nothing for it —
-    // so the read count has to be asked separately rather than inferred from an
-    // empty finding list.
-    if (collectReads(rhs, varName, esmFile).reads.length === 0) return undefined
-    return { rhs, target }
+    const lhs = equation.lhs as Expr
+    const element = isExprNode(lhs) && lhs.op === 'index' ? lhs.args?.[0] : undefined
+    const varName = typeof element === 'string' ? element : recurrenceLhsTarget(lhs)?.varName
+    if (varName === undefined || !isArrayShaped(model, varName)) continue
+    const { reads, bare } = collectReads(equation.rhs as Expr, varName, esmFile)
+    if (reads.length === 0) continue
+    if (element === undefined) {
+      names.add(varName)
+      continue
+    }
+    const axes = cellAxes(lhs, equation.rhs as Expr, [], [])
+    if (axes.length === 0) continue
+    const earlier = !bare && 'sameCell' in checkSelfReads(reads, varName, axes, new Map(), '')
+    elements.set(varName, earlier && (elements.get(varName) ?? true))
   }
-  return undefined
+  for (const [name, earlier] of elements) if (earlier) names.add(name)
+  return names
 }
 
 /** Every `index(varName, ...)` read in `rhs`, plus whether a BARE read occurs. */
@@ -815,6 +848,242 @@ function collectReadsOf(
 }
 
 /**
+ * One axis of the array a recurrence defines, in the terms of the right-hand side:
+ * the cell being written is `symbol + shift` along it. `shift` is undefined where it
+ * is not known, and `uneven` marks a cell that is no constant shift of the symbol.
+ * `loop` is the output index of the equation's frame that writes the axis. An axis a
+ * literal subscript writes has none: the cell is `shift` itself, and `symbol`, which
+ * no index reads, is its text.
+ */
+interface CellAxis {
+  symbol: string
+  loop?: string
+  shift: number | undefined
+  uneven?: boolean
+}
+
+/** The first index a range takes and its step, 0 for a range of one index. */
+function rangeFirstStep(spec: unknown): [number, number] | undefined {
+  if (rangeSetName(spec) !== undefined) return [1, 1]
+  if (!Array.isArray(spec) || (spec.length !== 2 && spec.length !== 3)) return undefined
+  const first = integerLiteral(spec[0])
+  const step = spec.length === 3 ? integerLiteral(spec[1]) : 1
+  if (first === undefined || step === undefined) return undefined
+  const last = integerLiteral(spec[spec.length - 1])
+  const one = last !== undefined && Math.abs(last - first) < Math.abs(step)
+  return [first, one ? 0 : step]
+}
+
+/**
+ * The axes of the array an equation defines, in the array's own order, given the
+ * output indices `frame` of its cell frame and its declared `shape`.
+ *
+ * `faq{k}(w[k + 1]) ~ faq{i}(…)` writes cell `k + 1` from the element of the
+ * right-hand side that aligns with it (esm-spec §4.3.4), and a self-read names a
+ * cell of `w`: it is measured from the cell written, not from `k` or `i`. A left-hand
+ * side that is a bare name, or whose subscripts are anything but literals and its
+ * output indices shifted by integers, has its own output indices for axes.
+ */
+function cellAxes(lhs: Expr, rhs: Expr, frame: string[], shape: readonly string[]): CellAxis[] {
+  const own = frame.map((symbol): CellAxis => ({ symbol, loop: symbol, shift: 0 }))
+  const gather = isExprNode(lhs) && lhs.op === 'faq' ? lhs.expr : lhs
+  if (!isExprNode(gather) || gather.op !== 'index') return own
+  const axes: CellAxis[] = []
+  const axisOf = new Map<string, number>()
+  for (const sub of (gather.args ?? []).slice(1)) {
+    const at = integerLiteral(sub)
+    if (at !== undefined) {
+      axes.push({ symbol: String(at), shift: at })
+      continue
+    }
+    const [symbol, shift] = shiftedIndex(sub) ?? []
+    if (symbol === undefined || axisOf.has(symbol) || !frame.includes(symbol)) return own
+    axisOf.set(symbol, axes.length)
+    axes.push({ symbol, loop: symbol, shift })
+  }
+  if (axisOf.size !== frame.length) return own
+  const read = isExprNode(rhs) && rhs.op === 'faq' ? (rhs.output_idx ?? []) : []
+  if (read.length > frame.length) return axes
+  const rangesOf = (e: Expr): Record<string, unknown> =>
+    ((e as { ranges?: unknown }).ranges ?? {}) as Record<string, unknown>
+  const [lhsRanges, rhsRanges] = [rangesOf(lhs), rangesOf(rhs)]
+  // The index set each axis is over: its range's, else the declared one.
+  const declared = shape.length === axes.length ? shape : []
+  const sets = axes.map(({ loop }, d) =>
+    loop === undefined ? undefined : (rangeSetName(lhsRanges[loop]) ?? declared[d]),
+  )
+  const named = read.map((s) => rangeSetName(rhsRanges[s]))
+  const once = (set: string | undefined, among: Array<string | undefined>): boolean =>
+    set !== undefined && among.indexOf(set) >= 0 && among.indexOf(set) === among.lastIndexOf(set)
+  const byName = named.every((n) => once(n, named) && once(n, sets))
+  read.forEach((symbol, p) => {
+    if (typeof symbol !== 'string') return
+    const axis = axes[byName ? sets.indexOf(named[p]) : axisOf.get(frame[p]!)!]!
+    const [written, own] = [lhsRanges[axis.loop!], rhsRanges[symbol]]
+    axis.symbol = symbol
+    if (byName && rangeSetName(written) === undefined) {
+      axis.shift = 0 // both are the index set's own coordinate
+      return
+    }
+    if (deepEqual(written, own)) return
+    const [w, o] = [rangeFirstStep(written), rangeFirstStep(own)]
+    if (w === undefined || o === undefined) {
+      axis.shift = undefined
+      return
+    }
+    axis.shift = w[0] + axis.shift! - o[0]
+    axis.uneven = w[1] !== 0 && w[1] !== o[1]
+  })
+  return axes
+}
+
+/**
+ * The lag analysis: every causal read is affine in its frame symbol with coefficient
+ * 1 on every axis and strictly earlier on exactly one, the same for all of them.
+ * Gives that axis (none when every read is of a peer at the cell being written) and
+ * the peers read at that cell, or why the reads are not well founded.
+ */
+function checkSelfReads(
+  reads: readonly SelfRead[],
+  varName: string,
+  axes: readonly CellAxis[],
+  frameEnv: ReadonlyMap<string, Bounds>,
+  path: string,
+): { axis?: number; sameCell: string[] } | { message: string; symbol?: string } {
+  const shown = qualifiedName(path, varName)
+  const finding = (message: string, symbol?: string) => ({ message, symbol })
+  let axis: number | undefined
+  const sameCell: string[] = []
+  for (const read of reads) {
+    if (read.args.length !== axes.length) {
+      return finding(
+        `a causal self-read of '${shown}' supplies ${read.args.length} indices but its frame ` +
+          `has ${axes.length} axes; every self-read indexes every axis ` +
+          '(esm-spec §4.3.1.1).',
+      )
+    }
+    const env = new Map(frameEnv)
+    for (const [k, v] of read.env) env.set(k, v)
+
+    let lagged: number | undefined
+    // Whether every value of the recurrence-axis lag was shown `>= 1`. A
+    // self-read need not be; a PEER read must be (esm-spec §4.3.1.2).
+    let proven = true
+    for (let d = 0; d < read.args.length; d++) {
+      const { symbol: sym, loop, shift, uneven } = axes[d]
+      const affine = uneven ? undefined : affineInSym(read.args[d], sym, env)
+      if (affine === undefined) {
+        return finding(
+          `index ${d} of a causal self-read of '${shown}' is not affine in its frame symbol ` +
+            `'${sym}'. A self-read names a position RELATIVE to the cell being written ` +
+            `(\`${sym} - 1\`, \`${sym} - a\`, \`${sym} - a - 2\`), which is what makes the ` +
+            'recurrence axis and its direction decidable (esm-spec §4.3.1.1). ' +
+            `If the offset is read from data (\`${sym} - index(lag, ${sym})\`), it has no direct ` +
+            'spelling; contract it instead: either order the axis so the predecessor is the ' +
+            'preceding position and the lag is the constant 1, or range a contracted index `a` ' +
+            "over the lag's bounds and select the matching term with " +
+            `\`ifelse(index(lag, ${sym}) == a, <term reading index(${varName}, ${sym} - a)>, 0)\`.`,
+        )
+      }
+      // The COEFFICIENT is the half that must be provable: without it the read
+      // names no position relative to the cell being written, and which axis the
+      // recurrence folds along is undecidable (esm-spec §4.3.1.1).
+      // The cell on a literal axis is that literal, so there the coefficient is 0.
+      if (affine.coef !== 1 && !(loop === undefined && affine.coef === 0)) {
+        return finding(
+          `index ${d} of a causal self-read of '${shown}' carries its frame symbol '${sym}' ` +
+            `with coefficient ${affine.coef}, not 1, so it does not name a position relative to ` +
+            'the cell being written (esm-spec §4.3.1.1).',
+        )
+      }
+      // The lag's SIGN, by contrast, need not be provable. An unbounded constant
+      // part means this axis IS the recurrence axis, unproven — not the identity
+      // and not a rejection. The cells where the lag would turn out non-causal
+      // cannot be read at all, because the sweep has not published them, so the
+      // fail-closed read is what stands in for the missing proof.
+      if (affine.konst === undefined || shift === undefined) {
+        if (lagged !== undefined) {
+          return finding(
+            `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
+              'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
+              '(esm-spec §4.3.1.1).',
+            sym,
+          )
+        }
+        lagged = d
+        proven = false
+        continue
+      }
+      // lag = cell - arg, so the symbol-free part's bounds invert.
+      const [lagLo, lagHi] = [shift - affine.konst[1], shift - affine.konst[0]]
+      // Exactly [0, 0]: the read stays on this axis's own cell, so this axis is
+      // simply not the recurrence axis. Not an error on its own — a
+      // multi-dimensional recurrence reads `index(V, i, j-1)`.
+      if (lagLo === 0 && lagHi === 0) continue
+      if (lagHi <= 0) {
+        return finding(
+          `index ${d} of a causal self-read of '${shown}' names the cell being written, or a ` +
+            `later one, on axis '${sym}'. A causal self-reference reads strictly EARLIER ` +
+            'positions; no sweep order can satisfy a same-cell or forward read ' +
+            '(esm-spec §4.3.1.1).',
+          sym,
+        )
+      }
+      // Everything left either provably leads (`lagLo >= 1`) or STRADDLES zero.
+      // Straddling is admitted: the cells where the lag is not strictly earlier
+      // are excluded by a guard in the body, and fault if they are not.
+      if (lagged !== undefined) {
+        return finding(
+          `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
+            'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
+            '(esm-spec §4.3.1.1).',
+          sym,
+        )
+      }
+      lagged = d
+      proven = proven && lagLo >= 1
+    }
+
+    if (lagged === undefined && read.target !== varName) {
+      // A read of a PEER at the cell being written is an ordering WITHIN the
+      // cell (esm-spec §4.3.1.2 rule 1); the group check rejects it only if
+      // such reads form a cycle.
+      sameCell.push(read.target)
+      continue
+    }
+    if (lagged === undefined) {
+      return finding(
+        `a causal read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' is at the same cell ` +
+          `on every axis, so it defines '${shown}' in terms of a value at the cell being ` +
+          'written rather than of an earlier position (esm-spec §4.3.1.1, §4.3.1.2).',
+      )
+    }
+    if (read.target !== varName && !proven) {
+      return finding(
+        `the read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' — a peer in its ` +
+          `recurrence group — is not provably strictly earlier on axis '${axes[lagged].symbol}'. ` +
+          'A read of a PEER must be strictly earlier for every value of its lag ' +
+          '(esm-spec §4.3.1.2): unlike a self-read, whose same-cell values simply have not been ' +
+          'published, a same-position read of another variable would make the result depend ' +
+          'on which member is evaluated first.',
+        axes[lagged].symbol,
+      )
+    }
+    if (axis === undefined) {
+      axis = lagged
+    } else if (axis !== lagged) {
+      return finding(
+        `the causal self-reads of '${shown}' disagree on the recurrence axis: one folds along ` +
+          `'${axes[axis].symbol}' and another along '${axes[lagged].symbol}'. A definition folds ` +
+          'along exactly one axis (esm-spec §4.3.1.1).',
+        axes[lagged].symbol,
+      )
+    }
+  }
+  return { axis, sameCell }
+}
+
+/**
  * The per-equation rule. Returns at most ONE finding: the shapes below are not
  * independent defects to enumerate but competing explanations of the same
  * malformed read, and the first one that applies is the one an author can act
@@ -823,7 +1092,8 @@ function collectReadsOf(
  */
 function checkRecurrenceEquation(
   rhs: Expr,
-  target: { varName: string; frame?: (string | 1)[]; frameRanges?: unknown },
+  target: RecurrenceTarget,
+  shape: readonly string[],
   path: string,
   esmFile: EsmFile | undefined,
   group?: ReadonlySet<string>,
@@ -837,7 +1107,7 @@ function checkRecurrenceEquation(
   const { reads, bare } = collectReadsOf(rhs, names, esmFile)
   if (reads.length === 0) return []
 
-  const finding = (code: string, message: string, axis?: string | null): StructuralError[] => [
+  const finding = (code: string, message: string, axis?: string): StructuralError[] => [
     { path, code, message, details: { variable: varName, recurrence_axis: axis ?? null } },
   ]
 
@@ -893,142 +1163,12 @@ function checkRecurrenceEquation(
     isExprNode(rhs) && rhs.op === 'faq' ? rangeBounds(rhs, esmFile) : [],
   )
 
-  let axis: number | undefined
-  const sameCell: string[] = []
-  for (const read of reads) {
-    if (read.args.length !== frameNames.length) {
-      return finding(
-        ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `a causal self-read of '${shown}' supplies ${read.args.length} indices but its frame ` +
-          `has ${frameNames.length} axes; every self-read indexes every axis ` +
-          '(esm-spec §4.3.1.1).',
-      )
-    }
-    const env = new Map(frameEnv)
-    for (const [k, v] of read.env) env.set(k, v)
-
-    let lagged: number | undefined
-    // Whether every value of the recurrence-axis lag was shown `>= 1`. A
-    // self-read need not be; a PEER read must be (esm-spec §4.3.1.2).
-    let proven = true
-    for (let d = 0; d < read.args.length; d++) {
-      const sym = frameNames[d]
-      const affine = affineInSym(read.args[d], sym, env)
-      if (affine === undefined) {
-        return finding(
-          ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${shown}' is not affine in its frame symbol ` +
-            `'${sym}'. A self-read names a position RELATIVE to the cell being written ` +
-            `(\`${sym} - 1\`, \`${sym} - a\`, \`${sym} - a - 2\`), which is what makes the ` +
-            'recurrence axis and its direction decidable (esm-spec §4.3.1.1). ' +
-            `If the offset is read from data (\`${sym} - index(lag, ${sym})\`), it has no direct ` +
-            'spelling; contract it instead: either order the axis so the predecessor is the ' +
-            'preceding position and the lag is the constant 1, or range a contracted index `a` ' +
-            "over the lag's bounds and select the matching term with " +
-            `\`ifelse(index(lag, ${sym}) == a, <term reading index(${varName}, ${sym} - a)>, 0)\`.`,
-        )
-      }
-      // The COEFFICIENT is the half that must be provable: without it the read
-      // names no position relative to the cell being written, and which axis the
-      // recurrence folds along is undecidable (esm-spec §4.3.1.1).
-      if (affine.coef !== 1) {
-        return finding(
-          ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${shown}' carries its frame symbol '${sym}' ` +
-            `with coefficient ${affine.coef}, not 1, so it does not name a position relative to ` +
-            'the cell being written (esm-spec §4.3.1.1).',
-        )
-      }
-      // The lag's SIGN, by contrast, need not be provable. An unbounded constant
-      // part means this axis IS the recurrence axis, unproven — not the identity
-      // and not a rejection. The cells where the lag would turn out non-causal
-      // cannot be read at all, because the sweep has not published them, so the
-      // fail-closed read is what stands in for the missing proof.
-      if (affine.konst === undefined) {
-        if (lagged !== undefined) {
-          return finding(
-            ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-            `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
-              'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
-              '(esm-spec §4.3.1.1).',
-            sym,
-          )
-        }
-        lagged = d
-        proven = false
-        continue
-      }
-      // lag = sym - arg, so the symbol-free part's bounds invert.
-      const [lagLo, lagHi] = [-affine.konst[1], -affine.konst[0]]
-      // Exactly [0, 0]: the read stays on this axis's own cell, so this axis is
-      // simply not the recurrence axis. Not an error on its own — a
-      // multi-dimensional recurrence reads `index(V, i, j-1)`.
-      if (lagLo === 0 && lagHi === 0) continue
-      if (lagHi <= 0) {
-        return finding(
-          ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `index ${d} of a causal self-read of '${shown}' names the cell being written, or a ` +
-            `later one, on axis '${sym}'. A causal self-reference reads strictly EARLIER ` +
-            'positions; no sweep order can satisfy a same-cell or forward read ' +
-            '(esm-spec §4.3.1.1).',
-          sym,
-        )
-      }
-      // Everything left either provably leads (`lagLo >= 1`) or STRADDLES zero.
-      // Straddling is admitted: the cells where the lag is not strictly earlier
-      // are excluded by a guard in the body, and fault if they are not.
-      if (lagged !== undefined) {
-        return finding(
-          ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-          `a causal self-read of '${shown}' is offset on more than one axis. A recurrence ` +
-            'folds along exactly ONE axis; every other index must be the bare frame symbol ' +
-            '(esm-spec §4.3.1.1).',
-          sym,
-        )
-      }
-      lagged = d
-      proven = proven && lagLo >= 1
-    }
-
-    if (lagged === undefined && read.target !== varName) {
-      // A read of a PEER at the cell being written is an ordering WITHIN the
-      // cell (esm-spec §4.3.1.2 rule 1); the group check rejects it only if
-      // such reads form a cycle.
-      sameCell.push(read.target)
-      continue
-    }
-    if (lagged === undefined) {
-      return finding(
-        ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `a causal read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' is at the same cell ` +
-          `on every axis, so it defines '${shown}' in terms of a value at the cell being ` +
-          'written rather than of an earlier position (esm-spec §4.3.1.1, §4.3.1.2).',
-      )
-    }
-    if (read.target !== varName && !proven) {
-      return finding(
-        ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `the read of '${qualifiedName(path, read.target)}' in the definition of '${shown}' — a peer in its ` +
-          `recurrence group — is not provably strictly earlier on axis '${frameNames[lagged]}'. ` +
-          'A read of a PEER must be strictly earlier for every value of its lag ' +
-          '(esm-spec §4.3.1.2): unlike a self-read, whose same-cell values simply have not been ' +
-          'published, a same-position read of another variable would make the result depend ' +
-          'on which member is evaluated first.',
-        frameNames[lagged],
-      )
-    }
-    if (axis === undefined) {
-      axis = lagged
-    } else if (axis !== lagged) {
-      return finding(
-        ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED,
-        `the causal self-reads of '${shown}' disagree on the recurrence axis: one folds along ` +
-          `'${frameNames[axis]}' and another along '${frameNames[lagged]}'. A definition folds ` +
-          'along exactly one axis (esm-spec §4.3.1.1).',
-        frameNames[lagged],
-      )
-    }
+  const axes = cellAxes(target.lhs, rhs, frameNames, shape)
+  const checked = checkSelfReads(reads, varName, axes, frameEnv, path)
+  if (!('sameCell' in checked)) {
+    return finding(ERROR_CODES.RECURRENCE_NOT_WELLFOUNDED, checked.message, checked.symbol)
   }
+  const { axis, sameCell } = checked
   // The ranges are the frame-declaring `faq`'s: the indexed-`faq` LHS's own
   // when the LHS is that form, else the RHS aggregate's.
   const ranges = ((target.frame !== undefined
@@ -1037,7 +1177,9 @@ function checkRecurrenceEquation(
       ? rhs.ranges
       : undefined) ?? {}) as Record<string, unknown>
   // Every output index declares a range, and the recurrence axis is a unit-step
-  // interval that starts at 1.
+  // interval that starts at 1. That axis is the array's: an indexed left-hand side
+  // may write some of its cells (esm-spec §6.3.1), so a literal interval there is not
+  // the axis and is not judged.
   const undeclared = frameNames.find((n) => ranges[n] === undefined || ranges[n] === null)
   if (undeclared !== undefined) {
     return finding(
@@ -1048,8 +1190,8 @@ function checkRecurrenceEquation(
       undeclared,
     )
   }
-  if (axis !== undefined) {
-    const sym = frameNames[axis]
+  const sym = axis === undefined ? undefined : axes[axis].loop
+  if (sym !== undefined && !(target.frame !== undefined && Array.isArray(ranges[sym]))) {
     const defect = axisRangeDefect(ranges[sym], esmFile)
     if (defect !== undefined) {
       return finding(

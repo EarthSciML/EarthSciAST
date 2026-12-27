@@ -136,6 +136,32 @@
         ]
       }
     ],
+    "derivative_reshaped_array": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 5,
+            "shared_constants": 2,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition DerivativeReshapedArray.operand: const, vectorized",
+            "initial condition DerivativeReshapedArray.whole: const, vectorized",
+            "state derivative D(DerivativeReshapedArray.operand): continuous, taped",
+            "state derivative D(DerivativeReshapedArray.whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "derivative_sides_by_position": [
       {
         "lowering": {
@@ -159,6 +185,326 @@
             "state derivative D(DerivativeSidesByPosition.swapped): continuous, taped",
             "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped",
             "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "derivative_transposed_array": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 6,
+            "shared_constants": 3,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition DerivativeTransposedArray.declared: const, vectorized",
+            "initial condition DerivativeTransposedArray.operand: const, vectorized",
+            "initial condition DerivativeTransposedArray.whole: const, vectorized",
+            "observed DerivativeTransposedArray.m: const, taped",
+            "state derivative D(DerivativeTransposedArray.declared): continuous, taped",
+            "state derivative D(DerivativeTransposedArray.operand): continuous, taped",
+            "state derivative D(DerivativeTransposedArray.whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_broadcast": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 2,
+            "kept_reach": 13,
+            "shared_constants": 1,
+            "simplification": 1
+          },
+          "rules": [
+            "observed IndexedRhsBroadcast.consts: const, taped",
+            "observed IndexedRhsBroadcast.first_axis: const, taped",
+            "observed IndexedRhsBroadcast.one: const, taped",
+            "observed IndexedRhsBroadcast.one_row: const, taped",
+            "observed IndexedRhsBroadcast.same_symbol: const, taped",
+            "observed IndexedRhsBroadcast.scaled: const, taped",
+            "observed IndexedRhsBroadcast.sum: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_broadcast_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 13
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 3,
+            "kept_reach": 10,
+            "shared_constants": 1,
+            "simplification": 1,
+            "state_layout": 1
+          },
+          "rules": [
+            "state derivative D(IndexedRhsBroadcastDerivative.consts): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.first_axis): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.one): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.one_row): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.parts): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.parts): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.same_symbol): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.scaled): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.stepped): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.stepped): continuous, taped",
+            "state derivative D(IndexedRhsBroadcastDerivative.sum): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_faq_by_name": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 12,
+            "fuse": 1,
+            "kept_reach": 11,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed IndexedRhsFaqByName.inline: const, taped",
+            "observed IndexedRhsFaqByName.inline_left: const, taped",
+            "observed IndexedRhsFaqByName.inline_left_one_axis: const, taped",
+            "observed IndexedRhsFaqByName.one_axis: const, taped",
+            "observed IndexedRhsFaqByName.same_order: const, taped",
+            "observed IndexedRhsFaqByName.swapped_symbols: const, taped",
+            "observed IndexedRhsFaqByName.transposed: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_faq_by_name_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 12,
+            "fuse": 1,
+            "kept_reach": 4,
+            "state_layout": 1,
+            "value_numbering": 5
+          },
+          "rules": [
+            "state derivative D(IndexedRhsFaqByNameDerivative.inline): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.inline_left): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.inline_left_one_axis): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.one_axis): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.same_order): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.swapped_symbols): continuous, taped",
+            "state derivative D(IndexedRhsFaqByNameDerivative.transposed): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_named": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 17
+          },
+          "rules": [
+            "observed IndexedRhsNamed.by_column: const, taped",
+            "observed IndexedRhsNamed.by_row: const, taped",
+            "observed IndexedRhsNamed.columns: const, taped",
+            "observed IndexedRhsNamed.doubled: const, taped",
+            "observed IndexedRhsNamed.mixed: const, taped",
+            "observed IndexedRhsNamed.rows: const, taped",
+            "observed IndexedRhsNamed.table: const, taped",
+            "observed IndexedRhsNamed.transposed: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_named_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 12,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed IndexedRhsNamedDerivative.by_column: const, taped",
+            "observed IndexedRhsNamedDerivative.by_row: const, taped",
+            "observed IndexedRhsNamedDerivative.table: const, taped",
+            "state derivative D(IndexedRhsNamedDerivative.columns): continuous, taped",
+            "state derivative D(IndexedRhsNamedDerivative.doubled): continuous, taped",
+            "state derivative D(IndexedRhsNamedDerivative.mixed): continuous, taped",
+            "state derivative D(IndexedRhsNamedDerivative.rows): continuous, taped",
+            "state derivative D(IndexedRhsNamedDerivative.transposed): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_operands_broadcast_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 6,
+            "value_numbering": 4
+          },
+          "rules": [
+            "initial condition IndexedRhsOperandsBroadcastDerivative.both: const, vectorized",
+            "initial condition IndexedRhsOperandsBroadcastDerivative.one: const, vectorized",
+            "initial condition IndexedRhsOperandsBroadcastDerivative.three: const, vectorized",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.both): continuous, taped",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.one): continuous, taped",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.three): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_reads_cell": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 6,
+            "instructions": 38
+          },
+          "passes": {
+            "const_dedup": 15,
+            "fuse": 6,
+            "kept_reach": 39,
+            "value_numbering": 26
+          },
+          "rules": [
+            "observed IndexedRhsReadsCell.beside: const, taped",
+            "observed IndexedRhsReadsCell.beside_stepped: const, taped",
+            "observed IndexedRhsReadsCell.contracted: const, taped",
+            "observed IndexedRhsReadsCell.dense: const, taped",
+            "observed IndexedRhsReadsCell.descending: const, taped",
+            "observed IndexedRhsReadsCell.hidden: const, taped",
+            "observed IndexedRhsReadsCell.one_element: const, taped",
+            "observed IndexedRhsReadsCell.product: const, taped",
+            "observed IndexedRhsReadsCell.rebound: const, taped",
+            "observed IndexedRhsReadsCell.shifted: const, taped",
+            "observed IndexedRhsReadsCell.stepped: const, taped",
+            "observed IndexedRhsReadsCell.whole: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "indexed_rhs_reads_cell_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 13
+          },
+          "passes": {
+            "const_dedup": 8,
+            "fuse": 1,
+            "kept_reach": 2,
+            "value_numbering": 7
+          },
+          "rules": [
+            "initial condition IndexedRhsReadsCellDerivative.beside: const, vectorized",
+            "initial condition IndexedRhsReadsCellDerivative.descending: const, vectorized",
+            "initial condition IndexedRhsReadsCellDerivative.descending_array: const, vectorized",
+            "initial condition IndexedRhsReadsCellDerivative.descending_inside: const, vectorized",
+            "initial condition IndexedRhsReadsCellDerivative.inside: const, vectorized",
+            "initial condition IndexedRhsReadsCellDerivative.shifted: const, vectorized",
+            "state derivative D(IndexedRhsReadsCellDerivative.beside): continuous, taped",
+            "state derivative D(IndexedRhsReadsCellDerivative.descending): continuous, taped",
+            "state derivative D(IndexedRhsReadsCellDerivative.descending_array): continuous, taped",
+            "state derivative D(IndexedRhsReadsCellDerivative.descending_inside): continuous, taped",
+            "state derivative D(IndexedRhsReadsCellDerivative.inside): continuous, taped",
+            "state derivative D(IndexedRhsReadsCellDerivative.shifted): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "inline_faq_gather_outside": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 1,
+            "kept_reach": 11,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed InlineFaqGatherOutside.plane: const, taped",
+            "observed InlineFaqGatherOutside.s: const, taped",
+            "observed InlineFaqGatherOutside.w: const, taped"
           ]
         },
         "tests": [
@@ -284,6 +630,379 @@
         ]
       }
     ],
+    "split_definition_concat": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 15,
+            "shared_constants": 4,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionConcat.a: const, taped",
+            "observed SplitDefinitionConcat.u: const, taped",
+            "observed SplitDefinitionConcat.v: const, taped",
+            "observed SplitDefinitionConcat.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_descending": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 5,
+            "instructions": 20
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 5,
+            "kept_reach": 24,
+            "simplification": 1,
+            "value_numbering": 8
+          },
+          "rules": [
+            "observed SplitDefinitionDescending.array: const, taped",
+            "observed SplitDefinitionDescending.opposite: const, taped",
+            "observed SplitDefinitionDescending.reads: const, taped",
+            "observed SplitDefinitionDescending.recurrence: const, taped",
+            "observed SplitDefinitionDescending.same_range: const, taped",
+            "observed SplitDefinitionDescending.shifted: const, taped",
+            "observed SplitDefinitionDescending.stepped: const, taped",
+            "observed SplitDefinitionDescending.symbol: const, taped",
+            "observed SplitDefinitionDescending.whole: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_elements": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 28,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed SplitDefinitionElements.above: const, taped",
+            "observed SplitDefinitionElements.bare: const, taped",
+            "observed SplitDefinitionElements.below: const, taped",
+            "observed SplitDefinitionElements.double: const, taped",
+            "observed SplitDefinitionElements.elements: const, taped",
+            "observed SplitDefinitionElements.last: const, taped",
+            "observed SplitDefinitionElements.repeated: const, taped",
+            "observed SplitDefinitionElements.summed: const, taped",
+            "observed SplitDefinitionElements.total: const, taped",
+            "observed SplitDefinitionElements.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_interleaved": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 3,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed SplitDefinitionInterleaved.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_offset_first": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed SplitDefinitionOffsetFirst.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_offset_last": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed SplitDefinitionOffsetLast.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 8,
+            "shared_constants": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrence.doubled: const, taped",
+            "observed SplitDefinitionRecurrence.fibonacci: const, taped",
+            "observed SplitDefinitionRecurrence.rows: const, taped",
+            "observed SplitDefinitionRecurrence.sums: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_arrays": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 14,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrenceArrays.chained: const, taped",
+            "observed SplitDefinitionRecurrenceArrays.forced: const, taped",
+            "observed SplitDefinitionRecurrenceArrays.seeded: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_reads_cell": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrenceReadsCell.dense: const, taped",
+            "observed SplitDefinitionRecurrenceReadsCell.shifted: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_shifted": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 14
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrenceShifted.halves: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.other_range: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.renamed: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.rows: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.shifted: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.shifted_down: const, taped",
+            "observed SplitDefinitionRecurrenceShifted.shifted_faq: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_small_pieces": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 4,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrenceSmallPieces.alternating: const, taped",
+            "observed SplitDefinitionRecurrenceSmallPieces.single: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_state": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 2,
+            "prune": 5
+          },
+          "rules": [
+            "initial condition SplitDefinitionRecurrenceState.s: const, vectorized",
+            "observed SplitDefinitionRecurrenceState.by_observed: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.by_state: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.by_time: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.o: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.seeded: continuous, taped",
+            "state derivative D(SplitDefinitionRecurrenceState.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_state": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 4
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 2,
+            "kept_reach": 8,
+            "prune": 8,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed SplitDefinitionState.cells: continuous, taped",
+            "observed SplitDefinitionState.edge: continuous, taped",
+            "observed SplitDefinitionState.fixed: const, taped",
+            "observed SplitDefinitionState.w: continuous, taped",
+            "state derivative D(SplitDefinitionState.bycell): continuous, taped",
+            "state derivative D(SplitDefinitionState.s): continuous, taped",
+            "state derivative D(SplitDefinitionState.u): continuous, taped",
+            "state derivative D(SplitDefinitionState.whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_stepped": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 32
+          },
+          "passes": {
+            "const_dedup": 9,
+            "fuse": 4,
+            "kept_reach": 18,
+            "shared_constants": 4,
+            "simplification": 2,
+            "value_numbering": 12
+          },
+          "rules": [
+            "observed SplitDefinitionStepped.alternating: const, taped",
+            "observed SplitDefinitionStepped.mixed: const, taped",
+            "observed SplitDefinitionStepped.positions: const, taped",
+            "observed SplitDefinitionStepped.rows: const, taped",
+            "observed SplitDefinitionStepped.tables: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_transpose": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 12,
+            "shared_constants": 3,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed SplitDefinitionTranspose.m: const, taped",
+            "observed SplitDefinitionTranspose.v: const, taped",
+            "observed SplitDefinitionTranspose.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_two_axes": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 6
+          },
+          "passes": {
+            "fuse": 3,
+            "kept_reach": 17,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionTwoAxes.blocks: const, taped",
+            "observed SplitDefinitionTwoAxes.columns: const, taped",
+            "observed SplitDefinitionTwoAxes.corner: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "static_named_broadcast": [
       {
         "lowering": {
@@ -352,6 +1071,73 @@
         },
         "tests": [
           "t"
+        ]
+      }
+    ],
+    "whole_rhs_broadcast": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 8
+          },
+          "passes": {
+            "const_dedup": 20,
+            "fuse": 3,
+            "kept_reach": 36,
+            "shared_constants": 1,
+            "simplification": 6,
+            "value_numbering": 8
+          },
+          "rules": [
+            "observed WholeRhsBroadcast.const_one: const, taped",
+            "observed WholeRhsBroadcast.first_axis: const, taped",
+            "observed WholeRhsBroadcast.one: const, taped",
+            "observed WholeRhsBroadcast.one_column: const, taped",
+            "observed WholeRhsBroadcast.one_element: const, taped",
+            "observed WholeRhsBroadcast.one_row: const, taped",
+            "observed WholeRhsBroadcast.scaled_const_one: const, taped",
+            "observed WholeRhsBroadcast.scaled_first_axis: const, taped",
+            "observed WholeRhsBroadcast.scaled_one: const, taped",
+            "observed WholeRhsBroadcast.scaled_one_column: const, taped",
+            "observed WholeRhsBroadcast.scaled_one_element: const, taped",
+            "observed WholeRhsBroadcast.scaled_one_row: const, taped",
+            "observed WholeRhsBroadcast.scaled_stepped_one: const, taped",
+            "observed WholeRhsBroadcast.stepped_one: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "whole_rhs_broadcast_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 10
+          },
+          "passes": {
+            "fuse": 4,
+            "kept_reach": 21,
+            "shared_constants": 1,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "state derivative D(WholeRhsBroadcastDerivative.const_one): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.first_axis): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.one): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.one_column): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.one_element): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.one_row): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.s): continuous, taped",
+            "state derivative D(WholeRhsBroadcastDerivative.stepped_one): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
         ]
       }
     ]

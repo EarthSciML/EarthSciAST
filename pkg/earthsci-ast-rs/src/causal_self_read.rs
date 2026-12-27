@@ -21,7 +21,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::operator_refs::{Instances, reference};
-use crate::types::{Expr, RangeSpec};
+use crate::region_cover::written_axes;
+use crate::types::{Expr, ExpressionNode, RangeSpec};
 
 /// Read the frame of a recurrence carried by an operator reference. Follow
 /// forwarding calls at the root and bind the frame's parameters, leaving the
@@ -339,7 +340,7 @@ fn walk_self_reads<'a>(
 }
 
 /// The first reason a set of causal reads is not a well-founded recurrence
-/// along one axis. `d` is always a position in the frame's `idx_names`.
+/// along one axis. `d` is always an axis of the array defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SelfReadDefect {
     /// A read supplies `supplied` indices against a frame of `axes` axes.
@@ -402,9 +403,119 @@ impl AxisDefect {
     }
 }
 
-/// How one index argument of a causal read relates to its frame symbol,
-/// written in terms of the LAG `sym - <index expression>`, so a positive lag is
-/// an earlier position.
+/// One axis of the array a recurrence defines, in the terms of its right-hand
+/// side.
+#[derive(Debug, Clone)]
+pub(crate) struct CellAxis {
+    /// The symbol that moves along it; `None` where one cell is written.
+    pub(crate) symbol: Option<String>,
+    /// The cell written less the symbol; `None` where it is not known.
+    shift: Option<i64>,
+    /// Whether that is the same for every cell.
+    even: bool,
+}
+
+impl CellAxis {
+    /// The axis whose cell is `symbol` itself.
+    pub(crate) fn own(symbol: &str) -> Self {
+        Self {
+            symbol: Some(symbol.to_string()),
+            shift: Some(0),
+            even: true,
+        }
+    }
+}
+
+/// The axes of the array `faq{k…}(w[…]) ~ rhs` defines, in the array's order, or
+/// `None` when the left-hand side is not that form over ranges of known size
+/// ([`written_axes`]). `shape` is the declared one.
+///
+/// `faq{k}(w[k + 1]) ~ faq{i}(…)` writes cell `k + 1` from the element of the
+/// right-hand side that aligns with it (esm-spec §4.3.4), and a self-read names a
+/// cell of `w`: it is measured from the cell written, not from `k` or `i`.
+pub(crate) fn cell_axes(
+    lhs: &Expr,
+    rhs: &Expr,
+    shape: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Vec<CellAxis>> {
+    let l = faq(lhs)?;
+    let written = written_axes(l, set_size)?;
+    let mut axes: Vec<CellAxis> = (written.iter())
+        .map(|w| CellAxis {
+            symbol: w.symbol.as_ref().map(|(s, _)| s.clone()),
+            shift: Some(w.symbol.as_ref().map_or(w.first, |(_, by)| *by)),
+            even: true,
+        })
+        .collect();
+    let Some(r) = faq(rhs) else {
+        return Some(axes);
+    };
+    let read = r.output_idx.as_deref().unwrap_or_default();
+    let on = |s: &String| axes.iter().position(|a| a.symbol.as_ref() == Some(s));
+    let frame: Vec<usize> = (l.output_idx.iter().flatten())
+        .map(on)
+        .collect::<Option<_>>()?;
+    if read.len() > frame.len() {
+        return Some(axes);
+    }
+    // The index set each axis is over: its range's, else the declared one.
+    let own = |d: usize| {
+        let (s, _) = written[d].symbol.as_ref()?;
+        set_named(l.ranges.as_ref()?.get(s)?)
+    };
+    let over = |d: usize| own(d).or_else(|| shape.get(d).map(String::as_str));
+    let sets: Vec<Option<&str>> = (0..axes.len()).map(over).collect();
+    let range = |s: &String| r.ranges.as_ref()?.get(s);
+    let named: Vec<Option<&str>> = read.iter().map(|s| set_named(range(s)?)).collect();
+    let once = |set: &Option<&str>, among: &[Option<&str>]| {
+        set.is_some() && among.iter().filter(|s| *s == set).count() == 1
+    };
+    let by_name = named.iter().all(|n| once(n, &named) && once(n, &sets));
+    for (p, symbol) in read.iter().enumerate() {
+        let Some(range) = range(symbol) else {
+            continue; // a singleton `1`
+        };
+        let d = match by_name {
+            true => sets.iter().position(|s| *s == named[p])?,
+            false => frame[p],
+        };
+        let w = &written[d];
+        let (shift, even) = if by_name && own(d).is_none() {
+            (Some(0), true) // both are the index set's own coordinate
+        } else if let Some((first, step)) = range.first_and_step() {
+            let steps = w.step == step && range.count() != Some(1);
+            (w.first.checked_sub(first), steps || w.axis.lo == w.axis.hi)
+        } else {
+            (None, true)
+        };
+        axes[d] = CellAxis {
+            symbol: Some(symbol.clone()),
+            shift,
+            even,
+        };
+    }
+    Some(axes)
+}
+
+fn faq(e: &Expr) -> Option<&ExpressionNode> {
+    match e {
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => Some(node),
+        _ => None,
+    }
+}
+
+/// The index set a `{"from": X}` range names.
+fn set_named(range: &RangeSpec) -> Option<&str> {
+    match range {
+        RangeSpec::IndexSetRef { from, of: None } => Some(from),
+        _ => None,
+    }
+}
+
+/// How one index argument of a causal read relates to its axis, written in terms
+/// of the LAG, the cell being written less the index, so a positive lag is an
+/// earlier position.
 enum SelfIdx {
     /// The lag is exactly zero.
     Identity,
@@ -424,14 +535,20 @@ enum SelfIdx {
     Coefficient(i64),
 }
 
-fn classify_index(arg: &Expr, sym: &str, env: &SymbolBounds) -> SelfIdx {
-    let Some(Affine { coef, konst }) = affine_in_sym(arg, sym, env) else {
+fn classify_index(arg: &Expr, axis: &CellAxis, env: &SymbolBounds) -> SelfIdx {
+    let sym = axis.symbol.as_deref();
+    let affine = affine_in_sym(arg, sym.unwrap_or_default(), env).filter(|_| axis.even);
+    let Some(Affine { coef, konst }) = affine else {
         return SelfIdx::NotAffine;
     };
-    if coef != 1 {
+    if sym.is_some() && coef != 1 {
         return SelfIdx::Coefficient(coef);
     }
-    let Some((clo, chi)) = konst else {
+    let lag = |(lo, hi): (i64, i64)| {
+        let shift = axis.shift?;
+        Some((shift.checked_sub(hi)?, shift.checked_sub(lo)?))
+    };
+    let Some((lag_lo, lag_hi)) = konst.and_then(lag) else {
         // A lag whose sign could not be proved. Admitted as the recurrence
         // axis: it is not provably wrong, and the cells where it would be
         // ill-founded cannot be read (they are not published).
@@ -440,7 +557,6 @@ fn classify_index(arg: &Expr, sym: &str, env: &SymbolBounds) -> SelfIdx {
             max_lag: 0,
         };
     };
-    let (lag_lo, lag_hi) = (-chi, -clo);
     if lag_lo == 0 && lag_hi == 0 {
         return SelfIdx::Identity;
     }
@@ -453,7 +569,7 @@ fn classify_index(arg: &Expr, sym: &str, env: &SymbolBounds) -> SelfIdx {
     }
 }
 
-/// Classify the causal reads of `var`'s definition against its frame.
+/// Classify the causal reads of `var`'s definition against the axes of its cells.
 ///
 /// `frame_env` bounds the frame symbols themselves; each read's own scope is
 /// layered over it. `member_axis` names the member axis of a stacked
@@ -463,7 +579,7 @@ fn classify_index(arg: &Expr, sym: &str, env: &SymbolBounds) -> SelfIdx {
 pub(crate) fn classify_self_reads(
     reads: &[SelfRead<'_>],
     var: &str,
-    idx_names: &[String],
+    axes: &[CellAxis],
     frame_env: &SymbolBounds,
     member_axis: Option<(usize, i64)>,
 ) -> Result<Fold, SelfReadDefect> {
@@ -474,10 +590,10 @@ pub(crate) fn classify_self_reads(
         same_cell: Vec::new(),
     };
     for read in reads {
-        if read.args.len() != idx_names.len() {
+        if read.args.len() != axes.len() {
             return Err(SelfReadDefect::Arity {
                 supplied: read.args.len(),
-                axes: idx_names.len(),
+                axes: axes.len(),
             });
         }
         let mut env = frame_env.clone();
@@ -493,7 +609,7 @@ pub(crate) fn classify_self_reads(
                 }
                 return Err(SelfReadDefect::MemberSelect { d, hi });
             }
-            match classify_index(arg, &idx_names[d], &env) {
+            match classify_index(arg, &axes[d], &env) {
                 SelfIdx::Identity => {}
                 SelfIdx::Forward => return Err(SelfReadDefect::Forward { d }),
                 SelfIdx::NotAffine => return Err(SelfReadDefect::NotAffine { d }),
@@ -568,11 +684,10 @@ pub(crate) fn peers_read_at_cell<'a>(
             let mut env = frame_env.clone();
             env.extend(read.env.iter().map(|(k, v)| (k.clone(), *v)));
             read.args.len() == idx_names.len()
-                && read
-                    .args
-                    .iter()
-                    .zip(idx_names)
-                    .all(|(arg, sym)| matches!(classify_index(arg, sym, &env), SelfIdx::Identity))
+                && read.args.iter().zip(idx_names).all(|(arg, sym)| {
+                    let axis = CellAxis::own(sym);
+                    matches!(classify_index(arg, &axis, &env), SelfIdx::Identity)
+                })
         })
         .map(|read| read.target)
         .collect()

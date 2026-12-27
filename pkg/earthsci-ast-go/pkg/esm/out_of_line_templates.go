@@ -201,6 +201,9 @@ type expandMemoEntry struct {
 	changed bool
 	// origin is set on the entry of a reference whose expansion is a bare name.
 	origin *templateOrigin
+	// leafCall is the reference's callText when its expansion is a bare name or
+	// a literal.
+	leafCall string
 }
 
 // ---------------------------------------------------------------------------
@@ -227,6 +230,8 @@ type expander struct {
 	memo     expandMemo
 	// marks holds the answers of markArgumentArrays.
 	marks expandMemo
+	// inOperator counts the operator nodes around the one being expanded.
+	inOperator int
 }
 
 func (e *expander) expand(node any) (any, bool, error) {
@@ -307,6 +312,7 @@ func (e *expander) expand(node any) (any, bool, error) {
 			entry := expandMemoEntry{in: n, out: res, changed: true}
 			if e.shapeEnv != nil {
 				origin := originOf(newnode, e.named, e.shapeEnv)
+				origin.Call = callText(n)
 				switch root := res.(type) {
 				case map[string]any:
 					marked := cloneMapAny(root)
@@ -321,13 +327,22 @@ func (e *expander) expand(node any) (any, bool, error) {
 					}
 					entry.origin = &origin
 				}
+				if _, isNode := entry.out.(map[string]any); !isNode {
+					entry.leafCall = origin.Call
+				}
 			}
 			e.memo[key] = entry
 			return entry.out, true, nil
 		}
 		var out map[string]any
+		nested := 0
+		if isOperatorMap(n) {
+			nested = 1
+		}
 		for _, k := range sortedKeys(n) {
+			e.inOperator += nested
 			nv, ch, err := e.expand(n[k])
+			e.inOperator -= nested
 			if err != nil {
 				return nil, false, err
 			}
@@ -344,6 +359,9 @@ func (e *expander) expand(node any) (any, bool, error) {
 		}
 		if applied := e.appliedNamesOf(n); applied != nil {
 			out[appliedNamesKey] = applied
+		}
+		if leaves := e.leafCallsOf(n); leaves != nil {
+			out[leafCallsKey] = leaves
 		}
 		e.memo[key] = expandMemoEntry{in: n, out: out, changed: true}
 		return out, true, nil
@@ -460,7 +478,7 @@ func expandComponents(view map[string]any, mark bool) map[string]any {
 			if named == nil || awaits {
 				continue
 			}
-			res, err := expandTransform(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
+			res, err := expandAllMarked(entry, named, fmt.Sprintf("coupling[%d].transform", idx), scopedShapes)
 			if err == nil {
 				coupling[idx] = res
 			}

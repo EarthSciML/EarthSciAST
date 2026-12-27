@@ -20,6 +20,8 @@ REFUSAL_CODES = {
     "array_default_without_shape",
     "array_shape_mismatch",
     "assertion_coords_invalid",
+    "equation_count_mismatch",
+    "faq_bare_array_operand",
     "float32_unsupported",
     "indexed_definition_unsupported_form",
     "inline_array_shape_mismatch",

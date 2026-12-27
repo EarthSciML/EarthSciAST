@@ -1,0 +1,533 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionState",
+    "description": "Pieces that read states, beside state-free ones, and derivative equations that read the assembled array whole and by cell. `s` grows at rate 1 from 2 and `u[k]` at rate k from 3, so at t = 1 `s` is 3 and `u[k]` is 3 + k.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SplitDefinitionState": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 7.0
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2.0
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 3.0
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "cells": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "edge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "fixed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "whole": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        },
+        "bycell": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w",
+              1
+            ]
+          },
+          "rhs": "a"
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "w",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "s",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "cells",
+              1
+            ]
+          },
+          "rhs": 0.5
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "cells",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "edge",
+              1
+            ]
+          },
+          "rhs": "s"
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "edge",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "fixed",
+              1
+            ]
+          },
+          "rhs": "a"
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "fixed",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "whole"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "fixed"
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "bycell",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "fixed",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 1.0,
+              "expected": 7
+            },
+            {
+              "variable": "w[2]",
+              "time": 1.0,
+              "expected": 6
+            },
+            {
+              "variable": "w[3]",
+              "time": 1.0,
+              "expected": 9
+            },
+            {
+              "variable": "w[4]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "w[5]",
+              "time": 1.0,
+              "expected": 15
+            },
+            {
+              "variable": "cells[1]",
+              "time": 1.0,
+              "expected": 0.5
+            },
+            {
+              "variable": "cells[2]",
+              "time": 1.0,
+              "expected": 10
+            },
+            {
+              "variable": "cells[3]",
+              "time": 1.0,
+              "expected": 12
+            },
+            {
+              "variable": "cells[4]",
+              "time": 1.0,
+              "expected": 14
+            },
+            {
+              "variable": "cells[5]",
+              "time": 1.0,
+              "expected": 16
+            },
+            {
+              "variable": "edge[1]",
+              "time": 1.0,
+              "expected": 3
+            },
+            {
+              "variable": "edge[2]",
+              "time": 1.0,
+              "expected": 20
+            },
+            {
+              "variable": "edge[3]",
+              "time": 1.0,
+              "expected": 30
+            },
+            {
+              "variable": "edge[4]",
+              "time": 1.0,
+              "expected": 40
+            },
+            {
+              "variable": "edge[5]",
+              "time": 1.0,
+              "expected": 50
+            },
+            {
+              "variable": "whole[1]",
+              "time": 1.0,
+              "expected": 7
+            },
+            {
+              "variable": "whole[2]",
+              "time": 1.0,
+              "expected": 2
+            },
+            {
+              "variable": "whole[3]",
+              "time": 1.0,
+              "expected": 3
+            },
+            {
+              "variable": "whole[4]",
+              "time": 1.0,
+              "expected": 4
+            },
+            {
+              "variable": "whole[5]",
+              "time": 1.0,
+              "expected": 5
+            },
+            {
+              "variable": "bycell[1]",
+              "time": 1.0,
+              "expected": 14
+            },
+            {
+              "variable": "bycell[2]",
+              "time": 1.0,
+              "expected": 4
+            },
+            {
+              "variable": "bycell[3]",
+              "time": 1.0,
+              "expected": 6
+            },
+            {
+              "variable": "bycell[4]",
+              "time": 1.0,
+              "expected": 8
+            },
+            {
+              "variable": "bycell[5]",
+              "time": 1.0,
+              "expected": 10
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

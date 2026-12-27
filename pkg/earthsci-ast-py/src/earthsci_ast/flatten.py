@@ -2013,14 +2013,20 @@ def _indexed_definition_frame(
     return head, frame
 
 
+def _equations_per_target(equations: Iterable[Any]) -> Counter[str]:
+    """How many of ``equations`` write each unknown."""
+    return Counter(name for eq in equations for name in lhs_targets(eq.lhs))
+
+
 def _refuse_indexed_extent_mismatch(model: Model, index_sets: dict[str, Any] | None) -> None:
-    """``array_shape_mismatch`` for an indexed definition whose frame does not
-    range over its array's declared extents (esm-spec §6.3.1)."""
+    """``array_shape_mismatch`` for an indexed definition that is the only equation
+    of its array and does not range over the declared extents (esm-spec §6.3.1)."""
     states = set(ode_states(model))
     unknowns = {n: v for n, v in model.variables.items() if v.type == "unknown"}
+    writing = _equations_per_target(model.equations)
     for eq in model.equations:
         found = _indexed_definition_frame(eq.lhs, unknowns, states)
-        if found is None:
+        if found is None or writing[found[0]] > 1:
             continue
         shape = unknowns[found[0]].shape
         mismatch = indexed_observed_extent_mismatch(found[0], shape, eq.lhs, index_sets)
@@ -2038,28 +2044,42 @@ def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
     elimination substitutes indexed reads, and a per-cell right-hand side under
     an indexed left-hand side matches no driver case. The build rewrites the
     spelling once, before any of its passes look, so both spellings give one
-    answer (issue #232). Returns ``flat`` itself when nothing matches.
+    answer (issue #232). An equation that writes some of the array's cells, or
+    visits them in another order, keeps its left-hand side, and so does one whose
+    right-hand side reads the frame inside an array: the balance check reads its
+    region (§4.9.4), and
+    :func:`earthsci_ast.piecewise_definitions.combine_piecewise_definitions`
+    writes the whole definition. Returns ``flat`` itself when nothing matches.
     """
+    from .piecewise_definitions import cell_expression
+    from .region_cover import declared_space
+
+    index_sets = flat.index_sets or {}
+    writing = _equations_per_target(flat.equations)
     unknowns = {**flat.state_variables, **flat.observed_variables}
     states = _integrated_state_names(flat)
     equations: list[FlattenedEquation] = []
     changed = False
     for eq in flat.equations:
         found = _indexed_definition_frame(eq.lhs, unknowns, states)
+        if found is not None and (
+            writing[found[0]] > 1
+            or cell_expression(eq.lhs, eq.rhs) is not None
+            or any(
+                isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+                for r in eq.lhs.ranges.values()
+            )
+            or None
+            not in (
+                region := lhs_region(eq.lhs, index_sets),
+                space := declared_space(unknowns[found[0]].shape, index_sets),
+            )
+            and region != space
+        ):
+            found = None
         if found is not None:
             head, frame = found
             shell = eq.lhs
-            if any(
-                isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
-                for r in shell.ranges.values()
-            ):
-                from .expression import UnsupportedConstructError  # imports this module
-
-                raise UnsupportedConstructError(
-                    "indexed definition",
-                    f"of '{head}' over a stepped range, which defines some of its cells,",
-                    "Python array interpreter",
-                )
 
             # A per-cell body takes the LHS's own frame, so the definition
             # denotes the whole array exactly as the bare spelling would.

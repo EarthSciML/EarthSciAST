@@ -515,12 +515,30 @@
     {
       "id": "conf.5.36.2.bare-index-refused",
       "section": "5.36.2",
-      "quote": "Any other bare-index definition of an observed MUST be **refused** with `indexed_definition_unsupported_form`",
+      "quote": "Any other bare-index equation with a subscript symbol, when it is the only one defining an observed, MUST be **refused** with `indexed_definition_unsupported_form`",
       "class": "semantic",
       "phase": 5,
       "area": "diagnostics",
       "note": "A bare index(V, k...) ~ rhs runs only when V is named directly, every subscript is a plain symbol, rhs is a faq whose output_idx lists those symbols in order and the count matches V's rank; otherwise it is refused with indexed_definition_unsupported_form, or unbound_index_symbol when a subscript is bound by no faq.",
       "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59): the right-hand output_idx binds the symbol anywhere in the left-hand subscripts, so the offset fixture is valid and refused at build (pinned by tests/valid/bare_index_offset_subscript.esm); the exemption now names a `distinct` producer."
+    },
+    {
+      "id": "conf.5.36.3.pieces-run-or-refused",
+      "section": "5.36.3",
+      "quote": "Every executing binding MUST run them as the one array they denote, and MUST refuse pieces that leave a cell unwritten or write one twice with `equation_count_mismatch`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-171 ruling 2026-12-23; esm-spec §6.3.1 and §4.9.4 hold the rule. Pinned by the split_definition_* fixtures of tests/conformance/broadcast_alignment."
+    },
+    {
+      "id": "conf.5.36.3.pieces-self-reads-validated",
+      "section": "5.36.3",
+      "quote": "`validate()` MUST accept a piece whose self-reads are earlier than the cell it writes, whatever symbol or offset its left-hand side uses, and MUST refuse one that reads that cell or a later one with `recurrence_not_wellfounded`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "esm-spec §4.3.1.1 holds the rule. Accepted: split_definition_recurrence_* of tests/conformance/broadcast_alignment. Refused: the indexed_lhs_* cases of tests/conformance/recurrence/rejections.json."
     },
     {
       "id": "conf.5.37.2.unrecognised-token-fails",
