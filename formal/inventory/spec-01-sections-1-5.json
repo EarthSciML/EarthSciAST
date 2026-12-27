@@ -202,7 +202,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "An n-ary +, - or * evaluates to the left fold of the binary operation over its operands in the order written (a one-operand - is negation)."
+      "note": "An n-ary +, - or * evaluates to the left fold of the binary operation over its operands in the order written (a one-operand - is negation). Python's `jax` compiler keeps this order and is held to a tolerance instead of the bits."
     },
     {
       "id": "spec.4.2.nary-no-reassociation",
@@ -265,7 +265,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is within one binary64 step of the correctly rounded result where its result is finite and it is defined, so two bindings' results are at most two steps apart (rulings 2026-12-17 and 2026-12-18, Q-119)."
+      "note": "In binary64 every elementary function other than sqrt, abs, sign, floor, ceil, min, max and `^` is within one binary64 step of the correctly rounded result where its result is finite and it is defined, so two bindings' results are at most two steps apart (rulings 2026-12-17 and 2026-12-18, Q-119). Python's `jax` compiler is exempt and has the looser bounds §4.2 tabulates."
     },
     {
       "id": "spec.4.2.elementary-admissible-result",
@@ -283,7 +283,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "scalar",
-      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt (Q-123, ruled 2026-12-19: Go validates documents and does not run models). Rust XLA CPU power with a subnormal operand or correctly rounded subnormal result is exempt."
+      "note": "`^` is within 10 binary64 steps of the correctly rounded result; two implementations may differ by the sum of their bounds (ruling 2026-12-18, Q-119). Go's math.Pow is exempt (Q-123, ruled 2026-12-19: Go validates documents and does not run models). Rust XLA CPU power with a subnormal operand or correctly rounded subnormal result is exempt, and so is any operation of Python's `jax` compiler on a CPU."
     },
     {
       "id": "spec.4.2.ieee-special-values",

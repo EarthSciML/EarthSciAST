@@ -197,6 +197,11 @@ mod index;
 mod known;
 mod rules;
 mod scatter;
+mod short_pattern;
+#[cfg(test)]
+pub(crate) use known::KNOWN_MAX_ELEMS;
+#[cfg(test)]
+pub(crate) use short_pattern::table_segs;
 mod sparse_contraction;
 #[cfg(test)]
 pub(crate) use sparse_contraction::{set_kept_permille, with_kept_permille};
@@ -284,6 +289,9 @@ struct IndexRead<'r> {
     src_origin: &'r [i64],
     mapped: &'r [Option<(usize, AxisIndex)>],
     fixed_raw: &'r [(usize, i64)],
+    /// Per output axis, the subscript at each of its positions where a
+    /// build-time table maps it (`short_pattern`); empty when none does.
+    tables: &'r [Option<Vec<i64>>],
     data_axis: Option<usize>,
 }
 
@@ -2087,9 +2095,10 @@ impl<'m> TapeBuilder<'m> {
             let mut missing: Vec<i64> = Vec::new();
             let mut run: Option<(usize, usize, i64)> = None; // (out start, len, src start)
             for p in 0..bx.shape[a] {
-                let g = match ax {
-                    AxisIndex::Affine(k) => bx.lo[a] + p as i64 + k,
-                    AxisIndex::Wrap { k, period, lo } => {
+                let g = match (read.tables.get(a).and_then(Option::as_ref), ax) {
+                    (Some(at), _) => at[p],
+                    (None, AxisIndex::Affine(k)) => bx.lo[a] + p as i64 + k,
+                    (None, AxisIndex::Wrap { k, period, lo }) => {
                         wrap_subscript(bx.lo[a], p as i64, (*k, *lo, *period))
                     }
                 };

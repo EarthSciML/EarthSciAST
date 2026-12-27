@@ -88,16 +88,20 @@ names a `join` spells.
 function _structural_params(body, params; joins::Bool = true)::Set{String}
     P = Set{String}(params)
     out = Set{String}()
-    _structural_walk!(out, body, P, true, joins)
+    _structural_walk!(out, body, P, true; joins)
     return out
 end
 
-function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool, joins::Bool)
+# Without `dense_bounds`, the bounds of a dense `ranges` entry are operands too,
+# which leaves the scalar fields.
+function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool;
+        dense_bounds::Bool = true, joins::Bool = true
+    )
     if x isa AbstractString
         (!operand && String(x) in P) && push!(out, String(x))
     elseif _is_array(x)
         for v in x
-            _structural_walk!(out, v, P, operand, joins)
+            _structural_walk!(out, v, P, operand; dense_bounds, joins)
         end
     elseif _is_object(x)
         op = _raw_get(x, "op")
@@ -105,14 +109,22 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool, j
         for (k, v) in pairs(x)
             ks = string(k)
             if ks == "op" || (ks == "name" && ops == APPLY_EXPRESSION_TEMPLATE_OP) ||
-                    (ks == "join" && !joins)
+                    (ks == "join" && !joins && op !== nothing)
                 continue
             elseif ks == "bindings" && ops == APPLY_EXPRESSION_TEMPLATE_OP && _is_object(v)
                 for (_, bvv) in pairs(v)
-                    _structural_walk!(out, bvv, P, true, joins)
+                    _structural_walk!(out, bvv, P, true; dense_bounds, joins)
+                end
+            elseif ks == "attrs" && _is_object(v)
+                for (_, value) in pairs(v)
+                    _structural_walk!(out, value, P, false; dense_bounds, joins)
+                end
+            elseif ks == "ranges" && _is_object(v)
+                for (_, entry) in pairs(v)
+                    _structural_walk!(out, entry, P, !dense_bounds && _is_array(entry); dense_bounds, joins)
                 end
             else
-                _structural_walk!(out, v, P, _is_operand_field(x, ks), joins)
+                _structural_walk!(out, v, P, _is_operand_field(x, ks); dense_bounds, joins)
             end
         end
     end

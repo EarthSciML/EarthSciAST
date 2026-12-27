@@ -1,0 +1,174 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "admitted",
+    "description": "Valid: `literal` passes a name for `S`; `operand` passes a call for a parameter that is only an operand; `bound` passes a call for the bound of a dense range; `leaf` calls `which` as an operator, which writes its body, the name `cells`, in place of the call (esm-spec §9.6.3 constraint 5)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "literal": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Sums over cells"
+        },
+        "operand": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Sums over cells"
+        },
+        "bound": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Sums the first two"
+        },
+        "leaf": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Sums over cells"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "literal",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "a",
+              "S": "cells"
+            }
+          }
+        },
+        {
+          "lhs": "operand",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "array",
+                "bindings": {}
+              },
+              "S": "cells"
+            }
+          }
+        },
+        {
+          "lhs": "bound",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "first",
+            "bindings": {
+              "v": "a",
+              "n": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "two",
+                "bindings": {}
+              }
+            }
+          }
+        },
+        {
+          "lhs": "leaf",
+          "rhs": {
+            "op": "total",
+            "args": [
+              "a",
+              {
+                "op": "which",
+                "args": []
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        },
+        "array": {
+          "params": [],
+          "body": "a"
+        },
+        "two": {
+          "params": [],
+          "body": 2
+        },
+        "first": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                "n"
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,266 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "DefinitionOperandOfComputedDefinition",
+    "description": "A definition with operands placed by position: an operand that a definition computes from a literal array repeats as one written in place does (esm-spec §4.3.4 rule 2).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "DefinitionOperandOfComputedDefinition": {
+      "operators": {
+        "profile": {
+          "params": [],
+          "body": {
+            "op": "const",
+            "args": [],
+            "value": [
+              10,
+              20,
+              30,
+              40
+            ]
+          }
+        },
+        "scaled": {
+          "params": [
+            "factor"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "factor",
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  10,
+                  20,
+                  30,
+                  40
+                ]
+              }
+            ]
+          }
+        },
+        "sum": {
+          "params": [],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  [
+                    1,
+                    2,
+                    3
+                  ]
+                ]
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "profile",
+                "bindings": {}
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "h_scaled": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        },
+        "h_sum": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "h_scaled",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled",
+            "bindings": {
+              "factor": 3
+            }
+          }
+        },
+        {
+          "lhs": "h_sum",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "sum",
+                "bindings": {}
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "tolerance": {
+            "rel": 1e-09,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "h_scaled[1,1]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "h_scaled[1,2]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "h_scaled[1,3]",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "h_scaled[2,1]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "h_scaled[2,2]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "h_scaled[2,3]",
+              "time": 0.0,
+              "expected": 60.0
+            },
+            {
+              "variable": "h_scaled[3,1]",
+              "time": 0.0,
+              "expected": 90.0
+            },
+            {
+              "variable": "h_scaled[3,2]",
+              "time": 0.0,
+              "expected": 90.0
+            },
+            {
+              "variable": "h_scaled[3,3]",
+              "time": 0.0,
+              "expected": 90.0
+            },
+            {
+              "variable": "h_scaled[4,1]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_scaled[4,2]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_scaled[4,3]",
+              "time": 0.0,
+              "expected": 120.0
+            },
+            {
+              "variable": "h_sum[1,1]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "h_sum[1,2]",
+              "time": 0.0,
+              "expected": 24.0
+            },
+            {
+              "variable": "h_sum[1,3]",
+              "time": 0.0,
+              "expected": 26.0
+            },
+            {
+              "variable": "h_sum[2,1]",
+              "time": 0.0,
+              "expected": 42.0
+            },
+            {
+              "variable": "h_sum[2,2]",
+              "time": 0.0,
+              "expected": 44.0
+            },
+            {
+              "variable": "h_sum[2,3]",
+              "time": 0.0,
+              "expected": 46.0
+            },
+            {
+              "variable": "h_sum[3,1]",
+              "time": 0.0,
+              "expected": 62.0
+            },
+            {
+              "variable": "h_sum[3,2]",
+              "time": 0.0,
+              "expected": 64.0
+            },
+            {
+              "variable": "h_sum[3,3]",
+              "time": 0.0,
+              "expected": 66.0
+            },
+            {
+              "variable": "h_sum[4,1]",
+              "time": 0.0,
+              "expected": 82.0
+            },
+            {
+              "variable": "h_sum[4,2]",
+              "time": 0.0,
+              "expected": 84.0
+            },
+            {
+              "variable": "h_sum[4,3]",
+              "time": 0.0,
+              "expected": 86.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

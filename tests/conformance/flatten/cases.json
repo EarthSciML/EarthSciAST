@@ -19795,6 +19795,172 @@
       "lifted_shapes": {}
     },
     {
+      "id": "call_in_scalar_field_admitted",
+      "tier": "call_in_scalar_field",
+      "fixture": "conformance/expression_templates/call_in_scalar_field/admitted.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "M.a",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.literal",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.operand",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.bound",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.leaf",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": "M.literal",
+          "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.operand",
+          "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.bound",
+          "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": [1, 2]}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": [1, 2]}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.leaf",
+          "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["M.a"], "output_idx": [], "expr": {"op": "index", "args": ["M.a", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "total",
+        "which",
+        "array",
+        "two",
+        "first"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "couple_replacement_array",
       "tier": "coupled",
       "fixture": "conformance/flatten/fixtures/couple_replacement_array.esm",

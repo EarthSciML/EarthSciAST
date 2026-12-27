@@ -184,6 +184,14 @@ end
         @test node.join[1] == [("o", "sourceType"), ("src", "sourceType")]
     end
 
+    @testset "a range symbol named join keeps its source literal" begin
+        body = Dict(
+            "op" => "sum", "expr" => "axis",
+            "ranges" => Dict("join" => Dict("from" => "axis"))
+        )
+        @test ESS._structural_params(body, ["axis"]; joins = false) == Set(["axis"])
+    end
+
     @testset "a call whose argument a join names stays a reference" begin
         # The body reads `x` and `w` as operands and names them in the join's
         # overlap. Both take the prefix, so one spelling serves them, directly

@@ -7,18 +7,30 @@
   "reference_compiler": "interpreter",
   "bindings_required": [
     "julia",
+    "python",
     "rust"
   ],
   "scope_excluded": {
     "go": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md \u00a73, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
     "typescript": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md \u00a73, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
-    "python": "Python's run-time gather rounds a half to even (`np.rint`, `round`) and lets NumPy wrap a subscript of 0 or below to the far end of the axis, so it disagrees with this tier on every half and on every non-finite subscript. A known divergence, recorded here rather than gated, until Python's gather takes the same rule."
+    "python": {
+      "compilers": [
+        "interpreter",
+        "native"
+      ],
+      "reason": "The NumPy run-time gather behind these two compilers rounds a half to even (`np.rint`, `round`) and lets NumPy wrap a subscript of 0 or below to the far end of the axis, so it disagrees with this tier on every half and on every non-finite subscript. A known divergence, recorded here rather than gated, until that gather takes the same rule. `jax` has a gather of its own, which follows the rule, and is held to it."
+    }
   },
   "integrators": {
     "julia": {
       "algorithm": "Tsit5",
       "reltol": 1e-12,
       "abstol": 1e-14
+    },
+    "python": {
+      "method": "LSODA",
+      "rtol": 1e-12,
+      "atol": 1e-14
     },
     "rust": {
       "solver": "Erk",
@@ -47,6 +59,9 @@
         "julia": [
           "interpreter",
           "native"
+        ],
+        "python": [
+          "jax"
         ],
         "rust": [
           "interpreter",

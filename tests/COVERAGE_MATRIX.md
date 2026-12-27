@@ -46,8 +46,8 @@ This document maps ESM format specifications to test fixtures to ensure complete
 | **Analysis** | Expression graphs | Required | Required | Required | Required | Required | ✅ `conformance/graph/cases.json` (generated; driven by all five bindings) |
 | **Simulation** | ODE solving | — | Required | — | Required | — | ❌ Missing simulation fixtures |
 | **Simulation** | Event handling | — | Required | — | Required | — | ❌ Missing |
-| **Simulation** | Range-restricted rhs: operator selection, tiles, lanes (API_SPEC §5.8, CONFORMANCE_SPEC §5.50) | — | Refuses (`compiler_unavailable`) | Required (native) | Required (native) | — | ✅ `conformance/range_restricted_rhs/` (manifest-driven; bitwise against each binding's whole-domain `select`) |
-| **Simulation** | Public thread-safe rhs: program, workspace, epoch-stamped forcing set, parameter vector, run-time array parameters (API_SPEC §5.8, CONFORMANCE_SPEC §5.51) | — | Refuses (`compiler_unavailable`) | Required (native) | Required (native) | — | ✅ `conformance/public_rhs_program/` (manifest-driven; bitwise against each binding's existing evaluation and its own serial results) |
+| **Simulation** | Range-restricted rhs: operator selection, tiles, lanes (API_SPEC §5.8, CONFORMANCE_SPEC §5.50) | — | Required (`jax`) | Required (native) | Required (native) | — | ✅ `conformance/range_restricted_rhs/` (manifest-driven; against each binding's whole-domain `select`, bitwise under `native`) |
+| **Simulation** | Public thread-safe rhs: program, workspace, epoch-stamped forcing set, parameter vector, run-time array parameters (API_SPEC §5.8, CONFORMANCE_SPEC §5.51) | — | Required (`jax`) | Required (native) | Required (native) | — | ✅ `conformance/public_rhs_program/` (manifest-driven; against each binding's existing evaluation, bitwise under `native`, and bitwise against its own serial results) |
 | **Full** | MTK conversion | — | — | — | Required | — | ❌ Missing |
 | **Full** | Coupled systems | — | — | — | Required | — | ❌ Missing |
 
@@ -158,7 +158,7 @@ Based on libraries spec Section 3.4:
 | `conformance/mount_element_type/reaction_f64_unspecified.esm`, `reaction_f64_legacy.esm` | All bindings refuse a `"Float64"` reaction-system leaf under an unspecified root with a message naming the fix, and load it under an esm 2.3.0 root. |
 | `conformance/precision_source/key_comparison.esm` | All bindings report `key_precision_unspecified` on the validation result's non-unit `warnings`. |
 | `conformance/operator_param_unread/unread_param.esm` | All bindings report `operator_param_unread` on the validation result's non-unit `warnings` for each definition parameter the body never names, and only those. |
-| `conformance/precision_source/rounding.esm` | Rust checks exact per-operation rounding, flat precision slots, typed state buffers, and declared, legacy, mixed and key variants on the official RHS paths. |
+| `conformance/precision_source/rounding.esm` | Rust checks exact per-operation rounding, flat precision slots, typed state buffers, and declared, legacy, mixed and key variants on the official RHS paths. Python asserts the derivative per working precision under `jax`, and the refusal of a binary32 key that is not exact. |
 
 ### Progress Tracking
 
