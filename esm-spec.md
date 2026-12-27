@@ -3854,7 +3854,10 @@ cell. Each left-hand side is one of:
 
 The right-hand side is a value per cell, in which the left-hand side's symbols
 name the cell, or an array, whose axes align with the left-hand `faq`'s
-`output_idx` (§4.3.4: by index set, or by position). One equation of the second
+`output_idx` (§4.3.4: by index set, or by position, in the order the left-hand
+side's ranges run). Those symbols name the cell written inside such an array too,
+unless a node there binds them: `faq{k in 2..5}(w[k]) ~ faq{i in 1..4}(10*i + k)`
+gives `w[k]` the value `10*(k - 1) + k`. One equation of the second
 form that writes every cell of the array, in another axis order or from another
 origin, runs by the same rule. The cells of a piece MAY read cells of `V` that other
 cells define: the whole is then a recurrence (§4.3.1.1) and is well founded or

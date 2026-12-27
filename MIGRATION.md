@@ -1671,6 +1671,9 @@ whatever `esm` they declare. Each topic below is its own list.
 - `semantics`: several equations with indexed left sides that cover an array
   once now define that one array, stepped ranges and self-reads included. They
   used to be refused.
+- `semantics`: a symbol of an indexed left side names the cell written inside a
+  right-hand array too, unless a node there binds it. Such a right-hand side used
+  to be refused or to fail.
 - `semantics`: an array without index sets that is the whole right-hand side is
   placed by position as an operand is: an axis of one element repeats, and
   missing trailing axes repeat. It used to be refused with

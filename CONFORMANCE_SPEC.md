@@ -5964,8 +5964,9 @@ left-hand side uses, and MUST refuse one that reads that cell or a later one wit
 
 **Gate.** The `split_definition_*` fixtures of
 `tests/conformance/broadcast_alignment/`: values worked by hand in every executing
-binding under both compilers, and in the Lean model for the state-free ones; and the
-refusals `split_definition_gap`, `split_definition_overlap` and
+binding under both compilers, and in the Lean model for the state-free ones; the
+`indexed_rhs_reads_cell*` fixtures there, whose right-hand arrays read the left-hand
+side's symbol; the refusals `split_definition_gap`, `split_definition_overlap` and
 `split_definition_stepped_overlap`; and the `indexed_lhs_*` cases of
 `tests/conformance/recurrence/rejections.json`.
 
