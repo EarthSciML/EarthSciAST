@@ -646,12 +646,22 @@ pub(super) fn follow_merges(
     // Another operator model may already read an instance that is not made yet.
     let read = models.follow(made);
     let mut renames = IndexMap::new();
+    if made.is_empty() {
+        return Ok(renames);
+    }
     for expansion in expansions {
+        if !expansion
+            .states
+            .iter()
+            .any(|state| made.contains_key(state))
+        {
+            continue;
+        }
         let b = blocks
             .iter()
             .position(|block| block.name == expansion.operator)
             .expect("an expansion names a block");
-        let mut states: Vec<String> = expansion
+        let mut survivors: HashSet<String> = expansion
             .states
             .iter()
             .filter(|state| !made.contains_key(*state))
@@ -665,7 +675,7 @@ pub(super) fn follow_merges(
                 continue;
             };
             check_scope(&expansion.operator, survivor, &blocks[b])?;
-            let repeats = states.contains(survivor);
+            let repeats = !survivors.insert(survivor.clone());
             let (operator, unknowns) = (&expansion.operator, &expansion.unknowns);
             for (name, _) in unknowns.iter().filter(|(_, observed)| **observed) {
                 let gone = instance_name(operator, name, state);
@@ -675,10 +685,9 @@ pub(super) fn follow_merges(
                 renames.insert(gone, instance_name(operator, name, survivor));
             }
             *state = survivor.clone();
-            states.push(survivor.clone());
         }
-        let mut seen = HashSet::new();
-        expansion.states.retain(|state| seen.insert(state.clone()));
+        // Keep the first occurrence of each survivor in document order.
+        expansion.states.retain(|state| survivors.remove(state));
         if !dropped.is_empty() {
             blocks[b].equations.retain(|fe| {
                 compose_dependent(&fe.eq.lhs).is_none_or(|name| !dropped.contains(name))
@@ -1053,4 +1062,22 @@ pub(super) fn resolve_coupling(
     let mut file = file.clone();
     file.coupling = Some(out);
     Ok(Some(file))
+}
+
+#[test]
+fn follow_merges_skips_unaffected_blocks() {
+    let mut expansions = [Expansion {
+        operator: "Transport".into(),
+        states: vec!["A₊x".into()],
+        unknowns: IndexMap::new(),
+    }];
+    for made in [
+        IndexMap::new(),
+        IndexMap::from([("B₊y".into(), "A₊x".into())]),
+    ] {
+        // No block lookup is needed unless a state in this expansion changes.
+        let renames = follow_merges(&mut expansions, &made, &mut []).unwrap();
+        assert!(renames.is_empty());
+        assert_eq!(expansions[0].states, ["A₊x"]);
+    }
 }
