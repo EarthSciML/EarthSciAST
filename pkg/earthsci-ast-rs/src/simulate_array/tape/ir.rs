@@ -2810,15 +2810,16 @@ impl FaultCand {
         cond: &mut impl FnMut(&Operand, Option<(&[usize], &[usize])>) -> f64,
         missed: &mut impl FnMut(SlotId) -> bool,
     ) -> Option<(FaultOrderKey, String)> {
-        if self.read.is_some_and(|s| !missed(s)) {
-            return None;
-        }
         // Scalars first, outermost first: an inner condition may sit in a
         // branch an outer scalar one skipped, and is read only past it.
         for pc in self.path.iter().filter(|pc| !pc.array) {
             if (cond(&pc.op, None) != 0.0) != pc.want {
                 return None;
             }
+        }
+        // A skipped scalar branch may never have written the gather slot.
+        if self.read.is_some_and(|s| !missed(s)) {
+            return None;
         }
         // A nested whole evaluation is the same at every reached cell of
         // its parent. Place its faults at the first cell that admits it.

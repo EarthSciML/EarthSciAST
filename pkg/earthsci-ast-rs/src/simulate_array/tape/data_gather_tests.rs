@@ -370,6 +370,47 @@ fn guarded_run_time_subscript_faults_only_where_taken() {
     }
 }
 
+#[test]
+fn guarded_gather_checks_scalar_then_misses_before_walking_cells() {
+    let pos = json!({"op": ">", "args": [idx(json!("u"), &[json!("i")]), 0.0]});
+    let inner = json!({"op": "ifelse", "args": [pos, idx(json!("C"), &[state_sub(2)]), 0.0]});
+    let body = json!({"op": "ifelse", "args": ["enabled", inner, 0.0]});
+    let compiled = compile(doc(
+        json!({
+            "u": {"type": "unknown", "shape": ["i"]},
+            "enabled": {"type": "parameter", "default": 1.0},
+            "C": {"type": "unknown", "shape": ["c"]}
+        }),
+        vec![
+            json!({"lhs": "C", "rhs": lit(&[1.0, 2.0])}),
+            d_eq("u", 2, body),
+        ],
+    ));
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
+    let scan = &prog.tables.fault_scans[0];
+    let faults = &prog.tables.faults;
+    for (enabled, missed) in [(false, false), (true, false), (true, true)] {
+        let mut walked = false;
+        let first = scan.first(
+            faults,
+            |_, at| {
+                if at.is_some() {
+                    assert!(missed, "walked cells of a clean gather");
+                    walked = true;
+                    return 0.0;
+                }
+                f64::from(enabled)
+            },
+            |_| {
+                assert!(enabled, "inspected a skipped gather");
+                missed
+            },
+        );
+        assert!(first.is_none());
+        assert_eq!(walked, missed);
+    }
+}
+
 /// Several guarded reads of two tables in one rule. The scan checks only the
 /// reads that met a subscript outside their table: with one outside only where
 /// no branch reads it nothing faults, and among several that are read the
