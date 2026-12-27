@@ -17,11 +17,9 @@ package esm
 //     invoked per component from lowerExpressionTemplatesOrdered);
 //  5. the §9.6.3 fixpoint on fully-concrete trees.
 //
-// Round-trip is Option A, which expands CALL SITES and does NOT delete
-// DECLARATIONS (esm-spec §9.6.4 rule 5). `operator_imports` is an
-// import directive consumed by the fixpoint and does not survive parse → emit;
-// the `apply_operator` call sites it lowers do not survive either.
-// But a top-level `operators` registry and a top-level
+// `operator_imports` is an import directive consumed by the fixpoint and does not
+// survive parse → emit; the imported definitions a component uses are saved in
+// its own `operators` (esm-spec §9.6.4 rule 5). A top-level `operators` registry and a top-level
 // `metaparameters` block are DECLARATIONS — peers of `index_sets` — and they
 // survive VERBATIM: a template-library file MUST round-trip to itself.
 //

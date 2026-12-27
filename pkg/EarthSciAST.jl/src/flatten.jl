@@ -1030,9 +1030,13 @@ function _flatten_for_build(
     _refuse_parameter_definitions(flat.equations, flat.parameters)
     # The compiler diagnoses a full-field indexed definition with incompatible
     # extents before it rewrites that definition. Preserve that diagnostic if
-    # the same definition also fails the region cover check.
-    for eq in flat.equations
-        _indexed_observed_lhs(
+    # the same definition also fails the region cover check. The equations of an
+    # array defined in pieces each write some of it, so the cover is their defect.
+    targets = map(_piece_target, flat.equations)
+    written = Dict{Union{Nothing, String}, Int}()
+    foreach(name -> written[name] = get(written, name, 0) + 1, targets)
+    for (eq, name) in zip(flat.equations, targets)
+        written[name] == 1 && _indexed_observed_lhs(
             eq.lhs, flat.observed_variables, keys(flat.observed_variables), flat.index_sets
         )
     end

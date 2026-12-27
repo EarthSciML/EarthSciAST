@@ -132,7 +132,7 @@ describe('one operator type (esm 2.4.0, esm-spec §9.6.12)', () => {
     })
   })
 
-  describe.each(['captured_free_name', 'call_in_scalar_field'])(
+  describe.each(['captured_free_name', 'captured_argument', 'call_in_scalar_field'])(
     '%s: calls refused for what the called body does (esm-spec §9.6.3)',
     (dir) => {
       const at = (name: string) => conf(dir, name)

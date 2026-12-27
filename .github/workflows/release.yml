@@ -138,7 +138,9 @@ jobs:
       cli-name: esm-cli
       # `esm` with `esio`, so the downloaded binary can read the parquet,
       # netcdf and zarr files a document's `data_sources` name (issue #530).
-      cli-bins: pkg/earthsci-ast-rs/cli:esm:esio pkg/earthsci-narrative:esm-narrative
+      # Keep shared versions aligned in both Cargo.lock files. With esio enabled
+      # for both tools, Cargo can reuse the optimized AST and solver crates.
+      cli-bins: pkg/earthsci-ast-rs/cli:esm:esio pkg/earthsci-narrative:esm-narrative:esio
       install-notes: |
         ```
         using Pkg; Pkg.add("EarthSciAST")   # Julia

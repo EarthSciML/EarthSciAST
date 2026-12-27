@@ -152,22 +152,26 @@ private def joinNames (clause : Json) : List String :=
   let overlap := (field clause "overlap").getD .null
   columns ++ names (field overlap "src_env") ++ names (field overlap "tgt_env")
 
+/-- What a node reads: its operands, the bounds of its dense ranges, the names in
+its `join` clauses and the binding values of a reference. -/
+private def readOperands (entries : Values) : List Json :=
+  entries.flatMap fun (key, value) => match key, value with
+    | "args", .arr items | "values", .arr items => items
+    | "bindings", .obj items => items.map (·.2)
+    | "ranges", .obj items => items.flatMap fun
+      | (_, .arr bounds) => bounds
+      | _ => []
+    | "join", .arr clauses => (clauses.flatMap joinNames).map .str
+    | _, _ => if ["expr", "filter", "key", "lower", "upper", "values"].contains key then [value] else []
+
 /-- The names an expression reads and does not bind itself. A binding value of a
 nested reference is a read. -/
 private partial def freeNames : Json → List String
   | .str name => [name]
   | tree@(.obj entries) =>
     if (field tree "op").isNone then [] else
-      let read := entries.flatMap fun (key, value) => match key, value with
-        | "args", .arr items | "values", .arr items => items.flatMap freeNames
-        | "bindings", .obj items => items.flatMap (freeNames ·.2)
-        | "ranges", .obj items => items.flatMap fun
-          | (_, .arr bounds) => bounds.flatMap freeNames
-          | _ => []
-        | "join", .arr clauses => clauses.flatMap joinNames
-        | _, _ => if ["expr", "filter", "key", "lower", "upper", "values"].contains key then freeNames value else []
       let bound := loopNames entries
-      read.filter (!bound.contains ·)
+      ((readOperands entries).flatMap freeNames).filter (!bound.contains ·)
   | _ => []
 
 /-- Refuse a use of `rule` when a symbol of `loops`, those bound around the use,
@@ -224,6 +228,126 @@ private def Arguments.loops (arguments : Arguments) (loops : List String) : List
   loops.map fun symbol => match (arguments.instanceArgs.lookup symbol).bind (·.literal) with
     | some (.str name) => name
     | _ => symbol
+
+/-- The definition whose body reads a parameter inside a loop, and the parameter. -/
+private abbrev ArgumentOrigin := String × String
+
+/-- A loop around a read. -/
+private structure Loop where
+  name : String
+  /-- The parameter that names it, of the definition whose body holds the
+  expression; `none` for a loop that body names itself. -/
+  namedBy : Option String := none
+  /-- The parameter that brought the read into it; `none` for a loop of the
+  expression. -/
+  origin : Option ArgumentOrigin := none
+  deriving Inhabited
+
+/-- A name the expansion of an expression reads. -/
+private structure Read where
+  name : String
+  /-- It is a parameter of the definition whose body holds the expression. -/
+  isParam : Bool
+  /-- The loops around it in the expression and in the bodies it is passed to. -/
+  loops : List Loop
+  /-- Loops surrounding every occurrence of this read. -/
+  always : List String := []
+  /-- A body supplied this name, so the caller cannot pass it as an index. -/
+  hidden : Bool := false
+  deriving Inhabited
+
+/-- What the expansion of an expression reads, and the names that calls in it
+pass into a loop of the same name (§9.6.3 constraint 5, "Captured arguments"). -/
+private structure Landing where
+  reads : List Read := []
+  captured : List (String × ArgumentOrigin) := []
+  deriving Inhabited
+
+/-- The first loop of each name and namer. -/
+private def distinctLoops (loops : List Loop) : List Loop :=
+  loops.foldl (init := []) fun kept loop =>
+    if kept.any fun other => other.name == loop.name && other.namedBy == loop.namedBy then kept
+    else kept ++ [loop]
+
+/-- Keep the first origin for each name, even through repeated calls in a DAG. -/
+private def mergeCaptures (hits : List (String × ArgumentOrigin)) : List (String × ArgumentOrigin) :=
+  hits.foldl (init := []) fun kept hit =>
+    if kept.any (·.1 == hit.1) then kept else kept ++ [hit]
+
+/-- Union the possible loops and intersect the guaranteed ones across reads. -/
+private def mergeReads (reads : List Read) : List Read :=
+  reads.foldl (init := []) fun merged read =>
+    let same (other : Read) := other.name == read.name && other.isParam == read.isParam && other.hidden == read.hidden
+    if merged.any same then merged.map fun other =>
+      if same other then { other with
+        loops := distinctLoops (other.loops ++ read.loops)
+        always := other.always.filter read.always.contains } else other
+    else merged ++ [read]
+
+/-- The `Landing` of `tree`, from the bottom up. `callee` gives the definition a
+reference inside the loops `shadowed` names, and the `Landing` of its body.
+`written` holds for an expression of a component, where each call is judged,
+also one in an argument that the called body does not read. `indices` holds the
+names that a call around `tree` gives to a loop that `tree` is passed into. -/
+private partial def landing (arguments : Arguments) (written : Bool)
+    (callee : Json → List String → Option (Rule × Landing)) (shadowed indices : List String) : Json → Landing
+  | .str name => if indices.contains name then {} else
+    { reads := [{ name, isParam := (arguments.instanceArgs.lookup name).isSome, loops := [] }] }
+  | tree@(.obj entries) =>
+    if isReference tree then
+      match callee tree shadowed with
+      | none => {}
+      | some (rule, body) =>
+      let bindings := fields ((field tree "bindings").getD .null)
+      let spelled (param : String) := (bindings.lookup param).bind Imports.string?
+      let given := bindings.map fun (param, value) =>
+        let reads := body.reads.filter fun (read : Read) => read.isParam && read.name == param
+        let loops := reads.flatMap Read.loops
+        let own := (loops.filter fun (loop : Loop) => loop.namedBy.isNone).map Loop.name
+        -- A loop that the call names itself: its index may be passed into it.
+        let named := loops.filterMap fun (loop : Loop) =>
+          if own.contains loop.name || !reads.all (·.always.contains loop.name) then none
+          else loop.namedBy.bind spelled
+        (param, landing arguments written callee shadowed (named ++ indices) value)
+      let isRead param := body.reads.any fun read => read.isParam && read.name == param
+      let passed : List Read := body.reads.flatMap fun read =>
+        if !read.isParam then [{ read with loops := [], always := [], hidden := true }] else
+          let isOwn name := (arguments.instanceArgs.lookup name).isSome
+          let into := read.loops.map fun loop =>
+            { loop with
+              namedBy := (loop.namedBy.bind spelled).filter isOwn
+              origin := some (loop.origin.getD (rule.name, read.name)) }
+          ((given.lookup read.name).getD {}).reads.map fun (inner : Read) =>
+            -- A mixed read survives outside the loop the call itself names.
+            let visible := if inner.hidden then into else
+              (read.loops.zip into).filterMap fun (loop, mapped) =>
+                if loop.namedBy.bind spelled == some inner.name then none else some mapped
+            ({ inner with loops := distinctLoops (inner.loops ++ visible)
+                          always := (inner.always ++ read.always).eraseDups } : Read)
+      let captured := passed.filterMap fun read =>
+        if read.isParam then none else
+          (read.loops.findSome? fun loop => if loop.name == read.name then loop.origin else none).map (read.name, ·)
+      let inside := (given.filter fun (param, _) => written || isRead param).flatMap (·.2.captured)
+      ⟨mergeReads passed, mergeCaptures (body.captured ++ inside ++ captured)⟩
+    else match field tree "op" with
+      -- The arguments of an `enum` name it and a member.
+      | none | some (.str "enum") => {}
+      | some _ =>
+        let symbols := loopNames entries arguments.params
+        let inner := (readOperands entries).map (landing arguments written callee (symbols ++ shadowed) indices)
+        -- A `ranges` key is no substitution site (§9.6.1).
+        let keys := (fields ((field tree "ranges").getD .null)).map fun (name, _) => ({ name } : Loop)
+        let named := (symbols.zip (arguments.loops symbols)).map fun (symbol, name) =>
+          ({ name, namedBy := if (arguments.instanceArgs.lookup symbol).isSome then some symbol else none } : Loop)
+        let loops := distinctLoops (keys ++ named)
+        let isLoop name := loops.any (·.name == name)
+        let isIndex (read : Read) := if read.isParam then symbols.contains read.name else isLoop read.name
+        let reads := (inner.flatMap (·.reads)).filter (!isIndex ·)
+        ⟨mergeReads (reads.map fun read =>
+            { read with loops := distinctLoops (read.loops ++ loops)
+                        always := (read.always ++ loops.map Loop.name).eraseDups }),
+          mergeCaptures ((inner.flatMap (·.captured)).filter fun (name, _) => !isLoop name)⟩
+  | _ => {}
 
 /-- `checkCapturedNames` for the rules whose body is just a variable name. A
 firing writes that name, not a reference, so `tree` is rewritten once more with
@@ -338,6 +462,8 @@ private structure ExpansionState where
   completed : Std.HashSet VisitKey := {}
   instances : Std.HashMap InstanceKey TreeView := {}
   instanceOrder : List InstanceKey := []
+  /-- What the body of each instance reads. -/
+  landings : Std.HashMap InstanceKey Landing := {}
 
 private abbrev Expansion := StateT ExpansionState (Except Failure)
 
@@ -398,6 +524,34 @@ private partial def valueNames (bound : List String) : Json → List String
     | none => []
   | _ => []
 
+/-- What a use of a definition binds to its parameters. -/
+private def instanceArguments (scope : Scope) (arguments : Arguments) (shadowed : List String)
+    (bindings : Values) : InstanceEnv :=
+  bindings.map fun (param, value) =>
+    (param, { literal := bindingLiteral arguments value, shape := bindingShape scope arguments shadowed value })
+
+/-- The `landing` of `tree`, whose references have been expanded. -/
+private def ExpansionState.landing (state : ExpansionState) (scope : Scope) (arguments : Arguments)
+    (written : Bool) (shadowed : List String) (tree : Json) : Landing :=
+  Rewrite.landing arguments written callee shadowed [] tree
+where
+  callee (refer : Json) (shadowed : List String) : Option (Rule × Landing) := do
+    let .str name ← field refer "name" | none
+    let rule ← scope.rules.find? (·.name == name)
+    let bindings ← (readBindings rule refer).toOption
+    let body ← state.landings[instanceKey name (instanceArguments scope arguments shadowed bindings)]?
+    return (rule, body)
+
+/-- Refuse `tree`, an expression of a component inside the loops `shadowed`, when
+a call passes a declared variable into a loop of the same name (§9.6.3 constraint
+5). A name of a loop around the call is that loop's index. -/
+private def checkCapturedArguments (scope : Scope) (shadowed : List String) (tree : Json) : Expansion Unit := do
+  let captured := ((← get).landing scope {} true shadowed tree).captured
+  if let some (name, definition, param) := captured.find? fun (name, _) =>
+      scope.declared.contains name && !shadowed.contains name then
+    throw ⟨"operator_argument_captured",
+      s!"the variable '{name}' is passed for the parameter '{param}' of definition '{definition}', whose body reads it inside a loop over '{name}'"⟩
+
 /-- Only the expanded and applied views substitute trees. The emitted view
 records the instance named by each reference for placement after every root is
 lowered. The applied view keeps with each expansion what §9.6.11 decides on.
@@ -425,10 +579,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       if origin.isNone && rule.mounts != scope.mounts then
         throw ⟨"operator_unknown_definition", name⟩
       let bindings ← readBindings rule tree
-      let instanceArgs := bindings.map fun (param, value) =>
-        let argument : InstanceArgument :=
-          { literal := bindingLiteral arguments value, shape := bindingShape scope arguments shadowed value }
-        (param, argument)
+      let instanceArgs := instanceArguments scope arguments shadowed bindings
       let views ← bindings.mapM fun (param, value) => do
         return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
@@ -465,7 +616,9 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         let completed := match key with
           | some key => state.completed.insert key
           | none => state.completed
-        let state := { state with active, completed }
+        let landings := if state.landings.contains currentInstance then state.landings else
+          state.landings.insert currentInstance (state.landing within passed false [] lowered.tree)
+        let state := { state with active, completed, landings }
         if track && !state.instances.contains currentInstance then
           { state with
             instances := state.instances.insert currentInstance view
@@ -518,7 +671,9 @@ private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
   (references tree).forM fun ref => do
     let _ ← validateReference scope scope.mounts ref
   let lowered ← lowerTree scope {} shadowed [] tree 0 "expression"
-  expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] [] lowered.tree
+  let view ← expandTree mode scope {} lowered.origins 0 maxRewritePasses shadowed [] [] lowered.tree
+  checkCapturedArguments scope shadowed lowered.tree
+  return view
 
 /-- Refuse a call bound to a parameter that fills a scalar field in the body of
 any definition, used or not (§9.6.3 constraint 5). -/

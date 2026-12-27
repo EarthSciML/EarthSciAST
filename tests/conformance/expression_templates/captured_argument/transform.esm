@@ -1,0 +1,107 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "transform",
+    "description": "A coupling transform calls the receiver's `outer`, whose body passes the receiver's `k` to `f` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "default": 4.0,
+          "description": "The source"
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "f_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "Receives"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "f_in"
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        },
+        "outer": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "q",
+              {
+                "op": "f",
+                "args": [
+                  "k"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.g",
+      "to": "Sink.f_in",
+      "transform": {
+        "op": "outer",
+        "args": [
+          "Src.g"
+        ]
+      }
+    }
+  ]
+}

@@ -118,6 +118,7 @@ include("enum_lowering.jl")
 include("ref_location.jl")
 include("templates/declarations.jl")
 include("templates/rewrite.jl")
+include("templates/captured_arguments.jl")
 include("templates/called_bodies.jl")
 include("templates/instances.jl")
 include("templates/metaparameters.jl")
@@ -143,6 +144,7 @@ include("region_cover.jl")  # esm-spec §4.9.4 item 2: an arrayed unknown's regi
 include("flatten_template_dt.jl")
 include("array_shape_inference.jl")
 include("shape_promotion.jl")
+include("piecewise_definitions.jl")
 include("elementwise_lift.jl")
 # esm-spec §4.7 mount helpers (mount-declared metaparameters, data-source
 # `extent` check, mount-edge index-set rename).

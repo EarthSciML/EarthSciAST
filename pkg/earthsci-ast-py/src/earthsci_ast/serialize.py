@@ -8,7 +8,6 @@ with optional file writing capability.
 from __future__ import annotations
 
 import json
-from dataclasses import fields
 import math
 from decimal import Decimal
 from pathlib import Path
@@ -60,7 +59,14 @@ from .esm_types import (
     Tolerance,
     VariableMapCoupling,
 )
-from .json_walk import _is_array, _is_object
+from .json_walk import APPLY_OP, _is_array, _is_object
+from .saved_calls import (
+    SavedCalls,
+    component_calls,
+    restore_literals,
+    saved_call,
+    saving_calls,
+)
 
 
 def _emit_stoich(coeff: int | float) -> int | float:
@@ -218,28 +224,13 @@ def _json_deepcopy(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
-def _same_expansion(current: Expr | None, saved: Expr) -> bool:
-    """Whether two transforms are equal in structure and in what equality leaves
-    out, the application each part came from. A pair of shared nodes is read once."""
-    seen: set[tuple[int, int]] = set()
-
-    def same(a: Any, b: Any) -> bool:
-        if type(a) is not type(b):
-            return False
-        if isinstance(a, ExprNode):
-            if (id(a), id(b)) in seen:
-                return True
-            seen.add((id(a), id(b)))
-            return all(same(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
-        if isinstance(a, (list, tuple)):
-            return len(a) == len(b) and all(map(same, a, b))
-        if isinstance(a, dict):
-            return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
-        if isinstance(a, AppliedName):
-            return a == b and vars(a) == vars(b)
-        return a is b or bool(a == b)
-
-    return same(current, saved)
+def _canonical_json(value: Any) -> Any:
+    """A copy of a raw JSON value with its numbers as a save spells them."""
+    if isinstance(value, dict):
+        return {k: _canonical_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical_json(v) for v in value]
+    return _canonical_number(value)
 
 
 def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
@@ -252,10 +243,17 @@ def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
     ``perm``, per CONFORMANCE_SPEC §5.5.3.1), and recursive serialization for the
     ``expr`` / ``expr_list`` child slots (``lower``/``upper``/
     ``expr``/``filter``/``key``; ``args``/``values``). ``op``/``args`` are always emitted; every other field is
-    omitted when None so nodes round-trip byte-identically.
+    omitted when None so nodes round-trip byte-identically. In a save, an
+    unchanged expansion is written as its reference (:mod:`.saved_calls`).
     """
+    if isinstance(expr, (AppliedName, ExprNode)):
+        call = saved_call(expr, expr.template_source)
+        if call is not None:
+            return call
     if isinstance(expr, AppliedName):
         return str(expr)
+    if isinstance(expr, ExprNode) and expr.op == APPLY_OP and expr.template_source:
+        return _canonical_json({**expr.template_source, "name": expr.name})
     if isinstance(expr, (int, float, str)):
         return _canonical_number(expr)
     if isinstance(expr, ExprNode):
@@ -278,6 +276,7 @@ def _serialize_expression(expr: Expr) -> int | float | str | dict[str, Any]:
                 result[wire] = [_serialize_expression(v) for v in value]
             else:  # pragma: no cover - guarded by the esm_types wire-spec build
                 raise ValueError(f"unknown ExprNode codec kind {kind!r} for field {name!r}")
+        restore_literals(result, expr.template_literals)
         return result
     raise ValueError(f"Invalid expression type: {type(expr)}")
 
@@ -288,6 +287,7 @@ def _serialize_equation(equation: Equation) -> dict[str, Any]:
         "lhs": _serialize_expression(equation.lhs),
         "rhs": _serialize_expression(equation.rhs),
     }
+    restore_literals(result, equation._template_literals)
     if equation._comment is not None:
         result["_comment"] = equation._comment
     return result
@@ -1048,9 +1048,7 @@ def _serialize_registered_function(rf) -> dict[str, Any]:
     return result
 
 
-def _serialize_coupling_entry(
-    coupling: CouplingEntry, *, transform_source: dict[str, Any] | None = None
-) -> dict[str, Any]:
+def _serialize_coupling_entry(coupling: CouplingEntry) -> dict[str, Any]:
     """Serialize a coupling entry to JSON-compatible format."""
     result = {}
 
@@ -1102,17 +1100,18 @@ def _serialize_coupling_entry(
             result["from"] = coupling.from_var
         if coupling.to_var:
             result["to"] = coupling.to_var
-        if transform_source is not None:
-            result["transform"] = transform_source
-        elif coupling.transform is not None:
+        if coupling.transform is not None:
             # Expression transform (in-progress-0.8.0 widening): re-emit the
             # ExpressionNode losslessly; legacy enum strings pass through.
             if isinstance(coupling.transform, ExprNode):
                 result["transform"] = _serialize_expression(coupling.transform)
             elif isinstance(coupling.transform, AppliedName):
-                # A plain string here denotes a named transform. Keep the
-                # expanded reference in expression form with unary plus.
-                result["transform"] = {"op": "+", "args": [str(coupling.transform)]}
+                # A plain string here denotes a named transform. Keep an
+                # expansion saved as its name in expression form with unary plus.
+                saved = _serialize_expression(coupling.transform)
+                result["transform"] = (
+                    {"op": "+", "args": [saved]} if isinstance(saved, str) else saved
+                )
             elif coupling.transform:
                 result["transform"] = coupling.transform
         if coupling.factor is not None:
@@ -1165,8 +1164,20 @@ def _serialize_coupling_entry(
     return result
 
 
+def _receiver_calls(edge: CouplingEntry, calls: dict[str, SavedCalls]) -> SavedCalls | None:
+    """The references of the component whose definitions the transform of ``edge``
+    resolves against, the one that owns its ``to`` (esm-spec §10.4)."""
+    if not isinstance(edge, VariableMapCoupling):
+        return None
+    receiver = (edge.to_var or "").split(".", 1)[0]
+    return calls.get(f"models.{receiver}") or calls.get(f"reaction_systems.{receiver}")
+
+
 def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
     """Serialize an ESM file to JSON-compatible format."""
+    from .lower_expression_templates import _without_private_keys
+
+    calls = component_calls(esm_file, _canonical_json)
     result = {"esm": esm_file.version, "metadata": _serialize_metadata(esm_file.metadata)}
 
     # Serialize models. A value may be a concrete Model or, when a top-level
@@ -1174,26 +1185,36 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
     # schema top-level `models` oneOf[Model, SubsystemRef]), a raw dict — pass
     # the latter through verbatim, mirroring _serialize_subsystem.
     if esm_file.models:
-        result["models"] = {
-            model_name: (
-                json.loads(json.dumps(model))
-                if isinstance(model, dict)
-                else _serialize_model(model)
-            )
-            for model_name, model in esm_file.models.items()
-        }
+        result["models"] = {}
+        for name, model in esm_file.models.items():
+            with saving_calls(calls.get(f"models.{name}")):
+                result["models"][name] = (
+                    json.loads(json.dumps(model))
+                    if isinstance(model, dict)
+                    else _serialize_model(model)
+                )
 
     # Serialize reaction systems (dict-passthrough of an unresolved ref for
     # symmetry with models, though top-level RS refs are not carried today).
     if esm_file.reaction_systems:
-        result["reaction_systems"] = {
-            rs_name: (
-                json.loads(json.dumps(rs))
-                if isinstance(rs, dict)
-                else _serialize_reaction_system(rs)
-            )
-            for rs_name, rs in esm_file.reaction_systems.items()
-        }
+        result["reaction_systems"] = {}
+        for name, rs in esm_file.reaction_systems.items():
+            with saving_calls(calls.get(f"reaction_systems.{name}")):
+                result["reaction_systems"][name] = (
+                    json.loads(json.dumps(rs))
+                    if isinstance(rs, dict)
+                    else _serialize_reaction_system(rs)
+                )
+
+    # The definitions each component keeps, which its references name (esm-spec
+    # §9.6.4 rule 5).
+    for key, block in esm_file.component_templates.items():
+        section, name = key.split(".", 1)
+        component = result.get(section, {}).get(name)
+        if component is not None:
+            component["operators"] = {
+                n: _canonical_json(_without_private_keys(d)) for n, d in block.items()
+            }
 
     # Serialize the single shared domain (v0.8.0).
     if esm_file.domain is not None:
@@ -1239,9 +1260,7 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
             result["solver"] = _block
 
     # Serialize the top-level DECLARATIONS (esm-spec §9.7.1) — peers of
-    # `index_sets`. Option A expands `apply_expression_template` CALL SITES; it
-    # does NOT delete these declarations (§9.6.4 rule 5), so they round-trip
-    # VERBATIM. Dropping them emitted a pure template-library file as
+    # `index_sets`. They round-trip VERBATIM (§9.6.4 rule 5). Dropping them emitted a pure template-library file as
     # `{esm, metadata, index_sets}` — none of the five top-level payload keys —
     # which the schema's top-level `anyOf` rejects, making a conforming library
     # file unrepresentable: legal on disk, illegal once loaded and re-emitted.
@@ -1277,18 +1296,20 @@ def _serialize_esm_file(esm_file: EsmFile) -> dict[str, Any]:
     if esm_file.coupling:
         result["coupling"] = []
         for edge in esm_file.coupling:
-            source = None
-            if isinstance(edge, VariableMapCoupling) and edge._transform_source:
-                # Expansion can erase bindings needed for elementwise shape checks.
-                target, call, expanded = edge._transform_source
-                if edge.to_var == target and _same_expansion(edge.transform, expanded):
-                    receiver = target.split(".", 1)[0]
-                    section = "models" if receiver in esm_file.models else "reaction_systems"
-                    block = esm_file.component_templates.get(f"{section}.{receiver}")
-                    if block:
-                        result[section][receiver]["operators"] = block
-                        source = call
-            result["coupling"].append(_serialize_coupling_entry(edge, transform_source=source))
+            with saving_calls(_receiver_calls(edge, calls)):
+                result["coupling"].append(_serialize_coupling_entry(edge))
+
+    for pointer, source in esm_file.template_literals.items():
+        section, name = pointer.split("/", 2)[:2]
+        if section == "coupling":
+            index = int(name)
+            if index >= len(esm_file.coupling):
+                continue
+            owner = _receiver_calls(esm_file.coupling[index], calls)
+        else:
+            owner = calls.get(f"{section}.{name.replace('~1', '/').replace('~0', '~')}")
+        with saving_calls(owner):
+            restore_literals(result, {pointer: source})
 
     # Component-owned events serialize inside their model/reaction system
     # (see _serialize_model/_serialize_reaction_system); EsmFile.events holds

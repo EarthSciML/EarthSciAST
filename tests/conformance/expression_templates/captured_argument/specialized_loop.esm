@@ -1,0 +1,98 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "specialized_loop",
+    "description": "Specializing w to k leaves a read of v under the fixed loop k."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "outer",
+            "args": [
+              "k"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "inner": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "integral",
+                "args": [
+                  "p"
+                ],
+                "var": "w",
+                "lower": 0,
+                "upper": 1
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "p",
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "inner",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

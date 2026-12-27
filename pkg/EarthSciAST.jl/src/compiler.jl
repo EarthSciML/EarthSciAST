@@ -572,8 +572,11 @@ abstract type _RangeSpec end
 struct _WsCapture
     pgathers::Vector{Any}
     scratch::IdDict{Any, Nothing}
+    # The scalar parameters whose value the build put into the program, with
+    # that value (`_range_note_fixed!`): `rhs!` refuses another one.
+    fixed::Dict{String, Float64}
 end
-_WsCapture() = _WsCapture(Any[], IdDict{Any, Nothing}())
+_WsCapture() = _WsCapture(Any[], IdDict{Any, Nothing}(), Dict{String, Float64}())
 
 mutable struct _BuildState
     # A state array's slot map (table, run base, strides), by array name

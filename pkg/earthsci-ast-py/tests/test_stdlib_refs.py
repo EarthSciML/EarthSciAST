@@ -136,7 +136,9 @@ def bundle(tmp_path, monkeypatch):
 
 
 def _y_rhs(f):
-    return json.loads(to_json(f))["models"]["M"]["equations"][1]["rhs"]
+    # As loaded: a saved document keeps the call.
+    rhs = f.models["M"].equations[1].rhs
+    return rhs.op, rhs.args
 
 
 @pytest.mark.parametrize("sibling", ["b.esm", "./b.esm", "esm:std/b.esm"])
@@ -144,7 +146,7 @@ def test_bundled_file_imports_a_sibling(bundle, tmp_path, sibling):
     bundle("a.esm", _lib("a", [sibling]))
     bundle("b.esm", _lib("b"))
     f = load_string(_consumer("esm:std/a.esm", "b_twice"), base_path=str(tmp_path))
-    assert _y_rhs(f) == {"op": "*", "args": [2, "x"]}
+    assert _y_rhs(f) == ("*", [2, "x"])
 
 
 def test_bundled_file_ref_leaving_the_bundle_is_unresolved(bundle, tmp_path):
@@ -172,7 +174,7 @@ def test_an_on_disk_copy_is_not_the_bundled_file(bundle, tmp_path):
     doc = json.loads(_consumer("esm:std/b.esm", "b_twice"))
     doc["models"]["M"]["operator_imports"].append({"ref": "./b.esm"})
     f = load_string(json.dumps(doc), base_path=str(tmp_path))
-    assert _y_rhs(f) == {"op": "*", "args": [2, "x"]}
+    assert _y_rhs(f) == ("*", [2, "x"])
 
 
 def test_bundled_subsystem_mounts_a_sibling(bundle, tmp_path):

@@ -212,18 +212,28 @@ bare-variable-LHS equation whose LHS names it; this is the way to read it.
 
 An unknown that is also an ODE state is excluded (a `D(y)` equation defines
 `y`'s dynamics, not `y` itself). Where more than one equation has the same
-bare-variable LHS the FIRST wins, matching the reference implementation.
+bare-variable LHS the FIRST wins, matching the reference implementation. An array
+defined in pieces (`y[1] ~ a` beside `faq{k in 2..5}(y[k]) ~ b`) has them all as the
+`values` of one `makearray`, without the `regions`: what it reads is what any of
+them reads.
 """
 function observed_definitions(model::Model)::Dict{String, ASTExpr}
     states = Set(ode_states(model))
     defs = Dict{String, ASTExpr}()
+    pieces = Dict{String, Vector{ASTExpr}}()
     for eq in model.equations
         role, name = _lhs_role(eq.lhs)
         role === :definition || continue
         name in states && continue
         v = get(model.variables, name, nothing)
         (v !== nothing && v.type == UnknownVariable) || continue
-        haskey(defs, name) || (defs[name] = in_left_hand_frame(eq.lhs, eq.rhs))
+        (haskey(defs, name) && !(haskey(pieces, name) && _lhs_writes_part(eq.lhs))) && continue
+        rhs = in_left_hand_frame(eq.lhs, eq.rhs)
+        haskey(defs, name) || (defs[name] = rhs)
+        _lhs_writes_part(eq.lhs) && push!(get!(Vector{ASTExpr}, pieces, name), rhs)
+    end
+    for (name, values) in pieces
+        length(values) > 1 && (defs[name] = OpExpr("makearray", ASTExpr[]; values))
     end
     return defs
 end
