@@ -642,26 +642,17 @@ function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_Axis
     # On node identity, so that a subexpression read twice stays one node.
     lifted = IdDict{OpExpr, ASTExpr}()
     lift(x) = x isa OpExpr ? get!(() -> place(x), lifted, x) : place(x)
-    # A call without explicit output indices can still combine array
-    # literals. Place those operands separately, just as in a written-out
-    # expression, before the scalar call compiler sees them.
-    function has_literal(x)
-        x isa OpExpr || return false
-        _constant_array_operand(x) === nothing || return true
-        return _is_scalar_op(x.op) && x.op != "index" && _tpl_structless(x) &&
-            any(has_literal, x.args)
-    end
     function place(x)
-        if x isa OpExpr && _tpl_is_call(x) && !_tpl_is_elem(x) && _constant_array_operand(x) === nothing
+        # A scalar call signature describes its arguments, but its body can
+        # still combine array literals. Place those operands at this cell
+        # just as if the expression had been written here.
+        if x isa OpExpr && _tpl_is_call(x) && !_tpl_is_elem(x)
             tt = _build_templates()
-            info = tt === nothing ? nothing : _tpl_call_info(tt, x.name)
-            if info !== nothing && isempty(info.outs)
-                body = _tpl_def(tt, x.name).closed.body
-                if has_literal(body)
-                    slots = Dict{String, ASTExpr}(
-                        _tpl_binding_sentinel(k) => v for (k, v) in something(x.bindings, ())
-                    )
-                    return lift(_tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}()))
+            if tt !== nothing
+                def = _tpl_def(tt, x.name)
+                if def.closed !== nothing && _mentions_anonymous_array(def.closed.body) &&
+                        _constant_array_operand(tt, x) === nothing
+                    return lift(_expand_array_call(tt, x))
                 end
             end
         end

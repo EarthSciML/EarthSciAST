@@ -15,12 +15,13 @@ reproduces the pinned `binary64` reference values of `tests/closed_functions`.
 
 ## The fixtures
 
-The documents live beside the scenarios they apply, and the manifest references
-them:
+All but one of the documents live beside the scenarios they apply, and the
+manifest references them:
 
 | Fixture | Document | Scenarios |
 |---|---|---|
 | `<fn>_template`, one per function | `tests/closed_functions/datetime/<fn>/template.esm` | 15 (17 for `julian_day`): the epoch, Feb 29 2000, the last second of Feb 28 2100, Mar 1 2400, Dec 31 2024, one second before the epoch, noon of Jan 1 1900, one subnormal below the epoch, `86399.9999999`, one ulp before a leap day, the first instant after one, half a second before year 0, the first instant of year −4713, one ulp before year −100000, one ulp after the start of year 10000; `julian_day` adds Julian Date 0 and a quarter-day fraction in year −100000 |
+| `exact_calendar` | `fixtures/exact_calendar.esm` | every whole hour of 100 days, and the first instant of 100 eras of 400 years |
 
 Each scenario is one algebraic unknown `r_<scenario>` defined by an
 `apply_expression_template` call on a parameter `t_<scenario>` (units `s`) whose
@@ -33,6 +34,12 @@ workflow runs `scripts/formal-audit.py fixtures`, which fails when Lean does not
 reproduce one bit for bit; `formal/README.md` ("Expected outputs Lean owns")
 says how to regenerate them.
 
+`exact_calendar` puts the templates where every quotient they take the `floor` of
+is exact. A compiler that divides by multiplying with a rounded reciprocal is
+right almost everywhere and a whole day out there, because
+`146097 * fl(1/146097)` is just below 1. The document builds each instant from
+the fields it then asks for and asserts the number of wrong answers, which is 0.
+
 ## What is not here
 
 - The scenarios outside the domain `|t| < 2^52` s (`int32_year_*`: `|t|` about
@@ -43,5 +50,12 @@ says how to regenerate them.
 
 ## Named exclusions
 
-None. Go and TypeScript are scope-excluded: neither has an inline-test runner.
+No fixture is excluded. One assertion is, under Python's `jax` compiler alone:
+`r_frac_epoch_below_ulp`, the instant one subnormal number below the epoch, in
+every template it changes (all but `julian_day` and `is_leap_year`). A CPU under
+XLA reads a subnormal number as zero (esm-spec §4.2 "Accuracy"), so the instant
+is the epoch there. The list is each fixture's `jax_assertion_exclusions`, and an
+entry that passes fails the run until it is removed.
+
+Go and TypeScript are scope-excluded: neither has an inline-test runner.
 Go checks the expansion of every scenario (`pkg/esm/library_templates_test.go`).
