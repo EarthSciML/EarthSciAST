@@ -16,9 +16,9 @@ from ..errors import SimulationError
 from ..esm_types import Expr
 from ..index_alignment import align_expression, axis_sizes
 from ..simulation_array import _refuse_unalignable_operand
-from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
+from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
-from .names import order_live_observeds, state_blocks
+from .names import blocks_of, element_type_of
 from .nodes import (
     Affine,
     ArrayProgram,
@@ -26,7 +26,6 @@ from .nodes import (
     AxisPosition,
     Box,
     Gather,
-    InputSignature,
     Output,
     Shape,
     ValueId,
@@ -85,9 +84,7 @@ def lower_starting_values(
     the state vector before them, the parameters, the time and the forcing.
     ``prepared`` is that of :func:`start_of_run`."""
     lowering = Lowering(prepared, plan_target(WholeDomain(), prepared), evaluate)
-    live, _ = order_live_observeds(prepared, lowering.names, [value for _, value in assignments])
-    fixed = fixed_observeds(lowering)
-    evaluate_observeds(lowering, [name for name in live if name in fixed])
+    begin_observeds(lowering, [value for _, value in assignments])
     written: dict[str, ValueId] = {}
     for target, value in assignments:
         with lowering.rule_scope(f"ic({target})"):
@@ -100,12 +97,7 @@ def lower_starting_values(
     ]
     program = lowering.builder.finish(
         WholeDomain(),
-        InputSignature(
-            state=state_blocks(prepared.state_names, prepared.shapes, "problem"),
-            parameters=lowering.names.parameters,
-            forcing=lowering.names.forcing,
-            baked_parameters=tuple(sorted(lowering.baked_parameters)),
-        ),
+        lowering.signature(blocks_of(prepared, prepared.state_names, "problem")),
         outputs,
         rules=[f"ic({target})" for target, _ in assignments],
     )
@@ -120,7 +112,7 @@ def _assign(lowering: Lowering, target: str, expression: Expr) -> ValueId:
         raise SimulationError(
             f"ic({target}): the target is not a state variable of the flattened system"
         )
-    scope = Scope()
+    scope = Scope(element_type=element_type_of(prepared, target))
     value = lowering.materialize(lowering.expression(expression, scope), scope)
     shape = prepared.shapes.get(target, ())
     box = _written_box(prepared, target, expression) if shape else None

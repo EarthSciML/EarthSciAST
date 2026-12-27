@@ -48,7 +48,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -69,7 +69,7 @@ from .compiler import (
     use_policy,
 )
 from .elementwise_lift import lift_elementwise_applications
-from .error_handling import CALLBACK_UNREGISTERED, FLOAT32_UNSUPPORTED, JOIN_KEY_KIND
+from .error_handling import CALLBACK_UNREGISTERED, JOIN_KEY_KIND
 from .errors import MissingDataError
 from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, walk_once
@@ -94,6 +94,12 @@ from .numpy_interpreter import (
 from .parse import load_document, load_path, wire_old_spellings
 from .passes import document_pass_records, pass_switches, resolve_pushdown_switch
 from .power_lowering import lower_flattened
+from .precision import (
+    Float32UnsupportedError,
+    check_precisions,
+    effective_element_types,
+    refuse_tolerance,
+)
 from .pushdown_rewrite import (
     _inject_pushdown_aliases,
     _pushdown_coupling_pairs,
@@ -120,6 +126,7 @@ from .simulation_array import (
 from .simulation_common import (
     SCIPY_AVAILABLE,
     ReturnCode,
+    IntegratorPrecision,
     Solution,
     _failure_result,
     _limit_iters,
@@ -147,7 +154,13 @@ from .simulation_scalar import (
 # under `DEFAULT_ALG`): nothing in this module names them any more, because no
 # entry point may default to a concrete tolerance — that would occupy level 1 of
 # the §2.2.2 chain and the document could never win. Hence the `noqa`.
-from .solver import DEFAULT_ABSTOL, DEFAULT_RELTOL, resolve_tolerances  # noqa: F401
+from .solver import (  # noqa: F401
+    DEFAULT_ABSTOL,
+    DEFAULT_RELTOL,
+    reltol_source,
+    resolve_tolerances,
+)
+from .state_precision import storing_states
 from .solver_backend import SolveBackend, resolve_backend
 from .sympy_bridge import SimulationError, _unbalanced
 from .template_imports import resolve_template_machinery
@@ -447,6 +460,8 @@ class EsmProblem:
     #: or ``None`` when the Problem was built without ``strip`` (API_SPEC §5.8,
     #: "Strip and expose").
     stripped: Any = None
+    #: Which shaped parameters are inputs of the compiled programs.
+    runtime_array_parameters: bool | frozenset[str] = False
     #: Per-axis gather policies supplied for fixed arrays.
     const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
@@ -495,6 +510,7 @@ def esm_problem(
     compiler: str | None = None,
     strip: Iterable[str] = (),
     passes: Mapping[str, bool] | str | None = None,
+    runtime_array_parameters: bool | Collection[str] = False,
 ) -> EsmProblem:
     """Build a document into a runnable :class:`EsmProblem` (esm-libraries-spec §2.5.2).
 
@@ -619,8 +635,9 @@ def esm_problem(
         ``"discrete_events"``, ``"parameter_updates"``, ``"algebraic"``. Empty,
         the default, changes nothing. Read what was removed with
         :func:`~earthsci_ast.strip.stripped`; :func:`solve` and :func:`init`
-        refuse a Problem anything was removed from. ``"native"`` and
-        ``"interpreter"`` only; the input must be a path, a ``dict`` or an ``EsmFile``.
+        refuse a Problem anything was removed from. ``"native"``,
+        ``"interpreter"`` and ``"jax"`` only; the input must be a path, a ``dict``
+        or an ``EsmFile``.
     passes:
         Switch optimization passes on or off for this build (esm-libraries-spec
         §2.5.14): a mapping of pass name to bool, or the text
@@ -628,6 +645,12 @@ def esm_problem(
         passes (:func:`~earthsci_ast.passes.optimization_passes`) and no backend
         pass; an unknown name is refused. ``prob.compiler_report.passes`` says
         which ran.
+    runtime_array_parameters:
+        The shaped parameters whose values are inputs of the compiled programs
+        (API_SPEC §5.8), so that :func:`remake` or another forcing set changes
+        them without compiling: ``True`` for every one with a value and no
+        ``update``, or the flattened names of some. With ``False``, the default,
+        all are part of the program. Only ``"jax"`` provides it.
 
     Raises
     ------
@@ -652,6 +675,7 @@ def esm_problem(
     pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, switches)
     power_lowering = switches.get("power_lowering", True)
     simplification = switches.get("simplification", True)
+    array_parameters = _array_parameter_option(runtime_array_parameters, chosen_compiler)
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -676,11 +700,13 @@ def esm_problem(
             pushdown_rewrite=pushdown_rewrite,
             compiler=compiler,
             passes=passes,
+            runtime_array_parameters=array_parameters,
         )
     policy = CompilerPolicy(
         compiler=chosen_compiler,
         strict=chosen_compiler == "native",
         every_tier_off=chosen_compiler == "interpreter",
+        runtime_array_parameters=array_parameters,
     )
     with use_policy(policy), phase_scope("construction"):
         return _esm_problem_under(
@@ -707,13 +733,24 @@ def esm_problem(
         )
 
 
+def _array_parameter_option(wanted: bool | Collection[str], compiler: str) -> bool | frozenset[str]:
+    """``runtime_array_parameters`` as a build keeps it."""
+    if isinstance(wanted, str):
+        raise TypeError("`runtime_array_parameters` is a bool or a collection of names")
+    if wanted is not False and compiler != "jax":
+        raise CompilerUnavailableError(
+            compiler, "`runtime_array_parameters` needs compiler='jax' (API_SPEC §5.8)"
+        )
+    return wanted if isinstance(wanted, bool) else frozenset(wanted)
+
+
 def _strip_and_build(classes: list[str], chosen: str, input: Any, tspan, **kw) -> EsmProblem:
     """:func:`esm_problem` with ``strip`` non-empty (API_SPEC §5.8): load the
     document (its ``{ref}`` mounts resolved, as Julia and Rust strip it), remove
     the classes' constructs, build what remains, and keep what was removed."""
-    if chosen not in ("native", "interpreter"):
+    if chosen not in ("native", "interpreter", "jax"):
         raise CompilerUnavailableError(
-            chosen, "`strip` serves the native and interpreter compilers (API_SPEC §5.8)"
+            chosen, "`strip` serves the native, interpreter and jax compilers (API_SPEC §5.8)"
         )
     t0 = float(kw["sample_time"]) if kw.get("sample_time") is not None else float(tspan[0])
     metaparameters, _ = _discover_loader_extents(
@@ -989,7 +1026,10 @@ def _esm_problem_under(
 
     # CONFORMANCE_SPEC §5.18.2: a binary32 declaration this evaluator does not
     # honour is refused, never evaluated in binary64.
-    _refuse_unhonoured_float32(flat)
+    if policy.compiler == "jax":
+        check_precisions(flat)
+    else:
+        _refuse_unhonoured_float32(flat)
 
     # A declared shape over an undeclared index set, on a state nothing sizes.
     _assert_shaped_states_have_extent(flat)
@@ -1055,10 +1095,10 @@ def _esm_problem_under(
         else:
             merged[k] = np.asarray(_provider_sample_field(prov, t0), dtype=float)
 
-    # ---- caller keys for a shaped parameter (esm-spec §6.6.2) ----
+    # ---- caller keys for a shaped or data-fed parameter (esm-spec §6.6.2) ----
     merged = canonicalize_const_array_keys(
         merged,
-        [n for n, v in flat.parameters.items() if v.shape],
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1285,6 +1325,7 @@ def _esm_problem_under(
         callbacks=CallbackSet(callback),
         static_cache=static_cache,
         segment_seed=segment_seed,
+        runtime_array_parameters=policy.runtime_array_parameters,
     )
 
 
@@ -1398,11 +1439,9 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     in :func:`canonicalize_const_array_keys`, whose resolution this reuses."""
     if not providers:
         return providers
-    names = {n for n, v in flat.parameters.items() if v.shape}
-    names.update(n for n, _src in _data_fed_parameters(flat))
     resolved = canonicalize_const_array_keys(
         {k: k for k in providers},
-        sorted(names),
+        _parameters_bound_to_arrays(flat),
         {*flat.state_variables, *flat.parameters, *flat.observed_variables},
         flat_namespace_scope(flat),
     )
@@ -1411,6 +1450,14 @@ def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]
     out = {k: v for k, v in providers.items() if k not in claimed}
     out.update({key: providers[orig] for key, orig in renamed.items()})
     return out
+
+
+def _parameters_bound_to_arrays(flat: FlattenedSystem) -> list[str]:
+    """The parameters a caller may supply as an array: those with a shape, and the
+    data-fed ones, whose sample may be 0-d."""
+    names = {n for n, v in flat.parameters.items() if v.shape}
+    names.update(n for n, _src in _data_fed_parameters(flat))
+    return sorted(names)
 
 
 def _data_fed_parameters(flat: FlattenedSystem) -> list[tuple[str, str]]:
@@ -2031,15 +2078,6 @@ def _refuse_unregistered_callback_reads(file: EsmFile) -> None:
         visit(model, name)
 
 
-class Float32UnsupportedError(SimulationError):
-    """A variable whose working precision is binary32 reached an evaluator that
-    would compute it in binary64 (CONFORMANCE_SPEC §5.18.2,
-    ``float32_unsupported``)."""
-
-    #: Stable cross-binding diagnostic code.
-    code = FLOAT32_UNSUPPORTED
-
-
 def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
     """Refuse every variable whose effective working precision is binary32 and
     that this binding does not evaluate in binary32 (CONFORMANCE_SPEC §5.18.2:
@@ -2057,12 +2095,8 @@ def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
     """
     from .recurrence import is_recurrence_candidate
 
-    domain = getattr(flat, "domain", None)
-    document = (getattr(domain, "element_type", None) if domain is not None else None) or "Float64"
-    tables = (flat.state_variables, flat.observed_variables, flat.parameters)
-    if document != "Float32" and not any(
-        getattr(v, "element_type", None) == "Float32" for t in tables for v in t.values()
-    ):
+    types = effective_element_types(flat)
+    if not types:
         return
     swept: set[str] = set()
     for eq in flat.equations:
@@ -2072,17 +2106,13 @@ def _refuse_unhonoured_float32(flat: FlattenedSystem) -> None:
             shaped = bool(getattr(var, "shape", None)) if var is not None else False
             if is_recurrence_candidate(lhs, eq.rhs, array_shaped=shaped):
                 swept.add(lhs)
-    for table in tables:
-        for name, var in table.items():
-            effective = getattr(var, "element_type", None) or document
-            if effective != "Float32" or name in swept:
-                continue
+    for name, element_type in types.items():
+        if element_type == "Float32" and name not in swept:
             raise Float32UnsupportedError(
-                f"{FLOAT32_UNSUPPORTED}: variable '{name}' is declared binary32 "
-                f'(element_type "Float32"), but this binding evaluates it in binary64; '
-                f"refusing the build rather than returning a binary64 answer "
-                f"(CONFORMANCE_SPEC §5.18.2). Evaluate the document with a binding that "
-                f'implements binary32, or declare the variable "Float64"'
+                f"variable '{name}' is declared binary32 (element_type \"Float32\"), but this "
+                "compiler evaluates it in binary64; refusing the build rather than returning a "
+                "binary64 answer (CONFORMANCE_SPEC §5.18.2). Build with compiler='jax', which "
+                'implements binary32, or declare the variable "Float64"'
             )
 
 
@@ -2403,6 +2433,7 @@ def policy_for(prob: EsmProblem) -> CompilerPolicy:
         strict=prob.compiler == "native",
         every_tier_off=prob.compiler == "interpreter",
         report=prob.compiler_report,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 
@@ -2508,7 +2539,7 @@ def solve(
     # from the typed block the EsmProblem captured at construction, so the order
     # holds however the problem was built (`prob.doc` is populated only on the
     # pushdown-rewrite path).
-    abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
+    abstol, reltol = _integration_tolerances(prob, abstol, reltol)
     if backend is None and not SCIPY_AVAILABLE:
         return _failure_result(_scipy_missing_message("solve"))
 
@@ -2536,9 +2567,45 @@ def solve(
                 maxiters=maxiters,
             )
             return _with_merged_renames(prob, sol)
-        return _solve_engine(
+        sol = _solve_engine(
             prob, DEFAULT_ALG if alg is None else alg, reltol, abstol, saveat, cb, maxiters
         )
+        if sol.nfev:
+            sol.precision = _integrator_precision(prob)
+        return sol
+
+
+def _integration_tolerances(
+    prob: EsmProblem, abstol: float | None, reltol: float | None
+) -> tuple[float, float]:
+    """The tolerances ``prob`` is integrated to (esm-spec §2.2.2). Refuses a relative
+    one that its binary32 states cannot reach (§11.3.2)."""
+    source = reltol_source(prob.solver, reltol)
+    abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
+    if prob.tspan[1] > prob.tspan[0]:
+        refuse_tolerance(reltol, source, _narrow_states(prob)[0])
+    return abstol, reltol
+
+
+def _narrow_states(prob: EsmProblem) -> tuple[list[str], int]:
+    """The integrated states stored in binary32, and the number of all of them. A
+    state over an empty index set stores nothing and is neither."""
+    build = prob.build
+    if build is None and prob.segment_seed is not None:
+        build = prob.segment_seed.build
+    if build is None:
+        return [], 0
+    narrow, slots = build.narrow_states, build.state_layout
+    if narrow is None:
+        return [], len(build.state_names)
+    stored = [n for n in build.state_names if narrow[slots[n]].size]
+    return [n for n in stored if narrow[slots[n]].all()], len(stored)
+
+
+def _integrator_precision(prob: EsmProblem) -> IntegratorPrecision:
+    narrow, count = _narrow_states(prob)
+    state = "Float64" if not narrow else "Float32" if len(narrow) == count else "mixed"
+    return IntegratorPrecision(state=state)
 
 
 def _solve_engine(
@@ -2716,8 +2783,9 @@ def remake(
     the parameter and the class that makes it un-substitutable, rather than
     silently rebuilding or silently ignoring it. Under ``compiler="jax"`` that
     includes a parameter whose value shaped the compiled program (one that a join
-    key or a range reads, or that is an array); any other parameter is an argument
-    of the program, and substituting it compiles nothing.
+    key or a range reads, or an array that ``runtime_array_parameters`` does not
+    name); any other parameter is an argument of the program, and substituting it
+    compiles nothing.
     """
     # Resolve merged-away spellings before anything reads the keys, exactly as
     # `esm_problem` does at the build front door (issue #230): `prob.p` /
@@ -2852,6 +2920,7 @@ def remake(
         # substituted here: a remade stripped Problem is still refused by
         # `solve` and `init`.
         stripped=prob.stripped,
+        runtime_array_parameters=prob.runtime_array_parameters,
     )
 
 
@@ -2954,7 +3023,7 @@ class Integrator:
         # passed that value, and the document could never win. The chain tests
         # ``is not None`` rather than truthiness, so a declared ``0.0`` — a
         # value the author SET — is not swallowed.
-        abstol, reltol = resolve_tolerances(prob.solver, abstol=abstol, reltol=reltol)
+        abstol, reltol = _integration_tolerances(prob, abstol, reltol)
         rhs, y0, names = _rhs_of(prob)
         # Every step runs under the problem's own compiler. `solve` installs the
         # policy once around the whole run; a stepping integrator has no such
@@ -2971,7 +3040,8 @@ class Integrator:
         self.callbacks: CallbackSet = prob.callbacks if callback is None else CallbackSet(callback)
         self.retcode: ReturnCode | None = None
         self.message: str = ""
-        self._solver = getattr(_si, alg)(
+        narrow = None if prob.build is None else prob.build.narrow_states
+        self._solver = storing_states(getattr(_si, alg), narrow)(
             _limit_iters(rhs, maxiters),
             float(prob.tspan[0]),
             np.asarray(y0, dtype=float),
@@ -3057,6 +3127,7 @@ class Integrator:
             nfev=int(getattr(self._solver, "nfev", 0)),
             njev=int(getattr(self._solver, "njev", 0)),
             nlu=int(getattr(self._solver, "nlu", 0)),
+            precision=_integrator_precision(self.prob),
         )
 
     def __iter__(self) -> Integrator:

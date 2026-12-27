@@ -89,13 +89,14 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 4,
-            "instructions": 16
+            "groups": 3,
+            "instructions": 13
           },
           "passes": {
-            "fuse": 4,
-            "kept_reach": 38,
-            "shared_constants": 3,
+            "fuse": 3,
+            "kept_reach": 34,
+            "shared_constants": 5,
+            "sparse_contraction": 1,
             "value_numbering": 1
           },
           "rules": [

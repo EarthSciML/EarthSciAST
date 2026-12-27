@@ -3,22 +3,28 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Mapping
 
 import numpy as np
+from conftest import REPO_ROOT
 
 from earthsci_ast import esm_problem, load_string
 from earthsci_ast.array_program import ArrayProgram
 from earthsci_ast.array_program.nodes import Block
 from earthsci_ast.simulation_array import observed_at_state
 
-# Relative to the largest magnitude of the field that is compared. A sum, a
-# product or a quotient differs by the rounding of a few operations at most, a
-# function by the accuracy of the library it comes from, and a fold by the
-# rounding of every one of its terms.
-ALGEBRAIC = 1e-13
-TRANSCENDENTAL = 1e-12
-REDUCTION = 1e-11
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from conformance_lib import TOLERANCE_CLASSES  # noqa: E402
+
+# The classes of CONFORMANCE_SPEC §5.38.2, relative to the largest magnitude of the
+# field that is compared. A sum, a product or a quotient differs by the rounding of a
+# few operations at most, a function by the accuracy of the library it comes from,
+# and a fold by the rounding of every one of its terms.
+ALGEBRAIC = TOLERANCE_CLASSES["algebraic"]["rtol"]
+TRANSCENDENTAL = TOLERANCE_CLASSES["transcendental"]["rtol"]
+REDUCTION = TOLERANCE_CLASSES["reduction"]["rtol"]
+BINARY32 = TOLERANCE_CLASSES["float32"]["rtol"]
 
 
 def op(name: str, *args: object, **fields: object) -> dict:

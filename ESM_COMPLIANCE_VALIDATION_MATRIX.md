@@ -1374,14 +1374,19 @@ inside a `subsystems.<k>` component, at any depth: its precision table records
 the variable under its model-local and its full path, and inference walks the
 subsystem's equations. **Julia**
 now refuses every binary32 variable at tree-walk build (`float32_unsupported`),
-and **Python** every binary32 variable except a recurrence's carried cell, rather
-than evaluate them in binary64.
+and **Python**'s `native` and `interpreter` every binary32 variable except a
+recurrence's carried cell, rather
+than evaluate them in binary64. Python's `jax` compiler evaluates them, at both
+mount forms and in a subsystem at any depth.
 
 **Binding status.** Rust implements PREC-11-A-001…017
 (`pkg/earthsci-ast-rs/src/precision.rs`, gated by
 `pkg/earthsci-ast-rs/tests/precision_element_type.rs` and the witness fixtures in
 `pkg/earthsci-ast-rs/tests/fixtures/precision/`; the per-variable half in
-`pkg/earthsci-ast-rs/src/precision_infer.rs`). **Julia, Python, Go and
+`pkg/earthsci-ast-rs/src/precision_infer.rs`). Python's `jax` compiler implements
+them as well (`pkg/earthsci-ast-py/src/earthsci_ast/precision.py`, gated by
+`tests/test_jax_precision.py` of the package). What follows is about its other
+compilers and the other bindings. **Julia, Python, Go and
 TypeScript parse and round-trip `domain.element_type` but do not honour it**: a
 `"Float32"` document evaluated in binary64 there, which is the divergence this
 row exists to record. Julia and Python now REFUSE it at build instead
