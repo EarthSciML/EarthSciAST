@@ -1652,6 +1652,68 @@
       ]
     },
     {
+      "id": "indexed_rhs_short_beside_symbol",
+      "path": "fixtures/indexed_rhs_short_beside_symbol.esm",
+      "model": "IndexedRhsShortBesideSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "Three elements do not align with four cells (esm-spec §4.3.4), where the right-hand side reads the left-hand loop too."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_beside_symbol",
+      "path": "fixtures/indexed_rhs_foreign_beside_symbol.esm",
+      "model": "IndexedRhsForeignBesideSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An array over y does not align with cells over x, whatever their sizes (esm-spec §4.3.4), where the right-hand side reads the left-hand loop too."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "indexed_rhs_bare_array",
       "path": "fixtures/indexed_rhs_bare_array.esm",
       "model": "IndexedRhsBareArray",
