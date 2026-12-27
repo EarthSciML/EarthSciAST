@@ -294,12 +294,42 @@ _value_at(t::_PieceCut, cell, values)::ASTExpr = OpExpr(
     ]
 )
 function _value_at(t::_PieceLeaf, cell, values)::ASTExpr
+    # One piece per residue of a common stride.
+    stride = length(t.ids)
+    for d in eachindex(cell)
+        stride > 2 && all(c -> step(c[d]) == stride, t.cells) || continue
+        ids = zeros(Int, stride)
+        for (id, c) in zip(t.ids, t.cells)
+            ids[mod(first(c[d]), stride) + 1] = id
+        end
+        any(iszero, ids) && continue
+        quotient = OpExpr("/", ASTExpr[cell[d], IntExpr(stride)])
+        base = OpExpr("*", ASTExpr[IntExpr(stride), OpExpr("floor", ASTExpr[quotient])])
+        residue = OpExpr("-", ASTExpr[cell[d], base])
+        # Literal arms can be gathered directly. Other arms may require lazy evaluation.
+        if all(i -> values[i] isa Union{IntExpr, NumExpr}, ids)
+            table = OpExpr("const", ASTExpr[]; value = Any[values[i].value for i in ids])
+            return OpExpr("index", ASTExpr[table, OpExpr("+", ASTExpr[residue, IntExpr(1)])])
+        end
+        return _by_residue(residue, ids, 1, stride, values)
+    end
     # A cell of the part that is no other piece's is the last one's.
     body = values[last(t.ids)]
     for k in (length(t.ids) - 1):-1:1
         body = OpExpr("ifelse", ASTExpr[_membership(t.cells[k], t.box, cell), values[t.ids[k]], body])
     end
     return body
+end
+
+function _by_residue(residue, ids, lo, hi, values)::ASTExpr
+    lo == hi && return values[ids[lo]]
+    mid = (lo + hi) ÷ 2
+    test = OpExpr("<", ASTExpr[residue, IntExpr(mid)])
+    return OpExpr(
+        "ifelse", ASTExpr[
+            test, _by_residue(residue, ids, lo, mid, values), _by_residue(residue, ids, mid + 1, hi, values),
+        ]
+    )
 end
 
 # Whether `cell`, one of the cells of `box`, is one of `cells`.

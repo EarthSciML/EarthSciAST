@@ -521,7 +521,7 @@ class _CellReader:
         while stack:
             node = stack.pop()
             if isinstance(node, str):
-                if node in self.system.shapes and node not in self.symbols:
+                if self.system.shapes.get(node) and node not in self.symbols:
                     return False
             elif not isinstance(node, ExprNode) or id(node) in seen:
                 continue
@@ -653,6 +653,31 @@ def _selected(part: _Part, pieces: list[_Piece], values: dict[int, Expr], cell: 
         axis, last = part.cut
         halves = (_selected(half, pieces, values, cell) for half in part.halves)
         return _node("ifelse", _node("<=", cell[axis], last), *halves)
+    # One piece per residue of a common stride. Exact coverage guarantees
+    # that each residue occurs once when the first period is fully populated.
+    stride = len(part.pieces)
+    for d, z in enumerate(cell):
+        if stride <= 2 or not all(abs(pieces[i].loops[d].step) == stride for i in part.pieces):
+            continue
+        ordered = {pieces[i].loops[d].first % stride: i for i in part.pieces}
+        if len(ordered) != stride:
+            continue
+        residue = _node("-", z, _node("*", stride, _node("floor", _node("/", z, stride))))
+
+        # Literal arms form a single constant operand. Keep expressions lazy:
+        # an unselected arm may read a recurrence cell that is not ready yet.
+        entries = [values[ordered[k]] for k in range(stride)]
+        if all(isinstance(v, (int, float)) for v in entries):
+            table = ExprNode(op="const", args=[], value=entries, shared_operand=True)
+            return _node("index", table, _shift(residue, 1))
+
+        def select(lo: int, hi: int) -> Expr:
+            if hi == lo + 1:
+                return values[ordered[lo]]
+            mid = (lo + hi) // 2
+            return _node("ifelse", _node("<", residue, mid), select(lo, mid), select(mid, hi))
+
+        return select(0, stride)
     *others, final = part.pieces
     body = values[final]  # the pieces cover the part, so the last needs no test
     for i in reversed(others):
@@ -716,7 +741,7 @@ def _combined(name: str, pieces: list[_Piece], system: _System) -> Expr:
 
 class _System:
     """What the rewrites read of a flattened system: its index sets, their known
-    extents, and the declared shape of every array."""
+    extents, and the declared shape of every variable."""
 
     def __init__(self, flat: FlattenedSystem) -> None:
         self.index_sets: Mapping[str, Any] = flat.index_sets or {}
@@ -726,10 +751,9 @@ class _System:
             if (n := index_set_extent(entry)) is not None
         }
         self.shapes = {
-            name: list(var.shape)
+            name: list(var.shape or ())
             for part in (flat.parameters, flat.state_variables, flat.observed_variables)
             for name, var in part.items()
-            if var.shape
         }
 
 
