@@ -69,6 +69,13 @@ func runShapeCoverCorpus(t *testing.T, name string) {
 					code = coded.Code
 				case errors.As(err, &conflict):
 					code = "conflicting_derivative"
+				case err == nil:
+					// Some rules are validation's alone.
+					for _, e := range Validate(file).StructuralErrors {
+						if e.Code == fixture.ExpectedFault.Code {
+							return
+						}
+					}
 				}
 				if code != fixture.ExpectedFault.Code {
 					t.Fatalf("got %v, want %s", err, fixture.ExpectedFault.Code)

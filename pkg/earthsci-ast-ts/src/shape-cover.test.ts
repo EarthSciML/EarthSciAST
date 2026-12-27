@@ -29,14 +29,16 @@ interface Fixture {
 }
 
 function refusalCode(text: string): string | undefined {
+  const file = loadString(text)
   try {
-    flatten(loadString(text))
+    flatten(file)
   } catch (e) {
     if (e instanceof ConflictingDerivativeError) return 'conflicting_derivative'
     if (e instanceof FlattenError) return e.code
     throw e
   }
-  return undefined
+  // Some rules are validation's alone.
+  return validate(file).structural_errors[0]?.code
 }
 
 describe.each(['declared_shape_cover', 'broadcast_alignment'])('%s', (tier) => {

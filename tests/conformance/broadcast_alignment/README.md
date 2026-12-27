@@ -107,6 +107,7 @@ authored here because no shared document covered them:
 | `split_definition_descending` | state-free: left-hand sides over descending ranges. The loop symbol names the cell written, so a value in terms of it does not depend on the direction; an array aligns with the cells in the order the range runs (esm-spec §6.3.1) | authored here |
 | `indexed_rhs_reads_cell`, `indexed_rhs_reads_cell_derivative` | a right-hand side that is or combines an array and reads the left-hand side's symbol: the symbol names the cell inside the array too, unless a node there binds it (esm-spec §6.3.1) | authored here |
 | `split_definition_recurrence_reads_cell` | the same where the right-hand array also reads the array being defined | authored here |
+| `indexed_rhs_bare_array`, `split_definition_bare_array` | **fault**: a right-hand side that reads the left-hand loop is read at one cell, so a declared array beside it by its bare name is `faq_bare_array_operand` (esm-spec §4.3.1), in a piece as in a whole definition | authored here |
 | `split_definition_gap`, `split_definition_overlap`, `split_definition_stepped_overlap` | **fault**: pieces that leave a cell unwritten, or write one twice, are `equation_count_mismatch` (esm-spec §4.9.4) | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 

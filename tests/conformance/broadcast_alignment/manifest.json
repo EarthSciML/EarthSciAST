@@ -1652,6 +1652,68 @@
       ]
     },
     {
+      "id": "indexed_rhs_bare_array",
+      "path": "fixtures/indexed_rhs_bare_array.esm",
+      "model": "IndexedRhsBareArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_bare_array_operand",
+        "reason": "The whole array `p` is read by its bare name beside the left-hand loop `k` (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with faq_bare_array_operand.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_bare_array",
+      "path": "fixtures/split_definition_bare_array.esm",
+      "model": "SplitDefinitionBareArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_bare_array_operand",
+        "reason": "A piece reads the whole array `p` by its bare name beside the left-hand loop `k` (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with faq_bare_array_operand.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "split_definition_gap",
       "path": "fixtures/split_definition_gap.esm",
       "model": "SplitDefinitionGap",
