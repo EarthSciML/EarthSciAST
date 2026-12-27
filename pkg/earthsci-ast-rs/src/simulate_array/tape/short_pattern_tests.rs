@@ -226,3 +226,39 @@ fn table_positions_become_runs() {
     let segs = super::lower::table_segs(&[3, 4, 5, 9, 2, 0], 1, 8);
     assert_eq!(&segs[..], &[(0, 3, 2), (4, 1, 1)]);
 }
+
+#[test]
+fn table_and_runtime_subscripts_read_the_original_source_once() {
+    for n in [32, 64] {
+        let neighbor = json!({"op": "+", "args": [2, {"op": "sign", "args": [idx(json!("u"), &[json!("c"),json!(1),json!(1)])]}]});
+        let read = idx(
+            json!("u"),
+            &[json!({"op":"-", "args":["c",1]}), neighbor, json!("i")],
+        );
+        let body = fold(
+            "+",
+            json!({"op":"ifelse","args":[{"op":">","args":[k(),0]},read,0]}),
+        );
+        let mut d = doc(&table([1; ROWS]), json!(0));
+        let m = &mut d["models"]["M"];
+        m["variables"]["u"]["shape"] = json!(["c", "j", "i"]);
+        let rows: Vec<_> = table([1; ROWS]).into_iter().cycle().take(n).collect();
+        m["equations"][0]["rhs"]["value"] = json!(rows);
+        m["equations"][2] = d_eq_over(
+            "u",
+            &["c", "j", "i"],
+            json!({"c":[1,CELLS],"j":[1,n],"i":[1,TERMS]}),
+            json!(0),
+        );
+        m["equations"][3] = d_eq_over("v", &["c", "e"], json!({"c":[1,CELLS],"e":[1,n]}), body);
+        assert_eq!(fired(&d), 1);
+        let (prog, _) = oracle_ab(d);
+        for slot in &prog.tables.slots {
+            assert!(
+                slot.shape.iter().product::<usize>() <= CELLS * n * TERMS,
+                "{:?}",
+                slot.shape
+            );
+        }
+    }
+}

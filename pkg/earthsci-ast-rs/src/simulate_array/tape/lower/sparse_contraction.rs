@@ -569,17 +569,8 @@ impl TapeBuilder<'_> {
         // First every output axis cut, to learn which the known parts read;
         // then only those they do not read.
         let mut cut: Vec<bool> = (0..rank).map(|d| d < n_outax && ebx.shape[d] > 1).collect();
-        // Over the whole box only within the analysis's own bound.
-        let whole = || {
-            let lane = (0..n_outax).find(|&d| self.lane.as_ref() == Some(&ebx.syms[d]));
-            let lanes = lane.map_or(1, |d| ebx.shape[d].max(1));
-            let n: usize = ebx.shape.iter().product();
-            (n / lanes <= KNOWN_MAX_ELEMS)
-                .then(|| self.analyse_terms(body, filter, reduce, ebx))
-                .flatten()
-        };
         if !cut.contains(&true) {
-            return whole();
+            return self.analyse_terms(body, filter, reduce, ebx);
         }
         let mut found = self.analyse_box(
             body,
@@ -592,7 +583,7 @@ impl TapeBuilder<'_> {
                 cut[d] = cut[d] && !found.0.reads.contains(&ebx.syms[d]);
             }
             if !cut.contains(&true) {
-                return whole();
+                return self.analyse_terms(body, filter, reduce, ebx);
             }
             found = self.analyse_box(
                 body,
@@ -601,7 +592,7 @@ impl TapeBuilder<'_> {
                 &LBox::new(ebx.syms, ebx.lo.clone(), cut_box(&cut)),
             )?;
             if reads_cut(&found.0, &cut) {
-                return whole();
+                return self.analyse_terms(body, filter, reduce, ebx);
             }
         }
         let (an, any) = found;
@@ -631,6 +622,9 @@ impl TapeBuilder<'_> {
         ebx: &LBox,
     ) -> Option<(Analysis<'e>, bool)> {
         let n: usize = ebx.shape.iter().product();
+        if n > KNOWN_MAX_ELEMS {
+            return None;
+        }
         let mut fates = vec![Fate::Keep; n];
         let mut any = false;
         let mut reads = HashSet::new();
@@ -708,21 +702,18 @@ impl TapeBuilder<'_> {
                     }
                 }
             }
-            ReduceKind::Product if self.reference_ones(term, ebx, &mut Vec::new()).is_some() => {
-                // That no binding can fault is checked over the whole box
-                // (`try_sparse_contraction`), so only the conditions decide.
-                let mut conds = Vec::new();
-                let ones = self.reference_ones(term, ebx, &mut conds).expect("checked");
-                conds.iter().for_each(&mut read);
-                for (fate, one) in fates.iter_mut().zip(ones) {
-                    if *fate == Fate::Keep && one {
-                        *fate = Fate::Drop;
-                        any = true;
-                    }
-                }
-            }
             ReduceKind::Product => {
-                if let Expr::Operator(op) = term
+                let mut conds = Vec::new();
+                if let Some(ones) = self.reference_ones(term, ebx, &mut conds) {
+                    // Binding faults were checked over the whole box.
+                    conds.iter().for_each(&mut read);
+                    for (fate, one) in fates.iter_mut().zip(ones) {
+                        if *fate == Fate::Keep && one {
+                            *fate = Fate::Drop;
+                            any = true;
+                        }
+                    }
+                } else if let Expr::Operator(op) = term
                     && matches!(op.op.as_str(), "^" | "pow")
                     && op.args.len() == 2
                     && op.expr.is_none()
@@ -1168,6 +1159,31 @@ mod tests {
     fn expanded_density_products_can_exceed_u32() {
         assert!(!too_dense(432_000, 144_000_000, 30));
         assert!(too_dense(4_320_001, 144_000_000, 30));
+    }
+
+    #[test]
+    fn oversized_analysis_box_is_declined_before_classifying_terms() {
+        let inputs = ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &HashSet::new(),
+        };
+        let vars = IndexMap::new();
+        let consts = ConstArrayScope::default();
+        let builder = TapeBuilder::new(&vars, &[], Default::default(), &consts, &inputs);
+        let syms = ["c".into(), "i".into()];
+        for shape in [[1, KNOWN_MAX_ELEMS + 1], [1025, 1024]] {
+            let bx = LBox::new(
+                &syms,
+                [1, 1].into_iter().collect(),
+                shape.into_iter().collect(),
+            );
+            assert!(
+                builder
+                    .analyse_box(&Expr::Integer(1), None, ReduceKind::Sum, &bx)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
