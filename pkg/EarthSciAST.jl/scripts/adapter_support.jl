@@ -153,14 +153,16 @@ to_native(x) = x
 # which the elementwise lift reports under that code rather than as its
 # tree-walk twin `E_TREEWALK_ARRAY_SHAPE_MISMATCH`; the Python adapter counts it
 # the same way. `repeated_output_index` (§4.3.1), `conflicting_derivative`
-# (§11.4.3) and `equation_count_mismatch` (§4.9.4) are flatten declining one. The last three name an error of the
-# document itself: a parameter defined by an equation (esm-spec §6.3.1), a
-# non-integral join key (CONFORMANCE_SPEC §5.5.8) and a name nothing declares
+# (§11.4.3) and `equation_count_mismatch` (§4.9.4) are flatten declining one.
+# `faq_bare_array_operand` (§4.3.1) and the last three name an error of the
+# document itself: an array read where one element is meant, a parameter defined
+# by an equation (esm-spec §6.3.1), a non-integral join key (CONFORMANCE_SPEC §5.5.8) and a name nothing declares
 # (esm-spec §4.6).
 const REFUSAL_CODES = (
     "array_shape_mismatch", "compiler_refused_rule", "conflicting_derivative",
-    "equation_count_mismatch", "repeated_output_index", "unevaluable_operator", "unlowered_operator",
-    "unsupported_construct", "float32_unsupported", "E_DIRECT_EMIT_UNSUPPORTED",
+    "equation_count_mismatch", "faq_bare_array_operand", "repeated_output_index",
+    "unevaluable_operator", "unlowered_operator", "unsupported_construct",
+    "float32_unsupported", "E_DIRECT_EMIT_UNSUPPORTED",
     "equation_defines_parameter", "float_join_key", "undefined_variable",
 )
 
