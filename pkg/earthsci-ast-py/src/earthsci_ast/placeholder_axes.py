@@ -175,6 +175,8 @@ class StateFrame:
     ) -> None:
         self.added = added
         self.stored = dict(stored)
+        self.foreign = frozenset(n for n, axes in shapes.items() if not set(added).isdisjoint(axes))
+        self.stored.update((name, shapes[name]) for name in self.foreign)
         self.shapes = shapes
         self.index_sets = dict(index_sets)
         self.sizes = [sizes.get(axis) for axis in added]
@@ -194,9 +196,13 @@ class StateFrame:
         }
         here[PLACEHOLDER_VAR] = placeholder or own
         shapes = {**self.shapes, **here}
-        variables = _Variables(set(shapes), shapes, self.index_sets, self.stored, tuple(self.added))
+        variables = _Variables(
+            set(shapes), shapes, self.index_sets, self.stored, tuple(self.added), self.foreign
+        )
         cell = _derivative_at_cell(lhs)
         equation = {"lhs": lhs, "rhs": rhs}
+        if cell is None and isinstance(lhs, dict) and lhs.get("op") == "D":
+            equation["lhs"] = {"op": "D", "args": lhs["args"], "wrt": "t"}  # whatever time is named
         if cell is not None:
             loops, name = cell
             if not (isinstance(rhs, dict) and rhs.get("op") == "faq" and _output(rhs)):

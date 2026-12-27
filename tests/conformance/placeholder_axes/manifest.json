@@ -230,6 +230,40 @@
       "warning": null
     },
     {
+      "id": "reads_whole_arrays_of_another_component",
+      "path": "fixtures/reads_whole_arrays_of_another_component.esm",
+      "note": "`bin` is an added axis of both states and an axis of `Met.v`, so each size gets its own `v`. Flatten has the declaration of `Met.v`, so its bare name is not refused.",
+      "state_variables": [
+        "Chem.n",
+        "Chem.m"
+      ],
+      "observed_variables": [
+        "Adv.Chem.n.loss",
+        "Adv.Chem.m.loss",
+        "Adv.Chem.n.flux",
+        "Adv.Chem.m.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.n.loss": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.loss": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.m.flux": [
+          "x_stag",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
       "id": "operator_that_names_no_axis",
       "path": "fixtures/operator_that_names_no_axis.esm",
       "note": "`_var` is gathered with one subscript, and no index set of `Chem.g` is used, so `x` is no added axis. The equations stand as authored.",

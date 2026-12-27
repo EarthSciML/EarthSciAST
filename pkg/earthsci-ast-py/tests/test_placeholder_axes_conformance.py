@@ -201,3 +201,26 @@ def test_each_slice_is_a_state_of_its_own(operator, declared, order):
         np.testing.assert_allclose(
             np.take(whole, b, axis=order.index("bin")), apart[f"s{b}"], rtol=1e-14
         )
+
+
+def test_a_gather_of_an_expression_reads_another_component_at_the_cell():
+    """``index(Met.v * _var, i, j)``: ``Met.v`` has the added axis ``bin``."""
+    speed = np.random.default_rng(2).uniform(0.5, 1.5, (NX, NY, NBIN))
+    met = {"type": "parameter", "units": "1/s", "shape": ["x", "y", "bin"]}
+    whole = {"Met": {"variables": {"v": {**met, "default": speed.tolist()}}, "equations": []}}
+    loops = {"i": {"from": "x"}, "j": {"from": "y"}}
+    loss = _faq(["i", "j"], loops, _ix(_op("*", "Met.v", "_var"), "i", "j"))
+    operator = ({"loss": {**UNKNOWN, "shape": ["x", "y"]}}, [(D_VAR, "loss"), ("loss", loss)])
+    found = _tendencies({"n": (["x", "y", "bin"], FIELD)}, operator, whole)["n"]
+    np.testing.assert_allclose(found, -0.1 * FIELD + speed * FIELD, rtol=1e-14)
+
+
+def test_time_by_another_name():
+    document = json.loads(
+        (CATEGORY_DIR / "fixtures" / "gains_the_axes_of_the_state.esm")
+        .read_text(encoding="utf-8")
+        .replace('"wrt": "t"', '"wrt": "s"')
+    )
+    document["domain"] = {"independent_variable": "s"}
+    flat, _ = _flatten_reporting(load_string(json.dumps(document)))
+    assert flat.observed_variables["Adv.Chem.n.flux"].shape == ["x", "bin"]

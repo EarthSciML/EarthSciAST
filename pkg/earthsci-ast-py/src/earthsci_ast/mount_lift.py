@@ -280,6 +280,10 @@ class _Variables:
     #: mounted component, where every variable has the lift axes in front.
     stored: dict[str, list[str]] | None = None
     lift_axes: tuple[str, ...] = ()
+    #: Those of ``stored`` that another component declares with some of the lift
+    #: axes. ``shapes`` leaves these out, so a gather, which has a subscript for
+    #: every axis, stands as authored.
+    foreign: frozenset[str] = frozenset()
 
     def place(self, key: str | None, lifted: list[Any], own: list[Any]) -> list[Any]:
         """One item for each axis of ``key``'s lifted array, in its order, from one
@@ -608,6 +612,8 @@ class _Cell:
             # cell's inputs, indexed on `E`'s own axes. A component variable
             # keeps the direct form `index(v, q…, s…)`.
             read = self.read_array(base, bound)
+            if isinstance(read, _Variable) and read.name in self.variables.foreign:
+                return {**expr, "args": [read.name, *rewritten]}
             if isinstance(read, _Variable):
                 key = self.variables.resolve(self.path, read.name)
                 return {**expr, "args": [read.name, *self.at_cell(key, rewritten)]}
@@ -657,7 +663,7 @@ class _Cell:
                 if key is None:
                     return expr if expr in bound else None
                 shape = self.variables.shapes.get(key)
-                if shape is None:
+                if shape is None or expr in self.variables.foreign:
                     return None
                 if not shape:
                     return expr
