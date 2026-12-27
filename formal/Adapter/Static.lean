@@ -288,9 +288,47 @@ private partial def freeNames (bound : List String) : Json → List String
     let lists := ["args", "values"].flatMap fun key =>
       ((node.getObjValD key).getArr?.toOption.getD #[]).toList
     let ranges := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
+    let bindings := ((node.getObjValD "bindings").getObj?.toOption.map (·.toArray.toList)).getD []
     let single := ["expr", "filter", "key", "lower", "upper"].map node.getObjValD
-    (lists ++ ranges ++ single).flatMap (freeNames bound)
+    (lists ++ ranges ++ bindings.map Prod.snd ++ single).flatMap (freeNames bound)
   | _ => []
+
+/-- The first of `arrays` that a `faq` in `node` reads by its bare name where its
+body or filter wants a number (esm-spec §4.3.1). `atCell` says that `node` itself
+is such a place. A definition application is opaque, as the spec has it. -/
+private partial def bareArrayOperand (arrays : Std.HashSet String) (atCell : Bool) :
+    Json → Option String
+  | .str name => if atCell && arrays.contains name then some name else none
+  | node@(.obj _) => do
+    let op := operation node
+    guard !(["apply_operator", "apply_expression_template"].contains op)
+    let ranges := ((node.getObjValD "ranges").getObj?.toOption.map (·.toArray.toList)).getD []
+    let bound := ((node.getObjValD "output_idx").getArr?.toOption.getD #[]).toList.filterMap
+        (·.getStr?.toOption) ++
+      ranges.map Prod.fst ++ (node.getObjValAs? String "var").toOption.toList
+    let arrays := bound.foldl (·.erase ·) arrays
+    let list := fun key => ((node.getObjValD key).getArr?.toOption.getD #[]).toList
+    let args := list "args"
+    let fn := if op == "broadcast" then (node.getObjValAs? String "fn").toOption.getD "" else op
+    let bounds := ranges.flatMap fun (_, range) => (range.getArr?.toOption.getD #[]).toList
+    (["expr", "filter"].map node.getObjValD).findSome? (bareArrayOperand arrays (op == "faq")) <|>
+      args.findSome? (bareArrayOperand arrays (atCell && broadcastArity fn args.length)) <|>
+      (list "values" ++ bounds ++ ["key", "lower", "upper"].map node.getObjValD).findSome?
+        (bareArrayOperand arrays false)
+  | _ => none
+
+/-- Refuse an equation with a `bareArrayOperand`. A right-hand side that reads an
+output symbol of its left-hand `faq` is read at one cell, like the body of a
+`faq`. A definition's read of its own unknown is left to the recurrence rules. -/
+private def checkBareArrays (arrays : Std.HashSet String) (defined : Option String) (lhs rhs : Json) :
+    Except String Unit := do
+  let symbols := if operation lhs == "faq" then
+      ((lhs.getObjValD "output_idx").getArr?.toOption.getD #[]).toList.filterMap (·.getStr?.toOption)
+    else []
+  let atCell := (freeNames [] rhs).any symbols.contains
+  let shadowed := defined.toList ++ if atCell then symbols else []
+  if let some name := bareArrayOperand (shadowed.foldl (·.erase ·) arrays) atCell rhs then
+    throw s!"faq_bare_array_operand: the array {name} is read where one element is meant"
 
 /-- The names free in the subscripts of an `index` chain, outermost first. -/
 private partial def subscriptSymbols (node : Json) : List String :=
@@ -541,6 +579,7 @@ def readModel (doc component : Json) (modelName : String)
   let mut producers := []
   let mut differentialStates := []
   let mut names := []
+  let mut sides := []
   let mut defining : Std.HashMap String (List (Nat × Json × Json)) := {}
   for (eq, position) in (← (← component.getObjVal? "equations").getArr?).zipIdx do
     let lhs ← eq.getObjVal? "lhs"
@@ -548,7 +587,9 @@ def readModel (doc component : Json) (modelName : String)
       checkDerivativeSubscripts declared lhs
       differentialStates := name :: differentialStates
     let rhs ← eq.getObjVal? "rhs"
-    if let some name ← definedUnknown bodies declared lhs rhs then
+    let defined ← definedUnknown bodies declared lhs rhs
+    sides := (defined, lhs, rhs) :: sides
+    if let some name := defined then
       unless ((← (Json.obj vars).getObjVal? name).getObjValAs? String "type").toOption == some "unknown" do
         throw s!"{name} is not a declared unknown"
       checkConstantUnits s!"equation {name}" rhs
@@ -590,6 +631,14 @@ def readModel (doc component : Json) (modelName : String)
     (shapeKey name, .shaped dims [])
   let scope : Pieces.Scope := ⟨spans, sizes, dims ++ sizes.map fun (name, size) =>
     (setKey name, .num (Float.ofNat size))⟩
+  -- An undeclared unknown is an array if its cells or its definition say so.
+  let undeclared := equations.filterMap fun (name, several) => do
+    guard (several.any fun equation => !equation.lhs.getStr?.isOk ||
+      (equation.value.toOption.bind (expressionDims · scope.dims |>.toOption.join)).any (!·.isEmpty))
+    return name
+  let arrays := Std.HashSet.ofList <|
+    (spans.filter (!·.2.isEmpty)).map Prod.fst ++ undeclared.filter (spans.lookup · |>.isNone)
+  sides.reverse.forM fun (defined, lhs, rhs) => checkBareArrays arrays defined lhs rhs
   let authored ← equations.mapM fun (name, several) => do
     return (name, several, ← definition scope bodies readRhs name several)
   let definitions := recurrenceDefinitions shapes (authored.map fun (name, _, defined) =>
