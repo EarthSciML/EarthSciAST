@@ -266,12 +266,7 @@ function _build_partition_and_materialize(
     # `geom_setup_arrays`, so nothing the build makes reads these.
     if published !== nothing && !isempty(cls.published_vars)
         known = merge(Dict{String, AbstractArray{Float64}}(cls.const_obs_arrays), geom_setup_arrays)
-        # Inspection-only kernels do not implement rules in the built program.
-        ctx = _ctx_with(_build_ctx(); record = Some(nothing), counts = Some(nothing))
-        snapshots = _with_build_ctx(ctx) do
-            fill_setup(cls.published_vars, known)
-        end
-        for (n, arr) in snapshots
+        for (n, arr) in fill_setup(cls.published_vars, known)
             published[n] = _float64_array(arr)
         end
     end
