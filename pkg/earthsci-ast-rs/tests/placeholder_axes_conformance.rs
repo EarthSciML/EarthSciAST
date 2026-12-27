@@ -76,7 +76,7 @@ fn values() {
         let file = load(case).unwrap_or_else(|e| panic!("{id}: {e}"));
         let results = earthsci_ast::run_inline_tests(&file, None, &Default::default());
         assert!(!results.is_empty(), "{id}: no result");
-        for r in results.iter().filter(|r| !r.passed) {
+        if let Some(r) = results.iter().find(|r| !r.passed) {
             let (index, name) = (r.assertion_idx, &r.variable);
             panic!(
                 "{id}: assertion {index} on {name}: {:?} {}",
