@@ -1115,7 +1115,7 @@ end
         end
         base = rhs_program(esm_problem(doc(call("k")), (0.0, 1.0)))
         prog = ESA.RhsProgram(
-            base.seed, base.compiler, base.writes, base.aux_names, base.flat,
+            base.seed, base.compiler, base.writes, base.aux_names, base.reads, base.flat,
             front[], built.f!, base.internal, base.shapes, base.layout, base.maps,
             base.shared, memo, base.passes
         )
