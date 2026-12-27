@@ -49,7 +49,7 @@ from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children, iter_free_names, map_children, walk_once
 from .index_ranges import expand_range as _expand_range
-from .index_ranges import is_empty_region, makearray_extents, region_value_axes
+from .index_ranges import index_values, is_empty_region, makearray_extents, region_value_axes
 
 Shape = tuple[int, ...]
 
@@ -1944,38 +1944,33 @@ def _gather_rectangular_faq_map(
     ctx: EvalContext,
     outer: dict[str, np.ndarray],
 ) -> float | np.ndarray:
-    """Give the enclosing cells and the mapped value separate axes."""
-    outputs = faq.output_idx or []
-    ranges = faq.ranges or {}
-    specs = [_resolve_range_spec(ranges[symbol], ctx) for symbol in outputs]
-    if any(isinstance(spec, _RaggedRange) for spec in specs):
-        raise NumpyInterpreterError("a nested FAQ map has no dense extent for a ragged output")
-    coords = [_expand_range(spec) for spec in specs]
-    lead = np.broadcast_shapes(*(value.shape for value in outer.values()))
-    shape = (*lead, *(len(axis) for axis in coords))
-    if math.prod(shape) > _CONTRACTION_BOX_CAP:
-        raise NumpyInterpreterError("the nested FAQ map exceeds the box materialization cap")
-
-    previous_locals, previous_box = ctx.locals, ctx.index_box
-    ctx.locals = previous_locals.copy()
-    ctx.index_box = {**previous_box, **dict(zip(outputs, coords))}
-    try:
-        for name, value in outer.items():
-            ctx.locals[name] = value.reshape(value.shape + (1,) * len(outputs))
-        for axis, (symbol, values) in enumerate(zip(outputs, coords), start=len(lead)):
-            _bind_broadcast_range(ctx, symbol, np.asarray(values, float), axis, len(shape))
-        result = _require_real(_compile_expr(faq.expr)(ctx), "faq map body")
-        mapped = np.broadcast_to(np.asarray(result, dtype=float), shape)
-    finally:
-        ctx.locals, ctx.index_box = previous_locals, previous_box
-    prefix = np.ogrid[tuple(slice(1, n + 1) for n in lead)]
-    return _gather_index(mapped, [*prefix, *subscripts], zero_ghost=True)
+    """Bind each output symbol to the coordinate requested by its outer cell."""
+    shape = np.broadcast_shapes(
+        *(value.shape for value in outer.values()), *(np.shape(s) for s in subscripts)
+    )
+    outside = np.zeros(shape, dtype=bool)
+    bindings = ctx.locals.copy()
+    box = ctx.index_box.copy()
+    for symbol, subscript in zip(faq.output_idx or [], subscripts):
+        spec = _resolve_range_spec((faq.ranges or {})[symbol], ctx)
+        if isinstance(spec, _RaggedRange):
+            raise NumpyInterpreterError("a nested FAQ map has no dense extent for a ragged output")
+        axis = index_values(spec)
+        if not axis:
+            return np.zeros(shape)
+        position = np.rint(np.asarray(subscript, dtype=float)).astype(np.intp) - 1
+        outside |= (position < 0) | (position >= len(axis))
+        bindings[symbol] = axis.start + float(axis.step) * np.clip(position, 0, len(axis) - 1)
+        box[symbol] = axis
+    cell = replace(ctx, locals=bindings, index_box=box, shared_values=None)
+    result = _require_real(_compile_expr(faq.expr)(cell), "faq map body")
+    return np.where(outside, 0.0, np.asarray(result, dtype=float))
 
 
 def _gather_faq_over_box(
     faq: ExprNode, subscripts: list[float | np.ndarray], ctx: EvalContext
 ) -> float | np.ndarray | None:
-    """Materialize the FAQ over captured outer ranges before gathering its value."""
+    """Gather the FAQ at each cell of the captured outer ranges."""
     if faq.expr is None or not faq.output_idx or len(faq.output_idx) != len(subscripts):
         return None
 
@@ -2051,14 +2046,14 @@ class _CellRead:
 
     evaluate: Callable[[EvalContext], Any]
     shapes: dict[str, Shape | None] = field(default_factory=dict)
-    faqs: list[tuple[ExprNode, Shape | None]] = field(default_factory=list)
+    faqs: dict[int, tuple[ExprNode, Shape | None]] = field(default_factory=dict)
     bounds: dict[str, tuple[float, float] | None] = field(default_factory=dict)
     zero_outside: dict[str, bool] = field(default_factory=dict)
 
     def holds(self, ctx: EvalContext) -> bool:
         return (
             all(_name_shape_at_cell(name, ctx) == shape for name, shape in self.shapes.items())
-            and all(_faq_shape(faq, ctx) == shape for faq, shape in self.faqs)
+            and all(_faq_shape(faq, ctx) == shape for faq, shape in self.faqs.values())
             and all(_box_bounds(name, ctx) == found for name, found in self.bounds.items())
             and all(_zero_outside(name, ctx) == zero for name, zero in self.zero_outside.items())
         )
@@ -2087,7 +2082,7 @@ def _faq_shape(faq: ExprNode, ctx: EvalContext) -> Shape | None:
             return None
         if isinstance(spec, _RaggedRange):
             return None
-        extents.append(len(_expand_range(spec)))
+        extents.append(len(index_values(spec)))
     return tuple(extents)
 
 
@@ -2123,9 +2118,9 @@ def _compile_cell_read(expr: ExprNode, ctx: EvalContext) -> _CellRead:
     cell = replace(ctx, locals={name: 0 for name in ctx.locals})
 
     def faq_shape(faq: ExprNode) -> Shape | None:
-        shape = _faq_shape(faq, ctx)
-        read.faqs.append((faq, shape))
-        return shape
+        if id(faq) not in read.faqs:
+            read.faqs[id(faq)] = (faq, _faq_shape(faq, ctx))
+        return read.faqs[id(faq)][1]
 
     def shape_of(e: Expr) -> Shape | None:
         for name in _free_names(e):

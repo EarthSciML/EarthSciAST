@@ -123,6 +123,17 @@ fn both_compilers_read_the_reading_cells_own_array() {
 }
 
 #[test]
+fn stepped_faq_has_one_element_per_coordinate() {
+    let mut values = over("k", &json!("k"));
+    values["ranges"]["k"] = json!([1, 2, 5]);
+    let i = json!("i");
+    let rhs = index(&op("*", &[&values, &i]), &index(&json!("nb"), &i));
+    let expected = outcome(&rhs, Compiler::Interpreter).unwrap();
+    assert_eq!(expected, vec![3.0, 10.0, 3.0]);
+    assert_eq!(outcome(&rhs, Compiler::Native).unwrap(), expected);
+}
+
+#[test]
 fn a_number_has_no_axes_to_subscript() {
     let i = json!("i");
     let sum = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"j": {"from": "lev"}},

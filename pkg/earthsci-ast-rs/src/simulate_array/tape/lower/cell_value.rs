@@ -118,8 +118,7 @@ impl TapeBuilder<'_> {
                     if i == "1" {
                         return Some(1);
                     }
-                    let [lo, hi] = n.ranges.as_ref()?.get(i)?.bounds()?;
-                    usize::try_from(hi - lo + 1).ok()
+                    usize::try_from(n.ranges.as_ref()?.get(i)?.count()?).ok()
                 })
                 .collect(),
             Expr::Operator(n) if n.op == "makearray" => {

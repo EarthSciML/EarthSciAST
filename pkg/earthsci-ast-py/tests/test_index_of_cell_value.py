@@ -172,3 +172,55 @@ def test_a_state_read_outside_its_extent_inside_a_cell_value_is_zero():
     u = {f"Stencil1D.u[{i}]": float(i) for i in range(1, 13)}
     du = evaluate_rhs(load_path(path), u, compiler="native")
     assert [du[name] for name in u] == pytest.approx([0.0] * 11 + [-kappa], abs=1e-14)
+
+
+def test_captured_map_above_box_cap():
+    import numpy as np
+
+    from earthsci_ast.numpy_interpreter import EvalContext, eval_expr
+
+    n = 2049
+    inner = _over("k", _op("*", _index("x", "k"), "i"))
+    rhs = _index(_op("+", inner, "i"), _index("nb", "i"))
+    expr = _loaded(rhs).models["M"].equations[-1].rhs.expr
+    cells = np.arange(1, n + 1, dtype=float)
+    ctx = EvalContext(
+        {},
+        {},
+        {},
+        {},
+        np.empty(0),
+        0.0,
+        locals={"i": cells},
+        derived_rings={"x": cells, "nb": cells[::-1]},
+        index_sets={"lev": {"kind": "interval", "size": n}},
+    )
+    np.testing.assert_array_equal(eval_expr(expr, ctx), (cells[::-1] + 1) * cells)
+
+
+def test_cached_read_checks_each_faq_once_without_expanding(monkeypatch):
+    import numpy as np
+
+    from earthsci_ast import numpy_interpreter as interpreter
+
+    rhs = _index(_op("*", ARRAYS["parameter"], "i"), "i")
+    expr = _loaded(rhs).models["M"].equations[-1].rhs.expr
+    cells = np.arange(1, 4, dtype=float)
+    ctx = interpreter.EvalContext(
+        {},
+        {},
+        {},
+        {},
+        np.empty(0),
+        0.0,
+        locals={"i": cells},
+        derived_rings={"x": cells},
+        index_sets={"lev": {"kind": "interval", "size": 3}},
+    )
+    interpreter.eval_expr(expr, ctx)
+    read = expr._cell_read
+    assert len(read.faqs) == 1
+    monkeypatch.setattr(interpreter, "_expand_range", lambda spec: pytest.fail("expanded range"))
+    assert read.holds(ctx)
+    ctx.index_sets["lev"]["size"] = 4
+    assert not read.holds(ctx)
