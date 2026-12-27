@@ -1,5 +1,5 @@
 """What the body of a called definition does with the call (esm-spec §9.6.3
-constraint 5): the two uses that are refused.
+constraint 5): the three uses that are refused.
 
 "Captured names". A name a body spells that is neither a parameter nor a loop
 symbol the body binds is read in the component where the call stands. When that
@@ -7,6 +7,12 @@ component declares it, and a node around the call binds it as a loop symbol, the
 expansion would read the loop index where the body names the variable. Such a
 document is refused with ``operator_free_name_captured``. A free name that is
 not declared is the loop index of the caller, which a body may read.
+
+"Captured arguments". The reverse: a call passes a variable of its component for
+a parameter that the body reads inside a loop of that name, so the expansion
+would read the loop index where the call names the variable. Such a document is
+refused with ``operator_argument_captured``. A name that a loop around the call
+binds is that loop's index, which a call may pass.
 
 "Calls in scalar fields". A parameter fills a scalar field when the body spells
 it there, or passes it on to a parameter that does. A call bound to it is refused
@@ -19,7 +25,12 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from .error_handling import OPERATOR_FIELD_BOUND_TO_CALL, OPERATOR_FREE_NAME_CAPTURED
+from .captured_arguments import CapturedArguments
+from .error_handling import (
+    OPERATOR_ARGUMENT_CAPTURED,
+    OPERATOR_FIELD_BOUND_TO_CALL,
+    OPERATOR_FREE_NAME_CAPTURED,
+)
 from .json_walk import APPLY_OP, ExpressionTemplateError, _is_array, _is_object
 from .lower_expression_templates import (
     _bound_children,
@@ -37,14 +48,16 @@ class _Reads:
     """What the calls in a tree read: ``free`` — each name some body spells that
     no loop of the tree binds, with the definition whose body it is;
     ``captured`` — each such name a loop of the tree does bind; ``fields`` — the
-    parameters of the body the tree is that fill a scalar field."""
+    parameters of the body the tree is that fill a scalar field; ``calls`` — the
+    references of the tree, each with the loop symbols around it."""
 
-    __slots__ = ("free", "captured", "fields")
+    __slots__ = ("free", "captured", "fields", "calls")
 
     def __init__(self) -> None:
         self.free: dict[str, str] = {}
         self.captured: dict[_Capture, str] = {}
         self.fields: set[str] = set()
+        self.calls: list[tuple[dict, frozenset[str]]] = []
 
 
 class CalledBodies:
@@ -58,6 +71,7 @@ class CalledBodies:
         self._definitions = definitions
         self._owner = owner
         self._bodies: dict[str, _Reads] = {}
+        self._arguments = CapturedArguments(definitions)
 
     def check_definitions(self) -> None:
         """Refuse a call in the body of any definition, called or not, that is
@@ -68,10 +82,13 @@ class CalledBodies:
 
     def check(self, tree: Any, declared: Collection[str], scope: str) -> None:
         """Refuse ``tree``, an expression or a field of a component that
-        declares ``declared``, when a loop captures a declared name, or when a
-        call is bound to a parameter which fills a scalar field."""
-        captured = self._scan(tree, frozenset(), scope).captured
-        hits = sorted((n, d) for (loop, n), d in captured.items() if loop is None and n in declared)
+        declares ``declared``, when a loop captures a declared name, whether the
+        body or the call spells it, or when a call is bound to a parameter which
+        fills a scalar field."""
+        reads = self._scan(tree, frozenset(), scope)
+        hits = sorted(
+            (n, d) for (loop, n), d in reads.captured.items() if loop is None and n in declared
+        )
         if hits:
             name, definition = hits[0]
             raise ExpressionTemplateError(
@@ -81,6 +98,17 @@ class CalledBodies:
                 "Rename the loop, or pass the variable as a parameter "
                 "(esm-spec §9.6.3 constraint 5)",
             )
+        for call, bound in reads.calls:
+            hit = self._arguments.find(call, bound, declared)
+            if hit is not None:
+                name, definition, param = hit
+                raise ExpressionTemplateError(
+                    OPERATOR_ARGUMENT_CAPTURED,
+                    f"{scope}: the variable '{name}' is passed for the parameter '{param}' of "
+                    f"definition '{definition}', whose body reads '{param}' inside a loop over "
+                    f"'{name}', so the body would read the loop index. Rename the loop or the "
+                    "variable (esm-spec §9.6.3 constraint 5)",
+                )
 
     def _body(self, name: str) -> _Reads:
         reads = self._bodies.get(name)
@@ -106,6 +134,7 @@ class CalledBodies:
         def reference(node: dict, bound: frozenset[str]) -> None:
             if node.get("name") not in self._definitions:
                 return
+            out.calls.append((node, bound))
             inner = self._body(node["name"])
             bindings = node.get("bindings") or {}
             for param, given in bindings.items():

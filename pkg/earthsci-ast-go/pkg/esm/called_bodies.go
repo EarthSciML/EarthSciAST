@@ -6,7 +6,7 @@ import (
 )
 
 // What the body of a called definition does with the call (esm-spec §9.6.3
-// constraint 5): the two uses that are refused.
+// constraint 5): the three uses that are refused.
 //
 // "Captured names". A name a body spells that is neither a parameter nor a loop
 // symbol the body binds is read in the component where the call stands. When
@@ -14,6 +14,12 @@ import (
 // symbol, the expansion would read the loop index where the body names the
 // variable: operator_free_name_captured. A free name that is not declared is
 // the loop index of the caller, which a body may read.
+//
+// "Captured arguments". The reverse: a call passes a variable of its component
+// for a parameter that the body reads inside a loop of that name, so the
+// expansion would read the loop index where the call names the variable:
+// operator_argument_captured. A name that a loop around the call binds is that
+// loop's index, which a call may pass.
 //
 // "Calls in scalar fields". A parameter fills a scalar field when the body
 // spells it there, or passes it on to a parameter that does. A call bound to it
@@ -28,12 +34,20 @@ type capture struct{ param, name string }
 // spells that no loop of the tree binds, with the definition whose body it is;
 // `captured` holds each such name a loop of the tree does bind; `fields` holds
 // the parameters of the body the tree is that fill a scalar field; `refused` is
-// the error of a call bound to such a parameter, in the tree or below it.
+// the error of a call bound to such a parameter, in the tree or below it;
+// `calls` holds the references of the tree.
 type calledReads struct {
 	free     map[string]string
 	captured map[capture]string
 	fields   map[string]struct{}
 	refused  error
+	calls    []callInLoops
+}
+
+// callInLoops is a reference with the loop symbols around it.
+type callInLoops struct {
+	call  map[string]any
+	bound nameSet
 }
 
 // refuse records `err`, or keeps the error there that sorts before it, so that
@@ -51,10 +65,14 @@ type calledBodies struct {
 	owner       string
 	fieldsOnly  bool
 	bodies      map[string]*calledReads
+	arguments   *capturedArguments
 }
 
 func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
-	return &calledBodies{definitions: definitions, owner: owner, bodies: map[string]*calledReads{}}
+	return &calledBodies{
+		definitions: definitions, owner: owner, bodies: map[string]*calledReads{},
+		arguments: newCapturedArguments(definitions),
+	}
 }
 
 // checkDefinitions refuses a call in the body of any definition, called or not,
@@ -73,8 +91,8 @@ func (c *calledBodies) checkDefinitions() error {
 }
 
 // check refuses `tree`, an expression or a field of a component that declares
-// `declared`, when a loop captures a declared name, or when a call is bound to a
-// parameter which fills a scalar field.
+// `declared`, when a loop captures a declared name, whether the body or the call
+// spells it, or when a call is bound to a parameter which fills a scalar field.
 func (c *calledBodies) check(tree any, declared nameSet, scope string) error {
 	reads := c.scan(tree, nil, scope)
 	if reads.refused != nil {
@@ -91,6 +109,18 @@ func (c *calledBodies) check(tree any, declared nameSet, scope string) error {
 			"%s: the body of definition '%s' reads the variable '%s', and a loop over '%s' is around "+
 				"the call, so the body would read the loop index. Rename the loop, or pass the "+
 				"variable as a parameter (esm-spec §9.6.3 constraint 5)", scope, hits[name], name, name))
+	}
+	captured := map[string]landingOrigin{}
+	for _, at := range reads.calls {
+		c.arguments.find(at.call, at.bound, declared, captured)
+	}
+	for _, name := range sortedKeys(captured) {
+		at := captured[name]
+		return newETErr(codeOperatorArgumentCaptured, fmt.Sprintf(
+			"%s: the variable '%s' is passed for the parameter '%s' of definition '%s', whose body "+
+				"reads '%s' inside a loop over '%s', so the body would read the loop index. Rename the "+
+				"loop or the variable (esm-spec §9.6.3 constraint 5)",
+			scope, name, at.param, at.definition, at.param, name))
 	}
 	return nil
 }
@@ -157,6 +187,7 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 		if !ok || !isApplyMap(n) {
 			return
 		}
+		out.calls = append(out.calls, callInLoops{n, bound})
 		inner := c.body(name, decl)
 		out.refuse(inner.refused)
 		bindings, _ := n["bindings"].(map[string]any)

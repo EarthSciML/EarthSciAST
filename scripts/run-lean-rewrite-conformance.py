@@ -427,7 +427,16 @@ def check_shared_bodies(adapter):
         }
         for index in range(24)
     }
-    operators["node_24"] = {"params": [], "body": 3}
+    # k is undeclared, so its capture must survive as one candidate through
+    # the DAG without rejecting the document or duplicating it at each level.
+    operators["over"] = {
+        "params": ["p"],
+        "body": {"op": "integral", "var": "k", "lower": 0, "upper": 1, "args": ["p"]},
+    }
+    operators["node_24"] = {
+        "params": [],
+        "body": {"op": "apply_operator", "args": [], "name": "over", "bindings": {"p": "k"}},
+    }
     equations = [{"lhs": "out", "rhs": reference(0)}]
     document = {
         "esm": "2.4.0",
@@ -596,6 +605,7 @@ def main():
         "coupling transform using mounted receiver operators": check_mounted_transform,
         "`where` on a name its node binds": check_bound_name_constraint,
         "variables a loop captures": partial(check_called_bodies, "captured_free_name"),
+        "arguments a loop captures": partial(check_called_bodies, "captured_argument"),
         "calls in scalar fields": partial(check_called_bodies, "call_in_scalar_field"),
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,
