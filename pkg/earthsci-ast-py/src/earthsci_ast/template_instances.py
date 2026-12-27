@@ -24,7 +24,7 @@ fixed there and reproduced here byte for byte.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .enums import lower_enum_op
@@ -60,14 +60,15 @@ def _is_apply(n: Any) -> bool:
     return _is_object(n) and n.get("op") == APPLY_OP
 
 
-def _structural_params(body: Any, params: list[str]) -> set[str]:
+def _structural_params(body: Any, params: Iterable[str], dense_bounds: bool = True) -> set[str]:
     """The parameters of a template that occur in a structural position of
     ``body`` (esm-spec §9.6.4 rule 3): anywhere but an operand position — a
     scalar field (``wrt``, ``dim``, ``fn``, …), a ``ranges`` bound or ``from``,
     an ``enum`` argument. An operand position is an element of ``args`` or
     ``values`` (but not an ``enum`` op's ``args``), the value of ``expr``,
     ``filter``, ``key``, ``lower`` or ``upper``, a value of a nested reference's
-    ``bindings``, or the body itself."""
+    ``bindings``, or the body itself. Without ``dense_bounds``, the bounds of a
+    dense ``ranges`` entry are operands too, which leaves the scalar fields."""
     P = set(params)
     out: set[str] = set()
 
@@ -85,6 +86,12 @@ def _structural_params(body: Any, params: list[str]) -> set[str]:
                 if k == "bindings" and _is_apply(x) and _is_object(v):
                     for bvv in v.values():
                         walk(bvv, True)
+                elif k == "attrs" and _is_object(v):
+                    for value in v.values():
+                        walk(value, False)
+                elif k == "ranges" and not dense_bounds and _is_object(v):
+                    for entry in v.values():
+                        walk(entry, _is_array(entry))
                 else:
                     walk(v, _is_operand_field(x, k))
 

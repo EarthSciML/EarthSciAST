@@ -296,6 +296,14 @@ end
         moved = remake(prob; p = Dict("M.k" => 6.0))
         read(q) = observed_field(q, "M.r"; u = q.u0, t = 0.0)
         @test read(prob) == insp.setup_arrays["M.r"] && read(moved) == 2 .* read(prob)
+        # A record says which value it was filled at. Another value given to a
+        # build is another record's, and this one refuses a second build.
+        @test insp.params["M.k"] == 3.0
+        doubled = BuildInspection()
+        esm_problem(doc, (0.0, 1.0); compiler, p = Dict("M.k" => 6.0), inspect = doubled)
+        @test doubled.params["M.k"] == 6.0
+        @test doubled.setup_arrays["M.r"] == 2 .* insp.setup_arrays["M.r"]
+        @test_throws ArgumentError esm_problem(doc, (0.0, 1.0); compiler, p = Dict("M.k" => 6.0), inspect = insp)
         classes = parameter_classes(prob)
         @test classes["M.dt"] === :structural && classes["M.start"] === :structural && classes["M.k"] === :numeric
         prog = rhs_program(prob)

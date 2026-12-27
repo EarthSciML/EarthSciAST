@@ -1,0 +1,67 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "receiver",
+    "description": "Defines `total` and `which`; mounted by transform_mounted.esm and transform_library.esm."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Sink": {
+      "variables": {
+        "f_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "Receives"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "f_in"
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        }
+      }
+    }
+  }
+}

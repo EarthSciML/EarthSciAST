@@ -248,6 +248,52 @@
           "template_array_args_unread_param_t0"
         ]
       }
+    ],
+    "written_out_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 21
+          },
+          "passes": {
+            "const_dedup": 31,
+            "fuse": 3,
+            "kept_reach": 33,
+            "shared_constants": 1,
+            "value_numbering": 4
+          },
+          "rules": [
+            "initial condition M.u: const, taped",
+            "initial-condition scope M.lev: const, vectorized",
+            "observed M.array_argument: const, taped",
+            "observed M.beside_application: const, taped",
+            "observed M.beside_array: const, taped",
+            "observed M.beside_scalar: const, taped",
+            "observed M.c: const, taped",
+            "observed M.in_a_loop: const, taped",
+            "observed M.lev: const, taped",
+            "observed M.loop_symbol: const, taped",
+            "observed M.negated_whole: const, taped",
+            "observed M.nested: const, taped",
+            "observed M.nested_operand: const, taped",
+            "observed M.nested_total: const, taped",
+            "observed M.over_two: const, taped",
+            "observed M.own_array: const, taped",
+            "observed M.scalar_argument: const, taped",
+            "observed M.scaled_whole: const, taped",
+            "observed M.total: const, taped",
+            "observed M.unshaped: const, taped",
+            "observed M.unshaped_out: const, taped",
+            "observed M.whole: const, taped",
+            "observed M.x: const, taped",
+            "state derivative D(M.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "written_out_application_t0"
+        ]
+      }
     ]
   }
 }

@@ -1,0 +1,75 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "derivative_variable",
+    "description": "`rate(m)` differentiates `u` by `m`. The call passes `clock()`, whose body is the name `t`, for `m` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A state"
+        },
+        "r": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 1.0
+        },
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "rate",
+            "bindings": {
+              "m": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "clock",
+                "bindings": {}
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "rate": {
+          "params": [
+            "m"
+          ],
+          "body": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "m"
+          }
+        },
+        "clock": {
+          "params": [],
+          "body": "t"
+        }
+      }
+    }
+  }
+}

@@ -3,8 +3,7 @@
 ``esm_problem(..., strip=...)`` removes the named construct classes from the
 document and builds the rest unchanged; the removed constructs are collected
 as a :class:`StrippedConstructs`, whose canonical JSON is byte-identical to
-Julia's and Rust's. Python compiles no kernels: :func:`compile_kernels` raises
-``compiler_unavailable``.
+Julia's and Rust's. :func:`compile_kernels` needs ``compiler="jax"``.
 """
 
 from __future__ import annotations
@@ -13,13 +12,15 @@ import contextvars
 import copy
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .classification import _op, _slot, is_implicit_lhs, is_initial_condition
-from .compiler import CompilerUnavailableError
 from .error_handling import STRIPPED_PROBLEM_NOT_SOLVABLE
 from .errors import SimulationError
 from .serialize import canonical_json_value
+
+if TYPE_CHECKING:
+    from .jax_compiler.kernel_programs import KernelSet
 
 STRIP_CLASSES = (
     "algebraic",
@@ -587,10 +588,11 @@ def is_stripped(prob: Any) -> bool:
     return not stripped(prob).is_empty()
 
 
-def compile_kernels(prob: Any, specs: Any) -> Any:
-    """Standalone kernels (API_SPEC §5.8) are compiled by Julia and Rust only."""
-    raise CompilerUnavailableError(
-        getattr(prob, "compiler", "native"),
-        "`compile_kernels` has no Python implementation; build the kernels with "
-        "EarthSciAST.jl or earthsci-ast (Rust)",
-    )
+def compile_kernels(prob: Any, specs: Any) -> KernelSet:
+    """Standalone kernels (API_SPEC §5.8) for a Problem built with
+    ``compiler="jax"``. Under any other compiler this is ``compiler_unavailable``."""
+    from .jax_compiler import kernel_programs
+    from .range_restricted import require_jax_problem
+
+    require_jax_problem("compile_kernels", prob)
+    return kernel_programs.compile_kernels(prob, specs)
