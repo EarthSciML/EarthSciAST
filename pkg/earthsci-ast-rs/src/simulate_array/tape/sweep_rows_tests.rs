@@ -1390,3 +1390,32 @@ fn a_missing_forcing_faults_only_in_the_branch_that_reads_it() {
         }
     }
 }
+
+#[test]
+fn scalar_sweep_validates_forcing_only_at_load() {
+    let compiled = conditional_forcing(5, 7, 1.6);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
+    let mut scratch = scratch_with(&compiled, prog);
+    let state = seeded_state(5, 1, 0.5, 1.5);
+    let pv = compiled.debug_resolve_params(&Default::default());
+    let _rows = Rows::set(false);
+    super::exec::FORCING_CHECKS.set(0);
+    fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
+    assert_eq!(super::exec::FORCING_CHECKS.get(), 0);
+}
+
+#[cfg(feature = "xla")]
+#[test]
+fn xla_refuses_conditional_forcing_before_packing() {
+    for cut in [1.6, 1e6] {
+        let compiled = conditional_forcing(5, 7, cut);
+        for checked in [false, true] {
+            let err = super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
+                .expect_err("the feed cannot defer a forcing fault");
+            assert!(
+                err.to_string().contains("conditional forcing checks"),
+                "{err}"
+            );
+        }
+    }
+}

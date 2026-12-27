@@ -756,6 +756,18 @@ impl XlaFragment {
         let precision = compiled.precision.clone();
         let _guard = precision.enter();
         let model = ModelLayout::of(compiled)?;
+        // Packing validates the feed unconditionally. Neither emitter can
+        // guard that host fault with a branch evaluated on the device.
+        if prog
+            .instrs
+            .iter()
+            .any(|ins| matches!(ins, Instr::CheckForcing { .. }))
+        {
+            return Err(XlaEmitError::new(
+                "<program>",
+                "conditional forcing checks are unsupported by XLA",
+            ));
+        }
         let hoisted = hoist(&prog, &model)?;
         let (_, forcing_layout, forcing_len) = forcing_layout_of(&prog);
         let du_at = model
