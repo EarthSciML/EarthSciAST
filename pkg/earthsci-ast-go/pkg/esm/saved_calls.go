@@ -163,7 +163,7 @@ func takeLeafCalls(comp map[string]any) map[string]leafCalls {
 // valueAt is the value `position` (a key of leafCalls) names in the raw tree
 // `holder`, and set replaces it. Neither exists where an edit removed the place.
 func valueAt(holder any, position string) (value any, set func(any), ok bool) {
-	value, ok = holder, true
+	value = holder
 	for segment := range strings.SplitSeq(position, "/") {
 		switch at := value.(type) {
 		case map[string]any:
