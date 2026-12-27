@@ -2828,6 +2828,38 @@ fn an_inferred_observed_over_shared_sizes_tiles_along_its_set() {
     );
 }
 
+#[test]
+fn indexed_operator_uses_the_callers_subscript() {
+    let mut doc = model(
+        json!({"x": {"kind": "interval", "size": 8}}),
+        json!({"u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0}}),
+        json!([faq_eq(
+            d_of(ix("u", vec![json!("i")])),
+            json!({"op": "apply_operator", "args": [], "name": "outer",
+                "bindings": {"v": "u", "p": {"op": "-", "args": ["i", 1]}}}),
+            json!({"i": {"from": "x"}}),
+            &["i"]
+        )]),
+    );
+    doc["esm"] = json!("2.4.0");
+    // outer indexes at p = i - 1, while inner binds its own p to 2.
+    doc["models"]["M"]["operators"] = json!({
+        "outer": {"params": ["v", "p"], "body": {"op": "index", "args": [
+            {"op": "apply_operator", "args": [], "name": "inner",
+             "bindings": {"v": "v", "p": 2}}, "p"]}},
+        "inner": {"params": ["v", "p"], "body": {"op": "faq", "args": [],
+            "output_idx": ["j"], "ranges": {"j": [1, 8]},
+            "expr": {"op": "+", "args": [ix("v", vec![json!("j")]), "p"]}}}
+    });
+    tiles_match_whole(
+        &program(&doc, Compiler::Native),
+        &cut("x"),
+        "x",
+        &[((1, 3), (0, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
+        0.0,
+    );
+}
+
 /// A definition's parameter `i` that shadows a loop symbol `i`, of its own body
 /// (`held`) or around the call (`at`, called at `i - 1`), is the argument
 /// (esm-spec §9.6.3 constraint 5): the whole-domain program, its tiles and its
@@ -2858,6 +2890,13 @@ fn a_parameter_that_shadows_a_loop_symbol_is_read_at_its_argument() {
                 {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]}, "expr": 3.0}
             ]}}
         });
+        // Only the outer call binds i to an offset. Each body forwards i by name.
+        for (name, next) in [("first", "second"), ("second", "at")] {
+            doc["models"]["M"]["operators"][name] = json!({
+                "params": ["v", "i"], "body": {"op": "apply_operator", "args": [],
+                    "name": next, "bindings": {"v": "v", "i": "i"}}
+            });
+        }
         program(&doc, Compiler::Native)
     };
     let prog = built(json!({"op": "-", "args": [
@@ -2876,6 +2915,11 @@ fn a_parameter_that_shadows_a_loop_symbol_is_read_at_its_argument() {
         &[((1, 3), (0, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
         0.0,
     );
+    let forwarded = built(call("first", json!({"op": "-", "args": ["i", 1]})));
+    let mut shifted = vec![0.0];
+    shifted.extend_from_slice(&u[..n - 1]);
+    assert_eq!(whole_du(&forwarded, &u, &[]), shifted);
+
     // A cell lane reads its own cell alone.
     let prog = built(call("held", json!("i")));
     let lanes = prog.lanes(cells_x(), 3).expect("lanes");

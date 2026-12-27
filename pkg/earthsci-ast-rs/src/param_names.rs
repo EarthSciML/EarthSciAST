@@ -118,9 +118,8 @@ fn ambiguous_parameters(
         });
     };
     for_each_expression(flat, &mut at_site);
-    // The references a body makes: `(referenced, its body's definition, p)`
-    // where `p` is bound to the body's own parameter `p`.
-    let mut passed: Vec<(String, String, String)> = Vec::new();
+    // Each caller parameter points to the definitions it forwards it to by name.
+    let mut passed: HashMap<(String, String), Vec<String>> = HashMap::new();
     for (owner, entry) in &flat.template_registry {
         let Some(body) = entry.get("body") else {
             continue;
@@ -133,22 +132,29 @@ fn ambiguous_parameters(
                 if b.as_str() != Some(p) {
                     out.insert((name.to_string(), p.clone()));
                 } else if entry_params(entry).any(|q| q == p) {
-                    passed.push((name.to_string(), owner.clone(), p.clone()));
+                    passed
+                        .entry((owner.clone(), p.clone()))
+                        .or_default()
+                        .push(name.to_string());
                 }
             }
         });
     }
-    loop {
-        let before = out.len();
-        for (name, owner, p) in &passed {
-            if out.contains(&(owner.clone(), p.clone())) {
-                out.insert((name.clone(), p.clone()));
+    if passed.is_empty() {
+        return out;
+    }
+    let mut pending: Vec<_> = out.iter().cloned().collect();
+    while let Some(key) = pending.pop() {
+        if let Some(callees) = passed.remove(&key) {
+            for name in callees {
+                let next = (name, key.1.clone());
+                if out.insert(next.clone()) {
+                    pending.push(next);
+                }
             }
         }
-        if out.len() == before {
-            return out;
-        }
     }
+    out
 }
 
 fn entry_params(entry: &Value) -> impl Iterator<Item = &str> {
