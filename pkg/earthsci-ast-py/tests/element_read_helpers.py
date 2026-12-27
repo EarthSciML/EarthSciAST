@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from math import prod
 
-import jax
 import numpy as np
 from tile_helpers import generated, global_fields, packed
 
@@ -74,6 +73,8 @@ def assert_reads_cover(
     One program is run on every input, so that values which are equal have the
     same bits.
     """
+    import jax
+
     op = with_data_as_inputs(op)
     reads = esa.element_reads(op)
     held = esa.default_forcing_set(op).buffers

@@ -26,7 +26,6 @@ from earthsci_ast.array_program.demand import ConstantValues, Frame
 from earthsci_ast.array_program.nodes import Sweep
 from earthsci_ast.array_program.recurrences import checks_of_loop
 from earthsci_ast.errors import RangeRestrictionError, SimulationError
-from earthsci_ast.jax_compiler.faults import first_fault
 
 NZ = 4
 
@@ -347,6 +346,8 @@ def _message(call) -> str:
 
 @pytest.mark.parametrize("kind", ["table", "recurrence"])
 def test_a_failed_check_names_the_cell_of_the_whole_domain(jax, kind) -> None:
+    from earthsci_ast.jax_compiler.faults import first_fault
+
     document = plume(12, 5, periodic=False)
     model = document["models"]["M"]
     at_cell = index("c", "i", "j", "k")
