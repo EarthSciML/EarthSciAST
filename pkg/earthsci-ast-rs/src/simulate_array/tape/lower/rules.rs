@@ -179,12 +179,15 @@ impl<'m> TapeBuilder<'m> {
         self.fault.reset_rule();
     }
 
-    /// Forget the forcing loads recorded since `mark`: their instructions were
-    /// just discarded.
+    /// Undo what was recorded of the forcing loads since `mark`: their
+    /// instructions were just discarded.
     pub(super) fn rollback_forcing_loads(&mut self, mark: usize) {
         while self.forcing_journal.len() > mark {
-            let ix = self.forcing_journal.pop().expect("journal entry");
-            self.forcing_loaded.remove(&ix);
+            let (ix, prev) = self.forcing_journal.pop().expect("journal entry");
+            match prev {
+                Some(p) => self.forcing_loaded.insert(ix, p),
+                None => self.forcing_loaded.remove(&ix),
+            };
         }
     }
 
