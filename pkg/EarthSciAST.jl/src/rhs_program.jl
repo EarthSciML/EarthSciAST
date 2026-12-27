@@ -842,9 +842,9 @@ end
 )
 
 function _check_parameters(shared::_RhsShared, p, call::AbstractString)
-    p isa AbstractVector || return nothing
+    p isa Union{AbstractVector, NamedTuple} || return nothing
     n = length(shared.params)
-    length(p) == n || throw(
+    p isa AbstractVector && length(p) != n && throw(
         DimensionMismatch(
             "$call: `p` has $(length(p)) elements; the program has $n parameters" *
                 (n == 0 ? "" : " ($(join((s.name for s in shared.params), ", ")))")
@@ -853,7 +853,7 @@ function _check_parameters(shared::_RhsShared, p, call::AbstractString)
     # A parameter that decided something of the program at its build (an index
     # set, a join's rows, an array filled at setup) has no other value there.
     @inbounds for (k, built) in shared.fixed
-        v = _parameter_value(p[k])
+        v = _parameter_value(p isa NamedTuple ? p[Symbol(shared.params[k].name)] : p[k])
         isequal(v, built) || v == built || _refuse_fixed(shared.params[k].name, v, built, call)
     end
     return nothing

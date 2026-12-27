@@ -159,9 +159,11 @@ function _setup_range_ok(r, index_sets)
 end
 
 function _model_has_setup_const_reduction(
-        model::Model, g::_DefGraph, index_sets, state_var_names::Set{String}
+        g::_DefGraph, index_sets, state_var_names::Set{String}
     )
-    moving = union!(_dynamic_names(g, state_var_names), _parameter_readers(g, model))
+    # Inspection also publishes parameter-dependent tables. Only the runtime
+    # closure in _geometry_setup_vars excludes scalar parameter readers.
+    moving = _dynamic_names(g, state_var_names)
     return _anyof(
         n -> !(n in moving) && _is_setup_const_reduction(g.defs[n], index_sets),
         collect(keys(g.defs))
