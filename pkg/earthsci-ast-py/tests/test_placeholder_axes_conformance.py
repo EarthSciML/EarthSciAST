@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import warnings
 
-
 import numpy as np
 import pytest
 from conftest import CONFORMANCE_DIR
@@ -215,12 +214,19 @@ def test_a_gather_of_an_expression_reads_another_component_at_the_cell():
     np.testing.assert_allclose(found, -0.1 * FIELD + speed * FIELD, rtol=1e-14)
 
 
-def test_time_by_another_name():
+@pytest.mark.parametrize("per_cell", [False, True])
+def test_time_by_another_name(per_cell):
     document = json.loads(
         (CATEGORY_DIR / "fixtures" / "gains_the_axes_of_the_state.esm")
         .read_text(encoding="utf-8")
         .replace('"wrt": "t"', '"wrt": "s"')
     )
     document["domain"] = {"independent_variable": "s"}
+    if per_cell:
+        loops = {"i": {"from": "x"}}
+        document["models"]["Adv"]["equations"][0] = {
+            "lhs": _faq(["i"], loops, _op("D", _ix("_var", "i"), wrt="s")),
+            "rhs": _faq(["i"], loops, _op("-", _ix("flux", "i"))),
+        }
     flat, _ = _flatten_reporting(load_string(json.dumps(document)))
     assert flat.observed_variables["Adv.Chem.n.flux"].shape == ["x", "bin"]

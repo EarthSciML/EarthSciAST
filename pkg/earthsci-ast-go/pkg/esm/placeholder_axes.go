@@ -590,6 +590,11 @@ func (f *stateFrame) lift(lhs, rhs Expression, placeholder []string) (Expression
 		return nil, nil, err
 	}
 	if node["op"] != "D" {
+		if derivative, ok := node["expr"].(map[string]any); ok && derivative["wrt"] != nil {
+			if lifted, ok := eq["lhs"].(map[string]any); ok {
+				lifted["expr"].(map[string]any)["wrt"] = derivative["wrt"]
+			}
+		}
 		lhs = rawToExpression(eq["lhs"])
 	}
 	return lhs, rawToExpression(eq["rhs"]), nil

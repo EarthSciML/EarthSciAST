@@ -217,6 +217,8 @@ class StateFrame:
         _lift_equation(equation, variables, (), self.added, self.sizes, self.where)
         if isinstance(lhs, dict) and lhs.get("op") == "D":
             equation["lhs"] = lhs  # it defines the whole array, as authored
+        elif cell is not None and "wrt" in lhs["expr"]:
+            equation["lhs"]["expr"]["wrt"] = lhs["expr"]["wrt"]
         return equation["lhs"], equation["rhs"]
 
     def lift_default(self, name: str, value: Any) -> Any:

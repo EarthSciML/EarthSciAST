@@ -159,7 +159,9 @@ export function inferredShapes(
 }
 
 /** The output loops and the name `x` of the left side `faq(D(index(x, i…)); i…)`. */
-function derivativeAtCell(lhs: Expression): { loops: string[]; name: string } | undefined {
+function derivativeAtCell(
+  lhs: Expression,
+): { loops: string[]; name: string; wrt: string | undefined } | undefined {
   if (!isObject(lhs) || lhs.op !== 'faq') return undefined
   const body = (lhs as unknown as ExpressionNode).expr as unknown
   if (!isObject(body) || body.op !== 'D') return undefined
@@ -168,7 +170,8 @@ function derivativeAtCell(lhs: Expression): { loops: string[]; name: string } | 
   const [name, ...subscripts] = target.args as unknown[]
   const loops = (lhs as unknown as ExpressionNode).output_idx ?? []
   const same = loops.length === subscripts.length && loops.every((s, i) => s === subscripts[i])
-  return same && typeof name === 'string' ? { loops: loops as string[], name } : undefined
+  if (!same || typeof name !== 'string') return undefined
+  return { loops: loops as string[], name, wrt: body.wrt as string | undefined }
 }
 
 /**
@@ -231,6 +234,7 @@ export class StateFrame {
       rhs: deepClone(cell === undefined ? rhs : this.inLoopsOf(lhs, cell.loops, rhs)),
     }
     liftEquation({ equation, path: [] }, table, this.added, this.sizes, this.where)
+    if (cell?.wrt !== undefined) (equation.lhs as { expr: ExpressionNode }).expr.wrt = cell.wrt
     return {
       lhs: derivative === undefined ? (equation.lhs as Expression) : lhs,
       rhs: equation.rhs as Expression,
