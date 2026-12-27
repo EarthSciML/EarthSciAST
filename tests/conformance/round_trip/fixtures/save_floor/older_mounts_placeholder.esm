@@ -1,0 +1,21 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "save_floor_older_mounts_placeholder",
+    "description": "An esm 2.7.0 document that mounts placeholder_leaf.esm (esm 2.8.0). It is valid as authored, since each file is held to its own esm (esm-spec §4.7), and saves as esm 2.8.0.",
+    "authors": [
+      "EarthSciAST"
+    ]
+  },
+  "models": {
+    "Host": {
+      "variables": {},
+      "equations": [],
+      "subsystems": {
+        "Decay": {
+          "ref": "./placeholder_leaf.esm"
+        }
+      }
+    }
+  }
+}

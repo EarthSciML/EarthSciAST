@@ -94,6 +94,7 @@ from .esm_types import (
     Parameter,
     ParameterSweep,
     ParameterUpdate,
+    Placeholder,
     Plot,
     PlotAxis,
     PlotSeries,
@@ -856,6 +857,8 @@ def _parse_model(model_data: dict[str, Any]) -> Model:
         model.guesses = guesses
     if "system_kind" in model_data and model_data["system_kind"] is not None:
         model.system_kind = model_data["system_kind"]
+    if model_data.get("placeholder") is not None:
+        model.placeholder = Placeholder(**model_data["placeholder"])
 
     # Events are owned by the component that declares them (the schema only
     # allows events nested inside models/reaction_systems); the flat
@@ -3993,6 +3996,7 @@ def _reject_file_version_gates(data: object) -> None:
     from .solver import reject_solver_pre_v11
     from .template_imports import reject_template_imports_pre_v08
     from .units import reject_const_units_pre_v12
+    from .placeholder_axes import reject_placeholder_too_old
     from .variable_bounds import reject_variable_bounds_too_old
 
     # expression_templates / apply_expression_template arrive at esm 0.4.0
@@ -4008,6 +4012,8 @@ def _reject_file_version_gates(data: object) -> None:
     # Variable bounds `lb` / `ub` arrive at esm 2.1.0, and the expression
     # form at 2.7.0 (§6.3.2).
     reject_variable_bounds_too_old(data)
+    # An operator model's `placeholder` arrives at esm 2.8.0 (§6.4).
+    reject_placeholder_too_old(data)
 
 
 def _at_wire_boundary(document: Any, *, copy_input: bool) -> Any:

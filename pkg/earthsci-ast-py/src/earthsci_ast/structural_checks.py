@@ -768,6 +768,17 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
 
     for mname, m, top in _models_and_subsystems(data):
         variables = m.get("variables") or {}
+        # The declared axes of `_var` (esm-spec §6.4).
+        placeholder = m.get("placeholder") if template_sites is None else None
+        for name in placeholder.get("shape", ()) if isinstance(placeholder, dict) else ():
+            if name not in index_sets:
+                emit(
+                    "undefined_index_set",
+                    _pointer(f"models/{mname}/placeholder/shape"),
+                    f"`placeholder` names undeclared index set '{name}' "
+                    f"(declared: {sorted(index_sets)})",
+                    {"index_set": name, "declared": sorted(index_sets)},
+                )
         aliases = (
             {
                 name: rhs

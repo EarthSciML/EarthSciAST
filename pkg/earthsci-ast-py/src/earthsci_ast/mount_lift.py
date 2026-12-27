@@ -274,6 +274,33 @@ class _Variables:
     names: set[str]
     shapes: dict[str, list[str]]
     index_sets: dict[str, Any]
+    #: For an operator model's equations read for one state (esm-spec §6.4,
+    #: "Axes of `_var`"): the axes of each name that gains some, in the order its
+    #: array has them. Every other name is read on its own axes. ``None`` in a
+    #: mounted component, where every variable has the lift axes in front.
+    stored: dict[str, list[str]] | None = None
+    lift_axes: tuple[str, ...] = ()
+
+    def place(self, key: str | None, lifted: list[Any], own: list[Any]) -> list[Any]:
+        """One item for each axis of ``key``'s lifted array, in its order, from one
+        for each lift axis and one for each axis ``key`` has in the component."""
+        if self.stored is None:
+            return [*lifted, *own]
+        axes = self.stored.get(key)
+        if axes is None:
+            return own
+        shape = self.shapes[key]
+        if len(own) != len(shape):
+            raise ValueError(f"{key!r} has the axes {shape} here, and is read with {len(own)}")
+        added = dict(zip(self.lift_axes, lifted, strict=True))
+        mine = list(zip(shape, own, strict=True))
+        out = []
+        for axis in axes:
+            if axis in added:
+                out.append(added[axis])
+            else:
+                out.append(mine.pop(next(i for i, (a, _) in enumerate(mine) if a == axis))[1])
+        return out
 
     def resolve(self, path: tuple[str, ...], name: str) -> str | None:
         for depth in range(len(path), -1, -1):
@@ -313,6 +340,10 @@ def _variable_shapes(component: dict[str, Any], index_sets: dict[str, Any]) -> _
             if declaration.get("shape") is not None:
                 table.shapes[full_name] = declaration["shape"]
         table.names.update(".".join((*path, name)) for name in system.get("species", {}))
+        if (placeholder := system.get("placeholder")) is not None:
+            # `_var` has a declared shape here (esm-spec §6.4, "Axes of `_var`").
+            table.names.add(".".join((*path, "_var")))
+            table.shapes[".".join((*path, "_var"))] = placeholder["shape"]
         equations.extend((path, eq) for eq in _equations(system))
 
     # Infer undeclared shapes through equation chains. A declaration with no
@@ -368,7 +399,9 @@ def _from_ranges(loops: list[str], axes: list[str]) -> dict[str, Any]:
     return {loop: {"from": axis} for loop, axis in zip(loops, axes, strict=True)}
 
 
-def _index(name: Any, indices: list[Any]) -> dict[str, Any]:
+def _index(name: Any, indices: list[Any]) -> Any:
+    if not indices:
+        return name
     return {"op": "index", "args": [name, *indices]}
 
 
@@ -522,9 +555,18 @@ class _Cell:
     at_axis: dict[str, str]
     where: str
     output_faq: dict[str, Any] | None = None
+    #: The variable the equation defines, whose axes the result has.
+    target: str | None = None
 
     def fail(self, reason: str) -> MountLiftError:
         return _unsupported(self.where, reason)
+
+    def at_cell(self, key: str | None, own: list[Any]) -> list[Any]:
+        """The subscripts that read ``key`` at the cell and at ``own``."""
+        try:
+            return self.variables.place(key, self.lift_loops, own)
+        except ValueError as why:
+            raise self.fail(f"cannot place a subscript: {why}") from None
 
     def reads_component(self, expr: Any, bound: set[str]) -> bool:
         if isinstance(expr, str):
@@ -549,7 +591,7 @@ class _Cell:
                 raise self.fail(
                     f"cannot read {expr!r} per cell because the result has no axis {missing!r}"
                 )
-            return _index(expr, [*self.lift_loops, *(self.at_axis[axis] for axis in axes)])
+            return _index(expr, self.at_cell(key, [self.at_axis[axis] for axis in axes]))
         if isinstance(expr, list):
             return [self.rewrite(child, bound) for child in expr]
         op = _op(expr)
@@ -567,7 +609,8 @@ class _Cell:
             # keeps the direct form `index(v, q…, s…)`.
             read = self.read_array(base, bound)
             if isinstance(read, _Variable):
-                return {**expr, "args": [read.name, *self.lift_loops, *rewritten]}
+                key = self.variables.resolve(self.path, read.name)
+                return {**expr, "args": [read.name, *self.at_cell(key, rewritten)]}
             return {**expr, "args": [read, *rewritten]}
         if op == "faq":
             return self.nested_faq(expr, bound)
@@ -752,9 +795,7 @@ class _Cell:
         shape = self.variables.shapes[key]
         used = set(bound) | set(self.lift_loops) | set(self.own_loops) | {read.name}
         loops = _fresh(used, len(shape))
-        return _faq(
-            loops, _from_ranges(loops, shape), _index(read.name, [*self.lift_loops, *loops])
-        )
+        return _faq(loops, _from_ranges(loops, shape), _index(read.name, self.at_cell(key, loops)))
 
     def array_operand(self, expr: Any, bound: set[str]) -> Any:
         """An operand of an array read at the cell: an array one read as an array, a
@@ -794,7 +835,7 @@ class _Cell:
                     if (
                         args
                         and isinstance(args[0], str)
-                        and args[1 : 1 + len(self.lift_loops)] == self.lift_loops
+                        and self.reads_lifted(args)
                         and args[0] not in inputs
                     ):
                         inputs.append(args[0])
@@ -806,6 +847,16 @@ class _Cell:
                 collect(out[key])
         out["args"] = inputs
         return out
+
+    def reads_lifted(self, args: list[Any]) -> bool:
+        """Whether the ``index`` arguments ``args`` read a lifted variable at the cell."""
+        if self.variables.stored is None:
+            return args[1 : 1 + len(self.lift_loops)] == self.lift_loops
+        return (
+            bool(self.lift_loops)
+            and self.variables.resolve(self.path, args[0]) in self.variables.stored
+            and all(loop in args[1:] for loop in self.lift_loops)
+        )
 
     def prepend_faq(self, node: dict[str, Any], lift_ranges: dict[str, Any]) -> dict[str, Any]:
         used = set(_strings(node)) | set(self.lift_loops)
@@ -822,7 +873,7 @@ class _Cell:
         }
         return {
             **self.faq_body(scoped, set()),
-            "output_idx": [*self.lift_loops, *_output(node)],
+            "output_idx": self.at_cell(self.target, _output(node)),
             "ranges": {**lift_ranges, **node.get("ranges", {})},
         }
 
@@ -975,7 +1026,7 @@ def _lift_makearray(
     for region, value in zip(rhs["regions"], rhs["values"], strict=True):
         if len(region) != len(own_shape):
             raise cell.fail(f"cannot lift a makearray region of rank {len(region)} for {own_shape}")
-        regions.append([*lift_bounds, *region])
+        regions.append(cell.variables.place(cell.target, lift_bounds, region))
         if is_empty_region(region):
             values.append(0)
         elif isinstance(value, (int, float)):
@@ -997,6 +1048,7 @@ def _lift_makearray(
                 dict(zip(own_shape, outputs, strict=True)),
                 cell.where,
                 value,
+                cell.target,
             )
             values.append(region_cell.prepend_faq(value, lift_ranges))
         else:
@@ -1006,7 +1058,7 @@ def _lift_makearray(
             scalar_cell = _Cell(cell.variables, cell.path, cell.lift_loops, [], {}, cell.where)
             values.append(
                 _faq(
-                    [*cell.lift_loops, *cell.own_loops],
+                    cell.at_cell(cell.target, cell.own_loops),
                     {**lift_ranges, **region_ranges},
                     scalar_cell.rewrite(value, set()),
                 )
@@ -1061,9 +1113,10 @@ def _lift_equation(
         dict(zip(loop_axes, own_loops)),
         where,
         rhs if top_outputs else None,
+        qualified,
     )
 
-    loops = [*lift_loops, *own_loops]
+    loops = cell.at_cell(qualified, own_loops)
     ranges = {**lift_ranges, **_from_ranges(own_loops, own_shape)}
     if top_outputs:
         new_rhs = cell.prepend_faq(rhs, lift_ranges)
@@ -1132,5 +1185,7 @@ def lift_component(
                         )
                     default = [deepcopy(default) for _ in range(size)]
                 declaration["default"] = default
+        if (placeholder := system.get("placeholder")) is not None:
+            placeholder["shape"] = [*axes, *placeholder["shape"]]
         for equation in _equations(system):
             _lift_equation(equation, variables, path, axes, sizes, where)

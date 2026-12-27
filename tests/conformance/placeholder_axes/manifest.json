@@ -228,6 +228,71 @@
         ]
       },
       "warning": null
+    },
+    {
+      "id": "operator_that_names_no_axis",
+      "path": "fixtures/operator_that_names_no_axis.esm",
+      "note": "`_var` is gathered with one subscript, and no index set of `Chem.g` is used, so `x` is no added axis. The equations stand as authored.",
+      "state_variables": [
+        "Chem.g"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.g.flux": [
+          "x_stag"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "subsystem_of_the_operator",
+      "path": "fixtures/subsystem_of_the_operator.esm",
+      "note": "The rule applies in the subsystem because `_var` has there the shape that the model around it declares.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.Faces.flux",
+        "Adv.Chem.n.Faces.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.g.Faces.flux": [
+          "x_stag"
+        ],
+        "Adv.Chem.n.Faces.flux": [
+          "x_stag",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "operator_mounted_with_lift_over",
+      "path": "fixtures/operator_mounted_with_lift_over.esm",
+      "note": "The mount puts `bin` in front of every shape, that of the `placeholder` included. `comp` is an added axis of `p`, and comes last.",
+      "state_variables": [
+        "Chem.n",
+        "Chem.p"
+      ],
+      "observed_variables": [
+        "Adv.Chem.n.flux",
+        "Adv.Chem.p.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.n.flux": [
+          "bin",
+          "x_stag"
+        ],
+        "Adv.Chem.p.flux": [
+          "bin",
+          "x_stag",
+          "comp"
+        ]
+      },
+      "warning": null
     }
   ],
   "refusals": [

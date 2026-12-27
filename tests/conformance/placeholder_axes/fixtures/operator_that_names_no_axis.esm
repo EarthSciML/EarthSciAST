@@ -1,0 +1,244 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "operator_that_names_no_axis",
+    "description": "The operator model reads `_var` in loops with literal bounds and has no `placeholder`, so it never names `x`.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "x_stag": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "g": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            1.0,
+            2.0,
+            4.0
+          ],
+          "shape": [
+            "x"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "g"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "g"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "Computed by hand.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "Adv.Chem.g.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x_stag": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.flux",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x_stag": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.flux",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x_stag": 3
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.flux",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x_stag": 4
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x_stag"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "flux",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "flux",
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ]
+              ]
+            ],
+            "values": [
+              0.0,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    2,
+                    4
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "u",
+                    {
+                      "op": "index",
+                      "args": [
+                        "_var",
+                        {
+                          "op": "-",
+                          "args": [
+                            "i",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

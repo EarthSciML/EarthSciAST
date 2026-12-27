@@ -696,6 +696,10 @@ def _serialize_model(model: Model) -> dict[str, Any]:
         result["guesses"] = guesses_out
     if model.system_kind is not None:
         result["system_kind"] = model.system_kind
+    if model.placeholder is not None:
+        result["placeholder"] = {"shape": list(model.placeholder.shape)}
+        if model.placeholder.description is not None:
+            result["placeholder"]["description"] = model.placeholder.description
 
     # Component-owned events (the schema nests events inside components).
     if model.continuous_events:
@@ -1463,8 +1467,8 @@ def _raise_esm_floors(data: object) -> None:
     version floors"): a ``faq`` node 1.1.0, ``units`` on an expression node
     1.2.0, ``lb`` / ``ub`` on a model variable 2.1.0, a ``gamma`` /
     ``loggamma`` / ``erf`` / ``erfc`` node 2.6.0, an ``lb`` / ``ub`` in the
-    expression form 2.7.0. The highest that applies wins and the declared
-    version is never lowered.
+    expression form 2.7.0, a model's ``placeholder`` 2.8.0. The highest that
+    applies wins and the declared version is never lowered.
 
     A document can come to contain one of these without ever spelling it: a
     1.0.0 document that mounts a 1.2.0 leaf carrying a unit-bearing ``const``
@@ -1475,6 +1479,7 @@ def _raise_esm_floors(data: object) -> None:
     if not isinstance(data, dict):
         return
     from .parse import _find_special_function
+    from .placeholder_axes import first_placeholder_pointer
     from .solver import _declared_minor
     from .units import first_op_with_units
     from .variable_bounds import _first_bound_pointer
@@ -1488,6 +1493,7 @@ def _raise_esm_floors(data: object) -> None:
         ((2, 1), lambda d: _first_bound_pointer(d) is not None),
         ((2, 6), lambda d: _find_special_function(d) is not None),
         ((2, 7), lambda d: _first_bound_pointer(d, expression_only=True) is not None),
+        ((2, 8), lambda d: first_placeholder_pointer(d) is not None),
     )
     raised = max(
         (floor for floor, present in floors if floor > declared and present(data)),

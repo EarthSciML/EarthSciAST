@@ -1,0 +1,413 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "operator_mounted_with_lift_over",
+    "description": "`mounted_operator` mounted with an index-set rename and lifted over `bin`, so that `_var` stands for a field on `[bin, x]`.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "x_stag": {
+      "kind": "interval",
+      "size": 4
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    },
+    "comp": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "n": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              1.0,
+              10.0
+            ],
+            [
+              2.0,
+              20.0
+            ],
+            [
+              4.0,
+              40.0
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "p": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              [
+                1.0,
+                3.0
+              ],
+              [
+                10.0,
+                30.0
+              ]
+            ],
+            [
+              [
+                2.0,
+                6.0
+              ],
+              [
+                20.0,
+                60.0
+              ]
+            ],
+            [
+              [
+                4.0,
+                12.0
+              ],
+              [
+                40.0,
+                120.0
+              ]
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin",
+            "comp"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "n"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "n"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "p"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "p"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "Computed by hand.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "bin": 1,
+                "x_stag": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 3
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 4
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 3
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.flux",
+              "time": 0.0,
+              "expected": 20.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 4
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "bin": 1,
+                "x_stag": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "bin": 1,
+                "x_stag": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "bin": 1,
+                "x_stag": 4,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 15.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 20.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.p.flux",
+              "time": 0.0,
+              "expected": 60.0,
+              "coords": {
+                "bin": 2,
+                "x_stag": 4,
+                "comp": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Adv": {
+      "ref": "./mounted_operator.esm",
+      "index_set_rename": {
+        "cell": "x",
+        "face_set": "x_stag"
+      },
+      "lift_over": [
+        "bin"
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}
