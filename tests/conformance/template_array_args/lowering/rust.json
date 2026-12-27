@@ -203,7 +203,7 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 4
+            "instructions": 5
           },
           "passes": {
             "const_dedup": 1,
@@ -217,7 +217,8 @@
             "observed M.next_to: const, taped",
             "observed M.own: const, taped",
             "observed M.unread: const, taped",
-            "observed M.x: const, taped"
+            "observed M.x: const, taped",
+            "state derivative D(M.s): continuous, taped"
           ]
         },
         "tests": [
