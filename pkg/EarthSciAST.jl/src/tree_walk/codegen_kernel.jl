@@ -1303,9 +1303,8 @@ function _cg_call_axes(ctx::_CGFunction, tg::_CallTarget)
 end
 
 # The axes of `tg`'s subscripts (`_cg_call_axes`) that the call with arguments
-# `args` keeps to, `nothing` for the others. A call function is emitted once
-# per answer, so its reads test the range of only those subscripts that some
-# call may take off the axis, or pass a value that is no integer.
+# `args` keeps to, `nothing` for the others. Calls with the same answer can
+# share a function that omits the corresponding range tests.
 function _cg_site_axes(ctx::_CGFunction, kc, tg::_CallTarget, args)
     known(a, c) = begin
         (a === nothing || a[1] > a[2]) && return nothing
@@ -1315,11 +1314,19 @@ function _cg_site_axes(ctx::_CGFunction, kc, tg::_CallTarget, args)
     return Any[known(a, c) for (c, a) in zip(args, _cg_call_axes(ctx, tg))]
 end
 
+# Nested calls can produce exponentially many masks. Allow three specialized
+# bodies per target plus one shared body that checks every subscript.
+const _CG_MAX_CALL_SPECIALIZATIONS = 3
+
 # The emitted function of target `tg` whose subscripts `axes_` are on their axes
 # (`_cg_site_axes`), minted on first use in `ctx`.
 function _cg_call_fn!(ctx::_CGFunction, tg::_CallTarget, axes_::Vector{Any} = Any[nothing for _ in tg.slots])
     variants = get!(() -> Dict{Vector{Bool}, Tuple{Symbol, Int, Expr}}(), ctx.callfns, tg)
     known = Bool[a !== nothing for a in axes_]
+    if !haskey(variants, known) && count(any, keys(variants)) >= _CG_MAX_CALL_SPECIALIZATIONS
+        fill!(known, false)
+        axes_ = Any[nothing for _ in tg.slots]
+    end
     got = get(variants, known, nothing)
     if got !== nothing
         name, at, def = got

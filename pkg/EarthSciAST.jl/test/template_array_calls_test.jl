@@ -806,6 +806,19 @@ end
         @test get(counts, :call_targets, 0) == 1
         @test get(counts, :call_subscripts_in_range, 0) == 1
         @test get(counts, :cg_call_fn, 0) == 2
+
+        # Each body proves m for K[r,m] and q[m]. Only the specialized
+        # body also proves r. Pass kr at both sites for a checked baseline.
+        model = doc["models"]["M"]
+        rhs = model["equations"][1]["rhs"]
+        bindings = rhs["expr"]["args"][1]["bindings"]
+        bindings["r"] = "kr"
+        open(io -> JSON3.write(io, doc), fix, "w")
+        _, baseline, _ = _ta_build_and_probe(fix)
+        @test baseline[:gather_in_range] == 2
+        @test counts[:gather_in_range] == 2 * baseline[:gather_in_range] + 1
+        bindings["r"] = "i"
+
         # A subscript that leaves the axis is refused, as before, by every
         # form: the tested body's call raises it, never a silent read.
         doc["models"]["M"]["variables"]["kr"]["default"] = N + 1.0
@@ -821,5 +834,30 @@ end
         end
         @test faults[1] !== nothing
         @test faults[1] == faults[2] == faults[3]
+
+        @testset "nested calls share a checked body beyond the variant limit" begin
+            model["variables"]["kr"]["default"] = 2.0
+            ops = Dict{String, Any}()
+            params = ["K", "a", "b", "c", "runtime"]
+            ops["leaf"] = Dict("params" => params, "body" => _ta_op("+",
+                ix("K", "a", "b"), ix("K", "b", "c"), ix("K", "c", "runtime")))
+            target = "leaf"
+            for arg in ("a", "b", "c")
+                forward = Dict(p => p for p in params)
+                body = _ta_op("+", _ta_ref(target, forward),
+                    _ta_ref(target, merge(forward, Dict(arg => "runtime"))))
+                target = "wrap_" * arg
+                ops[target] = Dict("params" => params, "body" => body)
+            end
+            model["operators"] = ops
+            rhs["expr"] = _ta_ref(target, Dict("K" => "K", "a" => "i", "b" => "i", "c" => "i", "runtime" => "kr"))
+            open(io -> JSON3.write(io, doc), fix, "w")
+            nested, stats, _ = _ta_build_and_probe(fix)
+            @test nested == first(_ta_build_and_probe(fix; compiler = :interpreter))
+            @test stats[:call_targets] == 4
+            # Each wrapper doubles the masks reaching its callee. The
+            # leaf receives eight masks but emits only four bodies.
+            @test stats[:cg_call_fn] == 1 + 2 + 4 + 4
+        end
     end
 end
