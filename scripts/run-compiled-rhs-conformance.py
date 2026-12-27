@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Compiled right-hand-side conformance runner (the `compiled_rhs` tier).
 
-The gate for the two compiled backends — Julia's direct StableHLO emission
-through Reactant, and Rust's XlaBuilder emission through the ``xla`` crate — and,
-today, the cross-binding gate for the three interpreters themselves. A binding's
+The gate for the three compiled backends — Julia's direct StableHLO emission
+through Reactant, Rust's XlaBuilder emission through the ``xla`` crate, and
+Python's ``jax`` compiler — and the cross-binding gate for the three
+interpreters themselves. A binding's
 engine must reproduce the reference interpreter's right-hand side ``f(u, p, t)``
 at fixed probe states, within a written per-class tolerance.
 
@@ -21,7 +22,7 @@ runner and are worth restating where they bite:
     skip. A refusal from a binding the fixture lists in ``compiled_required``
     fails the gate outright.
   * **Precision-changing fixtures are excluded**, by name and with a reason, in
-    the manifest's ``excluded`` array — until both emitters lower them.
+    the manifest's ``excluded`` array — until every emitter lowers them.
 
 Two phases, one harness (mirrors run-pde-simulation-conformance.py):
 
@@ -69,6 +70,7 @@ from typing import Any
 # other, so put scripts/ on sys.path first.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap above
+    COMPILER_FLOOR_CLASS,
     KNOWN_BINDINGS,
     REPO_ROOT,
     TOLERANCE_CLASSES,
@@ -77,6 +79,9 @@ from conformance_lib import (  # noqa: E402 — needs the sys.path bootstrap abo
     _eprint,
     build_parser,
     cli_main,
+    compiler_atol,
+    field_name,
+    field_scales,
     values_agree,
     write_report,
 )
@@ -85,6 +90,10 @@ from conformance_lib import load_manifest as _load_manifest  # noqa: E402
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "conformance" / "compiled_rhs" / "manifest.json"
 
 ENGINES = ("interpreter", "compiled")
+
+# The compiler (API_SPEC §5.8) behind each binding's `compiled` engine. It selects
+# the per-compiler tolerance floor of `conformance_lib.compiler_atol`.
+COMPILED_ENGINE_COMPILERS = {"julia": "xla", "rust": "xla", "python": "jax"}
 
 # Fallback tolerance classes, used only when a manifest omits the block: the
 # §5.38.2 classes, from the one shared definition.
@@ -373,14 +382,18 @@ def probe_atol(want: dict[str, float], cls: dict) -> float:
     return float(cls.get("atol", 0.0))
 
 
-def compare_probe(want: dict, got: dict, cls: dict, label: str) -> tuple[float, list[str]]:
+def compare_probe(
+    want: dict, got: dict, cls: dict, label: str, compiler: str | None = None
+) -> tuple[float, list[str]]:
     """Compare one probe's ``{element: value}`` map against the reference. Returns
     (max tolerance-budget fraction, problems). Every reference element must be
-    present and within tolerance."""
+    present and within tolerance. ``compiler`` names the compiler that produced
+    ``got`` where it is one with a tolerance floor of its own."""
     want_n = _norm_map(want)
     got_n = _norm_map(got)
     rtol = float(cls.get("rtol", 0.0))
-    atol = probe_atol(want_n, cls)
+    class_atol = probe_atol(want_n, cls)
+    scales = field_scales(want_n)
     problems: list[str] = []
     worst = 0.0
     for name, wv in want_n.items():
@@ -388,6 +401,7 @@ def compare_probe(want: dict, got: dict, cls: dict, label: str) -> tuple[float, 
             problems.append(f"{label}: missing element {name!r}")
             continue
         gv = got_n[name]
+        atol = compiler_atol(compiler, class_atol, scales[field_name(name)])
         ok = values_agree(gv, wv, rtol, atol)
         budget = atol + rtol * abs(wv)
         if budget > 0 and math.isfinite(gv) and math.isfinite(wv):
@@ -399,7 +413,9 @@ def compare_probe(want: dict, got: dict, cls: dict, label: str) -> tuple[float, 
     return worst, problems
 
 
-def compare_rhs(want_rhs: dict, got_rhs: dict, cls: dict, kind: str) -> tuple[float, list[str]]:
+def compare_rhs(
+    want_rhs: dict, got_rhs: dict, cls: dict, kind: str, compiler: str | None = None
+) -> tuple[float, list[str]]:
     """Compare a whole fixture's ``{probe_id: {element: value}}`` map."""
     problems: list[str] = []
     worst = 0.0
@@ -407,7 +423,7 @@ def compare_rhs(want_rhs: dict, got_rhs: dict, cls: dict, kind: str) -> tuple[fl
         if pid not in got_rhs:
             problems.append(f"{kind}: missing probe {pid!r}")
             continue
-        w, p = compare_probe(want, got_rhs[pid], cls, f"{kind}[{pid}]")
+        w, p = compare_probe(want, got_rhs[pid], cls, f"{kind}[{pid}]", compiler)
         worst = max(worst, w)
         problems += p
     return worst, problems
@@ -449,7 +465,12 @@ def load_golden(fixture: dict, manifest_path: Path) -> dict | None:
 
 
 def gate_fixture(
-    binding: str, fixture: dict, produced: dict, golden: dict | None, cls: dict
+    binding: str,
+    fixture: dict,
+    produced: dict,
+    golden: dict | None,
+    cls: dict,
+    engine: str = "interpreter",
 ) -> dict:
     """Gate one binding's output for one fixture.
 
@@ -497,12 +518,15 @@ def gate_fixture(
             "status": "mismatch",
             "problems": ["adapter fixture entry has no 'rhs' map and is not a refusal"],
         }
+    compiler = COMPILED_ENGINE_COMPILERS.get(binding) if engine == "compiled" else None
     problems: list[str] = []
     frac_golden = 0.0
     if golden is not None:
-        frac_golden, p = compare_rhs(golden.get("rhs", {}), got_rhs, cls, "vs-golden")
+        frac_golden, p = compare_rhs(golden.get("rhs", {}), got_rhs, cls, "vs-golden", compiler)
         problems += p
-    frac_analytic, p = compare_rhs(analytic_reference(fixture), got_rhs, cls, "vs-analytic")
+    frac_analytic, p = compare_rhs(
+        analytic_reference(fixture), got_rhs, cls, "vs-analytic", compiler
+    )
     problems += p
     return {
         "status": "ok" if not problems else "mismatch",
@@ -766,6 +790,29 @@ def self_test(manifest_path: Path) -> int:
                 "pair and one ulp are all rejected"
             )
 
+    # The per-compiler floor: the `jax` engine passes an `exact` fixture on a
+    # rounding residue, scaled by the field, and on nothing larger; the other
+    # compiled engine gets no such room.
+    floor_cls = TOLERANCE_CLASSES[COMPILER_FLOOR_CLASS["jax"]]
+    want = {"u[1]": 1000.0, "u[2]": 0.0, "v": 0.0}
+    room = floor_cls["rtol"] * 1000.0
+    cases = (
+        ("jax", {**want, "u[2]": 0.5 * room}, True),
+        ("jax", {**want, "u[2]": 10.0 * room}, False),
+        ("jax", {**want, "v": 0.5 * room}, False),
+        ("xla", {**want, "u[2]": 0.5 * room}, False),
+    )
+    wrong = [
+        (compiler, got)
+        for compiler, got, accept in cases
+        if accept is bool(compare_probe(want, got, TOLERANCE_CLASSES["exact"], "t", compiler)[1])
+    ]
+    if wrong:
+        rc = 1
+        _eprint(f"self-test FAIL [tolerance/compiler floor]: wrong verdict for {wrong}")
+    else:
+        print("self-test OK   [tolerance/compiler floor]: jax gets a per-field floor, xla none")
+
     print("\nself-test:", "OK" if rc == 0 else "FAILED")
     return rc
 
@@ -931,7 +978,9 @@ def run_suite(
                 }
                 b_ok = False
                 continue
-            fr = gate_fixture(b, fx, produced, goldens[fx["id"]], classes[fx["tolerance_class"]])
+            fr = gate_fixture(
+                b, fx, produced, goldens[fx["id"]], classes[fx["tolerance_class"]], engine
+            )
             b_report["fixtures"][fx["id"]] = fr
             if fr["status"] in ("refused", "excluded"):
                 report["refusals"].append(
