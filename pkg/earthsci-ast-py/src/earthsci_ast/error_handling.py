@@ -216,6 +216,9 @@ OPERATOR_ARITY_MISMATCH = "operator_arity_mismatch"
 # A loop around a call binds a declared variable's name that the definition's body
 # spells (esm-spec §9.6.3 constraint 5).
 OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured"
+# A call passes a declared variable for a parameter that the definition's body
+# reads inside a loop of that name (esm-spec §9.6.3 constraint 5).
+OPERATOR_ARGUMENT_CAPTURED = "operator_argument_captured"
 # A call is passed for a parameter that fills a scalar field of the definition's
 # body (esm-spec §9.6.3 constraint 5).
 OPERATOR_FIELD_BOUND_TO_CALL = "operator_field_bound_to_call"

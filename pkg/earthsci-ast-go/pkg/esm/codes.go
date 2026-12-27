@@ -151,6 +151,11 @@ const (
 	// constraint 5). Load error, or a flatten error for the transform of a
 	// coupling library.
 	codeOperatorFreeNameCaptured = "operator_free_name_captured"
+	// codeOperatorArgumentCaptured: a call passes a declared variable for a
+	// parameter that the definition's body reads inside a loop of that name
+	// (esm-spec §9.6.3 constraint 5). Load error, or a flatten error for the
+	// transform of a coupling library.
+	codeOperatorArgumentCaptured = "operator_argument_captured"
 	// codeOperatorFieldBoundToCall: a call is passed for a parameter that fills a
 	// scalar field of the definition's body (esm-spec §9.6.3 constraint 5). Load
 	// error, or a flatten error for the transform of a coupling library.

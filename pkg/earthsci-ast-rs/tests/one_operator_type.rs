@@ -173,10 +173,11 @@ fn load_errors_by_code() {
 }
 
 /// The calls refused for what the called body does with them (esm-spec §9.6.3
-/// constraint 5, "Captured names" and "Calls in scalar fields").
+/// constraint 5, "Captured names", "Captured arguments" and "Calls in scalar fields").
 #[test]
 fn calls_are_refused_for_what_the_called_body_does() {
     check_called_bodies("captured_free_name");
+    check_called_bodies("captured_argument");
     check_called_bodies("call_in_scalar_field");
 }
 

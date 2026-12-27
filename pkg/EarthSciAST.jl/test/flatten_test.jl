@@ -1008,11 +1008,14 @@ end
         @test _cj(_find_eq(flat, "Edges.b").rhs) == _cj(
             _jop(
                 "*", "Edges.k_argmin_1",
-                _jop(
-                    "apply_operator"; name = "argmin",
-                    bindings = Dict{String, Any}(
-                        "f" => _jop("index", "Edges.w", "k_argmin_1"), "n" => 3
-                    )
+                _jfaq(
+                    _jop(
+                        "apply_operator"; name = "argmin",
+                        bindings = Dict{String, Any}(
+                            "f" => _jop("index", "Edges.w", "k_argmin_1"), "n" => 3
+                        )
+                    ),
+                    (), (("k_argmin_1", 1, 3),)
                 )
             )
         )

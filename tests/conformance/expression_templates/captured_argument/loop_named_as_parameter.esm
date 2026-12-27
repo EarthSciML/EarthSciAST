@@ -1,0 +1,73 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "loop_named_as_parameter",
+    "description": "The loop of the body has the name of its parameter `k`. A `ranges` key is no substitution site (esm-spec §9.6.1), so the loop keeps it (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "f",
+            "bindings": {
+              "k": "k"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "k"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                2
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

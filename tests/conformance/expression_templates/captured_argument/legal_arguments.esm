@@ -1,0 +1,603 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "legal_arguments",
+    "description": "Arguments with the name of a loop of the called body that are no capture (esm-spec §9.6.3 constraint 5). M declares a scalar `k`, and `f(p)` is the sum of `p k` over the loop index `k` in 1..3."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "cells": {
+          "type": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "description": "A scalar with the name of the index set"
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "An array"
+        },
+        "beside_the_loop": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`beside` sums over `k` and reads its parameter outside the sum: 14 + 10"
+        },
+        "not_read": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`unread` never reads its parameter `p`: 2 x 6"
+        },
+        "not_read_in_loop": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`around_unread` passes its parameter, inside a loop over `k`, only to one that is not read; `k` for the other is the loop index: 3 x 14"
+        },
+        "dropped_call": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The body of `drops` passes its parameter to `f` in an argument that `unread` never reads: 2 x 6"
+        },
+        "shadowed": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The argument binds `k` itself: 6 x 6"
+        },
+        "caller_index": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A loop over `k` is around the call, so `k` is its index there; inside `f` it is that of `f`: 3 x 14"
+        },
+        "body_index": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same in the body of `layer`: 3 x (2 x 14)"
+        },
+        "dotted": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`S.k` is a variable of the subsystem S, and never a loop index: 7 x 6"
+        },
+        "set_name": {
+          "type": "unknown",
+          "units": "1",
+          "description": "`cells` is also a variable. The call passes it as an index set, inside a loop over `cells`: 3 x (4 + 5 + 6)"
+        },
+        "body_symbol": {
+          "type": "unknown",
+          "units": "1",
+          "description": "M declares no `n`: the argument is written over the loop index of `over_n`, y[n]: 4 + 10 + 18"
+        },
+        "renamed": {
+          "type": "unknown",
+          "units": "1",
+          "description": "A variable of another name: 2 x 6"
+        },
+        "left_loop": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The loop over `k` on the left-hand side is around the call: 14 + k in cell k"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              4,
+              5,
+              6
+            ]
+          }
+        },
+        {
+          "lhs": "beside_the_loop",
+          "rhs": {
+            "op": "beside",
+            "args": [
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "not_read",
+          "rhs": {
+            "op": "unread",
+            "args": [
+              "k",
+              "s"
+            ]
+          }
+        },
+        {
+          "lhs": "not_read_in_loop",
+          "rhs": {
+            "op": "around_unread",
+            "args": [
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "dropped_call",
+          "rhs": {
+            "op": "drops",
+            "args": [
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": "shadowed",
+          "rhs": {
+            "op": "f",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "cells"
+                  }
+                },
+                "expr": "k"
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "caller_index",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "f",
+              "args": [
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "body_index",
+          "rhs": {
+            "op": "layer",
+            "args": [
+              "s"
+            ]
+          }
+        },
+        {
+          "lhs": "dotted",
+          "rhs": {
+            "op": "f",
+            "args": [
+              "S.k"
+            ]
+          }
+        },
+        {
+          "lhs": "set_name",
+          "rhs": {
+            "op": "in_set",
+            "args": [
+              "cells"
+            ]
+          }
+        },
+        {
+          "lhs": "body_symbol",
+          "rhs": {
+            "op": "over_n",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "y",
+                  "n"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "renamed",
+          "rhs": {
+            "op": "f",
+            "args": [
+              "s"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "left_loop",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "f",
+                "args": [
+                  "k"
+                ]
+              },
+              "k"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        },
+        "beside": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": {
+                    "from": "cells"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "k",
+                    "k"
+                  ]
+                }
+              },
+              "p"
+            ]
+          }
+        },
+        "unread": {
+          "params": [
+            "p",
+            "r"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "r",
+                "k"
+              ]
+            }
+          }
+        },
+        "around_unread": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "unread",
+              "args": [
+                "q",
+                "k"
+              ]
+            }
+          }
+        },
+        "total": {
+          "params": [
+            "a",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "a",
+                "i"
+              ]
+            }
+          }
+        },
+        "in_set": {
+          "params": [
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "cells": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "total",
+              "args": [
+                "y",
+                "S"
+              ]
+            }
+          }
+        },
+        "layer": {
+          "params": [
+            "r"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "f",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    "r",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "drops": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "unread",
+            "args": [
+              {
+                "op": "f",
+                "args": [
+                  "q"
+                ]
+              },
+              2
+            ]
+          }
+        },
+        "over_n": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "n": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "n"
+              ]
+            }
+          }
+        }
+      },
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "beside_the_loop",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "not_read",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "not_read_in_loop",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "dropped_call",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "shadowed",
+              "time": 0,
+              "expected": 36
+            },
+            {
+              "variable": "caller_index",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "body_index",
+              "time": 0,
+              "expected": 84
+            },
+            {
+              "variable": "dotted",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "set_name",
+              "time": 0,
+              "expected": 45
+            },
+            {
+              "variable": "body_symbol",
+              "time": 0,
+              "expected": 32
+            },
+            {
+              "variable": "renamed",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "left_loop[1]",
+              "time": 0,
+              "expected": 15
+            },
+            {
+              "variable": "left_loop[2]",
+              "time": 0,
+              "expected": 16
+            },
+            {
+              "variable": "left_loop[3]",
+              "time": 0,
+              "expected": 17
+            }
+          ]
+        }
+      ],
+      "subsystems": {
+        "S": {
+          "variables": {
+            "k": {
+              "type": "parameter",
+              "units": "1",
+              "default": 7.0,
+              "description": "Named as the loop of `f`"
+            },
+            "b": {
+              "type": "unknown",
+              "units": "1",
+              "description": "Twice k"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "b",
+              "rhs": {
+                "op": "*",
+                "args": [
+                  2,
+                  "k"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -122,6 +122,15 @@
       "note": "The loops around a call are those of the nodes around it, of a left-hand faq, and those around the calls that lead to it. A free name the component does not declare is the loop index of the caller, which stays legal (Q-181)."
     },
     {
+      "id": "spec.9.6.3.argument-not-captured",
+      "section": "9.6.3",
+      "quote": "A call whose argument reads a variable, species or parameter of the component that owns the call MUST be refused with `operator_argument_captured` when the expansion of the call puts that read inside a loop of a called body that binds the variable's name.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "The reverse of free-name-not-captured. A name bound by a loop around the call is that loop's index and may be passed, and a parameter that names a loop is its index inside it."
+    },
+    {
       "id": "spec.9.6.3.field-takes-no-call",
       "section": "9.6.3",
       "quote": "A call bound to such a parameter MUST be refused with `operator_field_bound_to_call`, even when it expands to a name the field admits: the field takes a literal, and a call is none.",

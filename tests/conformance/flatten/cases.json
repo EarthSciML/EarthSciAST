@@ -7103,11 +7103,11 @@
         },
         {
           "lhs": {"op": "D", "args": ["Edges.b"], "wrt": "t"},
-          "rhs": {"op": "*", "args": ["Edges.k_argmin_1", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "or", "args": [{"op": "==", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}, {"op": "and", "args": [{"op": "!=", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "index", "args": ["Edges.w", "k_argmin_1"]}]}, {"op": "!=", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}]}]}, "k_argmin_1", {"op": "+", "args": [3, 1]}]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]},
+          "rhs": {"op": "*", "args": ["Edges.k_argmin_1", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "or", "args": [{"op": "==", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}, {"op": "and", "args": [{"op": "!=", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "index", "args": ["Edges.w", "k_argmin_1"]}]}, {"op": "!=", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}]}]}, "k_argmin_1", {"op": "+", "args": [3, 1]}]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, "ranges": {"k_argmin_1": [1, 3]}}]},
           "source_system": "Edges",
           "contributions": [
             {
-              "rhs": {"op": "*", "args": ["Edges.k_argmin_1", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "or", "args": [{"op": "==", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}, {"op": "and", "args": [{"op": "!=", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "index", "args": ["Edges.w", "k_argmin_1"]}]}, {"op": "!=", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}]}]}, "k_argmin_1", {"op": "+", "args": [3, 1]}]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]},
+              "rhs": {"op": "*", "args": ["Edges.k_argmin_1", {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "ifelse", "args": [{"op": "or", "args": [{"op": "==", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}, {"op": "and", "args": [{"op": "!=", "args": [{"op": "index", "args": ["Edges.w", "k_argmin_1"]}, {"op": "index", "args": ["Edges.w", "k_argmin_1"]}]}, {"op": "!=", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["Edges.w", "k_argmin_1"]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}]}]}]}, "k_argmin_1", {"op": "+", "args": [3, 1]}]}, "reduce": "min", "ranges": {"k_argmin_1": [1, 3]}}, "ranges": {"k_argmin_1": [1, 3]}}]},
               "origins": [
                 {
                   "component": "Edges"
@@ -15170,11 +15170,11 @@
         },
         {
           "lhs": "A.passed_into_loop",
-          "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
+          "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["A.y", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
           "source_system": "A",
           "contributions": [
             {
-              "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["i", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
+              "rhs": {"op": "*", "args": [2, {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["A.y", "i"]}, "ranges": {"i": {"from": "cells"}}}]},
               "origins": [
                 {
                   "component": "A"
@@ -24164,6 +24164,499 @@
         "double",
         "f",
         "level"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "captured_argument_legal_arguments",
+      "tier": "captured_argument",
+      "fixture": "conformance/expression_templates/captured_argument/legal_arguments.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "M.left_loop",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "M.k",
+          "role": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.s",
+          "role": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.cells",
+          "role": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.S.k",
+          "role": "parameter",
+          "units": "1",
+          "default": 7.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M.S"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "M.y",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.beside_the_loop",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.not_read",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.not_read_in_loop",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.dropped_call",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.shadowed",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.caller_index",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.body_index",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.dotted",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.set_name",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.body_symbol",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.renamed",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.left_loop",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "cells"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M"
+        },
+        {
+          "name": "M.S.b",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "M.S"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 14,
+      "equations": [
+        {
+          "lhs": "M.y",
+          "rhs": {"op": "const", "args": [], "value": [4, 5, 6]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "const", "args": [], "value": [4, 5, 6]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.beside_the_loop",
+          "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "M.k"]},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "M.k"]},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.not_read",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.s", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.s", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.not_read_in_loop",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.dropped_call",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [2, "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.shadowed",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}}, "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": "k", "ranges": {"k": {"from": "cells"}}}, "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.caller_index",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.body_index",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "*", "args": ["M.s", "k"]}, "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "*", "args": ["M.s", "k"]}, "k"]}, "ranges": {"k": {"from": "cells"}}}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.dotted",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.S.k", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.S.k", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.set_name",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["M.y", "i"]}, "ranges": {"i": {"from": "cells"}}}, "ranges": {"cells": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "index", "args": ["M.y", "i"]}, "ranges": {"i": {"from": "cells"}}}, "ranges": {"cells": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.body_symbol",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.y", "n"]}, "n"]}, "ranges": {"n": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": [{"op": "index", "args": ["M.y", "n"]}, "n"]}, "ranges": {"n": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.renamed",
+          "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.s", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["M.s", "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "index", "args": ["M.left_loop", "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "k"]}, "ranges": {"k": {"from": "cells"}}},
+          "source_system": "M",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": {"op": "*", "args": ["k", "k"]}, "ranges": {"k": {"from": "cells"}}}, "k"]}, "ranges": {"k": {"from": "cells"}}},
+              "origins": [
+                {
+                  "component": "M"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "M.S.b",
+          "rhs": {"op": "*", "args": [2, "M.S.k"]},
+          "source_system": "M.S",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "M.S.k"]},
+              "origins": [
+                {
+                  "component": "M.S"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "M"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "cells"
+      ],
+      "template_registry": [
+        "f",
+        "beside",
+        "unread",
+        "around_unread",
+        "total",
+        "in_set",
+        "layer",
+        "drops",
+        "over_n"
       ],
       "field_ics": [],
       "loader_fields": [],

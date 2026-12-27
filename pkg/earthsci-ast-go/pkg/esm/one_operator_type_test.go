@@ -160,9 +160,9 @@ func TestOneOperatorType_LoadErrorsByCode(t *testing.T) {
 }
 
 // The calls refused for what the called body does with them (esm-spec §9.6.3
-// constraint 5, "Captured names" and "Calls in scalar fields").
+// constraint 5, "Captured names", "Captured arguments" and "Calls in scalar fields").
 func TestOneOperatorType_CalledBodies(t *testing.T) {
-	for _, dir := range []string{"captured_free_name", "call_in_scalar_field"} {
+	for _, dir := range []string{"captured_free_name", "captured_argument", "call_in_scalar_field"} {
 		t.Run(dir, func(t *testing.T) { checkCalledBodies(t, dir) })
 	}
 }
