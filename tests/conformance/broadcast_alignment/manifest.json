@@ -1997,6 +1997,211 @@
           "native"
         ]
       }
+    },
+    {
+      "id": "split_definition_transpose",
+      "path": "fixtures/split_definition_transpose.esm",
+      "model": "SplitDefinitionTranspose",
+      "golden": "golden/split_definition_transpose.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "esm-spec-4.3.5",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: pieces that are or combine a `transpose`, of literals, a computed operand and a declared array.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_concat",
+      "path": "fixtures/split_definition_concat.esm",
+      "model": "SplitDefinitionConcat",
+      "golden": "golden/split_definition_concat.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "esm-spec-4.3.5",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: pieces that are or combine a `concat`, of literals, a computed operand and a declared array, along either axis.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_arrays",
+      "path": "fixtures/split_definition_recurrence_arrays.esm",
+      "model": "SplitDefinitionRecurrenceArrays",
+      "golden": "golden/split_definition_recurrence_arrays.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: recurrences forced by, and started from, a whole array.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_state",
+      "path": "fixtures/split_definition_recurrence_state.esm",
+      "model": "SplitDefinitionRecurrenceState",
+      "golden": "golden/split_definition_recurrence_state.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "state-dependent",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. The same where the array reads `t`, a state, or another definition, so each evaluation needs its new values.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "derivative_transposed_array",
+      "path": "fixtures/derivative_transposed_array.esm",
+      "model": "DerivativeTransposedArray",
+      "golden": "golden/derivative_transposed_array.json",
+      "tags": [
+        "derivative",
+        "anonymous",
+        "shape-ops",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. Whole-array derivatives equal to, or combining, a `transpose`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "derivative_reshaped_array",
+      "path": "fixtures/derivative_reshaped_array.esm",
+      "model": "DerivativeReshapedArray",
+      "golden": "golden/derivative_reshaped_array.json",
+      "tags": [
+        "derivative",
+        "anonymous",
+        "shape-ops",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. The same with a `reshape`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
     }
   ]
 }

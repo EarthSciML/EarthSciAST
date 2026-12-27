@@ -136,6 +136,32 @@
         ]
       }
     ],
+    "derivative_reshaped_array": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 5,
+            "shared_constants": 2,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition DerivativeReshapedArray.operand: const, vectorized",
+            "initial condition DerivativeReshapedArray.whole: const, vectorized",
+            "state derivative D(DerivativeReshapedArray.operand): continuous, taped",
+            "state derivative D(DerivativeReshapedArray.whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "derivative_sides_by_position": [
       {
         "lowering": {
@@ -159,6 +185,36 @@
             "state derivative D(DerivativeSidesByPosition.swapped): continuous, taped",
             "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped",
             "state derivative D(DerivativeSidesByPosition.tiled): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "derivative_transposed_array": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 6,
+            "shared_constants": 3,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition DerivativeTransposedArray.declared: const, vectorized",
+            "initial condition DerivativeTransposedArray.operand: const, vectorized",
+            "initial condition DerivativeTransposedArray.whole: const, vectorized",
+            "observed DerivativeTransposedArray.m: const, taped",
+            "state derivative D(DerivativeTransposedArray.declared): continuous, taped",
+            "state derivative D(DerivativeTransposedArray.operand): continuous, taped",
+            "state derivative D(DerivativeTransposedArray.whole): continuous, taped"
           ]
         },
         "tests": [
@@ -547,6 +603,31 @@
         ]
       }
     ],
+    "split_definition_concat": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 15,
+            "shared_constants": 4,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionConcat.a: const, taped",
+            "observed SplitDefinitionConcat.u: const, taped",
+            "observed SplitDefinitionConcat.v: const, taped",
+            "observed SplitDefinitionConcat.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_descending": [
       {
         "lowering": {
@@ -682,6 +763,29 @@
         ]
       }
     ],
+    "split_definition_recurrence_arrays": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 14,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRecurrenceArrays.chained: const, taped",
+            "observed SplitDefinitionRecurrenceArrays.forced: const, taped",
+            "observed SplitDefinitionRecurrenceArrays.seeded: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_recurrence_reads_cell": [
       {
         "lowering": {
@@ -732,6 +836,33 @@
           "rules": [
             "observed SplitDefinitionRecurrenceSmallPieces.alternating: const, taped",
             "observed SplitDefinitionRecurrenceSmallPieces.single: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_recurrence_state": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 2,
+            "prune": 5
+          },
+          "rules": [
+            "initial condition SplitDefinitionRecurrenceState.s: const, vectorized",
+            "observed SplitDefinitionRecurrenceState.by_observed: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.by_state: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.by_time: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.o: continuous, taped",
+            "observed SplitDefinitionRecurrenceState.seeded: continuous, taped",
+            "state derivative D(SplitDefinitionRecurrenceState.s): continuous, taped"
           ]
         },
         "tests": [
@@ -790,6 +921,31 @@
             "observed SplitDefinitionStepped.positions: const, taped",
             "observed SplitDefinitionStepped.rows: const, taped",
             "observed SplitDefinitionStepped.tables: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_transpose": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 3
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 12,
+            "shared_constants": 3,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed SplitDefinitionTranspose.m: const, taped",
+            "observed SplitDefinitionTranspose.v: const, taped",
+            "observed SplitDefinitionTranspose.w: const, taped"
           ]
         },
         "tests": [
