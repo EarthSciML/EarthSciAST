@@ -20,6 +20,6 @@
     {"name": "array_call_beside_application", "fixture": "fixtures/array_call_beside_application.esm", "golden": "golden/array_call_beside_application.json", "refs_golden": "golden/array_call_beside_application.refs.json", "builds": true, "reloads": true},
     {"name": "own_array_beside_parameter", "fixture": "fixtures/own_array_beside_parameter.esm", "golden": "golden/own_array_beside_parameter.json", "refs_golden": "golden/own_array_beside_parameter.refs.json", "builds": true, "reloads": true},
     {"name": "array_call_spread_over_grid", "fixture": "fixtures/array_call_spread_over_grid.esm", "golden": "golden/array_call_spread_over_grid.json", "refs_golden": "golden/array_call_spread_over_grid.refs.json", "builds": true, "reloads": true},
-    {"name": "array_faq_argument", "fixture": "fixtures/array_faq_argument.esm", "golden": "golden/array_faq_argument.json", "refs_golden": "golden/array_faq_argument.refs.json", "builds": true}
+    {"name": "array_faq_argument", "fixture": "fixtures/array_faq_argument.esm", "golden": "golden/array_faq_argument.json", "refs_golden": "golden/array_faq_argument.refs.json", "builds": true, "reloads": true}
   ]
 }

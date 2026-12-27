@@ -990,7 +990,7 @@ impl Position {
     fn at(self, node: &ExpressionNode) -> Position {
         Position {
             inside: self.inside || node.template_origin.is_some(),
-            argument: self.argument || node.template_argument,
+            argument: self.argument || node.template_argument.is_some(),
         }
     }
 }
@@ -1123,7 +1123,7 @@ fn anonymous_argument(
     let Expr::Operator(node) = e else { return None };
     // A written-out call reads its definition's text and its arguments where
     // they stand.
-    let argument = argument || node.template_argument;
+    let argument = argument || node.template_argument.is_some();
     let applied = applied || node.template_origin.is_some();
     if !seen.insert((node_key(node), applied, argument)) || ctx.faq_axes(node).is_some() {
         return None;

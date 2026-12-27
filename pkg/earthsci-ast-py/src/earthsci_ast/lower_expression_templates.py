@@ -1088,13 +1088,13 @@ def _unread_params(decl: Any) -> list[str]:
 
 
 def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
-    """``[name, shape]`` for each shaped variable of the component being
-    expanded that a binding of one of ``decl``'s unread parameters reads in a
+    """``[name, shape]`` for each shaped variable or array-valued ``faq`` that
+    a binding of one of ``decl``'s unread parameters reads in a
     value position, as the elementwise lift reads a binding at the cell
     (esm-spec §9.6.11): a bare name, an ``index`` subscript, a reduction's body
     or filter, an operand of an elementwise operator."""
     shapes = _COMPONENT_SHAPES.get()
-    if not shapes or not _is_object(bindings):
+    if shapes is None or not _is_object(bindings):
         return []
     from .op_registry import resolve_alias, scalar_fn_names
 
@@ -1114,9 +1114,13 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
             for a in args[1:]:
                 walk(a, bound)
         elif op == "faq":
-            if any(isinstance(s, str) for s in e.get("output_idx") or []):
-                return
             ranges = e.get("ranges")
+            if any(isinstance(s, str) for s in e.get("output_idx") or []):
+                from .expr_walk import faq_output_axes
+
+                if _is_object(ranges) and (axes := faq_output_axes(e["output_idx"], ranges)):
+                    out.append(["<faq>", axes])
+                return
             inner = bound | frozenset(ranges.keys() if _is_object(ranges) else ())
             for k in ("expr", "filter"):
                 if e.get(k) is not None:

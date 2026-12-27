@@ -19,7 +19,8 @@ import numpy as np
 import pytest
 
 from earthsci_ast.elementwise_lift import ElementwiseLiftError, lift_elementwise_applications
-from earthsci_ast.flatten import flatten
+from earthsci_ast.esm_types import ExprNode
+from earthsci_ast.flatten import _LiftGrid, _lift_rhs_to_cell, flatten
 from earthsci_ast.parse import load_string
 from earthsci_ast.problem import _rhs_of, esm_problem
 
@@ -338,3 +339,37 @@ def test_an_unread_parameters_array_binding_over_a_foreign_index_set_is_refused(
 def test_an_unread_parameters_array_binding_over_the_results_index_set_builds():
     got = _rhs(_unread_foreign_doc(["lev"]), "interpreter")
     assert len(got) == 3
+
+
+@pytest.mark.parametrize("computed", [False, True])
+def test_unread_foreign_array_in_identity_definition(computed):
+    doc = _unread_foreign_doc(["other"])
+    model = doc["models"]["M"]
+    model["operators"]["double_b"]["body"] = "b"
+    if computed:
+        model["equations"][0]["rhs"]["bindings"]["a"] = {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "other"}},
+            "expr": "i",
+        }
+    with pytest.raises(ElementwiseLiftError, match="array_shape_mismatch"):
+        esm_problem(doc, (0.0, 1.0), compiler="interpreter")
+
+
+def test_pointwise_lift_shares_reduction_body_and_subscript():
+    shared = ExprNode(op="+", args=["x", 1])
+    body = ExprNode(op="index", args=["table", shared, shared])
+    reduction = ExprNode(
+        op="faq",
+        args=[],
+        output_idx=[],
+        ranges={"j": [1, 2]},
+        expr=body,
+        filter=shared,
+        template_origin="f",
+    )
+    result = _lift_rhs_to_cell(reduction, {"x"}, {}, _LiftGrid(["i"], ["lev"], "y"))
+    assert result.expr.args[1] is result.expr.args[2] is result.filter
+    assert result.filter.args[0].args == ["x", "i"]

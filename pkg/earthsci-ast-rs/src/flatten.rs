@@ -4985,7 +4985,7 @@ impl<'a> Namespacer<'a> {
                 let mut bindings = call.bindings.clone();
                 for value in bindings.values_mut() {
                     let Expr::Operator(n) = value else { continue };
-                    if n.template_argument {
+                    if n.template_argument.is_some() {
                         continue;
                     }
                     let (_, marked) =
@@ -4993,7 +4993,7 @@ impl<'a> Namespacer<'a> {
                             .entry(std::sync::Arc::as_ptr(n))
                             .or_insert_with(|| {
                                 let mut copy = (**n).clone();
-                                copy.template_argument = true;
+                                copy.template_argument = Some(1);
                                 (Expr::Operator(n.clone()), Expr::operator(copy))
                             });
                     *value = marked.clone();
@@ -5008,7 +5008,7 @@ impl<'a> Namespacer<'a> {
                 let n = std::sync::Arc::make_mut(n);
                 n.template_origin = Some(r.name.to_string());
                 // The last call may return its marked binding directly.
-                n.template_argument |= node.template_argument;
+                n.template_argument = node.template_argument.or(n.template_argument);
             }
             Some(root)
         })?

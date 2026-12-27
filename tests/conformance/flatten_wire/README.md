@@ -21,9 +21,9 @@ meant:
 `cases.json` lists them. Each case is a fixture and its golden. Under `reloads`
 the fixture, loaded, saved and loaded again, gives the same golden: an
 application is saved as it was, with the bindings its definition does not read,
-so the reloaded document is lifted where the first one was. Three cases go without:
-one holds a `coupling_import`, whose path is relative to the fixture, and two
-author their components in an order Go, which sorts them on save, does not keep.
+so the reloaded document is lifted where the first one was. Two cases go without:
+one holds a `coupling_import`, whose path is relative to the fixture, and one
+authors its components in an order Go, which sorts them on save, does not keep.
 
 | Case | Fixture | What it pins |
 |---|---|---|

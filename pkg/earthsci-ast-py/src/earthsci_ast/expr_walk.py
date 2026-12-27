@@ -248,9 +248,14 @@ def faq_axes(node: ExprNode) -> list[str] | None:
     over a whole one; ``None`` for any other node."""
     if node.op != "faq" or is_reduction(node):
         return None
+    return faq_output_axes(node.output_idx, node.ranges)
+
+
+def faq_output_axes(output_idx: Any, ranges: Any) -> list[str] | None:
+    """Named axes of a raw or parsed faq in output order."""
     axes: list[str] = []
-    for sym in node.output_idx or []:
-        spec = (node.ranges or {}).get(sym) if isinstance(sym, str) else None
+    for sym in output_idx or []:
+        spec = (ranges or {}).get(sym) if isinstance(sym, str) else None
         if not (isinstance(spec, dict) and isinstance(spec.get("from"), str)) or spec.get("of"):
             return None
         axes.append(spec["from"])

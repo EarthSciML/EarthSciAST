@@ -5336,14 +5336,24 @@ def _lift_rhs_to_cell(
     op's contract and stays bare. The whole-array shape ops (``reshape``,
     ``transpose``, ``concat``) have no per-cell reading at all, so any array
     operand beneath one is an error."""
-    if isinstance(expr, str):
-        if expr not in arrayvars:
+    memo: dict[tuple[int, frozenset[str], bool, bool], Expr] = {}
+
+    def lift(expr: Expr, arrayvars: frozenset[str], elementwise: bool, applied: bool) -> Expr:
+        if isinstance(expr, ExprNode):
+            key = (id(expr), arrayvars, elementwise, applied)
+            if key not in memo:
+                memo[key] = lift_node(expr, arrayvars, elementwise, applied)
+            return memo[key]
+        if not isinstance(expr, str) or expr not in arrayvars:
             return expr
         shape = var_shapes.get(expr)
         if shape is None:
             return ExprNode(op="index", args=[expr, *grid.loops])
         return _lift_gather_shaped(expr, shape, grid, elementwise)
-    if isinstance(expr, ExprNode):
+
+    def lift_node(
+        expr: ExprNode, arrayvars: frozenset[str], elementwise: bool, applied: bool
+    ) -> Expr:
         if expr.op == "makearray":
             # Tag the makearray with its loop symbols so the evaluator binds each
             # region's own arange when materializing the field (esm-spec §10.5);
@@ -5352,8 +5362,8 @@ def _lift_rhs_to_cell(
             return ExprNode(op="index", args=[ma, *grid.loops])
         applied = applied or expr.template_origin is not None
 
-        def read(a: Expr, names: set[str] = arrayvars) -> Expr:
-            return _lift_rhs_to_cell(a, names, var_shapes, grid, True, applied)
+        def read(a: Expr, names: frozenset[str] = arrayvars) -> Expr:
+            return lift(a, names, True, applied)
 
         if expr.op == "faq":
             produced = faq_axes(expr)
@@ -5378,11 +5388,9 @@ def _lift_rhs_to_cell(
                 )
             return expr
         inner = _lift_is_elementwise(expr)
-        new_args = [
-            _lift_rhs_to_cell(a, arrayvars, var_shapes, grid, inner, applied) for a in expr.args
-        ]
-        return replace(expr, args=new_args)
-    return expr
+        return replace(expr, args=[lift(a, arrayvars, inner, applied) for a in expr.args])
+
+    return lift(expr, frozenset(arrayvars), elementwise, applied)
 
 
 def _lift_gather_shaped(name: Expr, shape: list[str], grid: _LiftGrid, elementwise: bool) -> Expr:

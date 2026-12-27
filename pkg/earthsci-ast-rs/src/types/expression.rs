@@ -1047,9 +1047,9 @@ pub struct ExpressionNode {
     /// argument of a call that flattening wrote out as its expansion
     /// ([`Self::template_origin`]). The elementwise lift reads an array a call
     /// was given and one its definition computes differently, and the expansion
-    /// alone does not tell them apart.
+    /// alone does not tell them apart. Only presence matters now.
     #[serde(skip)]
-    pub template_argument: bool,
+    pub template_argument: Option<usize>,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

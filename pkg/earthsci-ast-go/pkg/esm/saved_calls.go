@@ -81,7 +81,7 @@ func withoutMarks(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, item := range x {
-			if k != templateOriginKey && k != leafCallsKey {
+			if k != templateOriginKey && k != leafCallsKey && k != templateArgumentKey && k != appliedNamesKey {
 				out[k] = withoutMarks(item)
 			}
 		}
@@ -331,7 +331,7 @@ func (r *callRestorer) imageOf(call string, raw bool) *callImage {
 	if err != nil {
 		return nil
 	}
-	return &callImage{tree: tree, call: canonicalNumbers(ref)}
+	return &callImage{tree: tree, call: canonicalNumbers(withoutMarks(ref))}
 }
 
 // markedImage projects the expansion directly into the marked save tree.
