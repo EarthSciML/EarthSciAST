@@ -352,11 +352,13 @@ fn nested_face_sum_through_connectivity_matches_the_oracle() {
     }
 }
 
-/// `D(q[f]) = faq_f(w[f]) - q[f]` over faces 1..4, the nested node's `f`
+/// `D(q[f]) = faq_g(faq_g(w[g]) - q[g])` over faces 1..4, the nested node's `g`
 /// over `nested_range` instead (a sub-range, or the same range by another set).
+/// Beside the left-hand side's own `f` such an array is refused at build
+/// (`indexed_rhs_*_beside_symbol` of `tests/conformance/broadcast_alignment`).
 fn mismatched_nested_box_doc(nested: Value) -> Value {
     let f = json!({"f": {"from": "faces"}});
-    let mut inner = faq(&["f"], json!({"f": nested}), ix("w", vec![json!("f")]));
+    let mut inner = faq(&["g"], json!({"g": nested}), ix("w", vec![json!("g")]));
     inner["semiring"] = json!("sum_product");
     document(
         "nested_box",
@@ -373,7 +375,8 @@ fn mismatched_nested_box_doc(nested: Value) -> Value {
                 {"lhs": d_lhs("w", &["f"], f.clone()),
                  "rhs": faq(&["f"], f.clone(), op("*", vec![json!(-0.5), ix("w", vec![json!("f")])]))},
                 {"lhs": d_lhs("q", &["f"], f),
-                 "rhs": op("-", vec![inner, ix("q", vec![json!("f")])])}
+                 "rhs": faq(&["g"], json!({"g": {"from": "faces"}}),
+                            op("-", vec![inner, ix("q", vec![json!("g")])]))}
             ]
         }),
     )

@@ -1801,7 +1801,13 @@ document, and a binding MUST reject a self-read it cannot justify rather than
 guessing at one (see *Rejections* below).
 
 **Admitted lag.** A causal self-read must be strictly earlier along exactly one
-axis. Write `lag = k_d − <index argument at axis d>`. Every index argument must be
+axis. Write `lag = k_d − <index argument at axis d>`, where `k_d` is the cell being
+written along axis `d` of `V`. Under an indexed left-hand side `lag` MUST be measured
+from the cell the left-hand side names, in the terms of the right-hand element that
+aligns with it (§4.3.4), whatever symbol or offset either side uses:
+`faq{k}(V[k+1]) ~ 2·V[k]` reads one cell earlier and
+`faq{k in 2..5}(V[k]) ~ faq{i in 1..4}(V[i])` does too, while `V[k+1]` in the first
+and `V[i+1]` in the second name the cell being written. Every index argument must be
 **affine in its own frame symbol with coefficient 1** — `k_d`, `k_d − 1`,
 `k_d − a`, `k_d − a − 2` — because that is what makes *which* axis the recurrence
 folds along, and in *which direction*, decidable at all. The bounds of `lag` are
@@ -2256,7 +2262,7 @@ Broadcasts do not fuse: a nested expression of broadcasts decomposes into primit
 
    The name-aligned result is by construction identical, element for element, to the explicit `faq` spelling of the same expression over the result's axes: `{"op":"*","args":["w2","z1"]}` with `w2: ["lon","lat"]`, `z1: ["lev"]` and a `["lon","lat","lev"]` result denotes exactly `sum_{i,j,k} index(w2,i,j) * index(z1,k)` (a full map, contracting nothing). The two spellings MUST agree bit for bit. Positionally flattening the operands into the result's linear layout — padding the shorter one — is **not** conforming: it produces finite, plausible, wrong values.
 
-2. **Anonymous operands align positionally.** An operand with no index sets — the result of a `reshape`, `transpose`, `concat`, or `makearray`, a `faq` whose output indices range over inline intervals, a `const` literal array, or a variable declared without a `shape` that has no index sets by these rules either (a data-fed parameter shaped only by its data, §8.5.1) — names no axes, so there is nothing to align by. Such operands broadcast **positionally**, left-aligned, with the lower-rank operand padded on the **trailing** axes with singletons (the `SymbolicUtils.jl` / Julia convention, not the NumPy one): a `(3,)` operand against a `(1,3)` operand pads to `(3,1)` and the pair broadcasts to `(3,3)`, so `broadcast(+, a, reshape(b,[1,3]))[i,j] = a[i] + b[j]`. Two operands whose extents disagree on an axis where neither is 1 are incompatible. A `faq` whose output indices range `{"from": <index set>}` is not anonymous: it names those index sets, in `output_idx` order, and aligns by them under rule 1 like a declared variable, wherever it sits on the value path; so does a variable declared without a `shape` whose bare definition spans index sets ("An undeclared result takes the union" above). A `faq` that mixes the two, some output indices over index sets and some over inline intervals, is placed positionally as a whole: an axis over an inline interval is positional even when the others are named, so an interval of one value repeats along its axis, and one of any other length than the result's extent there is refused with `array_shape_mismatch` (as the whole of an initial condition it may set fewer cells, §11.4.3). To put values at chosen cells only, use a `makearray` with `regions` (§4.3.2).
+2. **Anonymous operands align positionally.** An operand with no index sets — the result of a `reshape`, `transpose`, `concat`, or `makearray`, a `faq` whose output indices range over inline intervals, a `const` literal array, or a variable declared without a `shape` that has no index sets by these rules either (a data-fed parameter shaped only by its data, §8.5.1) — names no axes, so there is nothing to align by. Such operands broadcast **positionally**, left-aligned, with the lower-rank operand padded on the **trailing** axes with singletons (the `SymbolicUtils.jl` / Julia convention, not the NumPy one): a `(3,)` operand against a `(1,3)` operand pads to `(3,1)` and the pair broadcasts to `(3,3)`, so `broadcast(+, a, reshape(b,[1,3]))[i,j] = a[i] + b[j]`. Two operands whose extents disagree on an axis where neither is 1 are incompatible. **The rule holds for a whole right-hand side just as for an operand** (ruling 2026-12-23): an array without index sets that is the whole right-hand side of a definition or a derivative broadcasts by position onto the cells the left-hand side writes, so `w ~ X` and `w ~ 1 * X` give the same values. An axis of `X` with one element repeats, whatever its index (`w ~ faq{i in [3,3]}(i)` on five cells is 3 in every cell, and a stepped range of one value is one element too), and trailing axes `X` lacks are padded. Those cells are the whole of `w` under `w ~ …` and `D(w) ~ …`, and the cells its `faq` ranges over, in `output_idx` order, under an indexed left-hand side. An extent that is neither 1 nor the cells' own, or an axis beyond theirs, MUST be refused with `array_shape_mismatch`. (An initial condition sets only the cells it covers, §11.4.3.) A `faq` whose output indices range `{"from": <index set>}` is not anonymous: it names those index sets, in `output_idx` order, and aligns by them under rule 1 like a declared variable, wherever it sits on the value path; so does a variable declared without a `shape` whose bare definition spans index sets ("An undeclared result takes the union" above). Under an indexed left-hand side the axes to align with are those its `faq` writes, each over the index set its range names, else the one the variable declares for that axis; a right-hand `faq` over an index set that is not among them MUST be refused with `array_shape_mismatch`, even where the two sets have one size and both sides use one loop symbol. A `faq` that mixes the two, some output indices over index sets and some over inline intervals, is placed positionally as a whole: an axis over an inline interval is positional even when the others are named, so an interval of one value repeats along its axis, and one of any other length than the result's extent there is refused with `array_shape_mismatch` (as the whole of an initial condition it may set fewer cells, §11.4.3). To put values at chosen cells only, use a `makearray` with `regions` (§4.3.2).
 
 An expression mixing the two regimes aligns each operand under its own: a named operand is placed by name, an anonymous one positionally.
 
@@ -3020,6 +3026,7 @@ The check is **unknowns vs equations**, not *ODE states vs time-derivative equat
    - *The index space.* The variable's declared `shape`, when every index set in it has a known size (an `interval` with `size`), each axis being `[1, size]`. Otherwise the smallest box containing every element its equations write: on each axis, from the smallest index written to the largest (a document may index an undeclared array from an origin other than `1`, so the space does not start at `1` by default).
    - *The check.* The regions MUST NOT overlap, and together they MUST cover the index space; a whole-variable equation is one region covering all of it. A flatten MUST refuse a gap or an overlap with `equation_count_mismatch`, naming the unknown and one element left uncovered (`u[2]`) or one element written twice (`u[5]`, with the two equations' regions). Stepped ranges are checked like unit-step ones: `[1, 2, 9]` and `[2, 2, 10]` cover `[1, 10]` exactly, `[1, 2, 9]` alone leaves `u[2]` uncovered, and `[1, 2, 9]` beside `[1, 3, 10]` writes `u[1]` twice. An element written outside a declared index space is refused the same way, naming that element.
    - *Unanalysable regions.* When some equation writing the unknown has a left-hand side of any other form (a ragged `of` range, a subscript that is not one of the forms above), the cover of that unknown is not checked, and it still counts as one unknown with one equation. A binding MUST NOT refuse a system on the cover of such an unknown.
+   - *At build.* A build that evaluates an observed array defined in pieces (§6.3.1) knows every cell each piece writes, one with a literal subscript in a `faq` (`faq{i}(w[i, 1])`) included, so it checks the cover of that array exactly. It MUST refuse a gap, an overlap or an element outside the index space with `equation_count_mismatch`, naming the unknown and one such element. The bullet above binds a flatten, which does not evaluate. An undeclared array whose smallest index written is not `1` is balanced, but a build MAY refuse it with `unsupported_construct`.
    - *Cost.* Checking a cover compares the number of elements the boxes hold with the space's volume and tests the boxes for overlap. Neither depends on how long a range is: a stepped range holds `(stop - start) / step + 1` indices, rounded down, and two stepped ranges share an index when their starts agree modulo the greatest common divisor of their steps and their first common index is inside both. An implementation SHOULD index boxes across their axes to prune overlap queries, including for strips that share a first-axis extent. To find a gap, it can use covered volume to narrow the search to a deficient part of the space without enumerating elements.
 
    An arrayed unknown no equation writes is a missing equation, as for a scalar.
@@ -3657,7 +3664,7 @@ Optional arrayed-variable fields:
 
 | Field | Description |
 |---|---|
-| `shape` | Ordered list of index-set names (keys in the document-scoped `index_sets` registry) the variable is arrayed over. Omitted or null means the variable is scalar — unless its defining equation's right-hand side is a `faq` whose output indices range over explicit inline intervals (`ramp ~ faq(output_idx=[i], ranges={i: [1, 2]}, expr=u*i)`): such an unknown takes its shape, one axis per output index, from those ranges, since a 0-D declaration lifts when it meets an array. If a `shape` is declared as well, its extents MUST equal the ranges' extents, and a mismatch is `array_shape_mismatch`. The same holds for the right-hand side of a `D(u)` equation, and for a `makearray` (its extents are §4.3.2's) or a literal array as the right-hand side of either. A `faq` over index sets is aligned by their names instead (§4.3.4 rule 1), so it may leave an axis out or name the axes in another order, and a singleton `1` repeats along its axis (§4.3.1); an initial condition may set only some of the elements (§11.4.3). Index expressions into the variable (`index`, `faq` ranges) resolve against these sets. The names are also what an **array-level expression** aligns its operands by: in `D(dp) ~ w2 * z1` the operands are matched to `dp`'s axes by index-set name and replicated along the axes they do not declare, and an operand carrying an index set `dp` is not shaped over is rejected (`array_shape_mismatch`). See Section 4.3.4. |
+| `shape` | Ordered list of index-set names (keys in the document-scoped `index_sets` registry) the variable is arrayed over. Omitted or null means the variable is scalar — unless its defining equation's right-hand side is a `faq` whose output indices range over explicit inline intervals (`ramp ~ faq(output_idx=[i], ranges={i: [1, 2]}, expr=u*i)`): such an unknown takes its shape, one axis per output index, from those ranges, since a 0-D declaration lifts when it meets an array. If a `shape` is declared as well, the ranges MUST fit its extents by position (§4.3.4 rule 2: an axis of one element repeats, and missing trailing axes are padded), and a mismatch is `array_shape_mismatch`. The same holds for the right-hand side of a `D(u)` equation, and for a `makearray` (its extents are §4.3.2's) or a literal array as the right-hand side of either. A `faq` over index sets is aligned by their names instead (§4.3.4 rule 1), so it may leave an axis out or name the axes in another order, and a singleton `1` repeats along its axis (§4.3.1); an initial condition may set only some of the elements (§11.4.3). Index expressions into the variable (`index`, `faq` ranges) resolve against these sets. The names are also what an **array-level expression** aligns its operands by: in `D(dp) ~ w2 * z1` the operands are matched to `dp`'s axes by index-set name and replicated along the axes they do not declare, and an operand carrying an index set `dp` is not shaped over is rejected (`array_shape_mismatch`). See Section 4.3.4. |
 | `location` | Optional advisory placement tag for a staggered quantity (e.g., `"cell_center"`, `"edge_normal"`, `"x_face"`, `"vertex"`). Metadata only — the index set a quantity lives on is given by `shape`. Omitted means no explicit placement. |
 
 **Inline array data.** A shaped variable's `default` is a **number**, or a
@@ -3833,7 +3840,8 @@ when all four hold:
 That `rhs` already denotes the whole array, so the equation means `V ~ rhs`.
 `V` need not declare a `shape`: the `faq` sizes it.
 
-Every other bare-index definition of an observed MUST be refused with
+Every other bare-index equation with a subscript symbol, when it is the only
+equation defining an observed, MUST be refused with
 `indexed_definition_unsupported_form`, naming `V`, rather than run. That covers
 a right-hand side with no `faq` (`w[k] ~ 5.0`), an offset or other non-identity
 subscript (`y[i+1] ~ …`), subscripts the `faq` does not bind in order, a nested
@@ -3842,6 +3850,33 @@ disagreement. In each of those nothing binds the range, and filling the array
 from the declared shape, or writing a shifted window, would be a guess this
 rule does not make. Value-invention outputs (a `distinct` producer) are
 materialized by their own engine and are outside this rule. CONFORMANCE_SPEC.md §5.36.2 gates both halves.
+
+**Running a definition in pieces** (ruling 2026-12-23). An observed array may be
+defined by several equations, each writing some of its cells: `w[1] ~ a` beside
+`faq{k in 2..5}(w[k]) ~ b`. A binding that simulates MUST run such a definition
+when the equations cover the array exactly once (§4.9.4), and it then means one
+array holding, at each cell, the right-hand side of the equation that writes that
+cell. Each left-hand side is one of:
+
+- `index(V, …)` with integer literal subscripts, which writes one element;
+- `faq{k…}(index(V, …))`, each subscript an integer literal, an output index `s`,
+  `s + c` or `s - c`, each output index used once; a range may be stepped;
+- `index(V, …) ~ faq{k…}(…)`, the runnable bare-index form above, where the
+  right-hand `faq` gives the range and a subscript may also be a literal.
+
+The right-hand side is a value per cell, in which the left-hand side's symbols
+name the cell, or an array, whose axes align with the left-hand `faq`'s
+`output_idx` (§4.3.4: by index set, or by position, in the order the left-hand
+side's ranges run). Those symbols name the cell written inside such an array too,
+unless a node there binds them: `faq{k in 2..5}(w[k]) ~ faq{i in 1..4}(10*i + k)`
+gives `w[k]` the value `10*(k - 1) + k`. One equation of the second
+form that writes every cell of the array, in another axis order or from another
+origin, runs by the same rule. The cells of a piece MAY read cells of `V` that other
+cells define: the whole is then a recurrence (§4.3.1.1) and is well founded or
+refused as one. Its recurrence axis is the array's, which starts at 1, whatever
+range a piece writes. A left-hand side of any other form in a definition in pieces
+MUST be refused with `unsupported_construct`, and pieces that do not cover the array
+exactly once with `equation_count_mismatch`.
 
 **Parameters.** These four sets **partition** the parameters:
 

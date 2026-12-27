@@ -19,7 +19,7 @@ from conftest import CONFORMANCE_DIR
 
 from earthsci_ast.esm_types import Model
 from earthsci_ast.inline_tests import _ephemeral_injected_file
-from earthsci_ast.lower_expression_templates import ExpressionTemplateError
+from earthsci_ast.lower_expression_templates import ExpressionTemplateError, expand_document
 from earthsci_ast.parse import _absolutize_injected_imports, load_path
 from earthsci_ast.serialize import _serialize_esm_file
 from earthsci_ast.stdlib import std_ref_path
@@ -61,7 +61,9 @@ def test_form_a_subsystem_ref_injection():
     assert f.index_sets["lat"]["size"] == 181
     # Round-trip golden: the resolved+lowered assembly; the injection field is
     # gone (form A does not survive parse → emit).
-    assert _serialize_esm_file(f) == _read_json(_conf("inject_subsystem_ref", "expanded.esm"))
+    assert expand_document(_serialize_esm_file(f)) == _read_json(
+        _conf("inject_subsystem_ref", "expanded.esm")
+    )
 
 
 @pytest.mark.parametrize("fname", ["subsystem_form.esm", "toplevel_form.esm"])
@@ -110,7 +112,7 @@ def test_form_b_coupling_entry_injection():
     # The injection map is consumed — form B does not survive parse → emit.
     ser = _serialize_esm_file(f)
     assert "operator_imports" not in ser["coupling"][0]
-    assert ser == _read_json(_conf("inject_coupling_entry", "expanded.esm"))
+    assert expand_document(ser) == _read_json(_conf("inject_coupling_entry", "expanded.esm"))
 
 
 def test_form_b_diagnostics():

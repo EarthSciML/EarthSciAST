@@ -183,8 +183,8 @@ func TestArrayBroadcastShapeAlignment(t *testing.T) {
 
 // TestArrayBroadcastShapeCheckedPositions pins WHICH expression fields the rule
 // governs: a whole-array LHS (`D(var)` or a bare `var`) and an array-shaped
-// observed's defining expression. An INDEXED LHS is a per-cell equation whose
-// RHS axes are the author's to spell, so it is left alone.
+// observed's defining expression. Subscripts no `faq` binds give no axes to align
+// with.
 func TestArrayBroadcastShapeCheckedPositions(t *testing.T) {
 	vars := map[string]ModelVariable{
 		"dp": {Type: VarTypeUnknown, Shape: dims("lon", "lat")},
@@ -198,14 +198,14 @@ func TestArrayBroadcastShapeCheckedPositions(t *testing.T) {
 		}
 	})
 
-	t.Run("indexed LHS is left alone", func(t *testing.T) {
+	t.Run("unbound subscripts are left alone", func(t *testing.T) {
 		model := &Model{Variables: vars, Equations: []Equation{{
 			LHS: ExprNode{Op: OpDerivative,
 				Args: []any{ExprNode{Op: "index", Args: []any{"dp", "i", "j"}}}, Wrt: strPtr("t")},
 			RHS: "z1",
 		}}}
 		if errs := arrayShapeFindings(t, model); len(errs) != 0 {
-			t.Fatalf("an indexed LHS must not be checked, got %+v", errs)
+			t.Fatalf("an LHS without axes must not be checked, got %+v", errs)
 		}
 	})
 

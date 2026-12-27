@@ -78,13 +78,16 @@ BINDING = "python"
 #: NAMED EXCLUSION under the fixture's ledger -- never as a wrong answer, and
 #: never as a silent skip. Anything else is an ordinary assertion failure.
 #: ``array_shape_mismatch`` is the build declining a document whose operand has
-#: no axis to align to (esm-spec §4.3.4). The second group names errors of the
-#: document itself, which ``validate`` reports too.
+#: no axis to align to (esm-spec §4.3.4), and ``equation_count_mismatch`` one whose
+#: equations do not cover an array once (§4.9.4). ``faq_bare_array_operand`` and the
+#: second group name errors of the document itself, which ``validate`` reports too.
 REFUSAL_CODES = (
     "array_shape_mismatch",
     "compiler_refused_rule",
     "compiler_unavailable",
     "conflicting_derivative",
+    "equation_count_mismatch",
+    "faq_bare_array_operand",
     "repeated_output_index",
     "unevaluable_operator",
     "unlowered_operator",

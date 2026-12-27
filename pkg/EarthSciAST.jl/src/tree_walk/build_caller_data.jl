@@ -603,7 +603,9 @@ end
 # about this: every parameter is declared the same way. WHERE THE VALUE IS
 # CONSUMED is the discriminator, so this records consumption rather than
 # analysing the document a second time — if a name is read at build, it is
-# structural, by construction.
+# structural, by construction. A definition that would only be filled early is
+# not a build-time consumer when it reads a scalar parameter
+# (`_parameter_readers`, setup_select.jl): it follows the parameter.
 #
 # The recording is a dynamically scoped sink installed around each build-time
 # consumer (`_ic_start_scope`, `_fold_scalar_ics`, `_fold_field_ics!`,

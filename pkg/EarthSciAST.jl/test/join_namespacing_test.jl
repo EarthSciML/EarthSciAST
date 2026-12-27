@@ -184,6 +184,64 @@ end
         @test node.join[1] == [("o", "sourceType"), ("src", "sourceType")]
     end
 
+    @testset "a range symbol named join keeps its source literal" begin
+        body = Dict(
+            "op" => "sum", "expr" => "axis",
+            "ranges" => Dict("join" => Dict("from" => "axis"))
+        )
+        written = Set{String}()
+        @test ESS._structural_params(body, ["axis"]; as_written = written) == Set(["axis"])
+        @test written == Set(["axis"])
+    end
+
+    @testset "a forwarded join name can also be a literal" begin
+        block = Dict(
+            "inner" => Dict(
+                "params" => ["x", "y"],
+                "body" => Dict(
+                    "op" => "faq", "args" => [], "expr" => "y", "output_idx" => [],
+                    "ranges" => Dict("i" => Dict("from" => "x")),
+                    "join" => [Dict("on" => [["x", "y"]])]
+                )
+            ),
+            "outer" => Dict(
+                "params" => ["a", "b"],
+                "body" => Dict(
+                    "op" => "apply_operator", "args" => [], "name" => "inner",
+                    "bindings" => Dict("x" => "a", "y" => "b")
+                )
+            )
+        )
+        structural, written = Dict{String, Set{String}}(), Dict{String, Set{String}}()
+        ESS._template_structural!(
+            structural, block, "outer", block["outer"]; as_written = written
+        )
+        @test structural["outer"] == Set(["a", "b"])
+        @test written["outer"] == Set(["a"])
+    end
+
+    @testset "a call whose argument a join names stays a reference" begin
+        # The body reads `x` and `w` as operands and names them in the join's
+        # overlap. Both take the prefix, so one spelling serves them, directly
+        # and through a second definition.
+        flat = ESS.flatten(
+            ESS.load_path(
+                joinpath(
+                    REPO_ROOT, "pkg", "earthsci-ast-rs", "tests", "fixtures", "join",
+                    "definition_argument_named_by_join.esm"
+                )
+            )
+        )
+        calls = [eq.rhs for eq in flat.equations]
+        @test [c.op for c in calls] == ["apply_operator", "apply_operator"]
+        @test [c.name for c in calls] == ["cell_weights", "passed_on"]
+        want = Dict(
+            "x" => "Grid.px", "y" => "Grid.py", "w" => "Grid.west",
+            "s" => "Grid.south", "e" => "Grid.east", "n" => "Grid.north"
+        )
+        @test all(Dict(p => v.name for (p, v) in c.bindings) == want for c in calls)
+    end
+
 end
 
 end # module

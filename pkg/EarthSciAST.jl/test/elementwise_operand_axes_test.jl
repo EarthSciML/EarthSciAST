@@ -59,6 +59,8 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         @test du(_eoa_lit([[1.0, 2.0, 3.0]]), NL) == repeat([2.0 4.0 6.0], 4, 1)
         tbl = Dict("tbl" => Dict("params" => [], "body" => _eoa_lit([1.0, 2.0, 3.0, 4.0])))
         @test du(_eoa_call("tbl"), NL; operators = tbl) == repeat(col, 1, 3)
+        scaled = Dict("scaled" => Dict("params" => ["factor"], "body" => jop("*", "factor", _eoa_lit([1, 2, 3, 4]))))
+        @test du(_eoa_call("scaled", "factor" => 3), NL; operators = scaled) == repeat(3 .* col, 1, 3)
     end
     @testset "other axes without a name" begin
         u = Dict("w" => Dict("type" => "unknown"))
@@ -163,15 +165,17 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         )
         @test EarthSciAST.Internal.build(path; compiler) !== nothing
     end
-    @testset "a nested operator cannot hide an array-valued body" begin
+    @testset "a nested operator broadcasts its inline array by position" begin
         profile = jop("ifelse", jop(">", "c", 0), _eoa_lit([10, 20, 30, 40]), "other")
         inner = _eoa_call("profile_or_number", "c" => "c", "other" => "other")
         operators = Dict(
             "profile_or_number" => Dict("params" => ["c", "other"], "body" => profile),
             "shifted" => Dict("params" => ["c", "other"], "body" => jop("+", inner, 1)),
         )
-        doc = _eoa_doc(_eoa_call("shifted", "c" => 1, "other" => 5), NL; operators)
-        @test_throws "E_TREEWALK_UNSUPPORTED_SHAPE" EarthSciAST.Internal.build(doc; compiler)
+        shifted(c) = _eoa_call("shifted", "c" => c, "other" => 5)
+        @test du(shifted(1), NL; operators) == repeat([22.0, 42.0, 62.0, 82.0], 1, 3)
+        @test du(shifted(0), NL; operators) == fill(12.0, 4, 3)
+        @test_throws "array_shape_mismatch" du(shifted(1), ["lev"]; operators)
     end
     @testset "what cannot be read there" begin
         for (operand, shape, code) in (

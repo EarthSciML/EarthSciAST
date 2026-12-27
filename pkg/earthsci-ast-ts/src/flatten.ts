@@ -71,6 +71,7 @@ import {
   type CouplingImportOptions,
 } from './coupling-imports.js'
 import {
+  atLeftHandCell,
   boundLoopSymbols,
   inLeftHandFrame,
   leftHandLoopSymbols,
@@ -97,15 +98,20 @@ import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
+  checkSetsInFrame,
+  declaredFrame,
+  equationFrame,
   ForeignSetError,
+  InitialCoverage,
   mismatchDetails,
   mismatchMessage,
+  namedAxes,
   placeInFrame,
   repeatedMessage,
   repeatedOutputIndices,
   shapeMismatch,
 } from './shape-cover.js'
-import type { CoverTarget } from './shape-cover.js'
+import type { ValueFrame } from './shape-cover.js'
 // The reaction lowering is the one `deriveOdes` uses (esm-libraries-spec §4.6.2).
 import { lowerReactionsToEquations } from './reactions.js'
 import {
@@ -3514,21 +3520,24 @@ function collectFieldIcs(flat: FlattenedSystem, extents: ReadonlyMap<string, num
       system.push(placeSolvedForm(flat, extents, eq))
     }
   }
-  // One initial condition per state (esm-libraries-spec §4.7.5 step 4
-  // `field_ics`). Two -- an authored `ic(x)` and an operator's `ic(_var)`
-  // expanded onto `x`, or two such templates -- leave nothing to say which one
-  // holds, so the document is refused rather than one silently winning.
-  const seen = new Set<string>()
-  const duplicated: string[] = []
-  for (const { state } of ics) {
-    if (seen.has(state) && !duplicated.includes(state)) duplicated.push(state)
-    seen.add(state)
+  // Two that set the same cell of one state (esm-spec §11.4.3) -- an authored
+  // `ic(x)` and an operator's `ic(_var)` expanded onto `x`, or two such
+  // templates -- leave nothing to say which one holds, so the document is
+  // refused rather than one silently winning. Two over separate cells are not a
+  // conflict.
+  const seen = new Map<string, InitialCoverage>()
+  const duplicated = new Set<string>()
+  for (const { state, expr } of ics) {
+    if (duplicated.has(state)) continue
+    const coverage = seen.get(state) ?? new InitialCoverage()
+    if (coverage.add(expr)) duplicated.add(state)
+    seen.set(state, coverage)
   }
-  if (duplicated.length > 0) {
+  if (duplicated.size > 0) {
     throw new ConflictingDerivativeError(
-      'states have more than one initial condition `ic(x)` ' +
+      'states have more than one initial condition `ic(x)` setting the same cell ' +
         "(an authored one and an operator's `ic(_var)` expanded onto it, " +
-        `or two such templates): ${duplicated.join(', ')}`,
+        `or two such templates): ${[...duplicated].join(', ')}`,
     )
   }
   flat.fieldIcs = ics
@@ -3559,13 +3568,18 @@ function placeInitialValue(
  * an index set it lacks with `array_shape_mismatch`.
  */
 function placeForUnknown(value: Expression, name: string, shape: readonly string[]): Expression {
+  return refusingForeignSets(name, shape, () => placeInFrame(value, shape))
+}
+
+/** `place()`, its {@link ForeignSetError} as the refusal for `name` over `shape`. */
+function refusingForeignSets<T>(name: string, shape: readonly string[], place: () => T): T {
   try {
-    return placeInFrame(value, shape)
+    return place()
   } catch (e) {
     if (!(e instanceof ForeignSetError)) throw e
     throw new FlattenError(
       `An equation giving '${name}' its values holds an aggregation over [${e.sets.join(', ')}], and ` +
-        `'${name}', declared over [${shape.join(', ')}], has no index set '${e.foreign}' ` +
+        `'${name}', over [${shape.join(', ')}], has no index set '${e.foreign}' ` +
         `(esm-spec §4.3.4)`,
       ERROR_CODES.ARRAY_SHAPE_MISMATCH,
       { variable: name, result_shape: [...shape], missing_index_set: e.foreign },
@@ -4570,31 +4584,34 @@ function indexSetExtents(flat: FlattenedSystem): Map<string, number> {
 /**
  * Refuse an `output_idx` that names a symbol twice (`repeated_output_index`,
  * esm-spec §4.3.1), and a definition, a `D(u)` right-hand side or an explicit
- * initial condition that does not cover the unknown's declared shape
- * (`array_shape_mismatch`, §6.3, §11.4.3).
+ * initial condition that does not fit the cells it gives values to
+ * (`array_shape_mismatch`, §4.3.4, §6.3, §11.4.3).
  */
 function checkShapeCovers(
   flat: FlattenedSystem,
   unknowns: ReadonlyMap<string, FlattenedVariable>,
   extents: ReadonlyMap<string, number>,
 ): void {
-  const written: Array<[string, Expression, CoverTarget]> = []
+  const written: Array<[Expression, ValueFrame]> = []
+  const shapeOf = (name: string) => unknowns.get(name)?.shape ?? []
+  const initial = (name: string, value: Expression) =>
+    written.push([value, declaredFrame(name, shapeOf(name), 'initial', extents)])
   const sides: Expression[] = []
   for (const { lhs, rhs } of flat.equations) {
     sides.push(lhs, rhs)
-    const write = lhsWrite(lhs, flat.indexSets)
-    if (write?.region.kind === 'whole') written.push([write.target, rhs, 'whole'])
+    const frame = equationFrame(lhs, rhs, shapeOf, extents)
+    if (frame !== undefined) written.push([atLeftHandCell(lhs, rhs), frame])
   }
   for (const { lhs, rhs } of flat.initializationEquations) {
     sides.push(lhs, rhs)
     // One in solved form gives its unknown's starting value too.
     const [left, right] = [icTarget(lhs), icTarget(rhs)]
-    if (left !== null) written.push([left, rhs, 'initial'])
-    else if (right !== null) written.push([right, lhs, 'initial'])
+    if (left !== null) initial(left, rhs)
+    else if (right !== null) initial(right, lhs)
   }
   for (const { state, expr } of flat.fieldIcs) {
     sides.push(expr)
-    written.push([state, expr, 'initial'])
+    initial(state, expr)
   }
   for (const side of sides) {
     const [repeated] = repeatedOutputIndices(side)
@@ -4605,17 +4622,19 @@ function checkShapeCovers(
       symbol,
     })
   }
-  for (const [name, value, target] of written) {
-    const shape = unknowns.get(name)?.shape ?? []
-    // Placing by name refuses an index set the shape lacks. An initial condition
+  for (const [value, frame] of written) {
+    // Placing by name refuses an index set the frame lacks. An initial condition
     // was placed when it was split out; a definition keeps the form it has.
-    if (target === 'whole' && shape.length > 0) placeForUnknown(value, name, shape)
-    const found = shapeMismatch(value, shape, target, extents)
+    const axes = frame.target === 'initial' ? undefined : namedAxes(frame)
+    if (axes !== undefined) {
+      refusingForeignSets(frame.name, axes, () => checkSetsInFrame(value, axes))
+    }
+    const found = shapeMismatch(value, frame, extents)
     if (found === undefined) continue
     throw new FlattenError(
-      mismatchMessage(found, name, shape, target),
+      mismatchMessage(found, frame.name),
       ERROR_CODES.ARRAY_SHAPE_MISMATCH,
-      mismatchDetails(found, name, shape),
+      mismatchDetails(found),
     )
   }
 }

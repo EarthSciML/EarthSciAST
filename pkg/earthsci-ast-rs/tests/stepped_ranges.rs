@@ -136,48 +136,6 @@ fn a_recurrence_axis_must_step_by_one() {
     );
 }
 
-/// An unknown defined through an indexed left-hand side over a stepped range
-/// has cells nothing defines, whether one equation is written or two.
-#[test]
-fn an_indexed_definition_over_a_stepped_range_is_refused() {
-    let definition = |range: Value| json!({"lhs": over(range.clone(), w(json!("k"))), "rhs": over(range, json!("k"))});
-    let (odd, even) = (definition(json!([1, 2, 5])), definition(json!([2, 2, 4])));
-    for equations in [json!([odd]), json!([odd, even])] {
-        check(
-            &doc(array("n5"), equations, &first("n5")),
-            Some("unsupported_construct"),
-        );
-    }
-}
-
-/// The two sides of a derivative equation number the same cells only when they
-/// range over the same axis.
-#[test]
-fn a_derivative_over_mismatched_stepped_axes_is_refused() {
-    let d = |range: Value| {
-        over(
-            range,
-            json!({"op": "D", "args": [w(json!("k"))], "wrt": "t"}),
-        )
-    };
-    for (lhs, rhs) in [
-        (json!([1, 2, 5]), json!([1, 3])),
-        (json!([1, 3]), json!([1, 2, 5])),
-    ] {
-        check(
-            &doc(
-                state("n5"),
-                json!([
-                    {"lhs": d(lhs), "rhs": over(rhs, json!("k"))},
-                    {"lhs": d(json!([2, 2, 4])), "rhs": 0}
-                ]),
-                &first("n5"),
-            ),
-            Some("unsupported_construct"),
-        );
-    }
-}
-
 #[test]
 fn a_derivative_accepts_equivalent_stepped_axes() {
     let d = |range: Value| {

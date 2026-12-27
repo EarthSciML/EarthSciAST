@@ -985,6 +985,81 @@
       ]
     },
     {
+      "id": "definition_rearranged_extents",
+      "path": "invalid/definition_rearranged_extents.esm",
+      "model": "DefinitionRearrangedExtents",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The transpose of 2 by 3 elements has extents 3 by 2, which do not align with a variable of 2 by 3 cells by position (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_flattened_array",
+      "path": "invalid/definition_flattened_array.esm",
+      "model": "DefinitionFlattenedArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A definition of 2 by 3 cells whose right-hand side is an array of six elements on one axis (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "derivative_flattened_array",
+      "path": "invalid/derivative_flattened_array.esm",
+      "model": "DerivativeFlattenedArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A derivative of 2 by 3 cells whose right-hand side is an array of six elements on one axis (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "index_of_a_gathered_number",
       "path": "invalid/index_of_a_gathered_number.esm",
       "model": "IndexOfAGatheredNumber",

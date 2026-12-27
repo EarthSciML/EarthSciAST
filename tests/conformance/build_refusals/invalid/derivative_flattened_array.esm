@@ -1,0 +1,119 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DerivativeFlattenedArray",
+    "description": "`D(w) ~ X` with `w` over 2 by 3 cells and `X` a `reshape` to six elements. `X` names no index set, so it aligns with `w` by position, and its one axis is neither `w`'s first nor 1 (esm-spec §4.3.4 rule 2): as many elements as cells is not enough. The build refuses with array_shape_mismatch. The assertions pin the laundered answer that fills the cells in order.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "r": {
+      "kind": "interval",
+      "size": 2
+    },
+    "c": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "DerivativeFlattenedArray": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "r",
+            "c"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "reshape",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6
+                ]
+              }
+            ],
+            "shape": [
+              6
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "w"
+            ]
+          },
+          "rhs": 0
+        }
+      ],
+      "tolerance": {
+        "rel": 1e-06,
+        "abs": 1e-06
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1,1]",
+              "time": 1,
+              "expected": 1
+            },
+            {
+              "variable": "w[1,2]",
+              "time": 1,
+              "expected": 2
+            },
+            {
+              "variable": "w[1,3]",
+              "time": 1,
+              "expected": 3
+            },
+            {
+              "variable": "w[2,1]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "w[2,2]",
+              "time": 1,
+              "expected": 5
+            },
+            {
+              "variable": "w[2,3]",
+              "time": 1,
+              "expected": 6
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

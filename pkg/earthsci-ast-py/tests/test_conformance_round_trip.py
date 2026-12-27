@@ -172,6 +172,12 @@ def test_round_trip(fixture: dict) -> None:
             f"{fid}: saved esm {emitted['esm']!r}, want {fixture['saved_esm']!r}"
         )
 
+    # 2c. SAVED DOCUMENT: the whole of what a required rewrite saves.
+    if "saves_as" in fixture:
+        want = json.loads((FIXTURES_ROOT / fixture["saves_as"]).read_text(encoding="utf-8"))
+        changed = _diff(_normalize(want), emitted)
+        assert not changed, f"{fid}: save(load(F)) is not `saves_as`:\n  " + "\n  ".join(changed)
+
     # 3. IDEMPOTENCE (esm-spec §9.6.4 rule 5) — still required, no longer alone.
     #    A ledger-excused fixture may fail here for a reason the ledger already
     #    records: a drop that removes a SCHEMA-REQUIRED field emits a document

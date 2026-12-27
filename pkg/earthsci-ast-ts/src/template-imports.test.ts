@@ -491,13 +491,14 @@ describe('template-library imports + metaparameters (esm-spec §9.7)', () => {
     expect(errCode(() => loadPath(problem, { Q: 1 }))).toBe('operator_import_unknown_name')
   })
 
-  it('round-trip emits the expanded, folded form (§9.7.6)', () => {
+  it('a save consumes the imports and folds (§9.7.6)', () => {
     const f = loadPath(conf('import_smoke', 'fixture.esm'))
     const text = toJson(f)
     expect(text).not.toContain('operator_imports')
     expect(text).not.toContain('metaparameters')
-    expect(text).not.toContain('operators')
-    expect(text).not.toContain('apply_operator')
+    // The imported rule that fired is saved with the component (§9.6.4 rule 5).
+    const { operators } = JSON.parse(text).models.Advection
+    expect(operators.central_D_lon_zero_grad_bc.reference_only).toBe(true)
     const reloaded = loadString(text) as any
     expect(reloaded.index_sets.lon.size).toBe(288)
     expect(reloaded.models.Advection.equations[0].rhs.args[1].op).toBe('makearray')

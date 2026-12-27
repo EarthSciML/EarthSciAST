@@ -283,7 +283,7 @@ class _Cell:
         produced = _producer_axes(expr)
         if produced is not None:
             return self._gather(expr, produced, "a `faq` operand")
-        extents = positional_extents(expr, self.sizes)
+        extents = positional_extents(expr, self.sizes, self.shapes)
         if extents is not None:
             return self._gather_by_position(expr, extents)
         if op == "index":

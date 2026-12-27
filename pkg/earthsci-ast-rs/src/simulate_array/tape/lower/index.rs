@@ -1454,6 +1454,18 @@ impl<'m> TapeBuilder<'m> {
                     Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                         self.lower_call_wholesale(r)?
                     }
+                    // One array for the whole sweep is built ahead of it.
+                    Expr::Operator(ma)
+                        if ma.op == "makearray" && self.same_array_at_every_cell(base, bx) =>
+                    {
+                        self.lower_makearray_once(ma, bx)?
+                    }
+                    Expr::Operator(t)
+                        if matches!(t.op.as_str(), "transpose" | "reshape" | "concat")
+                            && self.same_array_at_every_cell(base, bx) =>
+                    {
+                        self.lower_wholesale(base)?
+                    }
                     other => self.lower_expr(other, bx)?,
                 };
                 let Some((shape, origin)) = self.lv_box(&lv) else {

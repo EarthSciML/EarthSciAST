@@ -264,3 +264,24 @@ end
         end
     end
 end
+
+@testset "gather an elementwise template with an inline array literal" begin
+    literal = Dict("op" => "const", "args" => [], "value" => [2.0, 5.0, 9.0])
+    call = Dict(
+        "op" => "apply_operator", "args" => [], "name" => "shift",
+        "bindings" => Dict("x" => "u")
+    )
+    doc = _rca_past_doc(_rca_at(call, Dict("op" => "-", "args" => [4, "k"])))
+    operators = doc["models"]["Col"]["operators"]
+    operators["shift"] = Dict("params" => ["x"], "body" => Dict("op" => "+", "args" => ["x", literal]))
+
+    tt = E._TplTable(Dict{String, Any}(operators))
+    view = E._tpl_whole_views(tt, E._tpl_structural_refs(tt, E.expression_from_json(call)))
+    @test view.op == "+" && view.args[2].value == literal["value"]
+
+    native = _rca_du(doc, :native, false)
+    @test native == _rca_du(doc, :interpreter, false)
+    for (u, du) in native
+        @test du == -reverse(u .+ literal["value"])
+    end
+end

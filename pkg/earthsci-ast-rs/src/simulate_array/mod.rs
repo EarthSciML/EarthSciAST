@@ -95,6 +95,7 @@ pub use compile::{
 // two routes cannot disagree about which names a document declares.
 pub(crate) use compile::InventedSets;
 pub(crate) use compile::build_instances;
+pub(crate) use compile::cell_restrict_aggregate;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::check_free_variables;
 #[cfg(not(target_arch = "wasm32"))]
@@ -962,6 +963,9 @@ pub struct ArrayCompiled {
     /// per-cell read cannot index; [`crate::problem::esm_problem`] refuses the
     /// build naming each one (esm-spec §10.10).
     unvalued_shaped_params: Vec<String>,
+    /// The scalar parameters whose values sized a derived index set
+    /// ([`crate::value_invention::invention_parameters`]), sorted.
+    invention_params: Vec<String>,
     /// The scalar-broadcast parameters the build dropped because nothing it
     /// evaluates reads them ([`compile::UnreadBroadcast`]). A solve still
     /// reports one asked for by name, as the constant rows it denotes.

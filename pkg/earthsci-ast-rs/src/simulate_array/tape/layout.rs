@@ -259,6 +259,7 @@ fn each_reversible(prog: &TapeProgram) -> bool {
 /// say whether it carries axes.
 fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
     let TapeProgram {
+        baked_params: _,
         instrs,
         precision: _,
         n_const: _,
@@ -296,6 +297,7 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
         slab: _,
         provenance: _,
         params_len: _,
+        params_read: _,
         // The pass runs ahead of fusion and rerolling.
         fused: _,
         lanes: _,

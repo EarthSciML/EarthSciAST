@@ -215,6 +215,22 @@
       "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (condition no : Esm.Expr.Ast) (tested : α) (m : Int) (e : Nat) (dims : List Nat), Esm.Expr.eval condition env = .ok (.num tested) → Esm.Expr.truthy tested = true → Esm.Expr.expressionDims no env = .ok (some dims) → dims ≠ [] → Esm.Expr.eval (.array (.broadcast \"ifelse\") [condition, .num m e, no]) env = .ok (.shaped dims (List.replicate dims.prod (.num (Esm.Expr.Lits.ofDec m e))))",
       "status": "proven",
       "theorem": "Esm.Expr.eval_broadcast_ifelse_scalar_then_fill"
+    },
+    {
+      "id": "P-short-axes-repeat-by-position",
+      "clauses": ["spec.4.3.4.whole-rhs-broadcasts-by-position"],
+      "statement": "An array that is not of a variable's extents but is accepted as its whole right-hand side gives every cell the array's element at the same position, the first one along an axis of one element and along axes the array lacks.",
+      "lean_statement": "∀ {α : Type} (dims own : List Nat) (cells : List (Esm.Expr.Val α)) (value result : Esm.Expr.Val α), value.arrayData = some (own, cells) → cells ≠ [] → own ≠ dims → Esm.Expr.broadcastToDims dims value = .ok result → ∀ ix : List Nat, List.Forall₂ (fun n i : Nat => i < n) dims ix → ∃ cell, Esm.Expr.ArrayData.broadcastAt ⟨own, cells⟩ ix = some cell ∧ Esm.Expr.indexCell result (Esm.Expr.oneBased ix) = .ok cell",
+      "status": "proven",
+      "theorem": "Esm.Expr.broadcastToDims_cell"
+    },
+    {
+      "id": "P-unalignable-right-hand-side-refused",
+      "clauses": ["spec.4.3.4.whole-rhs-broadcasts-by-position"],
+      "statement": "An array with an extent that is neither 1 nor the variable's, or with more axes than the variable, is refused as its right-hand side, with the array's extents.",
+      "lean_statement": "∀ {α : Type} (dims own : List Nat) (cells : List (Esm.Expr.Val α)) (value : Esm.Expr.Val α), value.arrayData = some (own, cells) → cells ≠ [] → Esm.Expr.broadcastsOnto own dims = false → Esm.Expr.broadcastToDims dims value = .error (.extents own)",
+      "status": "proven",
+      "theorem": "Esm.Expr.broadcastToDims_misfit"
     }
   ]
 }
