@@ -77,19 +77,11 @@ built by the static backend, which takes no providers).
 
 ## Python
 
-Python is out of the native-models round's scope and is `scope_excluded` from
-this tier until it is brought in. What it answered on 2026-10-15: every dynamic
-document passes under its interpreter except `guarded_out_of_range_dynamic`
-(the untaken branch faults, `E_TREEWALK_CONSTARRAY_OOB`); its native also
-refuses `nested_scalar_reduction_*`, `overlap_join_binning_*` and
-`polygon_area_in_faq_*`; and every static document whose rules read a shaped
-parameter fails under both compilers with "Unresolved symbol".
-
-The #535 shape (a construction-time observed carrying an `overlap` join, which
-only Python's native refused) is not here, because this tier does not run
-Python: it is `overlap_gated_regrid_ode` in `../value_invention_geometry/`,
-which requires Python native.
+Python runs every fixture under `interpreter` and `jax`, and all but two under
+`native` (below). It does not run `ingest/` or `runtime_data/`.
 
 ## Named exclusions
 
-None.
+| Fixture | Binding / compiler | Code | Why |
+|---|---|---|---|
+| `guarded_out_of_range_static`, `guarded_out_of_range_dynamic` | python / `native` | `compiler_refused_rule` | Python's `native` evaluates every branch over the whole array, so it refuses a gather it cannot show to be in range under a guard |

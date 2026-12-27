@@ -16,6 +16,7 @@ solver stack. The heavier tiers are opt-in extras:
 ```bash
 pip install "earthsci-ast[data]"      # xarray + netcdf4: the grid/static readers
 pip install "earthsci-ast[simulate]"  # scipy: the ODE solver behind `solve`
+pip install "earthsci-ast[jax]"       # JAX: `compiler="jax"` (Python 3.12 or newer)
 pip install "earthsci-ast[plot]"      # matplotlib: Solution.plot
 ```
 
@@ -196,6 +197,34 @@ sweeps a family; `observed_field(prob, name)` reads a build-time observed.
 The solver is optional (esm-libraries-spec §2.5.9): `pip install
 earthsci-ast[simulate]`. Building a Problem never needs SciPy — only `solve`,
 `init`, `step` and `solve_all` do.
+
+### The `jax` compiler and its programs
+
+`esm_problem(..., compiler="jax")` compiles the right-hand side through JAX, which
+needs the `jax` extra and 64-bit mode (`JAX_ENABLE_X64=1`). It is the compiler for a
+host that runs its own integrator:
+
+- `rhs_program(prob)` is the right-hand side as an immutable, thread-safe value,
+  `prog(u, aux, p, t, forcing)`. `select`, `restrict`, `lanes` and `cell_program`
+  derive from it the program of one operator, of a tile, and of a list of cells;
+  `halo` and `element_reads` say what a program reads.
+- `compile_kernels(prob, specs)` compiles single expressions, and what
+  `esm_problem(..., strip=...)` took out of the document, with the same arguments.
+- `initial_state(prob)` is the state a solve starts from.
+- Every program has a `fragment`: the same computation as a pure function that is
+  not compiled, for use inside another JAX computation. A call checks its
+  arguments; the caller of a fragment checks that parameters and forcing in
+  `baked_parameters` and `baked_forcing` keep their values, that cells lie in the
+  domain, and the record of run-time checks the fragment returns.
+- `runtime_array_parameters` makes shaped parameters inputs of a call.
+- Variables declared `"Float32"` are evaluated and stored in binary32. The other
+  compilers refuse them (`float32_unsupported`).
+
+A rule the compiler cannot lower is refused when the Problem is built
+(`compiler_refused_rule`), and under another compiler the entry points above raise
+`compiler_unavailable`. The guide
+[`docs/api/guides/python-jax.md`](../../docs/api/guides/python-jax.md) shows each of
+them, and API_SPEC §5.8 is the specification.
 
 ## Development
 

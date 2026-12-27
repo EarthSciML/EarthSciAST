@@ -21,7 +21,7 @@ use super::*;
 use crate::simulate_array::eval::{BinCode, UnCode, binary_kernel_of, unary_kernel_of};
 
 /// The largest box the analysis evaluates.
-pub(super) const KNOWN_MAX_ELEMS: usize = 1 << 20;
+pub(crate) const KNOWN_MAX_ELEMS: usize = 1 << 20;
 
 /// A value the build knows over a box: one value for every element, the
 /// values row-major over the box, or a rule that gives element `k`'s value

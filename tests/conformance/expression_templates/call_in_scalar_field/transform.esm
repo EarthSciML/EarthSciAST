@@ -1,0 +1,102 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "transform",
+    "description": "A coupling transform calls the receiver's `total` with a call for `S` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.g",
+      "to": "Sink.f_in",
+      "transform": {
+        "op": "apply_operator",
+        "args": [],
+        "name": "total",
+        "bindings": {
+          "v": "Src.g",
+          "S": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "which",
+            "bindings": {}
+          }
+        }
+      }
+    }
+  ],
+  "models": {
+    "Src": {
+      "variables": {
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 4.0,
+          "description": "The source"
+        }
+      },
+      "equations": []
+    },
+    "Sink": {
+      "variables": {
+        "f_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "Receives"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "f_in"
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        }
+      }
+    }
+  }
+}

@@ -295,12 +295,12 @@ def test_array_build_refuses_a_driver_equation_it_cannot_apply(monkeypatch):
     state equation in the driver set, which is the shape the per-step right-hand
     side cannot write into `dy`.
     """
-    import earthsci_ast.simulation_array as simulation_array
+    import earthsci_ast.prepared_system as prepared_system
     from earthsci_ast.classification import DottedTargets
 
     flatten_module = importlib.import_module("earthsci_ast.flatten")
     monkeypatch.setattr(flatten_module, "dotted_targets", lambda models: DottedTargets())
-    monkeypatch.setattr(simulation_array, "_algebraically_defined_states", lambda flat, vi: set())
+    monkeypatch.setattr(prepared_system, "_algebraically_defined_states", lambda flat, vi: set())
     with pytest.raises(UnsupportedConstructError) as excinfo:
         _build(SUBSYSTEM_ALGEBRAIC_UNKNOWN, "native")
     message = str(excinfo.value)
