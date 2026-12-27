@@ -551,7 +551,7 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 	}
 	for _, eq := range flat.Equations {
 		if frame, ok := equationFrame(eq.LHS, eq.RHS, shapeOf, lookup.extents); ok {
-			if err := check(eq.RHS, frame); err != nil {
+			if err := check(atLeftHandCell(eq.LHS, eq.RHS), frame); err != nil {
 				return err
 			}
 		}

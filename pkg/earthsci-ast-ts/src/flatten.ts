@@ -71,6 +71,7 @@ import {
   type CouplingImportOptions,
 } from './coupling-imports.js'
 import {
+  atLeftHandCell,
   boundLoopSymbols,
   inLeftHandFrame,
   leftHandLoopSymbols,
@@ -4595,7 +4596,7 @@ function checkShapeCovers(
   for (const { lhs, rhs } of flat.equations) {
     sides.push(lhs, rhs)
     const frame = equationFrame(lhs, rhs, shapeOf, extents)
-    if (frame !== undefined) written.push([rhs, frame])
+    if (frame !== undefined) written.push([atLeftHandCell(lhs, rhs), frame])
   }
   for (const { lhs, rhs } of flat.initializationEquations) {
     sides.push(lhs, rhs)
