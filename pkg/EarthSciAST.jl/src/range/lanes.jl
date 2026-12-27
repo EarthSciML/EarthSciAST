@@ -2367,7 +2367,8 @@ horizontal sets) (API_SPEC §5.8, "Lanes"). `sets` orders the rows of a call's
 `cells` matrix. For every lane `l ≤ n` and written variable `v`,
 `du_L[v, l]` equals the whole-domain evaluation at `cells[:, l]` bitwise.
 `:cells` lanes over no index set (`sets` empty, `cells` an `[0, L]` matrix)
-run a model of 0-d states: each lane is the whole model.
+run a model of 0-d states: each lane is the whole model. These lanes share
+`p` and reject nonempty `inputs` with an `ArgumentError`.
 
 `inputs` names scalar parameters each lane has its own value of: a call gives
 them as a matrix, a row per name and a column per lane, and lane `l` equals the

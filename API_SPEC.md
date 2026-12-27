@@ -2399,7 +2399,9 @@ keep their global 1-based values.
   body), where an observed of `t` with no lane form reads one, and for a name that
   is neither a scalar parameter nor a forcing slot.
 - **Lanes with their own parameters (Julia).** `lanes(op, kind, sets; inputs)`
-  names scalar parameters each lane has its own value of. A call gives them as
+  names scalar parameters each lane has its own value of. This requires at least
+  one index set. Scalar `:cells` lanes over no sets share `p` and reject nonempty
+  `inputs` with an `ArgumentError`. A call gives per-lane values as
   `inputs`, a matrix with a row per name and a column per lane, with either form
   of the time and in the pre-gathered call: lane `l` is bitwise the evaluation at
   a parameter vector that holds column `l`. Without the matrix every lane has the
@@ -2500,7 +2502,9 @@ blocks) evaluates those and nothing else.
   matrices whose columns are whole-domain buffers, and a list `buffers` of a
   column number per cell, each cell reads and writes its own column, so one call
   may evaluate a cell at several states. A listed cell is bitwise the
-  whole-domain evaluation at its own state, time and parameters.
+  whole-domain evaluation at its own state, time and parameters. Repeated entries
+  for the same cell in the same buffer must have identical times and parameter
+  values after conversion to Float64, or the call raises an `ArgumentError`.
 - **Cost.** As for lanes: work proportional to the cells listed (a batch of
   `capacity` lanes), never to the domain, after the first call on a workspace
   for a parameter vector and forcing set.

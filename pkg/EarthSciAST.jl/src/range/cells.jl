@@ -159,7 +159,9 @@ The buffers of one [`CellProgram`](@ref) call: the lane program's workspace.
 """
 struct CellWorkspace{W}
     ws::W
+    seen::Dict{Int, Int}
 end
+CellWorkspace(ws) = CellWorkspace(ws, Dict{Int, Int}())
 
 """
     cell_program(op::RhsProgram, sets; chunk = 64, inputs = String[]) -> CellProgram
@@ -206,7 +208,8 @@ Evaluate `cp` at `cells` (an integer `[D, n]` matrix, column `c` cell `c`'s
 `u`, `aux` and `du` in the program's whole-domain [`tile_layout`](@ref). For
 each listed cell, every element of every written state on that cell is set to
 the whole-domain evaluation's value, bit for bit; every other element of `du`
-is left as it was. A cell listed twice is evaluated twice, to the same value.
+is left as it was. Repeated cells in the same buffer must have identical times
+and parameter values or the call raises an `ArgumentError`.
 
 `t` is one time, or a vector with the time of each cell. `inputs` gives each
 cell its own values of the parameters the program was built with as `inputs`: a
@@ -229,7 +232,7 @@ end
 The call at cells that take their inputs from different states: `u`, `aux` and
 `du` are matrices whose columns are whole-domain buffers, and cell `c` reads and
 writes column `buffers[c]` of each. The same cell may so be evaluated at several
-states in one call.
+states in one call. Within a column, repeated cells must agree on time and parameters.
 """
 function rhs!(
         du::AbstractMatrix, cp::CellProgram, cw::CellWorkspace, u::AbstractMatrix,
@@ -248,6 +251,30 @@ function rhs!(
     all(b -> 1 <= b <= K, buffers) ||
         throw(ArgumentError("rhs!: a cell's buffer is outside 1:$K"))
     return _cell_rhs!(du, cp, cw, u, aux, p, t, fs, cells, buffers, inputs)
+end
+
+# One block carrying all cell sets gives a unique offset per cell and buffer.
+function _check_cell_repeats!(seen, b::_CellBuffer, t, inputs, n)
+    empty!(seen)
+    mv = first(b.moves)
+    for l in 1:n
+        prev = get!(seen, _cell_offset(b, mv, l), l)
+        prev == l && continue
+        if (t isa AbstractVector && Float64(t[l]) !== Float64(t[prev])) ||
+                (inputs !== nothing && any(k -> Float64(inputs[k, l]) !== Float64(inputs[k, prev]), axes(inputs, 1)))
+            throw(ArgumentError("rhs!: repeated cell in the same buffer has different times or parameters"))
+        end
+    end
+end
+
+# Scatter the packed lane output only after all chunks have read their inputs.
+function _scatter_cells!(b::_CellBuffer, packed, n)
+    for mv in b.moves, l in 1:n
+        off = _cell_offset(b, mv, l)
+        for (e, slot) in enumerate(mv.at.column)
+            b.values[slot + off] = packed[(mv.at.offset + e - 1) * n + l]
+        end
+    end
 end
 
 function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs)
@@ -274,17 +301,24 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
     # An output view can overlap a later batch's inputs, including when a
     # cell is repeated and the caller uses its state buffer as output.
     apart(x) = x isa AbstractArray && Base.mightalias(du, x) ? copy(x) : x
-    u, aux, p, t, cells = apart(u), apart(aux), apart(p), apart(t), apart(cells)
+    p, t, cells = apart(p), apart(t), apart(cells)
     buffers, inputs = apart(buffers), apart(inputs)
     _check_workspace(lp.shared, cw.ws)
     _check_parameters(lp.shared, p, "rhs!")
     t isa Real || _lane_check_times(lp, t, n, n)
     _lane_check_inputs(lp, p, inputs, n)
     buf(x, moves, len) = _CellBuffer(x, moves, cells, buffers, len)
+    dest = buf(du, cp.du, cp.n_u)
+    if !isempty(cp.du) && (t isa AbstractVector || inputs !== nothing)
+        _check_cell_repeats!(cw.seen, dest, t, inputs, n)
+    end
+    overlap = Base.mightalias(du, u) || Base.mightalias(du, aux)
+    out = overlap ? Vector{Float64}(undef, lp.layout.n_u * n) : dest
     _lane_rhs!(
-        buf(du, cp.du, cp.n_u), lp, cw.ws, buf(u, cp.u, cp.n_u), buf(aux, cp.aux, cp.n_aux),
+        out, lp, cw.ws, buf(u, cp.u, cp.n_u), buf(aux, cp.aux, cp.n_aux),
         p, t isa Real ? (_ -> Float64(t)) : (l -> Float64(t[l])), fs, cells, n, n,
         _LaneValues(lp, p, inputs)
     )
+    overlap && _scatter_cells!(dest, out, n)
     return du
 end

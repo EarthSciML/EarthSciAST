@@ -157,6 +157,7 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
     foreach(EarthSciAST._array_shapes, (column, pointwise))
     scalar = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_scalar_model.esm")), (0.0, 1.0)))
     EarthSciAST.lanes(scalar, :cells, String[]; chunk = 4)
+    @test_throws "no index set" lanes(scalar, :cells, String[]; inputs = ["M.k"])
     built = (built..., typeof(scalar))
     helpers = (
         :_lanes, :_lane_instance, :_lane_carried, :_scalar_lanes, :_array_shapes, :_program_sets, :LaneProgram,
@@ -1293,6 +1294,49 @@ end
             s = on(C2[1, c])
             @test _cp_bits.(DU[s, buffers[c]]) == _cp_bits.(whole[s])
         end
+    end
+
+    @testset "only the parameter matrix changes within one chunk" begin
+        cp = cell_program(prog, ["lev"]; chunk = 4, inputs = own)
+        ws, u, a = rhs_workspace(cp), state(1), zeros(L.n_aux)
+        C, ts, du = Int32[1 2], [0.25, 0.5], zeros(L.n_u)
+        for vals in ([1.0 2.0; 0.1 0.2], [1.0 2.0; 0.3 0.4])
+            rhs!(du, cp, ws, u, a, pc, ts, fs, C; inputs = vals)
+            for c in 1:2
+                q = copy(p0)
+                q[at] = vals[:, c]
+                whole = reference(prog, u, q, ts[c])
+                @test _cp_bits.(du[on(c)]) == _cp_bits.(whole[on(c)])
+            end
+        end
+    end
+
+    @testset "repeated destinations, chunk $chunk" for chunk in (1, 2)
+        cp = cell_program(prog, ["lev"]; chunk, inputs = own)
+        ws, u, a = rhs_workspace(cp), state(1), zeros(L.n_aux)
+        C, du = Int32[1 1], zeros(L.n_u)
+        vals = repeat(p0[at], 1, 2)
+        rhs!(du, cp, ws, u, a, pc, [0.5, 0.5], fs, C; inputs = vals)
+        @test _cp_bits.(du[on(1)]) == _cp_bits.(reference(prog, u, p0, 0.5)[on(1)])
+        @test_throws "repeated cell" rhs!(du, cp, ws, u, a, p0, [0.5, 0.6], fs, C)
+        vals[2, 2] += 1
+        @test_throws "repeated cell" rhs!([du du], cp, ws, [u u], [a a], pc, 0.5, fs, C, [2, 2]; inputs = vals)
+    end
+
+    @testset "in-place cost is independent of unlisted buffers" begin
+        cp = cell_program(prog, ["lev"]; chunk = 1)
+        ws = rhs_workspace(cp)
+        function alias_cost(K)
+            U, A = repeat(state(1), 1, K), zeros(L.n_aux, K)
+            C, buffers = Int32[1 1 2], [1, 1, K]
+            f = () -> rhs!(U, cp, ws, U, A, p0, 0.5, fs, C, buffers)
+            f()
+            whole = reference(prog, state(1), p0, 0.5)
+            @test _cp_bits.(U[on(1), 1]) == _cp_bits.(whole[on(1)])
+            @test _cp_bits.(U[on(2), K]) == _cp_bits.(whole[on(2)])
+            return @allocated f()
+        end
+        @test alias_cost(2) == alias_cost(128)
     end
 
     @testset "lanes with their own parameters" begin
