@@ -642,7 +642,29 @@ function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_Axis
     # On node identity, so that a subexpression read twice stays one node.
     lifted = IdDict{OpExpr, ASTExpr}()
     lift(x) = x isa OpExpr ? get!(() -> place(x), lifted, x) : place(x)
+    # A call without explicit output indices can still combine array
+    # literals. Place those operands separately, just as in a written-out
+    # expression, before the scalar call compiler sees them.
+    function has_literal(x)
+        x isa OpExpr || return false
+        _constant_array_operand(x) === nothing || return true
+        return _is_scalar_op(x.op) && x.op != "index" && _tpl_structless(x) &&
+            any(has_literal, x.args)
+    end
     function place(x)
+        if x isa OpExpr && _tpl_is_call(x) && !_tpl_is_elem(x) && _constant_array_operand(x) === nothing
+            tt = _build_templates()
+            info = tt === nothing ? nothing : _tpl_call_info(tt, x.name)
+            if info !== nothing && isempty(info.outs)
+                body = _tpl_def(tt, x.name).closed.body
+                if has_literal(body)
+                    slots = Dict{String, ASTExpr}(
+                        _tpl_binding_sentinel(k) => v for (k, v) in something(x.bindings, ())
+                    )
+                    return lift(_tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}()))
+                end
+            end
+        end
         # Recurse through the elementwise operators to the operands they
         # combine. `Pre` is a `:control` op but not elementwise (esm-spec
         # §4.3.4): it reads the value before an event, not a cell.
