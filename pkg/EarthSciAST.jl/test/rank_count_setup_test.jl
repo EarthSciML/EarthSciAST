@@ -408,13 +408,13 @@ _rc_rel(op, flip, yes = 1, no = 0) = (a, x) -> _rc_op("ifelse", flip ? _rc_op(op
     end
     @testset "an array kept out by a scalar parameter is filled once at the build and by no call" begin
         tp = _rc_arg_doc("argmin"; extra = "w")
-        kernels(f) = (r = _RC.Internal.counting(f); (r[1], get(r[2], :geo_kernel, 0)))
+        fills(f) = (r = _RC.Internal.counting(f); (r[1], get(r[2], :geom_sweep_map, 0)))
         insp = _RC.BuildInspection()
-        prob, filled = kernels(() -> _RC.esm_problem(tp, (0.0, 1.0); compiler = :native, inspect = insp))
+        prob, filled = fills(() -> _RC.esm_problem(tp, (0.0, 1.0); compiler = :native, inspect = insp))
         @test filled == 1
         @test insp.setup_arrays["M.r"] == [Float64(argmin([(x - 0.013) * (x - 0.013) + 0.25 for x in _rc_gens]))]
         for p in (prob.p, merge(prob.p, (; var"M.w" = 4.0)))
-            _, called = kernels(() -> prob.f!(similar(prob.u0), prob.u0, p, 0.3))
+            _, called = fills(() -> prob.f!(similar(prob.u0), prob.u0, p, 0.3))
             @test called == 0
         end
     end
