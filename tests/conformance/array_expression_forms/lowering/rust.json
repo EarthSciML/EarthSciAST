@@ -642,6 +642,50 @@
         ]
       }
     ],
+    "reads_outside_extent": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 20
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 4,
+            "kept_reach": 2,
+            "prune": 1,
+            "reroll": 1,
+            "state_layout": 1,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed M.o: continuous, taped",
+            "state derivative D(M.above): continuous, taped",
+            "state derivative D(M.at_five): continuous, taped",
+            "state derivative D(M.at_minus_one): continuous, taped",
+            "state derivative D(M.at_two): continuous, taped",
+            "state derivative D(M.at_zero): continuous, taped",
+            "state derivative D(M.below): continuous, taped",
+            "state derivative D(M.computed_above): continuous, taped",
+            "state derivative D(M.computed_below): continuous, taped",
+            "state derivative D(M.corner): continuous, taped",
+            "state derivative D(M.far_above): continuous, taped",
+            "state derivative D(M.far_below): continuous, taped",
+            "state derivative D(M.guarded): continuous, taped",
+            "state derivative D(M.run_time_above): continuous, taped",
+            "state derivative D(M.run_time_below): continuous, taped",
+            "state derivative D(M.s): continuous, taped",
+            "state derivative D(M.sum_past_the_ends): continuous, taped",
+            "state derivative D(M.two_factors): continuous, taped",
+            "state derivative D(M.u): continuous, taped",
+            "state derivative D(M.v): continuous, taped"
+          ]
+        },
+        "tests": [
+          "reads"
+        ]
+      }
+    ],
     "reshape_roundtrip": [
       {
         "lowering": {

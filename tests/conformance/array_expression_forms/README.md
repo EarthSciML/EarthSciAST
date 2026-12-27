@@ -30,6 +30,11 @@ Four forms name elements of an array without computing anything new:
 * a complete gather of a `makearray` outside its extent reads the zero ghost,
   0 (§4.3.3): `makearray_past_extent` reads position 3 above and position 0
   below a two-element array, singly and per cell.
+* a gather of a state or a computed array outside its extent reads 0 as well
+  (§4.3.3, CONFORMANCE_SPEC §5.5.5): `reads_outside_extent` reads before the start
+  and past the end, at subscripts known at build and at run time, along one axis
+  and two, in a conditional and in a sum. The same for a
+  field refreshed during the run is in `../provider_forcing`.
 * a gather of an expression that also reads a loop symbol (§4.3.1, §4.3.3) reads
   an array that is different at each cell: `index_of_cell_value` pins that the
   subscripts choose an element of the arrays in it, while each number stays the

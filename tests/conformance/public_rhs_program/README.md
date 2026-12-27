@@ -105,10 +105,7 @@ with NaN before a call.
    buffer through `forcing_handle()`. Julia evaluates `f!` of a reference Problem
    built with `param_arrays` mapping each slot name to the set's buffer reshaped
    to the slot's shape (for set `D`, the Problem as built, with nothing passed).
-   Python does the same with `const_arrays` under `native`. The NumPy compilers read
-   the last element where a subscript is below 1, so for `forcing_2d_gridded` the
-   test builds that reference from the document with its zero ghost written out as a
-   condition.
+   Python does the same with `const_arrays` under `native`.
 6. **History independence.** A second workspace evaluates every task in the
    order of ascending `h("order", i)` (`i` the task's 1-based position in the
    list; ties by `i`), then task 1 again: that last result equals a fresh

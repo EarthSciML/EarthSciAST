@@ -49,6 +49,7 @@ from .index_alignment import (
     axis_sizes,
 )
 from .numpy_interpreter import (
+    DocumentFaultError,
     EvalContext,
     NumpyInterpreterError,
     _RaggedRange,
@@ -79,6 +80,7 @@ from .system_resolution import (  # noqa: F401
     _bare_index_definition_rhs,
     _binning_coord_arrays,
     _collect_algebraic_substitutions,
+    _const_array_observed_names,
     _const_factor_alias_names,
     _const_input_boundaries,
     _declared_shape_lookup,
@@ -642,16 +644,6 @@ def rule_label(eq: FlattenedEquation) -> str:
     return f"equation {show_expr(eq.lhs)}"
 
 
-def _const_array_observed_names(ordered_observed: list[tuple[str, Expr]]) -> frozenset[str]:
-    """The observeds defined by a ``const`` array: an ``index`` on one is a
-    const-array gather (esm-spec §4.3.3, ``EvalContext.const_array_names``)."""
-    return frozenset(
-        name
-        for name, rhs in ordered_observed
-        if isinstance(rhs, ExprNode) and rhs.op == "const" and isinstance(rhs.value, (list, tuple))
-    )
-
-
 @dataclass
 class BuildInspection:
     """Observability record for :func:`simulate` — the Python mirror of the
@@ -834,6 +826,8 @@ def _resolve_field_ic(
                 observed_values=observed_values,
                 const_array_boundaries=const_array_boundaries,
             )
+        except DocumentFaultError:
+            raise
         except (NumpyInterpreterError, SimulationError, ValueError):
             # An expression the build-time interpreter cannot resolve (unresolved
             # symbol / bad shape) falls through to the hard error below; other
@@ -1140,6 +1134,8 @@ def _buildtime_observed_arrays(
                 observed_values=scalars,
                 const_array_boundaries=const_array_boundaries,
             )
+        except DocumentFaultError:
+            raise
         except (NumpyInterpreterError, SimulationError, ValueError, TypeError, KeyError):
             continue
         if value is None:

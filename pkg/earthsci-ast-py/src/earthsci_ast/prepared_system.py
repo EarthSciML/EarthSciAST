@@ -44,6 +44,7 @@ from .system_resolution import (
     _assert_no_unsolved_algebraic_constraint,
     _bare_index_definition_rhs,
     _collect_algebraic_substitutions,
+    _const_array_observed_names,
     _const_input_boundaries,
     _detect_value_invention_states,
     _differentiated_lhs_target,
@@ -634,6 +635,7 @@ def prepare_system(
             loader_arrays,
             const_array_boundaries,
             element_types,
+            const_param_names,
         )
         if static_cache is not None:
             static_cache["derived_extents"] = derived_extents
@@ -754,9 +756,8 @@ def prepare_system(
     ic_t0 = float(sample_time if start_time is None else start_time)
     const_array_boundaries = _const_input_boundaries(const_array_boundaries, loader_arrays)
     ic_boundaries = {
-        name: const_array_boundaries[name]
-        for name in const_param_names
-        if name in const_array_boundaries
+        name: const_array_boundaries.get(name, ())
+        for name in const_param_names | _const_array_observed_names(ordered_observed)
     }
     ic_data = dict(loader_arrays)
     if ic_start_samples is not None:

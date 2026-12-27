@@ -1,0 +1,289 @@
+{
+  "fixture": "reads_outside_extent",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "reads",
+      "assertion_idx": 1,
+      "variable": "above",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 2,
+      "variable": "above",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 3,
+      "variable": "above",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 4,
+      "variable": "above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 5,
+      "variable": "below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 6,
+      "variable": "below",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 7,
+      "variable": "below",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 8,
+      "variable": "below",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 9,
+      "variable": "far_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 10,
+      "variable": "far_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 11,
+      "variable": "far_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 12,
+      "variable": "far_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 13,
+      "variable": "far_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 14,
+      "variable": "far_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 15,
+      "variable": "far_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 16,
+      "variable": "far_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 17,
+      "variable": "computed_above",
+      "actual": 20.49999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 18,
+      "variable": "computed_above",
+      "actual": 30.499999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 19,
+      "variable": "computed_above",
+      "actual": 40.499999999999986
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 20,
+      "variable": "computed_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 21,
+      "variable": "computed_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 22,
+      "variable": "computed_below",
+      "actual": 10.499999999999998
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 23,
+      "variable": "computed_below",
+      "actual": 20.49999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 24,
+      "variable": "computed_below",
+      "actual": 30.499999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 25,
+      "variable": "run_time_above",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 26,
+      "variable": "run_time_above",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 27,
+      "variable": "run_time_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 28,
+      "variable": "run_time_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 29,
+      "variable": "run_time_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 30,
+      "variable": "run_time_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 31,
+      "variable": "run_time_below",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 32,
+      "variable": "run_time_below",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 33,
+      "variable": "guarded",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 34,
+      "variable": "guarded",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 35,
+      "variable": "guarded",
+      "actual": 59.99999999999997
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 36,
+      "variable": "guarded",
+      "actual": 29.999999999999986
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 37,
+      "variable": "corner",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 38,
+      "variable": "corner",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 39,
+      "variable": "corner",
+      "actual": 32.99999999999999
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 40,
+      "variable": "corner",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 41,
+      "variable": "corner",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 42,
+      "variable": "at_two",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 43,
+      "variable": "at_five",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 44,
+      "variable": "at_zero",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 45,
+      "variable": "at_minus_one",
+      "actual": 0.0
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 46,
+      "variable": "sum_past_the_ends",
+      "actual": 99.99999999999996
+    },
+    {
+      "test_id": "reads",
+      "assertion_idx": 47,
+      "variable": "two_factors",
+      "actual": 2299.999999999999
+    }
+  ]
+}

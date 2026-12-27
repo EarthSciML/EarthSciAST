@@ -14,33 +14,12 @@ import earthsci_ast as esa
 PUBLIC_SUITE = CONFORMANCE / "public_rhs_program"
 GRIDDED = PUBLIC_SUITE / "fixtures" / "forcing_2d_gridded.esm"
 
-#: The one read outside an array in the suite's documents.
-_BELOW = {"op": "index", "args": ["q", {"op": "-", "args": ["i", 1]}, "j"]}
-
-
-def _written_out(node: object) -> object:
-    """``node`` with the zero that ``q[0, j]`` reads written as a condition."""
-    if node == _BELOW:
-        first = {"op": "==", "args": ["i", 1]}
-        inside = {"op": "max", "args": [{"op": "-", "args": ["i", 1]}, 1]}
-        return {"op": "ifelse", "args": [first, 0.0, {"op": "index", "args": ["q", inside, "j"]}]}
-    if isinstance(node, dict):
-        return {key: _written_out(value) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_written_out(value) for value in node]
-    return node
-
 
 class NativeReference:
-    """The derivative of a document under ``native``, in a program's layout.
-
-    A state read below its first element is 0 (CONFORMANCE_SPEC §5.5.5), and the
-    NumPy compilers read the last element there. The reference is therefore built
-    from a document with that condition written out.
-    """
+    """The derivative of a document under ``native``, in a program's layout."""
 
     def __init__(self, path: Path, program: esa.RhsProgram) -> None:
-        self._document = _written_out(json.loads(path.read_text()))
+        self._document = json.loads(path.read_text())
         self._base = str(path.parent)
         self._program = program
 

@@ -905,6 +905,16 @@ def _detect_value_invention_states(flat: FlattenedSystem) -> set[str]:
     return vi_var_names
 
 
+def _const_array_observed_names(ordered_observed: list[tuple[str, Expr]]) -> frozenset[str]:
+    """The observeds defined by a ``const`` array: an ``index`` on one is a
+    const-array gather (esm-spec §4.3.3, ``EvalContext.const_array_names``)."""
+    return frozenset(
+        name
+        for name, rhs in ordered_observed
+        if isinstance(rhs, ExprNode) and rhs.op == "const" and isinstance(rhs.value, (list, tuple))
+    )
+
+
 def _binning_coord_arrays(
     ordered_observed: list[tuple[str, Expr]],
     index_sets: dict[str, Any],
@@ -916,6 +926,8 @@ def _binning_coord_arrays(
     producer_seed_nodes: list[ExprNode] | None = None,
     input_arrays: dict[str, np.ndarray] | None = None,
     element_types: Mapping[str, str] | None = None,
+    const_input_names: Iterable[str] = (),
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, np.ndarray]:
     """Materialize the JOIN-FREE observeds a ``distinct`` producer reads, ONCE at
     setup, and return them as a name → array registry (RFC §5.3).
@@ -950,6 +962,8 @@ def _binning_coord_arrays(
         input_arrays=dict(input_arrays or {}),
         factor_scope=dict(factor_scope or {}),
         element_types=dict(element_types or {}),
+        const_array_names=_const_array_observed_names(ordered_observed).union(const_input_names),
+        const_array_boundaries=const_array_boundaries or {},
     )
     join_free = [
         (name, rhs)
@@ -1046,6 +1060,7 @@ def _frontdoor_extents_and_members(
     loader_arrays: dict[str, np.ndarray],
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     element_types: Mapping[str, str] | None = None,
+    const_input_names: Iterable[str] = (),
 ) -> tuple[dict[str, int], dict[str, list]]:
     """Run the value-invention front-door ONCE at setup and return the
     derived-index-set extents AND the derived-set MEMBERS (RFC §5.3 / §6.1;
@@ -1084,6 +1099,8 @@ def _frontdoor_extents_and_members(
             producer_seed_nodes=producer_seed_nodes,
             input_arrays=loader_arrays,
             element_types=element_types,
+            const_input_names=const_input_names,
+            const_array_boundaries=_const_input_boundaries(const_array_boundaries, loader_arrays),
         ).items()
     }
     for k, v in (loader_arrays or {}).items():
