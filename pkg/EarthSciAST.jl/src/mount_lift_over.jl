@@ -1231,7 +1231,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
         scalar_cell = _mount_lift_cell(
             cell.shapes, cell.path, cell.lift_loops, String[], String[], cell.where, cell.index_sets;
             refs = cell.refs, params = cell.params, ctx = cell.ctx, stored_variables = cell.stored_variables,
-                placement = cell.placement, target = cell.target
+            placement = cell.placement, target = cell.target
         )
         ranges = merge(lifted_ranges, OrderedDict{String, Any}(zip(cell.own_loops, region)))
         return _lift_faq(
