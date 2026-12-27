@@ -96,7 +96,7 @@ function _possible_instances(file::EsmFile)
     (file.models === nothing || isempty(file.coupling)) && return possible
     candidates = String[name for (name, m) in file.models if _has_placeholder_intermediate(file, name, m)]
     isempty(candidates) && return possible
-    entries = filter(e -> e isa CouplingOperatorCompose, _known_coupling(file))
+    entries = CouplingOperatorCompose[e for e in _known_coupling(file) if e isa CouplingOperatorCompose]
     operators = intersect(_operator_names(entries), candidates)
     isempty(operators) && return possible
     composed = Set{String}(Iterators.flatten(e.systems for e in entries))
