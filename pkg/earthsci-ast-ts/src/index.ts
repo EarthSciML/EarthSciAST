@@ -278,6 +278,7 @@ export {
   OperatorComposeNoMergeError,
   OperatorComposeRequireMatchError,
   OperatorComposeAmbiguousBareNameError,
+  PlaceholderAxisMissingError,
   PlaceholderInstanceAmbiguousError,
   PlaceholderScopeNameTakenError,
   PlaceholderUnknownNotRepeatedError,

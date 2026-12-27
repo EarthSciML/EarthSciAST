@@ -299,6 +299,9 @@ export function indexSetDeclEqual(a: Json, b: Json): boolean {
  */
 function componentShapeEnv(comp: Record<string, unknown>): ShapeEnv {
   const env: ShapeEnv = {}
+  // `_var` has the shape its declaration gives it (esm-spec §6.4).
+  const placeholder = isObject(comp.placeholder) ? comp.placeholder.shape : undefined
+  if (Array.isArray(placeholder)) env._var = placeholder.map(String)
   const vars = comp.variables
   if (!isObject(vars)) return env
   for (const [vn, vd] of Object.entries(vars)) {
@@ -2402,7 +2405,14 @@ export function lowerExpressionTemplates<T extends object>(
         shapesAt: (path) => {
           let env = shapes.get(path)
           if (env === undefined) {
-            shapes.set(path, (env = componentShapeEnv(subsystemAt(comp, path) ?? {})))
+            env = componentShapeEnv(subsystemAt(comp, path) ?? {})
+            // `_var` has the subsystem's own declaration, or else the one around it.
+            for (let at = path; env._var === undefined && at !== '';) {
+              at = at.slice(0, Math.max(0, at.lastIndexOf('.')))
+              const around = componentShapeEnv(subsystemAt(comp, at) ?? {})._var
+              if (around !== undefined) env._var = around
+            }
+            shapes.set(path, env)
           }
           return env
         },

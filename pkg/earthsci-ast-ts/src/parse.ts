@@ -51,6 +51,7 @@ import {
   rejectSolverTimeSpanPreV13,
 } from './solver.js'
 import { rejectVariableBoundsTooNew } from './variable-bounds.js'
+import { rejectPlaceholderTooOld } from './placeholder-axes.js'
 import { schema } from './embedded-schema.js'
 import { readFileSyncNode, dirnameOf, decodeDocument, documentFormatOf } from './path-utils.js'
 import { deepClone } from './object-utils.js'
@@ -1318,6 +1319,7 @@ export function rejectVersionGatedConstructs(view: unknown): void {
   rejectSolverPreV11(view)
   rejectConstUnitsPreV12(view)
   rejectVariableBoundsTooNew(view)
+  rejectPlaceholderTooOld(view)
 }
 
 /**

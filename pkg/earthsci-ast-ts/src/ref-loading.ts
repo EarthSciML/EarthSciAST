@@ -83,6 +83,7 @@ import {
 import { omittedPrecision } from './precision.js'
 import { raiseConstUnitsVersionFloor } from './solver.js'
 import { raiseVariableBoundsVersionFloor } from './variable-bounds.js'
+import { raisePlaceholderVersionFloor } from './placeholder-axes.js'
 import { rejectDeclarationKeyFindings } from './validate/model-checks.js'
 
 /**
@@ -384,6 +385,8 @@ export function resolveSubsystemRefsSync(
   raiseVariableBoundsVersionFloor(file)
   // Likewise a mounted esm 2.6.0 leaf's special functions (esm-spec §4.2).
   raiseSpecialFunctionVersionFloor(file)
+  // Likewise a mounted esm 2.8.0 leaf's `placeholder` (esm-spec §6.4).
+  raisePlaceholderVersionFloor(file)
 }
 
 /**

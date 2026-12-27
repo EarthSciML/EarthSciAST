@@ -223,13 +223,26 @@ interface EquationSite {
   equation: JsonObject
 }
 
-class ComponentShapes {
+/**
+ * How an operator model's equations are read for one state (esm-spec §6.4, "Axes
+ * of `_var`"): the axes of each name that has some of the `lift` axes, in the
+ * order its array has them. Every other name is read on its own axes.
+ */
+interface Placement {
+  stored: ReadonlyMap<string, string[]>
+  lift: string[]
+  /** Those another component declares, whose gathers stand as authored. */
+  foreign: ReadonlySet<string>
+}
+
+export class ComponentShapes {
   readonly shapes = new Map<string, string[] | undefined>()
   readonly equations: EquationSite[] = []
 
   constructor(
     component: JsonObject,
     readonly indexSets: JsonObject,
+    readonly placement?: Placement,
   ) {
     this.collect(component, [])
     const definitions = new Set<string>()
@@ -252,7 +265,35 @@ class ComponentShapes {
     return undefined
   }
 
+  /**
+   * One item for each axis of `key`'s lifted array, in its order, from one for
+   * each lift axis and one for each axis `key` has in the component. A mounted
+   * component has the lift axes in front of every variable.
+   */
+  place(key: string, lifted: unknown[], own: unknown[], fail: Fail): unknown[] {
+    if (this.placement === undefined) return [...lifted, ...own]
+    const axes = this.placement.stored.get(key)
+    if (axes === undefined) return own
+    const shape = this.shapes.get(key) ?? []
+    if (own.length !== shape.length) {
+      fail(`'${key}' has the axes [${shape.join(', ')}] here, and is read with ${own.length}`)
+    }
+    const mine = shape.map((axis, i) => ({ axis, item: own[i] }))
+    return axes.map((axis) => {
+      const added = this.placement!.lift.indexOf(axis)
+      if (added >= 0) return lifted[added]
+      // An index set that stands twice is taken in order.
+      const at = mine.findIndex((slot) => slot.axis === axis)
+      return mine.splice(at, 1)[0]!.item
+    })
+  }
+
   private collect(system: JsonObject, path: string[]): void {
+    // `_var` has the shape its declaration gives it (esm-spec §6.4).
+    const placeholder = record(system.placeholder).shape
+    if (Array.isArray(placeholder)) {
+      this.shapes.set(variableKey(path, '_var'), strings(placeholder))
+    }
     for (const [name, declaration] of Object.entries(record(system.variables))) {
       const shape = record(declaration).shape
       this.shapes.set(variableKey(path, name), Array.isArray(shape) ? strings(shape) : undefined)
@@ -580,6 +621,13 @@ class Cell {
     )
   }
 
+  /** The read of `name` at the cell and at `own`. */
+  private readAt(name: string, bound: ReadonlySet<string>, own: unknown[]): unknown {
+    const key = this.componentVariable(name, bound)!
+    const subscripts = this.table.place(key, this.lift, own, this.fail)
+    return subscripts.length > 0 ? node('index', name, ...subscripts) : name
+  }
+
   rewrite(value: unknown, bound: ReadonlySet<string> = new Set(this.own)): unknown {
     if (typeof value === 'string') {
       const key = this.componentVariable(value, bound)
@@ -588,7 +636,7 @@ class Cell {
         (axis) =>
           this.at.get(axis) ?? this.fail(`'${value}' requires a result loop over '${axis}'`),
       )
-      return node('index', value, ...this.lift, ...subscripts)
+      return this.readAt(value, bound, subscripts)
     }
     if (Array.isArray(value)) return value.map((item) => this.rewrite(item, bound))
     if (!isObject(value) || typeof value.op !== 'string') return value
@@ -611,9 +659,15 @@ class Cell {
       // cell's inputs, indexed on `E`'s own axes. A component variable keeps
       // the direct form `index(v, q…, s…)`.
       const read = this.readArray(base, bound)
-      return read instanceof ColumnVariable
-        ? { ...value, args: [read.name, ...this.lift, ...rewritten] }
-        : { ...value, args: [read, ...rewritten] }
+      if (!(read instanceof ColumnVariable)) return { ...value, args: [read, ...rewritten] }
+      if (this.table.placement?.foreign.has(read.name)) {
+        return { ...value, args: [read.name, ...rewritten] }
+      }
+      const key = this.componentVariable(read.name, bound)!
+      return {
+        ...value,
+        args: [read.name, ...this.table.place(key, this.lift, rewritten, this.fail)],
+      }
     }
     if (isConstArray(value)) {
       this.fail(
@@ -705,6 +759,7 @@ class Cell {
   ): boolean {
     if (typeof value === 'string') {
       const key = this.componentVariable(value, bound)
+      if (this.table.placement?.foreign.has(value)) return false
       const shape = key === undefined ? undefined : this.table.shapes.get(key)
       if (shape === undefined || shape.length === 0) return true
       if (frame.axes === undefined) frame.axes = shape
@@ -824,7 +879,7 @@ class Cell {
       new Set([...bound, ...this.lift, ...this.own, read.name]),
       shape.length,
     )
-    return query(loops, rangesFor(loops, shape), node('index', read.name, ...this.lift, ...loops))
+    return query(loops, rangesFor(loops, shape), this.readAt(read.name, bound, loops))
   }
 
   /** An operand of an array read at the cell: an array one read as an array, a scalar one at the cell. */
@@ -857,7 +912,7 @@ class Cell {
         const [name, ...subscripts] = array(value.args)
         if (
           typeof name === 'string' &&
-          this.lift.every((symbol, i) => symbol === subscripts[i]) &&
+          this.readsLifted(name, subscripts) &&
           !inputs.includes(name)
         ) {
           inputs.push(name)
@@ -868,6 +923,18 @@ class Cell {
     for (const key of faqBodyFields) collect(out[key] as Expr)
     if (inputs.length > 0) out.args = inputs
     return out
+  }
+
+  /** Whether `subscripts` read `name` at the cell of the lift axes. */
+  private readsLifted(name: string, subscripts: unknown[]): boolean {
+    if (this.table.placement === undefined) {
+      return this.lift.every((symbol, i) => symbol === subscripts[i])
+    }
+    return (
+      this.lift.length > 0 &&
+      this.table.placement.stored.has(name) &&
+      this.lift.every((symbol) => subscripts.includes(symbol))
+    )
   }
 
   private rewriteFields(
@@ -1035,6 +1102,7 @@ function liftMakearray(
   cell: (loops: string[], axes: string[], outputFaq?: JsonObject) => Cell,
   used: ReadonlySet<string>,
   aliases: string[],
+  place: (lifted: unknown[], own: unknown[]) => unknown[],
   fail: Fail,
 ): JsonObject {
   if (liftSizes.some((size) => size === undefined)) {
@@ -1059,7 +1127,7 @@ function liftMakearray(
       const own = strings(regionFaq.output_idx)
       return {
         ...cell(own, ownShape, regionFaq).rewriteFaq(regionFaq),
-        output_idx: [...lift, ...own],
+        output_idx: place(lift, own),
         ranges: { ...liftRanges, ...record(regionFaq.ranges) },
       }
     }
@@ -1073,20 +1141,20 @@ function liftMakearray(
     }
     const ranges = { ...liftRanges }
     for (const [d, symbol] of fresh.entries()) setOwn(ranges, symbol, region[d])
-    return query([...lift, ...fresh], ranges, cell([], []).rewrite(value))
+    return query(place(lift, fresh) as string[], ranges, cell([], []).rewrite(value))
   })
   return {
     ...makearray,
     regions: regions.map((region) => {
       if (region.length !== ownShape.length)
         fail('makearray region rank differs from its result rank')
-      return [...extraBounds, ...region]
+      return place(extraBounds, region)
     }),
     values,
   }
 }
 
-function liftEquation(
+export function liftEquation(
   { equation, path }: EquationSite,
   table: ComponentShapes,
   axes: string[],
@@ -1105,6 +1173,8 @@ function liftEquation(
   const key = table.resolve(path, target.name)
   if (key === undefined) fail(`'${target.name}' is not a component variable`)
   const ownShape = table.shapes.get(key) ?? []
+  const place = (lifted: unknown[], own: unknown[]): unknown[] =>
+    table.place(key, lifted, own, fail)
   const used = new Set<string>()
   collectNames(equation, used)
   const fresh = freshLoops(used, axes.length + ownShape.length)
@@ -1127,24 +1197,58 @@ function liftEquation(
     lhsRanges = { ...liftRanges, ...record(faq.ranges) }
     equation.rhs = {
       ...cell(own, outputAxes, faq).rewriteFaq(faq),
-      output_idx: [...lift, ...own],
+      output_idx: place(lift, own),
       ranges: lhsRanges,
     }
   } else if (isObject(rhs) && rhs.op === 'makearray') {
-    equation.rhs = liftMakearray(rhs, ownShape, lift, liftRanges, liftSizes, cell, used, own, fail)
+    equation.rhs = liftMakearray(
+      rhs,
+      ownShape,
+      lift,
+      liftRanges,
+      liftSizes,
+      cell,
+      used,
+      own,
+      place,
+      fail,
+    )
   } else {
     if (new Set(ownShape).size !== ownShape.length) fail('the result shape repeats an index set')
-    equation.rhs = query([...lift, ...own], lhsRanges, cell(own, ownShape).rewrite(rhs))
+    equation.rhs = query(place(lift, own) as string[], lhsRanges, cell(own, ownShape).rewrite(rhs))
   }
   if (target.kind === 'indexed') equation.lhs = target.name
   if (target.kind === 'D') {
-    const outputs = [...lift, ...own]
+    const outputs = place(lift, own) as string[]
     const derivative = { ...node('D', node('index', target.name, ...outputs)), wrt: 't' }
     // A derivative LHS needs the output loops, while reduction loops on the
     // RHS belong only to its own body.
     const ranges = Object.fromEntries(outputs.map((symbol) => [symbol, lhsRanges[symbol]]))
     equation.lhs = query(outputs, ranges, derivative)
   }
+}
+
+/** `value` with a copy for every cell of `axes`, the first axis outermost. */
+export function replicateDefault(
+  value: unknown,
+  axes: string[],
+  sizes: unknown[],
+  location: string,
+  key: string,
+): unknown {
+  let out = value
+  for (let i = axes.length - 1; i >= 0; i--) {
+    const size = integer(sizes[i])
+    if (size === undefined || size < 0) {
+      throw new EsmMachineryError(
+        ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+        `${location}: cannot replicate array default of '${key}' over '${axes[i]}' without a folded integer size`,
+      )
+    }
+    const inner = out
+    out = Array.from({ length: size }, () => deepClone(inner))
+  }
+  return out
 }
 
 function liftSystem(
@@ -1172,21 +1276,11 @@ function liftSystem(
       const key = variableKey(path, name)
       declaration.shape = [...axes, ...(table.shapes.get(key) ?? [])]
       if (!Array.isArray(declaration.default)) continue
-      let value: unknown[] = declaration.default
-      for (let i = axes.length - 1; i >= 0; i--) {
-        const size = integer(liftSizes[i])
-        if (size === undefined || size < 0) {
-          throw new EsmMachineryError(
-            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
-            `${location}: cannot replicate array default of '${key}' over '${axes[i]}' without a folded integer size`,
-          )
-        }
-        const inner = value
-        value = Array.from({ length: size }, () => deepClone(inner))
-      }
-      declaration.default = value
+      declaration.default = replicateDefault(declaration.default, axes, liftSizes, location, key)
     }
   }
+  const placeholder = record(system.placeholder)
+  if (Array.isArray(placeholder.shape)) placeholder.shape = [...axes, ...strings(placeholder.shape)]
   for (const [name, child] of Object.entries(record(system.subsystems))) {
     if (isObject(child)) liftSystem(child, [...path, name], table, axes, liftSizes, location)
   }
