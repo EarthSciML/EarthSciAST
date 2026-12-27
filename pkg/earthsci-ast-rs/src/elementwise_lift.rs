@@ -252,7 +252,7 @@ impl<'r> EwContext<'r> {
         );
         named.retain(|axes| !axes.is_empty());
         let mut unnamed = Extents::new();
-        self.unnamed_within(e, &mut unnamed);
+        self.unnamed_from(e, shapes, &mut unnamed, &mut HashSet::new());
         (named.into_iter().collect(), !unnamed.is_empty())
     }
 
@@ -382,19 +382,22 @@ impl<'r> EwContext<'r> {
         }
         let mut out = Extents::new();
         if let Some(t) = self.template(name) {
-            self.unnamed_within(&t.1, &mut out);
+            self.unnamed_from(&t.1, &HashMap::new(), &mut out, &mut HashSet::new());
         }
         let out = Rc::new(out);
         self.body_extents.insert(name.to_string(), Rc::clone(&out));
         out
     }
 
-    /// Each shared node is visited once.
-    fn unnamed_within(&mut self, e: &Expr, out: &mut Extents) {
-        self.unnamed_from(e, out, &mut HashSet::new());
-    }
-
-    fn unnamed_from(&mut self, e: &Expr, out: &mut Extents, seen: &mut HashSet<usize>) {
+    /// Adds to `out` the extents of the arrays without named axes that `e` combines.
+    /// Each shared node, one in `seen`, is visited once.
+    fn unnamed_from(
+        &mut self,
+        e: &Expr,
+        shapes: &HashMap<String, Vec<String>>,
+        out: &mut Extents,
+        seen: &mut HashSet<usize>,
+    ) {
         let mut add = |extents: &Extents| {
             for (d, seen) in extents.iter().enumerate() {
                 if d == out.len() {
@@ -407,7 +410,8 @@ impl<'r> EwContext<'r> {
         if !seen.insert(node_key(node)) {
             return;
         }
-        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size) {
+        if let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size, shapes)
+        {
             add(&spread(&extents));
         } else if node.op == APPLY_OP {
             let name = node.name.as_deref().unwrap_or_default();
@@ -417,12 +421,12 @@ impl<'r> EwContext<'r> {
             add(&self.body_extents(name));
             for (p, v) in node.bindings.iter().flatten() {
                 if matches!(roles.of(p), Role::Value | Role::Mixed | Role::Unread) {
-                    self.unnamed_from(v, out, seen);
+                    self.unnamed_from(v, shapes, out, seen);
                 }
             }
         } else if crate::op_registry::is_elementwise_node(node) {
             for a in &node.args {
-                self.unnamed_from(a, out, seen);
+                self.unnamed_from(a, shapes, out, seen);
             }
         }
     }
@@ -791,7 +795,8 @@ impl<'r> EwContext<'r> {
             return index_at(e, axes.iter().map(|a| m.axes[a].clone()));
         }
         if !m.positions.is_empty()
-            && let Some(extents) = crate::shape_cover::unnamed_extents(node, &[], self.set_size)
+            && let Some(extents) =
+                crate::shape_cover::unnamed_extents(node, &[], self.set_size, &HashMap::new())
         {
             return crate::shape_cover::read_by_position(e, &extents, &m.positions);
         }
@@ -1543,7 +1548,9 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         } else {
             self.axes
         };
-        if let Some(extents) = crate::shape_cover::unnamed_extents(node, axes, self.ctx.set_size) {
+        if let Some(extents) =
+            crate::shape_cover::unnamed_extents(node, axes, self.ctx.set_size, self.shapes)
+        {
             self.fits(expr, &spread(&extents))?;
             let at = self.position_loops();
             return Ok(crate::shape_cover::read_by_position(expr, &extents, &at));

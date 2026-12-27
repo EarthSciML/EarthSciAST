@@ -3396,7 +3396,7 @@ fn place_initial_value(
     let even =
         crate::shape_cover::arms_of_one_shape(value, crate::operator_refs::Instances::empty());
     let value = even.as_ref().unwrap_or(value);
-    match crate::shape_cover::place_in_frame(value, shape, &size, literals) {
+    match crate::shape_cover::place_in_frame(value, shape, &size, &HashMap::new(), literals) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
             crate::validate::StructuralError {

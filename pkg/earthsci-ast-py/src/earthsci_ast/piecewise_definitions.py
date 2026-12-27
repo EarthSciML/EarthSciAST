@@ -355,34 +355,10 @@ class _CellReader:
 
     def _extents(self, array: ExprNode, named: list[str] | None) -> list[int | None] | None:
         sizes = self.system.sizes
-        if array.op in ("concat", "transpose") and array.args:
-            operands: list[list[int]] = []
-            for arg in array.args:
-                shape: list[int | None] | None
-                if isinstance(arg, str):
-                    shape = [sizes.get(s) for s in self.system.shapes.get(arg, [])]
-                elif isinstance(arg, ExprNode):
-                    shape = self._extents(arg, _named_axes(arg))
-                else:
-                    return None
-                if not shape or None in shape:
-                    return None
-                operands.append([n for n in shape if n is not None])
-            first = operands[0]
-            if array.op == "transpose":
-                if array.perm is None:
-                    return [1, *first] if len(first) == 1 else first[::-1]
-                if sorted(array.perm) != list(range(len(first))):
-                    return None
-                return [first[d] for d in array.perm]
-            axis = array.axis or 0
-            if not 0 <= axis < len(first):
-                return None
-            for shape in operands[1:]:
-                if shape[:axis] + shape[axis + 1 :] != first[:axis] + first[axis + 1 :]:
-                    raise self.mismatch("concatenates arrays with incompatible extents")
-            return [*first[:axis], sum(a[axis] for a in operands), *first[axis + 1 :]]
-        found = [sizes.get(s) for s in named] if named else positional_extents(array, sizes)
+        if named:
+            found: list[int | None] | None = [sizes.get(s) for s in named]
+        else:
+            found = positional_extents(array, sizes, self.system.shapes)
         return found if found and None not in found else None
 
     def has_element_per_cell(self, placed: list[tuple[int | None, int, bool]]) -> bool:

@@ -983,6 +983,31 @@
           "reason": "The build accepts the document; reading the variable fails with `scalar state or state-free scalar observed 'ramp' not found`, which names no code."
         }
       ]
+    },
+    {
+      "id": "definition_rearranged_extents",
+      "path": "invalid/definition_rearranged_extents.esm",
+      "model": "DefinitionRearrangedExtents",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The transpose of 2 by 3 elements has extents 3 by 2, which do not align with a variable of 2 by 3 cells by position (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }

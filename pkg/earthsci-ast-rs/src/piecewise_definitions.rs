@@ -29,6 +29,7 @@ use crate::elementwise_lift::{CellPosition, EwContext, Lift, fresh_loops};
 use crate::faq::is_faq_op;
 use crate::operator_refs::Instances;
 use crate::region_cover::{Axis, Region, WrittenAxis, check_cover, with_own_loops, written_axes};
+use crate::shape_cover::unnamed_extents;
 use crate::structural::producer_index_sets;
 use crate::substitute::substitute_shared;
 use crate::types::{Equation, Expr, ExpressionNode, IndexSet, Model, RangeSpec, RegionBound};
@@ -338,6 +339,9 @@ impl Reader<'_, '_, '_> {
             }
             return self.extents(node).is_none_or(|n| piece.has_extents(&n));
         }
+        if self.array_of_unknown_extents(piece).is_some() {
+            return false;
+        }
         let bound: BTreeSet<String> = piece.symbols().map(|(s, _)| s.clone()).collect();
         let (named, unnamed) = self.ctx.arrays_combined(&piece.rhs, &bound, self.shapes);
         if named.is_empty() && !unnamed {
@@ -405,6 +409,14 @@ impl Reader<'_, '_, '_> {
         piece.symbols().any(|(s, _)| free.contains(s))
     }
 
+    /// An array that is not a `faq`, which the right-hand side combines, whose
+    /// elements cannot be told apart because its extents are not known here.
+    fn array_of_unknown_extents<'p>(&self, piece: &'p Piece<'_>) -> Option<&'p ExpressionNode> {
+        let extents = |node| unnamed_extents(node, &[], self.set_size, self.shapes);
+        (arrays(&piece.rhs).into_iter().map(Arc::as_ref))
+            .find(|node| is_anonymous_array(node) && extents(node).is_none())
+    }
+
     /// The extents of a `faq`, where they are known.
     fn extents(&self, node: &ExpressionNode) -> Option<Vec<i64>> {
         let extent = |s: &String| match node.ranges.as_ref().and_then(|r| r.get(s)) {
@@ -423,6 +435,12 @@ impl Reader<'_, '_, '_> {
         piece: &Piece<'_>,
         loops: &Loops,
     ) -> Result<Expr, CompileError> {
+        if let Some(array) = self.array_of_unknown_extents(piece) {
+            return Err(unsupported(format!(
+                "of '{name}' that reads a `{}` whose extents are not known at build time",
+                array.op
+            )));
+        }
         if let Some(node) = array_faq(&piece.rhs)
             && let Some(element) = self.inlined(name, node, piece, loops)?
         {
@@ -582,7 +600,10 @@ impl Reader<'_, '_, '_> {
                     ..node.clone()
                 }));
             }
-        } else if array_faq(&piece.rhs).is_none() && !self.reads_symbol(piece) {
+        } else if array_faq(&piece.rhs).is_none()
+            && !self.reads_symbol(piece)
+            && self.array_of_unknown_extents(piece).is_none()
+        {
             let bound = BTreeSet::new();
             let (named, unnamed) = self.ctx.arrays_combined(&piece.rhs, &bound, self.shapes);
             if named.is_empty() && !unnamed {

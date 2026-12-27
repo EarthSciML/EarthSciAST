@@ -374,7 +374,7 @@ function _array_placement(r::_CellReader, e::OpExpr)
             r.name, "writes cells over the index sets $(r.sets[frame]), but reads a faq over $named"
         )
     end
-    extents = _array_node_extents(e, r.index_sets, r.derived_extents)
+    extents = _array_node_extents(e, r.shapes, r.index_sets, r.derived_extents)
     extents === nothing && throw(
         TreeWalkError(
             ERROR_CODES.UNSUPPORTED_CONSTRUCT,
@@ -675,13 +675,24 @@ end
 # `e`, an array without index sets that an equation for the whole of a variable over
 # `shape` (of extents `want`) reads, given that shape: `f[k]` of one element, or over
 # the first axis only, becomes `faq{p…}(f[1])` or `faq{p…}(f[p1])`. `whole` says that
-# `e` is all of the right-hand side. An array that already has the shape's extents is
-# kept, but for a literal operand, which a per-cell lift does not read.
-function _spread_anonymous_array(e::OpExpr, whole::Bool, shape, want, index_sets, derived_extents)
+# `e` is all of the right-hand side, `definition` that the equation is no derivative.
+# An array that already has the shape's extents is kept where a later stage reads it
+# whole: not a literal operand, a `concat`, or a `reshape` or `transpose` that is
+# anything but a whole definition.
+function _spread_anonymous_array(
+        name::String, e::OpExpr, whole::Bool, definition::Bool, shape, want, shapes, index_sets, derived_extents
+    )
     _producer_index_sets(e) === nothing || return e
-    extents = _array_node_extents(e, index_sets, derived_extents)
-    (extents === nothing || (extents == want && (whole || e.op != "const"))) && return e
-    _broadcasts_onto(extents, want) || return e
+    extents = _array_node_extents(e, shapes, index_sets, derived_extents)
+    kept = e.op in _SHAPE_REMAP_OPS ? definition && whole && e.op != "concat" : whole || e.op != "const"
+    (extents === nothing || (extents == want && kept)) && return e
+    if !_broadcasts_onto(extents, want)
+        # A later stage checks every other array.
+        e.op in _SHAPE_REMAP_OPS || return e
+        _throw_cell_mismatch(
+            name, "writes cells over extents $want, but its right-hand side reads an array of extents $extents"
+        )
+    end
     loops = _fresh_loops(e, length(want))
     subs = ASTExpr[n == 1 ? IntExpr(1) : VarExpr(l) for (n, l) in zip(extents, loops)]
     return _cell_faq(OpExpr("index", ASTExpr[e; subs]), loops, _cell_ranges(loops, shape))
@@ -701,7 +712,9 @@ function _spread_whole_array_rhs(eqs::Vector{Equation}, shapes, index_sets, deri
         space === nothing && continue
         want = length.(space)
         rhs = _map_elementwise_arrays(
-            e -> _spread_anonymous_array(e, e === eq.rhs, shape, want, index_sets, derived_extents), eq.rhs
+            e -> _spread_anonymous_array(
+                name, e, e === eq.rhs, definition, shape, want, shapes, index_sets, derived_extents
+            ), eq.rhs
         )
         rhs === eq.rhs && continue
         out === eqs && (out = copy(eqs))

@@ -60,6 +60,7 @@ tree-walk compiler has in `unsupported_construct`.
 | `equation_defines_subsystem_parameter` | `equation_defines_parameter` | same | same |
 | `inline_range_defines_declared_axis` | `array_shape_mismatch` | same | same |
 | `inline_range_defines_declared_scalar` | `array_shape_mismatch` | excluded | excluded |
+| `definition_rearranged_extents` | `array_shape_mismatch` | same | same |
 
 ## The exclusions
 

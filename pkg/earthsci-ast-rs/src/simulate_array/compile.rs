@@ -1571,6 +1571,11 @@ fn refuse_whole_array_mismatches(
     model: &Model,
     index_sets: &HashMap<String, IndexSet>,
 ) -> Result<(), CompileError> {
+    let set_size = |set: &str| {
+        let extents = resolve_declared_shape(&[set.to_string()], index_sets)?;
+        i64::try_from(extents[0]).ok()
+    };
+    let shapes = crate::structural::promoted_var_shapes(model);
     for eq in &model.equations {
         let name = match &eq.lhs {
             Expr::Variable(v) => v,
@@ -1587,7 +1592,7 @@ fn refuse_whole_array_mismatches(
             .filter(|shape| !shape.is_empty())
             .and_then(|shape| resolve_declared_shape(shape, index_sets));
         if let Some(declared) = declared {
-            refuse_unalignable_arrays(&eq.rhs, name, &declared, index_sets)?;
+            refuse_unalignable_arrays(&eq.rhs, name, &declared, &set_size, &shapes)?;
         }
     }
     Ok(())
@@ -1597,39 +1602,23 @@ fn refuse_unalignable_arrays(
     expr: &Expr,
     name: &str,
     declared: &[usize],
-    index_sets: &HashMap<String, IndexSet>,
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
 ) -> Result<(), CompileError> {
     let Expr::Operator(node) = expr else {
         return Ok(());
     };
-    let axis = |sym: &String| {
-        let range = node.ranges.as_ref()?.get(sym)?;
-        let extent = match range {
-            crate::types::RangeSpec::IndexSetRef { from, of: None } => {
-                resolve_declared_shape(std::slice::from_ref(from), index_sets)?[0] as i64
-            }
-            range => range.count()?,
-        };
-        Some(extent)
-    };
-    let produced: Option<Vec<i64>> = if is_faq_op(&node.op) {
-        // Index sets align by name, not by position.
-        if crate::structural::producer_index_sets(node).is_some() {
-            return Ok(());
-        }
-        output_symbols(node).iter().map(axis).collect()
-    } else if node.op == "const" {
-        let array = node.value.as_ref().and_then(|v| v.as_dense());
-        array.map(|a| a.shape().iter().map(|&n| n as i64).collect())
-    } else {
+    // Index sets align by name, not by position.
+    if is_faq_op(&node.op) && crate::structural::producer_index_sets(node).is_some() {
+        return Ok(());
+    }
+    let produced = crate::shape_cover::unnamed_extents(node, &[], set_size, shapes);
+    let Some(produced) = produced.and_then(|n| n.into_iter().collect::<Option<Vec<i64>>>()) else {
         if crate::op_registry::is_elementwise_node(node) {
             for arg in &node.args {
-                refuse_unalignable_arrays(arg, name, declared, index_sets)?;
+                refuse_unalignable_arrays(arg, name, declared, set_size, shapes)?;
             }
         }
-        return Ok(());
-    };
-    let Some(produced) = produced else {
         return Ok(());
     };
     let aligns = produced.len() <= declared.len()
@@ -6398,6 +6387,7 @@ fn place_named_producers(
         let extent = crate::initialization::index_set_size(index_sets.get(set)?)?;
         i64::try_from(extent).ok()
     };
+    let declared = shapes.declared_map(|_| true);
     for eq in &mut model.equations {
         let indexed_frame = faq_node(&eq.lhs).filter(|_| faq_node(&eq.rhs).is_some());
         let (target, literals) = match &eq.lhs {
@@ -6441,8 +6431,12 @@ fn place_named_producers(
             eq.rhs = rhs;
         }
         let placed = match indexed_frame {
-            Some(_) => crate::shape_cover::place_in_frame(&eq.rhs, &axes, &size, literals),
-            None => crate::shape_cover::place_right_hand_side(&eq.rhs, &axes, &set_size, literals),
+            Some(_) => {
+                crate::shape_cover::place_in_frame(&eq.rhs, &axes, &size, &declared, literals)
+            }
+            None => crate::shape_cover::place_right_hand_side(
+                &eq.rhs, &axes, &set_size, &declared, literals,
+            ),
         }
         .map_err(|foreign| CompileError::UnalignableArrayShape {
             operand: format!("faq over [{}]", foreign.sets.join(", ")),

@@ -404,12 +404,19 @@ function _positional_producer_at_cell(f::OpExpr, p::OpExpr, index_sets, derived_
 end
 
 # An array with no index sets of its own, or a `faq` over some.
-_is_array_node(e::ASTExpr) = e isa OpExpr &&
-    (_is_array_producer(e) || e.op == "reshape" || (e.op == "const" && _assembled_extents(e) !== nothing))
+_is_array_node(e::ASTExpr) = e isa OpExpr && (
+    _is_array_producer(e) || e.op in _SHAPE_REMAP_OPS ||
+        (e.op == "const" && _assembled_extents(e) !== nothing)
+)
 
-# The static extents of an array node, or `nothing`.
-function _array_node_extents(e::OpExpr, index_sets, derived_extents)
+# The static extents of an array node, or `nothing`. `shapes` gives the index sets a
+# variable is declared over, `nothing` for none.
+function _array_node_extents(e::OpExpr, shapes, index_sets, derived_extents)
     _is_array_faq(e) && return _cell_faq_shape(e, index_sets, derived_extents)
+    if e.op in ("transpose", "concat")
+        known = _operand_extents(e, shapes, index_sets, derived_extents, IdDict{OpExpr, Union{Nothing, _KnownExtents}}())
+        return known === nothing ? nothing : known.extents
+    end
     e.op == "reshape" || return _assembled_extents(e)
     e.shape === nothing && return nothing
     extents = Any[
@@ -417,6 +424,69 @@ function _array_node_extents(e::OpExpr, index_sets, derived_extents)
             for n in e.shape
     ]
     return any(isnothing, extents) ? nothing : Int[n isa Int ? n : length(n) for n in extents]
+end
+
+# The extents of an operand, and the index sets its axes name, if any.
+const _KnownExtents = @NamedTuple{extents::Vector{Int}, sets::Vector{String}}
+
+# The extents of `e`, an operand of a `transpose` or `concat` (esm-spec §4.3.5) or one
+# itself, `nothing` where they are not known here or do not fit together. A shared node
+# is read once.
+function _operand_extents(e::ASTExpr, shapes, index_sets, derived_extents, memo)
+    known(extents, sets = String[]) = extents === nothing ? nothing : _KnownExtents((extents, sets))
+    function over(sets)
+        ranges = [_cell_static_range(IndexSetRef(String(s)), index_sets, derived_extents) for s in sets]
+        return isempty(sets) || any(isnothing, ranges) ? nothing : known(Int[length(r) for r in ranges], String.(sets))
+    end
+    if e isa VarExpr
+        sets = shapes(e.name)
+        return sets === nothing ? nothing : over(sets)
+    end
+    e isa OpExpr || return known(Int[])
+    return get!(memo, e) do
+        if _is_faq_op(e.op)
+            _is_array_faq(e) || return known(Int[])
+            sets = _producer_index_sets(e)
+            return sets === nothing ? known(_cell_faq_shape(e, index_sets, derived_extents)) : over(sets)
+        end
+        e.op == "const" && !(e.value isa AbstractArray) && return known(Int[])
+        combines = e.op in ("transpose", "concat") || _is_elementwise_node(e)
+        (combines || e.op == "index") || return known(_array_node_extents(e, shapes, index_sets, derived_extents))
+        isempty(e.args) && return nothing
+        read = combines ? e.args : view(e.args, 1:1)
+        args = [_operand_extents(a, shapes, index_sets, derived_extents, memo) for a in read]
+        any(isnothing, args) && return nothing
+        e.op == "index" && return known(args[1].extents[length(e.args):end])
+        if e.op == "transpose"
+            return length(args) == 1 ?
+                known(args[1].extents[_transpose_perm(e, length(args[1].extents)) .+ 1]) : nothing
+        end
+        e.op == "concat" && return known(_concat_extents([a.extents for a in args], something(e.axis, 0) + 1))
+        # By position (esm-spec §4.3.4 rule 2); operands over different index sets align
+        # by name, which is not read here.
+        named = unique(a.sets for a in args if !isempty(a.sets))
+        length(named) > 1 && return nothing
+        out = ones(Int, maximum(a -> length(a.extents), args))
+        for a in args, (d, n) in enumerate(a.extents)
+            out[d] == 1 ? (out[d] = n) : n == 1 || n == out[d] || return nothing
+        end
+        return known(out, isempty(named) ? String[] : only(named))
+    end
+end
+
+# The extents of arrays joined along `axis`, a scalar being one element long.
+function _concat_extents(parts, axis::Int)
+    parts = [isempty(p) ? [1] : copy(p) for p in parts]
+    out = copy(first(parts))
+    checkbounds(Bool, out, axis) || return nothing
+    out[axis] = 0
+    for part in parts
+        length(part) == length(out) || return nothing
+        n, part[axis] = part[axis], out[axis]
+        part == out || return nothing
+        out[axis] += n
+    end
+    return out
 end
 
 # `e` with each array it combines elementwise (reached from `e` through elementwise
@@ -591,7 +661,7 @@ function _cell_read_rhs_producers(
     align = _cell_faq_align(lhs, loops)
     frame = _lhs_frame_align(lhs, loops, variables)
     function read(p)
-        r = _element_at_lhs_cell(lhs, loops, p, frame, index_sets, derived_extents)
+        r = _element_at_lhs_cell(lhs, loops, p, frame, variables, index_sets, derived_extents)
         (r === p && _is_array_producer(p)) || return r
         return something(_nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents), p)
     end
@@ -674,7 +744,7 @@ function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, deriv
     sets = _producer_index_sets(rhs)
     one_frame = rhs.output_idx == lhs.output_idx && all(same_range, loops) &&
         (sets === nothing || frame === nothing || sets == frame.axes)
-    return one_frame ? rhs : _element_at_lhs_cell(lhs, loops, rhs, frame, index_sets, derived_extents)
+    return one_frame ? rhs : _element_at_lhs_cell(lhs, loops, rhs, frame, variables, index_sets, derived_extents)
 end
 
 # The element of the array `e` at the cell the `faq` left-hand side `lhs` names,
@@ -683,7 +753,7 @@ end
 # refused, whatever its size; any other array is placed by position (esm-spec §4.3.4).
 function _element_at_lhs_cell(
         lhs::OpExpr, loops::Vector{String}, e::OpExpr, frame::Union{Nothing, _AxisAlign},
-        index_sets, derived_extents
+        variables, index_sets, derived_extents
     )::ASTExpr
     sets = _producer_index_sets(e)
     if sets !== nothing && !isempty(sets) && frame !== nothing
@@ -706,7 +776,7 @@ function _element_at_lhs_cell(
             )
         )
     end
-    extents = _array_node_extents(e, index_sets, derived_extents)
+    extents = _array_node_extents(e, name -> _declared_axes(variables, name), index_sets, derived_extents)
     return _positional_element(lhs, loops, e, extents, index_sets, derived_extents)
 end
 

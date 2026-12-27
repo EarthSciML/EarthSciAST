@@ -14,7 +14,7 @@ singleton output index stands for (:func:`place_in_frame`). Mirrors Rust's
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -278,18 +278,25 @@ class ForeignSetError(ValueError):
         self.foreign = foreign
 
 
-def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | None:
+def positional_extents(
+    node: Any, sizes: dict[str, int], shapes: Mapping[str, list[str]] | None = None
+) -> list[int | None] | None:
     """The extents of an array without named axes, ``None`` where one is not a
-    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, or an
-    aggregation with an output index over an inline interval. ``None`` for any
-    other node."""
-    if _op(node) == "reshape":
+    count: an array written out in place (:func:`assembled_extents`), a concrete reshape, an
+    aggregation with an output index over an inline interval, or a ``transpose`` or
+    ``concat`` of arrays of known extents, a variable's from the index sets ``shapes``
+    gives it. ``None`` for any other node."""
+    op = _op(node)
+    if op == "reshape":
         shape = _slot(node, "shape", "shape")
         return list(shape) if shape and all(type(n) is int and n >= 0 for n in shape) else None
-    found = assembled_extents(node)
-    if found is not None:
-        return list(found)
-    if _op(node) != "faq" or not _outputs(node) or _named_sets(node) is not None:
+    if op in ("transpose", "concat"):
+        found = _Extents(sizes, shapes or {}).of(node)
+        return list(found.extents) if found else None
+    assembled = assembled_extents(node)
+    if assembled is not None:
+        return list(assembled)
+    if op != "faq" or not _outputs(node) or _named_sets(node) is not None:
         return None
     ranges = _slot(node, "ranges", "ranges") or {}
     spans = [_span(sym, ranges, sizes, False) for sym in _outputs(node)]
@@ -299,6 +306,96 @@ def positional_extents(node: Any, sizes: dict[str, int]) -> list[int | None] | N
         1 if isinstance(span, str) else None if span is None else max(span[1] - span[0] + 1, 0)
         for span in spans
     ]
+
+
+@dataclass(frozen=True)
+class _Known:
+    """The extents of an operand, and the index sets its axes name, if any."""
+
+    extents: tuple[int, ...]
+    sets: tuple[str, ...] = ()
+
+
+class _Extents:
+    """The extents of the operands of a ``transpose`` or ``concat`` (esm-spec
+    §4.3.5), ``None`` where they are not known here or do not fit together."""
+
+    def __init__(self, sizes: dict[str, int], shapes: Mapping[str, list[str]]) -> None:
+        self.sizes = sizes
+        self.shapes = shapes
+        self.memo: dict[int, _Known | None] = {}  # by node object: a shared one is read once
+
+    def of(self, e: Any) -> _Known | None:
+        if isinstance(e, str):
+            return self._over(self.shapes.get(e))
+        op = _op(e)
+        if op is None:
+            return _Known(()) if isinstance(e, (int, float)) else None
+        if id(e) not in self.memo:
+            self.memo[id(e)] = self._of_node(e, op)
+        return self.memo[id(e)]
+
+    def _over(self, sets: list[str] | None) -> _Known | None:
+        extents = tuple(self.sizes[s] for s in sets or () if s in self.sizes)
+        return _Known(extents, tuple(sets)) if sets and len(extents) == len(sets) else None
+
+    def _of_node(self, e: Any, op: str) -> _Known | None:
+        if op in ("transpose", "concat") or op in ELEMENTWISE_OPS:
+            operands = [self.of(arg) for arg in _args(e)]
+            known = [a for a in operands if a is not None]
+            if not known or len(known) != len(operands):
+                return None
+            if op == "transpose":
+                return _transposed(known, _slot(e, "perm", "perm"))
+            if op == "concat":
+                return _concatenated([a.extents or (1,) for a in known], _slot(e, "axis", "axis"))
+            return _broadcast(known)
+        if op == "index" and _args(e):
+            base = self.of(_args(e)[0])
+            return _Known(base.extents[len(_args(e)) - 1 :]) if base else None
+        if op == "faq":
+            if not _outputs(e):
+                return _Known(())
+            if (sets := _named_sets(e)) is not None:
+                return self._over(sets)
+        if op == "const" and not isinstance(_slot(e, "value", "value"), (list, tuple)):
+            return _Known(())
+        found = positional_extents(e, self.sizes, self.shapes)
+        known_extents = tuple(n for n in found or () if n is not None)
+        return _Known(known_extents) if found and len(known_extents) == len(found) else None
+
+
+def _transposed(operands: list[_Known], perm: list[int] | None) -> _Known | None:
+    extents = operands[0].extents
+    order = list(range(len(extents)))[::-1] if perm is None else list(perm)
+    if len(operands) != 1 or sorted(order) != list(range(len(extents))):
+        return None
+    return _Known(tuple(extents[d] for d in order))
+
+
+def _concatenated(operands: list[tuple[int, ...]], axis: int | None) -> _Known | None:
+    axis = axis or 0
+    first = operands[0]
+    if not 0 <= axis < len(first):
+        return None
+    before, after = first[:axis], first[axis + 1 :]
+    if any(len(n) != len(first) or n[:axis] + n[axis + 1 :] != before + after for n in operands):
+        return None
+    return _Known((*before, sum(n[axis] for n in operands), *after))
+
+
+def _broadcast(operands: list[_Known]) -> _Known | None:
+    """Aligned by position (esm-spec §4.3.4 rule 2); operands over different index
+    sets align by name, which is not read here."""
+    if len({a.sets for a in operands if a.sets}) > 1:
+        return None
+    out: list[int] = []
+    for d in range(max(len(a.extents) for a in operands)):
+        seen = {a.extents[d] for a in operands if d < len(a.extents)} - {1}
+        if len(seen) > 1:
+            return None
+        out.append(seen.pop() if seen else 1)
+    return _Known(tuple(out), next((a.sets for a in operands if a.sets), ()))
 
 
 def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
