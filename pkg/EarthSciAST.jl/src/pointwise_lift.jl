@@ -356,15 +356,18 @@ function _lift_rhs_to_cell(
         shape === nothing && return _index_wrap(v, loops)
         return _lift_gather_shaped(v, shape, loops, align.axes, species, elementwise)
     end
-    function node(e::OpExpr, _elementwise::Bool)
+    function node(e::OpExpr, elementwise::Bool)
         if walk !== nothing && e.op == APPLY_EXPRESSION_TEMPLATE_OP && _ref_is_makearray(walk, e)
             # An operator written as a reference: it denotes its `makearray`,
             # read per cell like one, and stays a reference.
             return _index_wrap(e, loops)
-        elseif ctx !== nothing && e.op == APPLY_EXPRESSION_TEMPLATE_OP
+        elseif ctx !== nothing && (e.op == APPLY_EXPRESSION_TEMPLATE_OP || e.template_origin !== nothing)
             return _ew_at_cell(e, align.var_shapes, ctx, loops, align, foreign)
         elseif e.op == "makearray"
             return _index_wrap(reconstruct(e; output_idx = Any[loops...]), loops)
+        elseif elementwise && _is_array_faq(e) && _producer_index_sets(e) !== nothing
+            # An array over named index sets, read like a variable over them.
+            return _ew_at_cell(e, align.var_shapes, ctx, loops, align, foreign)
         elseif e.op == "index" || e.op == "faq"
             return e
         elseif e.op in _LIFT_WHOLE_ARRAY_OPS

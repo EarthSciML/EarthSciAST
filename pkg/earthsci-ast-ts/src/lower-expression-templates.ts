@@ -83,7 +83,7 @@ import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { lowerEnumOpsForFile } from './lower-enums.js'
 import { wireOldSpellings } from './old-spellings.js'
 import { isCoreOp } from './op-registry.js'
-import { shapedReads } from './elementwise-lift.js'
+import { markArgumentArrays, shapedReads } from './elementwise-lift.js'
 import {
   bareApplication,
   carryTemplateOrigin,
@@ -798,6 +798,7 @@ function expandAllNode(
   scope: string,
   shapeEnv?: ShapeEnv,
   memo: Map<object, Json> = new Map(),
+  marks: Map<object, Expression> = new Map(),
 ): Json {
   if (isObject(node)) {
     const hit = memo.get(node)
@@ -810,7 +811,7 @@ function expandAllNode(
         const nb: Record<string, unknown> = {}
         let changed = false
         for (const k of Object.keys(b)) {
-          const rv = expandAllNode(b[k], templates, scope, shapeEnv, memo)
+          const rv = expandAllNode(b[k], templates, scope, shapeEnv, memo, marks)
           if (rv !== b[k]) changed = true
           nb[k] = rv
         }
@@ -820,9 +821,18 @@ function expandAllNode(
         }
       }
       // Splice the original references so each operand can record a bare
-      // application's origin. Their expansions are already in memo.
-      const body = expandApply(node, templates, scope)
-      res = expandAllNode(body, templates, scope, shapeEnv, memo)
+      // application's origin. Their expansions are already in memo. An argument
+      // that computes an array goes in expanded, with that array marked.
+      let spliced = node
+      if (shapeEnv !== undefined && isObject(newnode.bindings)) {
+        for (const [k, v] of Object.entries(newnode.bindings)) {
+          const marked = markArgumentArrays(v as Expression, marks)
+          if (marked === v) continue
+          spliced = { ...spliced, bindings: { ...(spliced.bindings as object), [k]: marked } }
+        }
+      }
+      const body = expandApply(spliced, templates, scope)
+      res = expandAllNode(body, templates, scope, shapeEnv, memo, marks)
       if (shapeEnv !== undefined) {
         const origin = originOf(newnode, templates, shapeEnv)
         if (isObject(res)) res = markTemplateOrigin(res, origin)
@@ -835,7 +845,7 @@ function expandAllNode(
       let changed = false
       const out: Record<string, unknown> = {}
       for (const k of Object.keys(node)) {
-        const rv = expandAllNode(node[k], templates, scope, shapeEnv, memo)
+        const rv = expandAllNode(node[k], templates, scope, shapeEnv, memo, marks)
         if (rv !== node[k]) changed = true
         out[k] = rv
       }
@@ -860,7 +870,7 @@ function expandAllNode(
     if (hit !== undefined) return hit
     let changed = false
     const out = node.map((v) => {
-      const rv = expandAllNode(v, templates, scope, shapeEnv, memo)
+      const rv = expandAllNode(v, templates, scope, shapeEnv, memo, marks)
       if (rv !== v) changed = true
       return rv
     })

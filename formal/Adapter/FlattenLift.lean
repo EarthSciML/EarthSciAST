@@ -62,15 +62,15 @@ node's own operands stay whole. `operator` admits the `makearray` whose loops th
 grid takes. -/
 partial def cell (system : Shapes.System) (grid : Grid) (operator : Bool) (bound : List String)
     (tree : Json) : StateT Shapes.Known (Except Failure) Json := do
-  let whole : StateT Shapes.Known (Except Failure) Json := do
+  let whole (array : Json) : StateT Shapes.Known (Except Failure) Json := do
     let (answer, known) := (Shapes.axes system bound tree).run (← getThe Shapes.Known)
     set known
     match answer with
-    | some [] => return tree
-    | some axes => (grid.gather tree axes : Except Failure Json)
+    | some [] => return array
+    | some axes => (grid.gather array axes : Except Failure Json)
     | none => throw (unsupported s!"lift of an array whose index sets are undecided: {Doc.render tree}")
   match tree with
-  | .str _ => whole
+  | .str _ => whole tree
   | .obj fields =>
     let some op := get tree "op" >>= string? | return tree
     let args := match get tree "args" with | some (.arr args) => args | _ => []
@@ -89,7 +89,7 @@ partial def cell (system : Shapes.System) (grid : Grid) (operator : Bool) (bound
       return .obj [("op", .str "index"), ("args", .arr (set tree "output_idx" (.arr loops) :: loops))]
     | "faq", _ =>
       match get tree "output_idx" with
-      | some (.arr (_ :: _)) => whole
+      | some (.arr (_ :: _)) => whole bare
       | _ =>
         let mut node := bare
         for key in ["expr", "filter"] do
@@ -101,19 +101,32 @@ partial def cell (system : Shapes.System) (grid : Grid) (operator : Bool) (bound
     | "D", _ | "broadcast", _ =>
       return set bare "args" (.arr (← args.mapM (cell system grid operator inner)))
     | _, _ =>
-      if Shapes.structural.contains op then whole
+      if Shapes.structural.contains op then whole tree
       else return set bare "args" (.arr (← args.mapM (cell system grid operator inner)))
   | leaf => return leaf
 
-/-- Whether an elementwise application sits in elementwise position. -/
-partial def holdsApplication (system : Shapes.System) (tree : Json) :
-    StateT Shapes.Known (Except Failure) Bool := do
-  let .obj _ := tree | return false
-  if ← Shapes.isElementwise system [] tree then return true
+/-- Whether an elementwise application sits in elementwise position, or in a value
+position of a definition's body (`inside`): a reduction's body and filter and an
+`index` subscript are read there too. -/
+partial def holdsApplication (system : Shapes.System) (tree : Json) (inside : Bool := false)
+    (bound : List String := []) : StateT Shapes.Known (Except Failure) Bool := do
+  let .obj fields := tree | return false
+  if ← Shapes.isElementwise system bound tree then return true
   let some op := get tree "op" >>= string? | return false
-  if Shapes.structural.contains op && op != "broadcast" then return false
-  let some (.arr args) := get tree "args" | return false
-  args.anyM (holdsApplication system)
+  let inside := inside || (get tree Rewrite.applicationField).isSome
+  let args := match get tree "args" with | some (.arr args) => args | _ => []
+  let inner := Esm.Rewrite.loopNames fields ++ bound
+  match op, args, get tree "output_idx" with
+  | "faq", _, some (.arr (_ :: _)) => return false
+  | "faq", _, _ =>
+    if !inside then return false
+    (["expr", "filter"].filterMap (get tree)).anyM (holdsApplication system · inside inner)
+  | "index", _ :: subscripts, _ =>
+    if !inside then return false
+    subscripts.anyM (holdsApplication system · inside inner)
+  | _, _, _ =>
+    if Shapes.structural.contains op && op != "broadcast" then return false
+    args.anyM (holdsApplication system · inside inner)
 
 /-! ## Which states a pointwise lift lifts -/
 

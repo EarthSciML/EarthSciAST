@@ -13,8 +13,7 @@
 #
 # The rule applies to template applications only: an `apply_expression_template`
 # reference (this binding keeps them until the evaluator build), or the root of
-# an expansion made at load, which carries `template_origin` (a mounted leaf's
-# references are expanded at the mount). A shaped read an author wrote by hand
+# an expansion flatten wrote out, which carries `template_origin`. A shaped read an author wrote by hand
 # is never lifted. Inside `promote_downstream_shapes`, on the flattened system,
 # an equation `x = rhs` that holds, in elementwise position, an application
 # whose expansion reads a shaped variable in a value position becomes
@@ -38,85 +37,142 @@ end
 _is_anonymous_array(e::OpExpr) =
     e.op == "reshape" || (e.op == "const" && e.value isa AbstractVector)
 
+# An array read in a value position: a name, or the index sets of an array-valued
+# `faq` over named ones.
+const _EwOperand = Union{String, Vector{String}}
+
+# The index sets of an array operand, empty for a scalar.
+_ew_axes(n::String, shapes) = get(shapes, n, String[])
+_ew_axes(axes::Vector{String}, _shapes) = axes
+
+# The index sets of an array-valued `faq` over named ones, or of a reference
+# whose definition computes one, as the call names them; else `nothing`. A
+# reference to a definition that is a parameter (`id(p) = p`) computes none: what
+# it is given is read as any other argument.
+function _ew_faq_axes(e::OpExpr, ctx)::Union{Nothing, Vector{String}}
+    if e.op == "apply_operator"
+        t = _ew_template(ctx, e.name)
+        (t === nothing || !(last(t) isa OpExpr)) && return nothing
+        axes = _ew_faq_axes(last(t), ctx)
+        return axes === nothing ? nothing : String[_ew_axis_at_call(e, a) for a in axes]
+    end
+    axes = _producer_index_sets(e)
+    return axes === nothing || isempty(axes) ? nothing : axes
+end
+
+# The axis `a` of an array the body of `call`'s definition computes, as the call's
+# own scope names it: a parameter is the name bound to it.
+function _ew_axis_at_call(call::OpExpr, a::String)::String
+    b = call.bindings === nothing ? nothing : get(call.bindings, a, nothing)
+    return b isa VarExpr ? b.name : a
+end
+
+# What template `name`'s body reads in value positions, each once: `(operand,
+# applied)` as `_ew_visit` reports them, a parameter among the names (memoized per
+# template). Parameters come first and other names next, each in name order, and
+# then the computed arrays in the order the body has them; a result that declares
+# no shape takes its axes in this order.
+function _ew_body_reads(ctx, name::AbstractString)::Vector{Tuple{_EwOperand, Bool}}
+    return get!(ctx.reads, String(name)) do
+        out = Tuple{_EwOperand, Bool}[]
+        t = _ew_template(ctx, name)
+        t === nothing && return out
+        seen = Set{Tuple{_EwOperand, Bool}}()
+        on_read(o, applied) = (o, applied) in seen || (push!(seen, (o, applied)); push!(out, (o, applied)))
+        _ew_visit(last(t), ctx, Set{String}(), true, false, on_read)
+        rank(o::String) = (o in first(t) ? 0 : 1, o)
+        rank(::Vector{String}) = (2, "")
+        # Stable, so the computed arrays keep their order.
+        return sort!(out; by = r -> rank(first(r)), alg = MergeSort)
+    end
+end
+
 # Visit every value position of `expr` (esm-spec §9.6.11). Outside a template
 # application those are the operands of elementwise operators, the positions
-# the per-cell reading commutes with. Inside one (an expanded reference, a node carrying `template_origin`,
-# and everything below it) they are also the body and filter of a reduction
-# `faq` and the subscripts of an `index`, where the template reads its
-# scalar-role parameters. `on_read(name, inside)` is called for every bare
-# shaped read; `on_anonymous(node)` for an anonymous array (a `const` array
+# the per-cell reading commutes with. Inside one (a reference, or a node carrying
+# `template_origin` and everything below it) they are also the body and filter of
+# a reduction `faq` and the subscripts of an `index`, where the template reads its
+# scalar-role parameters. A reference is read through what its body reads
+# (`_ew_body_reads`), a parameter where it is bound, never expanded.
+#
+# `on_read(operand, applied)` is called for every bare name and every array-valued
+# `faq` over named index sets. `applied` says that it makes an application
+# elementwise, if it is an array: every name inside one, and a `faq` that an
+# application is given (`argument`); one a definition's own body computes, over an
+# array it reads whole, does not. Whether a name is an array is the caller's to
+# decide. `on_anonymous(node)` is called for an anonymous array (a `const` array
 # literal, a `reshape` result) in a value position inside an application. An
 # `index` base and every operand an op consumes whole are array positions, not
 # visited.
 #
-# Each node is visited once per `(bound, inside)`: `seen` records the visits
-# made, by node identity. Expansions share their subtrees (a template that
+# Each node is visited once per `(bound, inside, argument)`: `seen` records the
+# visits made, by node identity. Expansions share their subtrees (a template that
 # references another twice holds one expansion of it), so walking them as a
 # tree is exponential in the depth of the template chain. A repeated visit
 # would only report again what the first one reported, so every caller sees
 # the same reads and anonymous arrays, each first reported in the same order,
 # without the repeats.
 function _ew_visit(
-        expr::ASTExpr, shapes::Dict{String, Vector{String}},
-        ctx::Union{Nothing, _ElementwiseContext}, bound::Set{String}, inside::Bool,
-        on_read, on_anonymous = nothing,
-        seen::IdDict{OpExpr, Set{Tuple{Bool, Set{String}}}} = IdDict{OpExpr, Set{Tuple{Bool, Set{String}}}}()
+        expr::ASTExpr, ctx::Union{Nothing, _ElementwiseContext}, bound::Set{String},
+        inside::Bool, argument::Bool, on_read, on_anonymous = nothing,
+        seen::IdDict{OpExpr, Set{Tuple{Bool, Bool, Set{String}}}} = IdDict{OpExpr, Set{Tuple{Bool, Bool, Set{String}}}}()
     )
     if expr isa VarExpr
-        (expr.name in bound || isempty(get(shapes, expr.name, String[]))) && return
-        on_read(expr.name, inside)
+        expr.name in bound || on_read(expr.name, inside)
         return
     end
     expr isa OpExpr || return
-    visits = get!(() -> Set{Tuple{Bool, Set{String}}}(), seen, expr)
-    (inside, bound) in visits && return
-    push!(visits, (inside, bound))
+    inside = inside || expr.template_origin !== nothing
+    argument = argument || expr.template_argument === true
+    visits = get!(() -> Set{Tuple{Bool, Bool, Set{String}}}(), seen, expr)
+    (inside, argument, bound) in visits && return
+    push!(visits, (inside, argument, bound))
     op = expr.op
     if op == "apply_operator"
-        # Read through the reference, never expanded: a binding is in a value
-        # position where its parameter is (elementwise_refs.jl `_ew_roles`).
-        r = _ew_roles(ctx, expr.name)
-        r === nothing && return
-        b = expr.bindings === nothing ? Dict{String, ASTExpr}() : expr.bindings
-        for k in sort!(collect(keys(b)))
-            rk = get(r.role, k, :none)
-            (rk == :value || rk == :mixed) &&
-                _ew_visit(b[k], shapes, ctx, bound, true, on_read, on_anonymous, seen)
-        end
-        for n in r.free_value
-            (n in bound || isempty(get(shapes, n, String[]))) && continue
-            on_read(n, true)
+        _ew_template(ctx, expr.name) === nothing && return
+        for (operand, applied) in _ew_body_reads(ctx, expr.name)
+            if operand isa Vector{String}
+                on_read(String[_ew_axis_at_call(expr, a) for a in operand], applied || argument)
+            elseif expr.bindings !== nothing && haskey(expr.bindings, operand)
+                _ew_visit(expr.bindings[operand], ctx, bound, true, true, on_read, on_anonymous, seen)
+            elseif !(operand in bound)
+                on_read(operand, true)
+            end
         end
         return
     end
-    inside = inside || expr.template_origin !== nothing
-    rec(a, b = bound, i = inside) = _ew_visit(a, shapes, ctx, b, i, on_read, on_anonymous, seen)
-    if op == "index"
-        inside && foreach(a -> rec(a, bound, true), expr.args[2:end])
+    rec(a, b = bound) = _ew_visit(a, ctx, b, inside, argument, on_read, on_anonymous, seen)
+    axes = _ew_faq_axes(expr, ctx)
+    if axes !== nothing
+        on_read(axes, argument)
+    elseif op == "index"
+        inside && foreach(rec, expr.args[2:end])
     elseif op == "const" || op == "reshape"
         inside && on_anonymous !== nothing && _is_anonymous_array(expr) && on_anonymous(expr)
     elseif op in _ARRAY_PRODUCER_OPS
         (inside && _is_rank0_faq(expr)) || return
         inner = _faq_bound(expr, bound)
-        expr.expr_body === nothing || rec(expr.expr_body, inner, true)
-        expr.filter === nothing || rec(expr.filter, inner, true)
+        expr.expr_body === nothing || rec(expr.expr_body, inner)
+        expr.filter === nothing || rec(expr.filter, inner)
     elseif _is_elementwise_node(expr)
         foreach(rec, expr.args)
     end
     return
 end
 
-# Every `(name, inside)` read `_ew_visit` reports for `expr`.
+# Every `(operand, applied)` `_ew_visit` reports for `expr` that is an array.
 function _ew_reads(expr::ASTExpr, shapes, ctx)
-    out = Tuple{String, Bool}[]
-    _ew_visit(expr, shapes, ctx, Set{String}(), false, (n, i) -> push!(out, (n, i)))
+    out = Tuple{_EwOperand, Bool}[]
+    _ew_visit(
+        expr, ctx, Set{String}(), false, false,
+        (o, applied) -> isempty(_ew_axes(o, shapes)) || push!(out, (o, applied))
+    )
     return out
 end
 
 # Whether `expr` applies a template elementwise: an application, in elementwise
-# position, whose expansion reads a shaped variable in a value position.
-_has_elementwise_application(expr::ASTExpr, shapes, ctx) =
-    any(((_, inside),) -> inside, _ew_reads(expr, shapes, ctx))
+# position, that reads an array it is given in a value position.
+_has_elementwise_application(expr::ASTExpr, shapes, ctx) = any(last, _ew_reads(expr, shapes, ctx))
 
 # `array_shape_mismatch` when a template application in `rhs` reads an
 # anonymous array in a value position: it has no index sets, so nothing says
@@ -124,7 +180,7 @@ _has_elementwise_application(expr::ASTExpr, shapes, ctx) =
 function _refuse_anonymous_arrays(rhs::ASTExpr, lhs, ctx)
     found = OpExpr[]
     _ew_visit(
-        rhs, Dict{String, Vector{String}}(), ctx, Set{String}(), false,
+        rhs, ctx, Set{String}(), false, false,
         (_, _) -> nothing, n -> push!(found, n)
     )
     isempty(found) && return
@@ -139,21 +195,15 @@ function _refuse_anonymous_arrays(rhs::ASTExpr, lhs, ctx)
     )
 end
 
-# The operands that shape an application's result: the shaped variables its
+# The index sets of an application's result: the union of those of the arrays its
 # expansion reads in value positions, which broadcast by name (§4.3.4).
-function _application_operands(expr::OpExpr, shapes, ctx)::Vector{ASTExpr}
-    out = ASTExpr[]
-    _ew_visit(
-        expr, shapes, ctx, Set{String}(), false,
-        (n, inside) -> inside && push!(out, VarExpr(n))
-    )
-    return out
-end
+_application_axes(expr::OpExpr, shapes, ctx)::Vector{String} =
+    unique!(String[a for (o, _) in _ew_reads(expr, shapes, ctx) for a in _ew_axes(o, shapes)])
 
-# `expr` read at the current cell of `loops`: every shaped read `_ew_visit`
-# reports, and every array `faq` over named index sets in a value position,
-# gathered at the loops its index sets name; a template reference keeps its
-# reference, its bindings read at the cell by role (`_ew_ref_at_cell`).
+# `expr` read at the current cell of `loops`: every array `_ew_visit` reports
+# gathered at the loops its index sets name. A template reference stays one: it is
+# gathered itself when its definition computes such an array, and otherwise its
+# bindings are read at the cell by role (`_ew_ref_at_cell`).
 #
 # Memoized by node identity and `(bound, inside)`, as `_ew_visit` is: a subtree
 # an expansion shares is rewritten once, and the rewrite shares it too, rather
@@ -186,10 +236,20 @@ function _ew_at_cell_op(
     op = expr.op
     inside = inside || expr.template_origin !== nothing
     rec(a, b = bound, i = inside) = _ew_at_cell(a, shapes, ctx, loops, align, on_foreign, b, i, memo)
+    sets = _ew_faq_axes(expr, ctx)
+    if sets !== nothing
+        # An array over named index sets, read like a variable declared over them.
+        r = _gather_by_name(expr, sets, align.axes, loops)
+        return r isa OpExpr ? r : on_foreign(expr, sets, align.axes, last(r))
+    end
     if op == "apply_operator"
         # The reference stays a reference: its bindings are read at the cell
         # by role, never its expansion (esm-spec §9.6.11).
-        return _ew_ref_at_cell(expr, shapes, ctx, v -> rec(v, bound, true), bound)
+        function at(axis)
+            r = _gather_by_name(expr, String[axis], align.axes, loops)
+            return r isa OpExpr ? r.args[2] : on_foreign(expr, String[axis], align.axes, last(r))
+        end
+        return _ew_ref_at_cell(expr, shapes, ctx, v -> rec(v, bound, true), at, bound)
     end
     if op == "index"
         inside || return expr
@@ -197,12 +257,6 @@ function _ew_at_cell_op(
             expr; args = ASTExpr[expr.args[1], (rec(a, bound, true) for a in expr.args[2:end])...]
         )
     elseif op in _ARRAY_PRODUCER_OPS
-        sets = _producer_index_sets(expr)
-        if sets !== nothing && !isempty(sets)
-            # An array over named index sets, read like a variable declared over them.
-            r = _gather_by_name(expr, sets, align.axes, loops)
-            return r isa OpExpr ? r : on_foreign(expr, sets, align.axes, last(r))
-        end
         (inside && _is_rank0_faq(expr)) || return expr
         inner = _faq_bound(expr, bound)
         return reconstruct(

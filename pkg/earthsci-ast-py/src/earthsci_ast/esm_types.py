@@ -159,10 +159,11 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
     )
 
-    # Load provenance, never on the wire: this ``const`` or ``reshape`` node came
-    # into an expansion as (part of) the binding of a parameter. Read there as a
-    # value it is refused, while an array the template's own body holds stands for
-    # what it is (esm-spec §9.6.11, "Anonymous arrays"). Not part of node equality.
+    # Load provenance, never on the wire: this ``const``, ``reshape`` or
+    # array-valued ``faq`` node came into an expansion as (part of) the binding of
+    # a parameter. Read there as a value, a ``faq`` makes the application
+    # elementwise and the others are refused, while an array the template's own
+    # body holds stands for what it is (esm-spec §9.6.11). Not part of node equality.
     template_argument: bool | None = field(
         default=None,
         compare=False,

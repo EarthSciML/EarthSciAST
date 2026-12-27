@@ -106,7 +106,7 @@ function _expr_axes(env::_ShapeEnv, e::ASTExpr, frame = nothing)::Union{Vector{S
         body, instance = entered
         return get!(() -> _expr_axes(env, body, instance), env.instances, instance)
     elseif env.ctx isa _ElementwiseContext && (op == "apply_operator" || e.template_origin !== nothing)
-        return _union_axes(env, _application_operands(e, env.known, env.ctx))
+        return _application_axes(e, env.known, env.ctx)
     elseif op == "const"
         return e.value isa Number ? String[] : nothing
     elseif op == "true" || op == "false"

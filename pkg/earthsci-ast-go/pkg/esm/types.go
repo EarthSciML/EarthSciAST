@@ -95,7 +95,10 @@ type ExprNode struct {
 	// reference: the elementwise lift (esm-spec §9.6.11) applies to nothing else.
 	// See template_origin.go.
 	origin *templateOrigin
-	// applied is the same for each operand that is a bare name.
+	// argument is load provenance too: this is an array-valued `faq` that an
+	// argument put into an expansion.
+	argument bool
+	// applied is origin for each operand that is a bare name.
 	applied appliedNames
 }
 

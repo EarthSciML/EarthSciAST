@@ -238,6 +238,25 @@ def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
         yield node
 
 
+def is_reduction(node: ExprNode) -> bool:
+    """Whether ``node`` is a ``faq`` with no output index."""
+    return node.op == "faq" and not any(isinstance(s, str) for s in (node.output_idx or []))
+
+
+def faq_axes(node: ExprNode) -> list[str] | None:
+    """The index sets of an array-valued ``faq`` whose every output index ranges
+    over a whole one; ``None`` for any other node."""
+    if node.op != "faq" or is_reduction(node):
+        return None
+    axes: list[str] = []
+    for sym in node.output_idx or []:
+        spec = (node.ranges or {}).get(sym) if isinstance(sym, str) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("from"), str)) or spec.get("of"):
+            return None
+        axes.append(spec["from"])
+    return axes
+
+
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:
     """``_p0 … _p{n-1}``, each with one more ``_`` prefixed until none is a name
     ``exprs`` read or bind in any field (esm-spec §9.6.11): a variable, a loop

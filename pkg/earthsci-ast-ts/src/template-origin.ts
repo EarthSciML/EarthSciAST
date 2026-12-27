@@ -70,6 +70,26 @@ export function markTemplateOrigin(root: object, origin: TemplateOrigin): object
   return copy
 }
 
+const argumentArrays = new WeakSet<object>()
+const argumentCopies = new WeakMap<object, object>()
+
+/** Whether `node` is an array-valued `faq` that an argument put into an expansion. */
+export function isArgumentArray(node: object): boolean {
+  return argumentArrays.has(node)
+}
+
+/** The copy of `node` that {@link isArgumentArray} holds for; equal nodes stay one object. */
+export function markArgumentArray<T extends object>(node: T): T {
+  if (argumentArrays.has(node)) return node
+  let copy = argumentCopies.get(node) as T | undefined
+  if (copy === undefined) {
+    copy = carryTemplateOrigin(node, { ...node })
+    argumentArrays.add(copy)
+    argumentCopies.set(node, copy)
+  }
+  return copy
+}
+
 /** The reference form of an expanded `variable_map` transform. */
 interface TransformSource {
   to: unknown
@@ -111,7 +131,7 @@ function fingerprint(entry: { transform?: unknown }): string {
     let id = seen.get(v)
     if (id === undefined) {
       const fields = Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}:${visit(x)}`)
-      const marks = [origins.get(v), [...(bare.get(v) ?? [])]]
+      const marks = [origins.get(v), [...(bare.get(v) ?? [])], argumentArrays.has(v)]
       const text = `${Array.isArray(v)}{${fields.join()}}${JSON.stringify(marks)}`
       id = ids.get(text) ?? ids.size
       ids.set(text, id)
@@ -133,6 +153,7 @@ export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   }
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
+  if (argumentArrays.has(from)) argumentArrays.add(to)
   const source = sources.get(from)
   if (source !== undefined) sources.set(to, source)
   return to

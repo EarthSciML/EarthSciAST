@@ -314,9 +314,10 @@ end
     # nodes differing only in it do not canonicalize alike (esm-spec §4.8.5).
     @test ESM._EMISSIBLE_FIELDS == (:op, :args, :wrt, :dim, :fn, :name, :value, :units)
     # `bindings` is tolerated-and-ignored (absent from the non-emissible
-    # literal): a node carrying it still canonicalizes. `template_origin` is
-    # load provenance, never on the wire (esm-spec §9.6.11).
-    @test ESM._CANONICAL_IGNORED_FIELDS == (:bindings, :template_origin)
+    # literal): a node carrying it still canonicalizes. `template_origin` and
+    # `template_argument` are load provenance, never on the wire (esm-spec
+    # §9.6.11).
+    @test ESM._CANONICAL_IGNORED_FIELDS == (:bindings, :template_origin, :template_argument)
     # Fail-closed: the three tuples exactly partition fieldnames(OpExpr).
     @test sort(
         collect(

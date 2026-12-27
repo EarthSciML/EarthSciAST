@@ -936,8 +936,8 @@ TEMPLATE_CALL_KEY = "__esm_template_call"
 #: (``ExprNode.template_dead_shapes``, esm-spec §9.6.11).
 TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 
-#: The private key on which a load marks an anonymous array that a binding puts
-#: into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
+#: The private key on which a load marks an anonymous array or an array-valued
+#: ``faq`` that a binding puts into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
 TEMPLATE_ARGUMENT_KEY = "__esm_template_argument"
 
 
@@ -1097,8 +1097,9 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
 
 
 def _mark_argument(binding: Any) -> Any:
-    """``binding`` with each anonymous array on its value path (itself, or an
-    operand of its elementwise operators) marked as an argument's."""
+    """``binding`` with each anonymous array and array-valued ``faq`` on its value
+    path (itself, or an operand of its elementwise operators) marked as an
+    argument's."""
     from .op_registry import resolve_alias, scalar_fn_names
 
     elementwise = scalar_fn_names() | {"ifelse"}
@@ -1113,8 +1114,10 @@ def _mark_argument(binding: Any) -> Any:
 
     def marked(e: dict) -> Any:
         op = e.get("op")
-        if op == "reshape" or (op == "const" and _is_array(e.get("value"))):
-            return {**e, TEMPLATE_ARGUMENT_KEY: True}
+        literal = op == "const" and _is_array(e.get("value"))
+        computed = op == "faq" and any(isinstance(s, str) for s in e.get("output_idx") or [])
+        if op == "reshape" or literal or computed:
+            return e if e.get(TEMPLATE_ARGUMENT_KEY) else {**e, TEMPLATE_ARGUMENT_KEY: True}
         fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
         if not isinstance(fn, str) or not (fn in elementwise or resolve_alias(fn) in elementwise):
             return e

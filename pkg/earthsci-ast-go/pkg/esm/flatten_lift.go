@@ -2,6 +2,7 @@ package esm
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -251,7 +252,11 @@ type liftGrid struct {
 // liftRHSToCell rewrites a scalar (merged reaction + operator) RHS into its
 // per-cell form over the lift grid. Each spatial-operator `makearray` becomes
 // `index(makearray, loops…)` (its region values already index per cell);
-// `index` and `faq` nodes carry their own indexing and are left untouched.
+// An array-valued `faq` over named index sets, written out or the value of a
+// definition, is read at the cell like a variable over them. Any other `faq` and
+// an `index` carry their own indexing and are left untouched, except in the
+// expansion of a definition (applied): there the body and filter of a reduction
+// and the subscripts of an `index` are read per cell too (esm-spec §9.6.11).
 //
 // A bare reference to a lifted species becomes `index(species, loops…)`. A
 // bare reference to a variable with a declared shape is gathered per cell by
@@ -268,7 +273,7 @@ type liftGrid struct {
 // (`reshape`, `transpose`, `concat`) have no per-cell reading at all, so any
 // array operand beneath one is an error.
 func liftRHSToCell(expr Expression, arrayvars map[string]bool, varShapes map[string][]string,
-	grid liftGrid, elementwise bool) (Expression, error) {
+	grid liftGrid, elementwise, applied bool) (Expression, error) {
 	if s, ok := expr.(string); ok {
 		if !arrayvars[s] {
 			return s, nil
@@ -282,6 +287,7 @@ func liftRHSToCell(expr Expression, arrayvars map[string]bool, varShapes map[str
 	if !ok {
 		return expr, nil
 	}
+	applied = applied || node.origin != nil
 	switch node.Op {
 	case "makearray":
 		// Tag the makearray with its loop symbols so an evaluator binds each
@@ -293,8 +299,36 @@ func liftRHSToCell(expr Expression, arrayvars map[string]bool, varShapes map[str
 			ma.OutputIdx[i] = l
 		}
 		return ExprNode{Op: "index", Args: indexArgs(ma, grid.loops)}, nil
-	case "index", "faq":
+	case "index":
+		if !applied || len(node.Args) == 0 {
+			return node, nil
+		}
+		args := slices.Clone(node.Args)
+		for i := 1; i < len(args); i++ {
+			var err error
+			if args[i], err = liftRHSToCell(args[i], arrayvars, varShapes, grid, true, applied); err != nil {
+				return nil, err
+			}
+		}
+		node.Args = args
 		return node, nil
+	case "faq":
+		if axes, produces := producerAxes(node); produces && elementwise {
+			return liftGatherShaped(node, axes, grid, elementwise)
+		}
+		if !applied || !isReduction(node) {
+			return node, nil
+		}
+		free := maps.Clone(arrayvars)
+		for name := range expressionBoundNames(node, nil) {
+			delete(free, name)
+		}
+		var err error
+		if node.Expr, err = liftRHSToCell(node.Expr, free, varShapes, grid, true, applied); err != nil {
+			return nil, err
+		}
+		node.Filter, err = liftRHSToCell(node.Filter, free, varShapes, grid, true, applied)
+		return node, err
 	}
 	if liftWholeArrayOps[node.Op] {
 		if name := firstArrayOperand(node, arrayvars); name != "" {
@@ -309,7 +343,7 @@ func liftRHSToCell(expr Expression, arrayvars map[string]bool, varShapes map[str
 	out := node
 	args := make([]any, len(node.Args))
 	for i, a := range node.Args {
-		lifted, err := liftRHSToCell(a, arrayvars, varShapes, grid, inner)
+		lifted, err := liftRHSToCell(a, arrayvars, varShapes, grid, inner, applied)
 		if err != nil {
 			return nil, err
 		}
@@ -340,8 +374,8 @@ func firstArrayOperand(expr Expression, arrayvars map[string]bool) string {
 	return ""
 }
 
-// liftGatherShaped gathers the shaped variable name at the current cell of
-// the lift grid, by index-set name (esm-spec §4.3.4).
+// liftGatherShaped gathers array, a shaped variable or a `faq`, at the current
+// cell of the lift grid, by index-set name (esm-spec §4.3.4).
 //
 // Each declared axis is read at the loop whose index set it names, so a SUBSET
 // of the grid's index sets replicates along the others and a permuted shape
@@ -356,9 +390,9 @@ func firstArrayOperand(expr Expression, arrayvars map[string]bool) string {
 //
 // A variable sharing no index set with the grid, outside elementwise position,
 // stays bare: it is a whole-array argument of the enclosing op.
-func liftGatherShaped(name string, shape []string, grid liftGrid, elementwise bool) (Expression, error) {
+func liftGatherShaped(array Expression, shape []string, grid liftGrid, elementwise bool) (Expression, error) {
 	if slices.Equal(shape, grid.axes) {
-		return ExprNode{Op: "index", Args: indexArgs(name, grid.loops)}, nil
+		return ExprNode{Op: "index", Args: indexArgs(array, grid.loops)}, nil
 	}
 	var foreign []string
 	for _, a := range shape {
@@ -367,9 +401,13 @@ func liftGatherShaped(name string, shape []string, grid liftGrid, elementwise bo
 		}
 	}
 	if len(foreign) == len(shape) && !elementwise {
-		return name, nil
+		return array, nil
 	}
 	mismatch := func(why string) error {
+		name, named := array.(string)
+		if !named {
+			name = "a faq"
+		}
 		return &DimensionPromotionError{Message: fmt.Sprintf(
 			"flatten: pointwise lift: %q (shape %v) cannot be read per cell on the grid %v "+
 				"that species %q is lifted to: %s (esm-spec §4.3.4)",
@@ -379,7 +417,7 @@ func liftGatherShaped(name string, shape []string, grid liftGrid, elementwise bo
 		return nil, mismatch(fmt.Sprintf("the grid is not shaped over index set %q", foreign[0]))
 	}
 	args := make([]any, 0, len(shape)+1)
-	args = append(args, name)
+	args = append(args, array)
 	for d, axis := range shape {
 		if slices.Contains(shape[:d], axis) {
 			return nil, mismatch(fmt.Sprintf("index set %q appears twice in its shape", axis))
@@ -911,7 +949,7 @@ func applyPointwiseLift(flat *FlattenedSystem, coupling []CouplingEntry) error {
 		contributions := make([]Contribution, len(in))
 		grid := liftGrid{loops: loops, axes: plan.axes, species: target}
 		for k, c := range in {
-			lifted, err := liftRHSToCell(c.Expr, arrayvars, readShapes, grid, true)
+			lifted, err := liftRHSToCell(c.Expr, arrayvars, readShapes, grid, true, false)
 			if err != nil {
 				return err
 			}

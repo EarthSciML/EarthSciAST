@@ -37,7 +37,7 @@ import dataclasses
 from collections.abc import Callable, Iterable
 
 from .esm_types import AppliedName, Expr, ExprNode
-from .expr_walk import fresh_loops
+from .expr_walk import faq_axes, fresh_loops, is_reduction
 from .flatten import (
     Contribution,
     FlattenedEquation,
@@ -64,24 +64,6 @@ def _is_elementwise(node: ExprNode) -> bool:
 _SCALAR_OPS = scalar_fn_names() | {"ifelse"}
 
 Shapes = dict[str, list[str]]
-
-
-def _is_rank0_faq(node: ExprNode) -> bool:
-    return node.op == "faq" and not any(isinstance(s, str) for s in (node.output_idx or []))
-
-
-def _producer_axes(node: ExprNode) -> list[str] | None:
-    """The index sets of an array-valued ``faq`` whose every output index ranges
-    over a whole one; ``None`` for any other node."""
-    if node.op != "faq" or _is_rank0_faq(node):
-        return None
-    axes: list[str] = []
-    for sym in node.output_idx or []:
-        spec = (node.ranges or {}).get(sym) if isinstance(sym, str) else None
-        if not (isinstance(spec, dict) and isinstance(spec.get("from"), str)) or spec.get("of"):
-            return None
-        axes.append(spec["from"])
-    return axes
 
 
 #: An operand :func:`_visit` reports: a variable's name, or the index sets of an
@@ -111,9 +93,9 @@ def _visit(
 
     ``on_read(operand, applied)`` is called for every bare name and every
     array-valued ``faq``. ``applied`` says the application is elementwise in the
-    operand if it is an array: every name inside one, but an array-valued
-    ``faq`` only at depth 2, since at depth 1 the body may have written it
-    itself, over an array it reads whole. ``on_anonymous(node)`` is called for
+    operand if it is an array: every name inside one, an array-valued ``faq`` that
+    an argument puts there, and at depth 2 any array-valued ``faq``. At depth 1
+    one the body computes itself, over an array it reads whole, does not count. ``on_anonymous(node)`` is called for
     an anonymous array (a ``const`` array literal, a ``reshape`` result) that an
     argument puts in a value position inside an application, and for one of the
     body's own where only one value fits; elsewhere the body's own stands for
@@ -139,15 +121,15 @@ def _visit(
         _visit(a, on_read, on_anonymous, b, d, seen)
 
     op = expr.op
-    produced = _producer_axes(expr)
+    produced = faq_axes(expr)
     if produced is not None:
-        on_read(tuple(produced), depth == 2)
+        on_read(tuple(produced), depth == 2 or bool(depth and expr.template_argument))
     elif op == "index":
         if depth:
             for a in expr.args[1:]:
                 rec(a, d=2)
     elif op == "faq":
-        if depth and _is_rank0_faq(expr):
+        if depth and is_reduction(expr):
             inner = bound | frozenset(expr.ranges or {})
             for b in (expr.expr, expr.filter):
                 if b is not None:
@@ -280,7 +262,7 @@ class _Cell:
         inside = inside or expr.template_origin is not None
         self._check_dead_shapes(expr)
         op = expr.op
-        produced = _producer_axes(expr)
+        produced = faq_axes(expr)
         if produced is not None:
             return self._gather(expr, produced, "a `faq` operand")
         extents = positional_extents(expr, self.sizes)
@@ -292,7 +274,7 @@ class _Cell:
             subscripts = [self.read(a, bound, True) for a in expr.args[1:]]
             return dataclasses.replace(expr, args=[expr.args[0], *subscripts])
         if op == "faq":
-            if not (inside and _is_rank0_faq(expr)):
+            if not (inside and is_reduction(expr)):
                 return expr
             inner = bound | frozenset(expr.ranges or {})
             return dataclasses.replace(

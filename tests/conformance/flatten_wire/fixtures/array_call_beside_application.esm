@@ -1,0 +1,808 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_call_beside_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "A call whose value is an array, `arr(x)`, beside a call that is elementwise, `id(x)`. The equation is lifted for the second (esm-spec §9.6.11), and the first is an array operand of it like a variable of the same index sets, so it is read at the cell: `index(arr(x), _p0)`. The array's axes are matched by name: `table` computes `[col, lev]`, and `along` takes the index set as an argument. In `written` the variable `lev` shares its name with an index set, so flattening writes the call out."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "along": {
+          "params": [
+            "p",
+            "s"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q"
+            ],
+            "ranges": {
+              "q": {
+                "from": "s"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "q"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "arr": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q"
+            ],
+            "ranges": {
+              "q": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "q"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "half": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "p"
+            ]
+          }
+        },
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "table": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "r",
+              "m"
+            ],
+            "ranges": {
+              "r": {
+                "from": "col"
+              },
+              "m": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "r"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "q": {
+          "type": "parameter",
+          "default": 2.0
+        },
+        "lev": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            4.0,
+            5.0,
+            6.5
+          ]
+        },
+        "beside": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "before": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "undeclared": {
+          "type": "unknown"
+        },
+        "undeclared_out": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "deeper": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "axes_by_name": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "col"
+          ]
+        },
+        "replicated": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "col"
+          ]
+        },
+        "axis_argument": {
+          "type": "unknown",
+          "shape": [
+            "col"
+          ]
+        },
+        "written": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "beside",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "before",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "undeclared",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "undeclared_out",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "undeclared",
+                "l"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "deeper",
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "arr",
+                    "bindings": {
+                      "p": "x"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "axes_by_name",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "c"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "table",
+                "bindings": {
+                  "p": "x",
+                  "w": "c"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "replicated",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "c"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "axis_argument",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "c"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "along",
+                "bindings": {
+                  "p": "c",
+                  "s": "col"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "written",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "lev"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "array_call_beside_application_t0",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "abs": 0.0,
+            "rel": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "beside",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside",
+              "time": 0.0,
+              "expected": 7.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside",
+              "time": 0.0,
+              "expected": 10.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "before",
+              "time": 0.0,
+              "expected": 3.75,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "before",
+              "time": 0.0,
+              "expected": 6.25,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "before",
+              "time": 0.0,
+              "expected": 8.75,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 7.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 10.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "deeper",
+              "time": 0.0,
+              "expected": -2.25,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "deeper",
+              "time": 0.0,
+              "expected": -6.25,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "deeper",
+              "time": 0.0,
+              "expected": -12.25,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "lev": 1,
+                "col": 1
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 50.0,
+              "coords": {
+                "lev": 1,
+                "col": 2
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 35.0,
+              "coords": {
+                "lev": 2,
+                "col": 1
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 70.0,
+              "coords": {
+                "lev": 2,
+                "col": 2
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 45.0,
+              "coords": {
+                "lev": 3,
+                "col": 1
+              }
+            },
+            {
+              "variable": "axes_by_name",
+              "time": 0.0,
+              "expected": 90.0,
+              "coords": {
+                "lev": 3,
+                "col": 2
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 1,
+                "col": 1
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 23.0,
+              "coords": {
+                "lev": 1,
+                "col": 2
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 15.0,
+              "coords": {
+                "lev": 2,
+                "col": 1
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "lev": 2,
+                "col": 2
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 17.0,
+              "coords": {
+                "lev": 3,
+                "col": 1
+              }
+            },
+            {
+              "variable": "replicated",
+              "time": 0.0,
+              "expected": 27.0,
+              "coords": {
+                "lev": 3,
+                "col": 2
+              }
+            },
+            {
+              "variable": "axis_argument",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "col": 1
+              }
+            },
+            {
+              "variable": "axis_argument",
+              "time": 0.0,
+              "expected": 60.0,
+              "coords": {
+                "col": 2
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 9.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 12.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 16.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 7.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 10.5,
+              "coords": {
+                "lev": 3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

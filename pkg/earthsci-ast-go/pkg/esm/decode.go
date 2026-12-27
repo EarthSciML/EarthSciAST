@@ -53,15 +53,16 @@ func UnmarshalExpression(data []byte) (Expression, error) {
 	// keep their int/float shape.
 	var decoded struct {
 		ExprNode
-		Origin  *templateOrigin `json:"__esm_template_origin"`
-		Applied appliedNames    `json:"__esm_applied_names"`
+		Origin   *templateOrigin `json:"__esm_template_origin"`
+		Argument bool            `json:"__esm_template_argument"`
+		Applied  appliedNames    `json:"__esm_applied_names"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("expression must be number, string, or object: %w", err)
 	}
-	decoded.origin, decoded.applied = decoded.Origin, decoded.Applied
+	decoded.origin, decoded.argument, decoded.applied = decoded.Origin, decoded.Argument, decoded.Applied
 
 	return normalizeExprNode(decoded.ExprNode)
 }

@@ -951,3 +951,23 @@ func TestTextLoadedMountResolvesCouplingTransform(t *testing.T) {
 		})
 	}
 }
+
+// A binding holds shared subtrees, so marking the arrays it computes reads each
+// one once: 60 doublings would otherwise never finish.
+func TestMarkArgumentArraysReadsSharedSubtreesOnce(t *testing.T) {
+	array := map[string]any{"op": "faq", "args": []any{}, "output_idx": []any{"l"}, "expr": "l"}
+	var arg any = map[string]any{"op": "+", "args": []any{array, 1.0}}
+	for range 60 {
+		arg = map[string]any{"op": "+", "args": []any{arg, arg}}
+	}
+	marked, changed := markArgumentArrays(arg, expandMemo{})
+	if !changed {
+		t.Fatal("the computed array was not marked")
+	}
+	for range 61 {
+		marked = marked.(map[string]any)["args"].([]any)[0]
+	}
+	if marked.(map[string]any)[templateArgumentKey] != true || array[templateArgumentKey] != nil {
+		t.Fatalf("marked %v, original %v", marked, array)
+	}
+}

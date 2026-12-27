@@ -215,7 +215,7 @@ type expandMemoEntry struct {
 // shapes of the component being expanded), marks the root of each expansion with
 // its templateOrigin.
 func expandAllMarked(node any, named map[string]any, scope string, shapeEnv map[string][]string) (any, error) {
-	e := expander{named: named, scope: scope, shapeEnv: shapeEnv, memo: expandMemo{}}
+	e := expander{named: named, scope: scope, shapeEnv: shapeEnv, memo: expandMemo{}, marks: expandMemo{}}
 	out, _, err := e.expand(node)
 	return out, err
 }
@@ -225,6 +225,8 @@ type expander struct {
 	scope    string
 	shapeEnv map[string][]string
 	memo     expandMemo
+	// marks holds the answers of markArgumentArrays.
+	marks expandMemo
 }
 
 func (e *expander) expand(node any) (any, bool, error) {
@@ -276,8 +278,25 @@ func (e *expander) expand(node any) (any, bool, error) {
 				}
 			}
 			// Splice the references as written, so what holds one in the body can
-			// record its origin. Their expansions are in the memo.
-			body, err := expandApply(n, e.named, e.scope)
+			// record its origin. Their expansions are in the memo. An argument that
+			// computes an array goes in expanded, with that array marked.
+			spliced := n
+			if bindings, _ := newnode["bindings"].(map[string]any); e.shapeEnv != nil {
+				var nb map[string]any
+				for _, k := range sortedKeys(bindings) {
+					if marked, ch := markArgumentArrays(bindings[k], e.marks); ch {
+						if nb == nil {
+							nb = cloneMapAny(n["bindings"].(map[string]any))
+						}
+						nb[k] = marked
+					}
+				}
+				if nb != nil {
+					spliced = cloneMapAny(n)
+					spliced["bindings"] = nb
+				}
+			}
+			body, err := expandApply(spliced, e.named, e.scope)
 			if err != nil {
 				return nil, false, err
 			}

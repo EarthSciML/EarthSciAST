@@ -77,8 +77,10 @@ from .esm_types import (
     is_named_transform,
 )
 from .expr_walk import (
+    faq_axes,
     fresh_loops,
     index_arg_loop,
+    is_reduction,
     iter_children,
     iter_free_names,
     lift_loops,
@@ -5287,11 +5289,17 @@ def _lift_rhs_to_cell(
     var_shapes: dict[str, list[str]],
     grid: _LiftGrid,
     elementwise: bool = True,
+    applied: bool = False,
 ) -> Expr:
     """Rewrite a scalar (merged reaction + operator) RHS into its per-cell form
     over the lift grid. Each spatial-operator ``makearray`` becomes
-    ``index(makearray, loops…)`` (its region values already index per cell);
-    ``index`` and ``faq`` nodes carry their own indexing and are left untouched.
+    ``index(makearray, loops…)`` (its region values already index per cell). An
+    array-valued ``faq`` over named index sets, written out or the value of a
+    definition, is read at the cell like a variable over them. Any other ``faq``
+    and an ``index`` carry their own indexing and are left untouched, except in
+    the expansion of a definition (``applied``): there the body and filter of a
+    reduction and the subscripts of an ``index`` are read per cell too (esm-spec
+    §9.6.11).
 
     A bare reference to a lifted species becomes ``index(species, loops…)``. A
     bare reference to a variable with a declared shape is gathered per cell by
@@ -5322,8 +5330,23 @@ def _lift_rhs_to_cell(
             # otherwise a per-cell gather would read the stencil out of bounds.
             ma = replace(expr, output_idx=list(grid.loops))
             return ExprNode(op="index", args=[ma, *grid.loops])
-        if expr.op in ("index", "faq"):
-            return expr
+        applied = applied or expr.template_origin is not None
+
+        def read(a: Expr, names: set[str] = arrayvars) -> Expr:
+            return _lift_rhs_to_cell(a, names, var_shapes, grid, True, applied)
+
+        if expr.op == "faq":
+            produced = faq_axes(expr)
+            if produced and elementwise:
+                return _lift_gather_shaped(expr, produced, grid, elementwise)
+            if not (applied and is_reduction(expr)):
+                return expr
+            free = arrayvars - set(expr.ranges or {})
+            return replace(expr, expr=read(expr.expr, free), filter=read(expr.filter, free))
+        if expr.op == "index":
+            if not applied:
+                return expr
+            return replace(expr, args=[expr.args[0], *(read(a) for a in expr.args[1:])])
         if expr.op in _LIFT_WHOLE_ARRAY_OPS:
             name = next((n for n in walk_once(expr) if isinstance(n, str) and n in arrayvars), None)
             if name is not None:
@@ -5335,14 +5358,16 @@ def _lift_rhs_to_cell(
                 )
             return expr
         inner = _lift_is_elementwise(expr)
-        new_args = [_lift_rhs_to_cell(a, arrayvars, var_shapes, grid, inner) for a in expr.args]
+        new_args = [
+            _lift_rhs_to_cell(a, arrayvars, var_shapes, grid, inner, applied) for a in expr.args
+        ]
         return replace(expr, args=new_args)
     return expr
 
 
-def _lift_gather_shaped(name: str, shape: list[str], grid: _LiftGrid, elementwise: bool) -> Expr:
-    """Gather the shaped variable ``name`` at the current cell of the lift grid,
-    by index-set name (esm-spec §4.3.4).
+def _lift_gather_shaped(name: Expr, shape: list[str], grid: _LiftGrid, elementwise: bool) -> Expr:
+    """Gather the array ``name``, a shaped variable or a ``faq``, at the current
+    cell of the lift grid, by index-set name (esm-spec §4.3.4).
 
     Each declared axis is read at the loop whose index set it names, so a
     SUBSET of the grid's index sets replicates along the others and a permuted
@@ -5367,7 +5392,7 @@ def _lift_gather_shaped(name: str, shape: list[str], grid: _LiftGrid, elementwis
 
     def mismatch(why: str) -> DimensionPromotionError:
         return DimensionPromotionError(
-            f"pointwise lift: {name!r} (shape {list(shape)!r}) cannot be read per "
+            f"pointwise lift: {str(name)!r} (shape {list(shape)!r}) cannot be read per "
             f"cell on the grid {list(grid.axes)!r} that species {grid.species!r} is "
             f"lifted to: {why} (esm-spec §4.3.4)"
         )

@@ -346,7 +346,8 @@ private def putField (items : Values) (key : String) (value : Json) : Values :=
   else items ++ [(key, value)]
 
 /-- The field the applied view adds to an expansion's root: `read`, the arguments
-its body reads in value positions, and `unread`, those it never reads. It is not
+its body reads in value positions, and `unread`, those it never reads. Either may be
+empty: the field also says that the node is an application's expansion. It is not
 part of the document format, and `Adapter.Flatten` removes it. -/
 def applicationField : String := "$application"
 
@@ -483,7 +484,6 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         let free := (read.filter fun name => (views.lookup name).isNone).eraseDups
         let read := select "read" read.contains ++ free.map .str
         let unread := select "unread" (!named.contains ·)
-        if read.isEmpty && unread.isEmpty then return view
         let application := Json.obj [("read", .arr read), ("unread", .arr unread)]
         match view.tree with
         | .obj expansion =>

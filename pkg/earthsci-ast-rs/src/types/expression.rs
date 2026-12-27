@@ -1033,16 +1033,13 @@ pub struct ExpressionNode {
     #[serde(default, rename = "__esm_template_origin", skip_serializing)]
     pub template_origin: Option<String>,
 
-    /// Flatten provenance, never on the wire: how many of the calls around
-    /// this node that flattening wrote out as their expansions
-    /// ([`Self::template_origin`]) it is the root of an argument of, the
-    /// innermost first; more than one where a definition passes its own
-    /// argument on. The elementwise lift reads an array a call was given and
-    /// one its definition computes differently, and the expansion alone does
-    /// not tell them apart. Some(0) marks an argument supplied by a
-    /// definition to another call in the same root expansion.
+    /// Flatten provenance, never on the wire: this node is the root of an
+    /// argument of a call that flattening wrote out as its expansion
+    /// ([`Self::template_origin`]). The elementwise lift reads an array a call
+    /// was given and one its definition computes differently, and the expansion
+    /// alone does not tell them apart.
     #[serde(skip)]
-    pub template_argument: Option<usize>,
+    pub template_argument: bool,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

@@ -496,6 +496,10 @@ mutable struct OpExpr <: ASTExpr
     #           template application, so a shaped read an author wrote by hand
     #           is never lifted.
     template_origin::Union{String, Nothing}
+    # `template_argument` — `true` at the root of an argument of a call that
+    #           flattening wrote out as its expansion: the lift reads an array a
+    #           call was given and one its definition computes differently.
+    template_argument::Union{Bool, Nothing}
 
     OpExpr(
         op::String, args::Vector{ASTExpr};
@@ -510,7 +514,8 @@ mutable struct OpExpr <: ASTExpr
         id = nothing,
         distinct = nothing, key = nothing,
         bindings = nothing,
-        expect_cadence = nothing, attrs = nothing, template_origin = nothing
+        expect_cadence = nothing, attrs = nothing, template_origin = nothing,
+        template_argument = nothing
     ) =
         _new_typed(
         OpExpr, op, args, wrt, dim, int_var, lower, upper, output_idx, expr_body, reduce,
@@ -518,7 +523,7 @@ mutable struct OpExpr <: ASTExpr
         regions, values, shape, perm, axis, fn, name, value, units,
         join, filter, join_gates,
         id, distinct, key, bindings,
-        expect_cadence, attrs, template_origin
+        expect_cadence, attrs, template_origin, template_argument
     )
 end
 
