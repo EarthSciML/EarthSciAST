@@ -1192,6 +1192,23 @@ function _lift_prepend_faq(cell, node, lifted_ranges)
     return out
 end
 
+# A reference to an array that fills several cells of `region` in an operator
+# model's equation, as the `faq` of its elements there; any other value as it is.
+function _lift_region_reference(cell, filling, region, loops)
+    (cell.placement !== nothing && cell.refs !== nothing && _is_apply_node(filling)) || return filling
+    decl = get(cell.refs.registry, string(_raw_get(filling, "name", "")), nothing)
+    body = decl === nothing ? nothing : _raw_get(decl, "body", nothing)
+    _lift_array_valued(body) || return filling
+    all(b -> length(b) == 2 && all(x -> x isa Integer, b), region) || return filling
+    rank = _lift_op(body) == "faq" ? length(_lift_output_slots(body)) : length(first(body["regions"]))
+    wide = [d for (d, b) in enumerate(region) if first(b) != last(b)]
+    axes = rank == length(region) ? eachindex(region) : wide
+    length(axes) == rank || return filling
+    ranges = OrderedDict{String, Any}(l => Any[b...] for (l, b) in zip(loops, region))
+    subscripts = Any[_lift_expr("+", loops[d], 1 - first(region[d])) for d in axes]
+    return _lift_faq(_lift_index(filling, subscripts), Any[loops...], ranges)
+end
+
 function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, used)
     lift_bounds = map(values(lifted_ranges)) do range
         axis = range["from"]
@@ -1214,6 +1231,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
         # An empty region stays empty with the lift axes prepended; its value is
         # never read (esm-spec §4.3.2), so it is not lifted.
         _makearray_region_empty(region) && return 0
+        filling = _lift_region_reference(cell, filling, region, fresh)
         outputs = _lift_op(filling) == "faq" ? _lift_outputs(filling) : String[]
         if !isempty(outputs)
             filling = _lift_uncaptured_faq(filling, cell.own_loops)
@@ -1566,14 +1584,70 @@ function _lift_whole_body(bcell, body, bound)
 end
 
 # The placement in a twin's body: its array parameters `lifted` have the axes of
-# the variables that `bindings` gives them.
-function _lift_param_placement(cell, lifted, bindings, bound)
+# the variables that `bindings` gives them, or those in `computed`.
+function _lift_param_placement(cell, lifted, bindings, bound, computed = Dict{String, Vector{Int}}())
     cell.placement === nothing && return nothing
     axes = Dict{String, Vector{Int}}(
-        p => cell.placement.axes[_lift_var(cell, bindings[p], bound)] for p in lifted
+        p => get(() -> cell.placement.axes[_lift_var(cell, bindings[p], bound)], computed, p) for p in lifted
     )
     foreign = Set{String}(p for p in lifted if _lift_is_foreign(cell, bindings[p]))
     return _LiftPlacement(axes, foreign)
+end
+
+# The computed array `v` that an operator model's equation passes to a
+# definition, for every cell at once: `v` with the lift axes after its own, and
+# its placement. Nothing in a mounted component, or when `v` reads a loop.
+function _lift_computed_array(cell, v, bound)
+    refs = cell.refs::_LiftRefs
+    n = length(cell.lift_loops)
+    (cell.placement !== nothing && v isa AbstractDict && n > 0) || return nothing
+    names = _lift_raw_free(refs, v)
+    (isdisjoint(names, bound) && isdisjoint(names, cell.own_loops)) || return nothing
+    if _lift_op(v) == "faq" && !isempty(_lift_outputs(v)) && length(_lift_outputs(v)) == length(_lift_output_slots(v))
+        array = _lift_indexed_faq(cell, v, bound)
+        own = _lift_outputs(v)
+    else
+        own_axes = _lift_elementwise_axes(cell, v)
+        (own_axes === nothing || isempty(own_axes)) && return nothing
+        used = union!(_mount_lift_names!(Set{String}(), v), cell.lift_loops)
+        own = _fresh_loops(used, length(own_axes))
+        at = _mount_lift_cell(
+            cell.shapes, cell.path, cell.lift_loops, own, own_axes, cell.where, cell.index_sets;
+            refs, cell.params, cell.value_params, cell.ctx, cell.stored_variables, cell.placement, cell.target
+        )
+        ranges = OrderedDict{String, Any}(l => _lift_range(a) for (l, a) in zip(own, own_axes))
+        array = _lift_faq(_lift_at_cell(at, v, bound), Any[own...], ranges)
+    end
+    # The array reads no loop of the equation, so its cell has loops of its own.
+    used = union!(_mount_lift_names!(Set{String}(), array), cell.lift_loops)
+    loops = _fresh_loops(used, n)
+    array = _lift_substitute(array, Dict{String, Any}(zip(cell.lift_loops, loops)))
+    array["output_idx"] = Any[own..., loops...]
+    ranges = OrderedDict{String, Any}(string(k) => r for (k, r) in pairs(_lift_ranges(array)))
+    for (l, axis) in zip(loops, refs.axes)
+        ranges[l] = _lift_range(axis)
+    end
+    array["ranges"] = ranges
+    return array, Int[1:length(own); -(1:n)]
+end
+
+# The axes of an elementwise expression of variables, or nothing for any other.
+function _lift_elementwise_axes(cell, e)
+    e isa AbstractString || e isa AbstractDict || return String[]
+    if e isa AbstractString
+        (e in cell.params || e in cell.value_params) && return nothing
+        key = _mount_lift_resolve(cell.shapes, cell.path, e)
+        return key === nothing ? nothing : cell.shapes[key]
+    end
+    op = _lift_op(e)
+    (op isa AbstractString && _is_scalar_op(op)) || return nothing
+    axes = String[]
+    for arg in e["args"]
+        more = _lift_elementwise_axes(cell, arg)
+        more === nothing && return nothing
+        union!(axes, more)
+    end
+    return axes
 end
 
 function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
@@ -1592,6 +1666,7 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
     b = _raw_get(node, "bindings", OrderedDict())
     arr = _lift_array_params(refs, name)
     lifted_arr = String[]
+    computed = Dict{String, Vector{Int}}()
     nb = OrderedDict{String, Any}()
     for p in params
         v = _raw_get(b, p, p)
@@ -1603,7 +1678,10 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
             elseif !_lift_reads_component(cell, v, bound)
                 nb[p] = v
             else
-                _mount_lift_fail(cell.where, "cannot pass a computed array to '$name' per cell")
+                array = _lift_computed_array(cell, v, bound)
+                array === nothing && _mount_lift_fail(cell.where, "cannot pass a computed array to '$name' per cell")
+                nb[p], computed[p] = array
+                push!(lifted_arr, p)
             end
         else
             nb[p] = _lift_at_cell(cell, v, bound, memo)
@@ -1630,7 +1708,7 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         bounds = _lift_caller_bounds(cell, v, bound)
         bounds === nothing || (param_bounds[p] = bounds)
     end
-    placement = _lift_param_placement(cell, lifted_arr, nb, bound)
+    placement = _lift_param_placement(cell, lifted_arr, nb, bound, computed)
     key = (
         name, sort(lifted_arr), own_axes, cell.path, whole, cell.stored_variables === refs.initial_storage,
         param_bounds, placement === nothing ? nothing : placement.axes,

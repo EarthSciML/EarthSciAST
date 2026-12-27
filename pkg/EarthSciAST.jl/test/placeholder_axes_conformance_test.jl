@@ -23,6 +23,39 @@ function _pa_flatten(file)
     return flat, String[string(r.message) for r in logs]
 end
 
+# The operators in the JSON expression `e` and the definitions it references.
+function _pa_read!(ops, names, e)
+    if e isa AbstractDict
+        op = get(e, "op", nothing)
+        op isa AbstractString && push!(ops, op)
+        op == "apply_operator" && push!(names, e["name"])
+        foreach(x -> _pa_read!(ops, names, x), values(e))
+    elseif e isa AbstractVector
+        foreach(x -> _pa_read!(ops, names, x), e)
+    end
+    return ops, names
+end
+_pa_read(e) = _pa_read!(String[], String[], e)
+
+# No equation holds the expansion of a definition, and states with the same axes
+# reference the same definitions.
+function _pa_check_references(flat, expected)
+    json(e) = EarthSciAST.serialize_expression(e)
+    held, _ = _pa_read(flat.template_registry)
+    for op in expected.only_in_definitions
+        @test op in held
+        @test all(eq -> !(op in first(_pa_read(Any[json(eq.lhs), json(eq.rhs)]))), flat.equations)
+    end
+    referenced(name) = last(_pa_read(json(only(eq for eq in flat.equations if _pa_target(json(eq.lhs)) == name).rhs)))
+    for group in expected.same_definitions
+        names = referenced.(group)
+        @test !isempty(first(names))
+        @test allequal(names)
+    end
+    return
+end
+_pa_target(lhs) = lhs isa AbstractString ? lhs : _pa_target(lhs["op"] == "faq" ? lhs["expr"] : first(lhs["args"]))
+
 @testset "conformance: the axes of _var" begin
     @test "julia" in _PA_MANIFEST.bindings_required
     @test !isempty(_PA_MANIFEST.cases) && !isempty(_PA_MANIFEST.refusals)
@@ -42,6 +75,7 @@ end
                 @test variables[String(name)].shape == String.(shape)
             end
             @test case.warning === nothing ? isempty(messages) : startswith(only(messages), case.warning)
+            haskey(case, :references) && _pa_check_references(flat, case.references)
             results = run_inline_tests(file)
             @test !isempty(results)
             for r in results
