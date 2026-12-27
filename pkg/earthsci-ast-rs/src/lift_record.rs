@@ -70,6 +70,12 @@ pub struct LiftedCell {
     /// parameter not listed has no source per cell (its value is its
     /// `default` or its `update`) and may be held once.
     pub inputs: IndexMap<String, CellInput>,
+    /// The observed unknowns of those components that this record leaves out,
+    /// from every system: each reads the time derivative of a state that the
+    /// host adds terms to, which is known neither here nor in the host, and
+    /// nothing in the document reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     /// One cell, flattened: no equation names a lift axis, and operator
     /// references are still references.
     pub system: Box<FlattenedSystem>,
@@ -565,19 +571,21 @@ fn stand_in_equations(component: &str, model: &mut Model, unknowns: &[(String, b
 
 /// Take the zeros of [`stand_in_equations`] out of `flat`. A state that an
 /// operator of the host adds to keeps its equation, with the operator's terms
-/// alone, and a state in `applied` keeps the zero if it has no other term; every
-/// other unknown of `components` leaves. Returns the states that stay.
+/// alone, and a state in `applied` or `started`, which the host gives a start
+/// value, keeps the zero if it has no other term; every other unknown of `components` leaves. Returns the states that stay.
 fn take_zeros(
     flat: &mut FlattenedSystem,
     components: &IndexMap<String, Vec<(String, bool)>>,
     applied: &[AppliedOperators],
+    started: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, FlattenError> {
     let states: HashMap<&str, bool> = components
         .values()
         .flatten()
         .map(|(name, state)| (name.as_str(), *state))
         .collect();
-    let mut kept: BTreeSet<String> = applied.iter().flat_map(|a| a.states.clone()).collect();
+    let mut kept = started;
+    kept.extend(applied.iter().flat_map(|a| a.states.clone()));
     let stand_ins: BTreeSet<&str> = applied.iter().map(|a| a.state.as_str()).collect();
     let flags = std::mem::take(&mut flat.equation_lifted);
     let equations = std::mem::take(&mut flat.equations);
@@ -725,6 +733,93 @@ fn derivative_reads(v: &Value, rhs: bool, out: &mut BTreeSet<String>) {
         Value::Array(items) => items.iter().for_each(|x| derivative_reads(x, rhs, out)),
         _ => {}
     }
+}
+
+/// Every string in `v`, and every key.
+fn each_string<'v>(v: &'v Value, f: &mut impl FnMut(&'v str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(items) => items.iter().for_each(|x| each_string(x, f)),
+        Value::Object(o) => o.iter().for_each(|(key, x)| {
+            f(key);
+            each_string(x, f);
+        }),
+        _ => {}
+    }
+}
+
+/// Takes out of the lifted component `name`, onto which a component that is
+/// not lifted is composed, the observed unknowns that read the time derivative
+/// of a state, themselves or through others, and returns them. None is taken
+/// where something else reads one of them: the caller then refuses the read.
+fn take_unread_derivatives(name: &str, model: &mut Model, whole: &Value) -> Vec<String> {
+    let system = &whole["models"][name];
+    let prefix = format!("{name}.");
+    let equations = system["equations"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let before = taken.len();
+        for eq in equations {
+            let Some(lhs) = eq["lhs"].as_str().filter(|x| !x.contains('.')) else {
+                continue;
+            };
+            let mut derivatives = BTreeSet::new();
+            derivative_reads(&eq["rhs"], true, &mut derivatives);
+            let mut reads = !derivatives.is_empty();
+            each_string(&eq["rhs"], &mut |s| {
+                reads |= taken.contains(s.strip_prefix(&prefix).unwrap_or(s));
+            });
+            if reads {
+                taken.insert(lhs);
+            }
+        }
+        if taken.len() == before {
+            break;
+        }
+    }
+    let defines = |eq: &Value| eq["lhs"].as_str().is_some_and(|x| taken.contains(x));
+    // What the component itself reads, by either name. A test of it runs it alone.
+    let mut own: Vec<&Value> = Vec::new();
+    for (key, block) in system.as_object().into_iter().flatten() {
+        match key.as_str() {
+            "tests" | "examples" => {}
+            "equations" => own.extend(equations.iter().filter(|e| !defines(e))),
+            "variables" => own.extend(block.as_object().into_iter().flat_map(|v| v.values())),
+            _ => own.push(block),
+        }
+    }
+    let mut read = false;
+    for block in own {
+        each_string(block, &mut |s| {
+            read |= taken.contains(s.strip_prefix(&prefix).unwrap_or(s));
+        });
+    }
+    // What the others read, by the scoped name.
+    let full: BTreeSet<String> = taken.iter().map(|x| format!("{prefix}{x}")).collect();
+    for (section, block) in whole.as_object().into_iter().flatten() {
+        let systems = block.as_object().filter(|_| section == "models");
+        let others: Vec<&Value> = match systems {
+            Some(systems) => {
+                let others = systems.iter().filter(|(other, _)| *other != name);
+                others.map(|(_, v)| v).collect()
+            }
+            None => vec![block],
+        };
+        for block in others {
+            each_string(block, &mut |s| read |= full.contains(s));
+        }
+    }
+    if read {
+        return Vec::new();
+    }
+    model.equations.retain(|eq| match &eq.lhs {
+        Expr::Variable(x) => !taken.contains(x.as_str()),
+        _ => true,
+    });
+    model.variables.retain(|x, _| !taken.contains(x.as_str()));
+    full.into_iter().collect()
 }
 
 /// The components an entry names.
@@ -880,6 +975,27 @@ fn written_owners(system: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Take the start values that the equations `ic(name) = …` of `system` give
+/// variables of the components `over` out of it, into `out`.
+fn take_starts(system: &mut Value, over: &HashMap<&str, &[String]>, out: &mut BTreeSet<String>) {
+    if let Some(equations) = system.get_mut("equations").and_then(Value::as_array_mut) {
+        equations.retain(|eq| {
+            let name = eq["lhs"]["args"][0].as_str().filter(|n| n.contains('.'));
+            match name.filter(|n| eq["lhs"]["op"] == "ic" && over.contains_key(owner(n))) {
+                Some(name) => {
+                    out.insert(name.to_string());
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+    let subsystems = system.get_mut("subsystems").and_then(Value::as_object_mut);
+    for system in subsystems.into_iter().flat_map(|s| s.values_mut()) {
+        take_starts(system, over, out);
+    }
+}
+
 /// Flatten a document that records lifts: the host with
 /// [`FlattenedSystem::lifted`] filled in.
 pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
@@ -892,7 +1008,20 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     let mut plain = file.clone();
     plain.lifted_mounts.clear();
     let mut whole = crate::serialize::document_value(&plain).map_err(render)?;
-    let mut models = file.models.clone().unwrap_or_default();
+    // Each side has a part of the tendency of a state that a component of the
+    // host is composed onto, so neither has the state's whole derivative.
+    let mut left_out: Vec<String> = Vec::new();
+    let targets = file.coupling.iter().flatten();
+    let targets: BTreeSet<&str> = targets.filter_map(|e| composed_onto(e, &over)).collect();
+    for name in targets {
+        if let Some(model) = plain.models.as_mut().and_then(|m| m.get_mut(name)) {
+            left_out.extend(take_unread_derivatives(name, model, &whole));
+        }
+    }
+    if !left_out.is_empty() {
+        whole = crate::serialize::document_value(&plain).map_err(render)?;
+    }
+    let mut models = plain.models.clone().unwrap_or_default();
     // A lifted reaction system stands among the models by what the others see
     // of it; its cell holds it as authored.
     for (name, system) in file.reaction_systems.iter().flatten() {
@@ -935,7 +1064,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     let mut host_coupling: Vec<CouplingEntry> = Vec::new();
     let mut cell_coupling: Vec<Vec<CouplingEntry>> = vec![Vec::new(); groups.len()];
     // The lifted components that an operator of the host is composed onto.
-    let mut composed: IndexMap<String, Vec<(String, bool)>> = IndexMap::new();
+    let mut composed: BTreeSet<String> = BTreeSet::new();
     // Of those entries, the ones whose operator is written for `_var`.
     let mut for_placeholder: Vec<(usize, String, String)> = Vec::new();
     for (i, entry) in file.coupling.iter().flatten().enumerate() {
@@ -948,7 +1077,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
                 CouplingEntry::VariableMap { .. } => host_coupling.push(entry.clone()),
                 _ if composed_onto(entry, &over).is_some() => {
                     let component = composed_onto(entry, &over).expect("checked");
-                    composed.insert(component.to_string(), Vec::new());
+                    composed.insert(component.to_string());
                     if let CouplingEntry::OperatorCompose { systems, .. } = entry
                         && reads_placeholder(&whole["models"][&systems[1]])
                     {
@@ -970,24 +1099,41 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
         }
     }
 
-    // A component outside reads a lifted one; it does not define its
-    // variables, initialize them or change them at an event.
+    // A component outside reads a lifted one and may give its states their
+    // start values; it does not define its variables or change them at an event.
+    let mut started = BTreeSet::new();
     for name in models.keys().filter(|n| !over.contains_key(n.as_str())) {
         let mut defined = BTreeSet::new();
-        written_owners(&whole["models"][name], &mut defined);
+        let mut system = whole["models"][name].clone();
+        take_starts(&mut system, &over, &mut started);
+        written_owners(&system, &mut defined);
         if let Some(lifted) = defined.iter().find(|c| over.contains_key(c.as_str())) {
             return Err(unsupported(format!(
-                "'{name}' defines, initializes or changes a variable of '{lifted}', a component \
-                 whose lift is recorded; the recorded form does not accept that yet"
+                "'{name}' defines or changes a variable of '{lifted}', a component whose lift is recorded; the recorded form does not accept that yet"
             )));
         }
     }
 
     let mut applied: Vec<AppliedOperators> = Vec::new();
-    if !composed.is_empty() {
+    // The lifted components whose states the host has too, with their unknowns.
+    let mut shared_with: IndexMap<String, Vec<(String, bool)>> = IndexMap::new();
+    if !composed.is_empty() || !started.is_empty() {
         let unknowns = crate::flatten::component_unknowns(&plain)?;
-        for (component, entry) in &mut composed {
-            entry.clone_from(&unknowns[component]);
+        for component in composed
+            .iter()
+            .map(String::as_str)
+            .chain(started.iter().map(|x| owner(x)))
+        {
+            shared_with.insert(component.to_string(), unknowns[component].clone());
+        }
+        if let Some(x) = started.iter().find(|x| {
+            let state = (x.to_string(), true);
+            !unknowns[owner(x)].contains(&state)
+        }) {
+            return Err(unsupported(format!(
+                "a component that is not lifted gives '{x}' a start value, and it is no ODE \
+                 state of its component"
+            )));
         }
         for (at, target, operator) in for_placeholder {
             let system = &whole["models"][&operator];
@@ -1034,8 +1180,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
             }
             systems[0] = component;
         }
-        // Each side has a part of such a state's tendency, so neither can say
-        // what its whole derivative is.
+        // What still reads the whole derivative of such a state is read itself.
         let systems = [&whole["models"], &whole["reaction_systems"]];
         let systems = systems.iter().filter_map(|block| block.as_object());
         let coupling = json!({"coupling": file.coupling});
@@ -1047,13 +1192,13 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
             let mut read = BTreeSet::new();
             derivative_reads(system, false, &mut read);
             if let Some(x) = read.iter().find(|x| {
-                composed.contains_key(owner(x))
-                    || composed.contains_key(name) && !models.contains_key(owner(x))
+                composed.contains(owner(x))
+                    || composed.contains(name) && !models.contains_key(owner(x))
             }) {
                 return Err(unsupported(format!(
                     "'{name}' reads the time derivative of '{x}', a state of a lifted component \
-                     that a component which is not lifted is composed onto; the recorded form \
-                     has no place where the whole derivative is known"
+                     that a component which is not lifted also advances; the recorded form has \
+                     no place where the whole derivative is known"
                 )));
             }
         }
@@ -1092,7 +1237,7 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
             })
             .collect();
         let mut model = stand_in_model(vars);
-        if let Some(unknowns) = composed.get(&lift.component) {
+        if let Some(unknowns) = shared_with.get(&lift.component) {
             stand_in_equations(&lift.component, &mut model, unknowns);
         }
         host_models.insert(lift.component.clone(), model);
@@ -1275,8 +1420,8 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
         }
     }
     let mut shared = BTreeSet::new();
-    if !composed.is_empty() {
-        shared = take_zeros(&mut flat, &composed, &applied)?;
+    if !shared_with.is_empty() {
+        shared = take_zeros(&mut flat, &shared_with, &applied, started.clone())?;
     }
     flat.applied = applied;
     for map in [
@@ -1288,23 +1433,34 @@ pub(crate) fn flatten_recorded(file: &EsmFile) -> Result<FlattenedSystem, Flatte
     }
 
     for ((axes, members), coupling) in groups.iter().zip(cell_coupling) {
-        let cell = flatten_cell(
+        let mut cell = flatten_cell(
             &plain, &models, axes, members, coupling, &whole, &own, &seen, &over, &sources,
         )?;
-        check_composed_states(&cell, &composed, &shared)?;
+        check_shared_states(&cell, &shared_with, &shared, &started)?;
+        let own = left_out
+            .iter()
+            .filter(|x| members.iter().any(|m| m == owner(x)));
+        cell.left_out = own.cloned().collect();
         flat.lifted.push(cell);
     }
     Ok(flat)
 }
 
-/// The couplings inside the cell leave the composed components the ODE states
-/// the operators of the host were matched with: none is merged away, and none
+/// The couplings inside the cell leave the components `composed`, whose states
+/// the host has too, the ODE states the host was given: none is merged away, and none
 /// becomes one.
-fn check_composed_states(
+fn check_shared_states(
     cell: &LiftedCell,
     composed: &IndexMap<String, Vec<(String, bool)>>,
     shared: &BTreeSet<String>,
+    started: &BTreeSet<String>,
 ) -> Result<(), FlattenError> {
+    let mut starts = cell.system.field_ics.iter().map(|(name, _)| name);
+    if let Some(name) = starts.find(|name| started.contains(*name)) {
+        return Err(unsupported(format!(
+            "'{name}' has a start value of its component and one of a component that is not lifted"
+        )));
+    }
     let states: BTreeSet<&str> = composed
         .values()
         .flatten()
@@ -1534,6 +1690,7 @@ fn flatten_cell(
         components: members.to_vec(),
         variables,
         inputs,
+        left_out: Vec::new(),
         system: Box::new(system),
         document: Box::new(document),
     })

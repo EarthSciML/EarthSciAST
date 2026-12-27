@@ -763,6 +763,44 @@ fn an_operator_is_held_once_for_all_the_states() {
     assert!(!alone.state_variables.contains_key("Chem.a"));
 }
 
+/// A component that is not lifted may give the lifted states their start
+/// values: the host has those states, with their `ic` equations, whether or not
+/// a component is composed onto them.
+#[test]
+fn the_host_may_give_the_start_values() {
+    let mut doc = transported();
+    let ic = |name: &str| json!({"lhs": {"op": "ic", "args": [name]}, "rhs": "Start.k"});
+    doc["models"]["Start"] = json!({
+        "variables": {"k": {"type": "parameter", "units": "1", "shape": ["lev"], "default": 0.25}},
+        "equations": [ic("Chem.b")]
+    });
+    for composed in [true, false] {
+        if !composed {
+            doc["coupling"] = json!([]);
+            doc["models"].as_object_mut().unwrap().remove("Wind");
+        }
+        let flat = flatten_transported(&doc, &transported_column()).unwrap();
+        let started: Vec<&str> = flat.field_ics.iter().map(|(x, _)| x.as_str()).collect();
+        assert_eq!(started, ["Chem.b"]);
+        assert_eq!(flat.state_variables.contains_key("Chem.a"), composed);
+        assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
+        assert!(flat.lifted[0].system.field_ics.is_empty());
+    }
+
+    let mut both = transported_column();
+    let own = json!({"lhs": {"op": "ic", "args": ["b"]}, "rhs": 3.0});
+    both["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(own);
+    let refusal = flatten_transported(&doc, &both).unwrap_err();
+    assert!(refusal.contains("start value"), "{refusal}");
+
+    doc["models"]["Start"]["equations"] = json!([ic("Chem.r")]);
+    let refusal = flatten_transported(&doc, &transported_column()).unwrap_err();
+    assert!(refusal.contains("no ODE state"), "{refusal}");
+}
+
 /// Operator models composed onto the same states share the state that stands
 /// for `_var`, so one reads another's intermediate of the same state. An
 /// intermediate exists once, by its authored name.
@@ -945,6 +983,24 @@ fn a_term_over_the_whole_field_is_refused_where_it_cannot_be_kept() {
         .as_array_mut()
         .unwrap()
         .push(json!({"lhs": "s", "rhs": {"op": "D", "args": ["a"], "wrt": "t"}}));
+    // Nothing reads `s`, so the record leaves it out; a reader of it refuses.
+    let flat = flatten_transported(&transported(), &column).unwrap();
+    assert_eq!(flat.lifted[0].left_out, ["Chem.s"]);
+    assert!(!flat.lifted[0].variables.contains_key("Chem.s"));
+    assert!(
+        !flat.lifted[0]
+            .system
+            .observed_variables
+            .contains_key("Chem.s")
+    );
+    let mut doc = transported();
+    doc["models"]["Seen"] = json!({
+        "variables": {"v": {"type": "unknown", "units": "1/s", "shape": ["x", "y", "lev"]}},
+        "equations": [{"lhs": "v", "rhs": "Chem.s"}]
+    });
+    refused(&doc, &column, "'Chem' reads the time derivative of 'a'");
+    column["models"]["Chem"]["equations"][0]["rhs"] = json!({"op": "+", "args": ["s", "a"]});
+    column["models"]["Chem"]["equations"][1]["rhs"] = json!({"op": "*", "args": ["r", 2.0]});
     refused(
         &transported(),
         &column,
