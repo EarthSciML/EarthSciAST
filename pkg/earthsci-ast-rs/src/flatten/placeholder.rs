@@ -1076,7 +1076,13 @@ fn follow_merges_skips_unaffected_blocks() {
         IndexMap::from([("B₊y".into(), "A₊x".into())]),
     ] {
         // No block lookup is needed unless a state in this expansion changes.
-        let renames = follow_merges(&mut expansions, &made, &mut []).unwrap();
+        let renames = follow_merges(
+            &mut expansions,
+            &mut OperatorModels::default(),
+            &made,
+            &mut [],
+        )
+        .unwrap();
         assert!(renames.is_empty());
         assert_eq!(expansions[0].states, ["A₊x"]);
     }
