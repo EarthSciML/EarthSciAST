@@ -418,7 +418,7 @@ function serialize_esm_file(file::EsmFile)::Dict{String, Any}
     )
 
     if file.models !== nothing
-        result["models"] = Dict(k => serialize_model(v) for (k, v) in file.models)
+        result["models"] = OrderedDict(k => serialize_model(v) for (k, v) in file.models)
     end
     if file.reaction_systems !== nothing
         result["reaction_systems"] = Dict(k => serialize_reaction_system(v) for (k, v) in file.reaction_systems)
