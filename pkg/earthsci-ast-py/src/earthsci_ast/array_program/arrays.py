@@ -164,7 +164,7 @@ def extents(lowering: Lowering, e: Expr, scope: Scope) -> Shape:
     if not isinstance(e, ExprNode):
         return ()
     if e.op == "const":
-        return np.shape(e.value)
+        return np.asarray(e.value).shape
     if e.op == "faq":
         from .reductions import output_ranges
 
@@ -339,7 +339,8 @@ def _scalar_element(
 
     joined = extents(lowering, e, scope)
     op = _broadcast_op(lowering, e) if e.op == "broadcast" else e.op
-    lowered = apply_scalar(lowering, op, [operand(arg) for arg in e.args], scope)
+    within = lowering.operand_scope(e, scope)
+    lowered = apply_scalar(lowering, op, [operand(arg) for arg in e.args], within)
     return lowering.fit(lowering.materialize(lowered, scope), scope.box)
 
 

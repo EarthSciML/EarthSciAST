@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial, reduce
 from math import prod
 from typing import TYPE_CHECKING, NoReturn
@@ -16,9 +16,9 @@ from ..esm_types import ExprNode, is_aggregate_op
 from ..expr_walk import iter_free_names
 from ..simulation_array import rule_label
 from ..sympy_bridge import SimulationError
-from .constants import ConstantEvaluator, evaluate_observeds, fixed_observeds
+from .constants import ConstantEvaluator, begin_observeds
 from .expressions import Lowering
-from .names import StateLayout, order_live_observeds, state_blocks
+from .names import StateLayout, blocks_of, element_type_of
 from .nodes import (
     Affine,
     ArrayProgram,
@@ -26,7 +26,6 @@ from .nodes import (
     AxisPosition,
     Box,
     Gather,
-    InputSignature,
     IntegerValue,
     Output,
     OutsideRange,
@@ -70,33 +69,31 @@ def lower_system(
     lowering = Lowering(prepared, plan_target(target, prepared), evaluate)
     equations = prepared.driver_equations if options.derivatives else []
     roots = [e for eq in equations for e in (eq.lhs, eq.rhs)]
-    live, _ = order_live_observeds(prepared, lowering.names, [*roots, *options.observeds])
-    fixed = fixed_observeds(lowering)
-    evaluate_observeds(lowering, [name for name in live if name in fixed])
+    live = begin_observeds(lowering, [*roots, *options.observeds])
     for name in live:
         lowering.variable(name)
-    written: list[Output | _Scattered] = []
-    for eq in equations:
-        with lowering.rule_scope(rule_label(eq)):
-            written.append(_lower_derivative(lowering, eq))
-    outputs = _join_scattered(lowering, written)
+    outputs = lower_derivatives(lowering, equations)
     for name in options.observeds:
         value = lowering.variable(name)
         shape = lowering.builder.shape_of(value)
         outputs.append(Output("observed", name, value, tuple((0, n) for n in shape)))
     program = lowering.builder.finish(
         target,
-        InputSignature(
-            state=state_blocks(prepared.state_names, prepared.shapes, options.layout),
-            parameters=lowering.names.parameters,
-            forcing=lowering.names.forcing,
-            baked_parameters=tuple(sorted(lowering.baked_parameters)),
-        ),
+        lowering.signature(blocks_of(prepared, prepared.state_names, options.layout)),
         outputs,
         rules=[*(f"observed {name}" for name in live), *(rule_label(eq) for eq in equations)],
     )
     verify(program)
     return program
+
+
+def lower_derivatives(lowering: Lowering, equations: Sequence[FlattenedEquation]) -> list[Output]:
+    """The boxes of the derivatives that ``equations`` write."""
+    written: list[Output | _Scattered] = []
+    for eq in equations:
+        with lowering.rule_scope(rule_label(eq)):
+            written.append(_lower_derivative(lowering, eq))
+    return _join_scattered(lowering, written)
 
 
 @dataclass(frozen=True)
@@ -119,7 +116,8 @@ def _join_scattered(lowering: Lowering, written: Sequence[Output | _Scattered]) 
         blocks = tuple(
             (w.box, w.value) for w in written if isinstance(w, Output) and w.name == name
         )
-        value = builder.broadcast(builder.constant(0.0), shape)
+        zero = builder.constant(0.0, element_type_of(lowering.prepared, name))
+        value = builder.broadcast(zero, shape)
         if blocks:
             value = builder.add(Assemble(shape, blocks))
         for w in written:
@@ -135,10 +133,12 @@ def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output | _Sc
     lhs = eq.lhs
     if not isinstance(lhs, ExprNode) or not _derivative_targets(lhs):
         lowering.refuse("its left-hand side is not a derivative")
-    scope = Scope()
+    # The right-hand side is computed in the precision of the state.
+    state = next(iter(_derivative_targets(lhs)), "")
+    scope = Scope(element_type=element_type_of(lowering.prepared, state))
     body = lhs
     if is_aggregate_op(lhs.op):
-        scope = _output_scope(lowering, lhs)
+        scope = _output_scope(lowering, lhs, scope)
         body = lhs.expr if isinstance(lhs.expr, ExprNode) else lhs
     target = body.args[0] if body.op == "D" and body.args else None
     if isinstance(target, str) and not scope.symbols:
@@ -156,8 +156,8 @@ def _lower_derivative(lowering: Lowering, eq: FlattenedEquation) -> Output | _Sc
     return _place(lowering, name, subscripts, value, scope)
 
 
-def _output_scope(lowering: Lowering, lhs: ExprNode) -> Scope:
-    """The box and symbols of a ``faq`` left-hand side."""
+def _output_scope(lowering: Lowering, lhs: ExprNode, scope: Scope) -> Scope:
+    """``scope`` with the box and symbols of a ``faq`` left-hand side."""
     symbols = {}
     box = []
     for axis, symbol in enumerate(lhs.output_idx or []):
@@ -168,7 +168,7 @@ def _output_scope(lowering: Lowering, lhs: ExprNode) -> Scope:
             lowering.refuse(f"the output axis '{symbol}' ranges over a ragged index set")
         box.append(found.count)
         symbols[symbol] = found.along(axis)
-    return Scope(tuple(box), symbols)
+    return replace(scope, box=tuple(box), symbols=symbols)
 
 
 def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Scope) -> ValueId:
@@ -179,7 +179,7 @@ def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Sc
         is_aggregate_op(eq.rhs.op)
         or set(scope.symbols).isdisjoint(iter_free_names(eq.rhs, seen=set()))
     ):
-        whole = Scope()
+        whole = Scope(element_type=scope.element_type)
         value = lowering.materialize(lowering.expression(eq.rhs, whole), whole)
         if not is_aggregate_op(eq.rhs.op) and lowering.builder.shape_of(value) not in (
             (),

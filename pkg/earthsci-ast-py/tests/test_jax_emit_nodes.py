@@ -340,7 +340,7 @@ def test_every_input_of_a_kernel() -> None:
         "forcing": builder.add(ReadForcing(0), ValueType((2, 2))),
         "time": builder.add(ReadTime(), ValueType(())),
         "step": builder.add(ReadStepSize()),
-        "constant": builder.constant(np.array([4, 5]), "int64"),
+        "constant": builder.constant(np.array([4.0, 5.0])),
     }
     kernel = _compile(builder, inputs, "kernel", values)
     u, z, p = np.arange(7.0), np.array([8.0, 9.0]), np.array([0.5, 0.25])
@@ -354,9 +354,9 @@ def test_every_input_of_a_kernel() -> None:
         "step": 0.1,
         "constant": [4, 5],
     }
-    assert found.keys() == expected.keys()
-    for name, value in expected.items():
-        np.testing.assert_array_equal(found[name], value)
+    # One vector, in the order of the outputs, each column-major.
+    packed = [np.asarray(value, dtype=float).ravel(order="F") for value in expected.values()]
+    np.testing.assert_array_equal(found, np.concatenate(packed))
 
 
 def test_the_read_only_state_of_a_derivative() -> None:
@@ -393,7 +393,8 @@ def test_where_a_tile_and_where_lanes_are() -> None:
         },
         LaneTarget(("x", "y"), 3, "per_lane"),
     )
-    cells = np.array([[0, 1, 2], [7, 8, 9]], np.int32)
+    # Cells count from one, positions in a program from zero.
+    cells = np.array([[1, 2, 3], [8, 9, 10]], np.int32)
     found = lanes(nothing, nothing, np.array([0.1, 0.2, 0.3]), (), cells).value
     np.testing.assert_array_equal(found["o"], np.array([7, 8, 9]), strict=True)
     np.testing.assert_array_equal(found["t"], [0.1, 0.2, 0.3])

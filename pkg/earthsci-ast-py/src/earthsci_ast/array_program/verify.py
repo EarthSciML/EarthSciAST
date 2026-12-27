@@ -107,6 +107,7 @@ def _verify_input(program: ArrayProgram, node: object, declared: ValueType) -> N
         )
     elif isinstance(node, ReadParameter):
         _require(0 <= node.slot < len(inputs.parameters), f"no such parameter: {node}")
+        _require(declared.shape == (), f"wrong shape for {node}")
     elif isinstance(node, ReadForcing):
         _require(0 <= node.slot < len(inputs.forcing), f"no such forcing slot: {node}")
         _require(declared.shape == inputs.forcing[node.slot].shape, f"wrong shape for {node}")
