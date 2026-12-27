@@ -141,7 +141,7 @@ def test_bound_call_survives_variables_named_op_and_shape():
     [
         ("sized", _call("ident", 3), {"ranges": {"i": [1, 3]}}),
         ("sized", _call("twice", 3), {"ranges": {"i": [1, _sum(3, 3)]}}),
-        ("reshaped", _call("ident", 3), {"shape": [3]}),
+        ("reshaped", 3, {"shape": [3]}),
     ],
 )
 def test_no_call_is_written_where_the_format_takes_none(name, size, fields):

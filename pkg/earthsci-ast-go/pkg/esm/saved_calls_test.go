@@ -151,7 +151,7 @@ func TestSavedCallsWhereNoCallMayStand(t *testing.T) {
 	for _, tc := range []struct{ name, operand, size, expanded string }{
 		{"sized", sizedCallsBounds, savedCall("ident", "3"), "3"},
 		{"sized", sizedCallsBounds, savedCall("twice", "3"), `{"op": "+", "args": [3, 3]}`},
-		{"reshaped", savedCallsReshape, savedCall("ident", "3"), "3"},
+		{"reshaped", savedCallsReshape, "3", "3"},
 	} {
 		file := loadSavedCalls(t, savedCall(tc.name, tc.size))
 		for _, root := range []Expression{

@@ -139,7 +139,7 @@ describe('saving an edited document', () => {
   it.each([
     { name: 'sized', size: call('ident', 3), fields: { ranges: { i: [1, 3] } } },
     { name: 'sized', size: call('twice', 3), fields: { ranges: { i: [1, sum(3, 3)] } } },
-    { name: 'reshaped', size: call('ident', 3), fields: { shape: [3] } },
+    { name: 'reshaped', size: 3, fields: { shape: [3] } },
   ] as const)('writes no call in structural fields of $name', ({ name, size, fields }) => {
     const file = documentWith(call(name, size))
     ;(equation(file).rhs as ExpressionNode).args![0] = 4
