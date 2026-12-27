@@ -425,7 +425,7 @@ function serialize_esm_file(file::EsmFile)::Dict{String, Any}
         result["reaction_systems"] = OrderedDict(k => serialize_reaction_system(v) for (k, v) in file.reaction_systems)
     end
     if file.data_sources !== nothing
-        result["data_sources"] = OrderedDict(k => serialize_data_source(v) for (k, v) in file.data_sources)
+        result["data_sources"] = Dict(k => serialize_data_source(v) for (k, v) in file.data_sources)
     end
     if file.enums !== nothing
         # esm-spec §9.3 — enum names map to objects mapping symbol → integer
