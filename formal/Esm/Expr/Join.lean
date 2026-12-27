@@ -51,7 +51,7 @@ def EnvelopeSource.names : EnvelopeSource → List String
   | .rectangle xmin ymin xmax ymax => [xmin, ymin, xmax, ymax]
   | .ring name => [name]
 
-private def EnvelopeSource.mapNames (f : String → String) : EnvelopeSource → EnvelopeSource
+def EnvelopeSource.mapNames (f : String → String) : EnvelopeSource → EnvelopeSource
   | .point x y => .point (f x) (f y)
   | .rectangle xmin ymin xmax ymax => .rectangle (f xmin) (f ymin) (f xmax) (f ymax)
   | .ring name => .ring (f name)

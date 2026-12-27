@@ -142,6 +142,39 @@
         ]
       }
     ],
+    "exact_quotient": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 7,
+            "instructions": 33
+          },
+          "passes": {
+            "fuse": 7,
+            "kept_reach": 19,
+            "shared_constants": 2,
+            "value_numbering": 10
+          },
+          "rules": [
+            "observed ExactQuotient.ceil_misses: const, taped",
+            "observed ExactQuotient.equal_misses: const, taped",
+            "observed ExactQuotient.floor_misses: const, taped",
+            "observed ExactQuotient.hours_reached: const, taped",
+            "observed ExactQuotient.log10_misses: const, taped",
+            "observed ExactQuotient.millis: const, taped",
+            "observed ExactQuotient.position: const, taped",
+            "observed ExactQuotient.powers: const, taped",
+            "observed ExactQuotient.subscript_misses: const, taped",
+            "observed ExactQuotient.whole_hours: const, taped",
+            "state derivative D(ExactQuotient.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "recent_hours",
+          "hours_after_the_epoch"
+        ]
+      }
+    ],
     "gamma_loggamma": [
       {
         "lowering": {
