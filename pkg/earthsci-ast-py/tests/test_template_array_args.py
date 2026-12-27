@@ -358,6 +358,25 @@ def test_unread_foreign_array_in_identity_definition(computed):
         esm_problem(doc, (0.0, 1.0), compiler="interpreter")
 
 
+def test_unread_nested_doubles_keep_one_record_per_computed_shape():
+    doc = _unread_param_doc(3)
+    model = doc["models"]["M"]
+    model["operators"]["double"] = {"params": ["p"], "body": {"op": "+", "args": ["p", "p"]}}
+    array = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "lev"}},
+        "expr": "i",
+    }
+    arg = {"op": "+", "args": [array, {**array, "expr": 1}]}
+    for _ in range(8):
+        arg = {"op": "apply_operator", "args": [], "name": "double", "bindings": {"p": arg}}
+    model["equations"][0]["rhs"]["bindings"]["a"] = arg
+    rhs = load_string(json.dumps(doc)).models["M"].equations[0].rhs
+    assert rhs.template_dead_shapes == [["<faq>", ["lev"]]]
+
+
 def test_pointwise_lift_shares_reduction_body_and_subscript():
     shared = ExprNode(op="+", args=["x", 1])
     body = ExprNode(op="index", args=["table", shared, shared])

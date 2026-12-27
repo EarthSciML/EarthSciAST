@@ -1100,6 +1100,8 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
 
     elementwise = scalar_fn_names() | {"ifelse"}
     out: list[list[Any]] = []
+    seen: set[tuple[int, frozenset[str]]] = set()
+    computed: set[tuple[str, ...]] = set()
 
     def walk(e: Any, bound: frozenset[str]) -> None:
         if isinstance(e, str):
@@ -1108,6 +1110,10 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
             return
         if not _is_object(e):
             return
+        key = (id(e), bound)
+        if key in seen:
+            return
+        seen.add(key)
         op = e.get("op")
         args = e.get("args") if _is_array(e.get("args")) else []
         if op == "index":
@@ -1119,7 +1125,9 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
                 from .expr_walk import faq_output_axes
 
                 if _is_object(ranges) and (axes := faq_output_axes(e["output_idx"], ranges)):
-                    out.append(["<faq>", axes])
+                    if tuple(axes) not in computed:
+                        computed.add(tuple(axes))
+                        out.append(["<faq>", axes])
                 return
             inner = bound | frozenset(ranges.keys() if _is_object(ranges) else ())
             for k in ("expr", "filter"):
