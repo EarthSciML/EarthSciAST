@@ -983,6 +983,82 @@
           "reason": "The build accepts the document; reading the variable fails with `scalar state or state-free scalar observed 'ramp' not found`, which names no code."
         }
       ]
+    },
+    {
+      "id": "index_of_a_gathered_number",
+      "path": "invalid/index_of_a_gathered_number.esm",
+      "model": "IndexOfAGatheredNumber",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_OP",
+        "binding_codes": {
+          "python": "E_TREEWALK_INDEX_ON_SCALAR",
+          "rust": "E_TREEWALK_INDEX_ON_SCALAR"
+        },
+        "reason": "`index(index(x, i), i)` subscripts the number `x[i]`, which has no axes (esm-spec §4.3.3, §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "jax"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The compiler declines the equation because the base has no axes, under its general code."
+        }
+      ]
+    },
+    {
+      "id": "index_of_a_loop_symbol",
+      "path": "invalid/index_of_a_loop_symbol.esm",
+      "model": "IndexOfALoopSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_OP",
+        "binding_codes": {
+          "python": "E_TREEWALK_INDEX_ON_SCALAR",
+          "rust": "E_TREEWALK_INDEX_ON_SCALAR"
+        },
+        "reason": "`index(i, i)` subscripts a loop symbol, a number with no axes (esm-spec §4.3.1, §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "jax"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The compiler declines the equation because the base has no axes, under its general code."
+        }
+      ]
     }
   ]
 }

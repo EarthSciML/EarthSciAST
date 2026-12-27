@@ -192,6 +192,7 @@ fn detect_indicator_count<'e>(spec: &ArrayOpSpec<'e>) -> Option<IndicatorCount<'
 }
 
 mod calls;
+mod cell_value;
 mod contraction;
 mod index;
 mod known;

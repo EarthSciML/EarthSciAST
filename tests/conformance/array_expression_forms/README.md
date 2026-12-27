@@ -30,6 +30,10 @@ Four forms name elements of an array without computing anything new:
 * a complete gather of a `makearray` outside its extent reads the zero ghost,
   0 (§4.3.3): `makearray_past_extent` reads position 3 above and position 0
   below a two-element array, singly and per cell.
+* a gather of an expression that also reads a loop symbol (§4.3.1, §4.3.3) reads
+  an array that is different at each cell: `index_of_cell_value` pins that the
+  subscripts choose an element of the arrays in it, while each number stays the
+  reading cell's own.
 * a `faq` on an equation's left-hand side binds its loop over the whole equation
   (§4.3), so `faq{k}(w[k]) ~ 2*k` needs no `faq` on the right-hand side, and a
   declared `k` is shadowed there: `left_hand_loop_symbols` (definitions, one and

@@ -37,6 +37,7 @@ from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
+from .cell_reads import CellReader, UnreadableCellError
 from .classification import faq_loop_symbols
 from .error_handling import (
     FLOAT_JOIN_KEY,
@@ -46,7 +47,7 @@ from .error_handling import (
 )
 from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode
-from .expr_walk import any_child, iter_children, iter_free_names, walk_once
+from .expr_walk import any_child, iter_children, iter_free_names, map_children, walk_once
 from .index_ranges import expand_range as _expand_range
 from .index_ranges import is_empty_region, makearray_extents, region_value_axes
 
@@ -214,6 +215,14 @@ class DocumentFaultError(NumpyInterpreterError):
 class ConstArrayOutOfRangeError(DocumentFaultError):
     """``E_TREEWALK_CONSTARRAY_OOB``: a const-array gather read outside an axis
     (CONFORMANCE_SPEC §5.5.5)."""
+
+
+class IndexOnScalarError(NumpyInterpreterError):
+    """``E_TREEWALK_INDEX_ON_SCALAR``: a subscript applied to a value with no
+    axes (CONFORMANCE_SPEC §7.1)."""
+
+    def __init__(self) -> None:
+        super().__init__("E_TREEWALK_INDEX_ON_SCALAR: index applied to scalar value")
 
 
 class FloatJoinKeyError(DocumentFaultError):
@@ -990,8 +999,11 @@ def _operand_frame(shape: Shape, rank: int, *, left: bool) -> Shape:
     return shape + padding if left else padding + shape
 
 
-def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
-    """Infer an operand's extents without executing its expression."""
+def _gather_operand_shape(
+    expr: Expr, ctx: EvalContext, faq_shape: Callable[[ExprNode], Shape | None] | None = None
+) -> Shape | None:
+    """Infer an operand's extents without executing its expression. ``faq_shape``
+    gives those of a ``faq`` with output axes, which are otherwise unknown."""
     if not isinstance(expr, ExprNode):
         if isinstance(expr, str):
             try:
@@ -1005,8 +1017,10 @@ def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
     if op in ("true", "false"):
         return ()
     if op == "index" and args:
-        base_shape = _gather_operand_shape(args[0], ctx)
-        if base_shape is not None and all(_gather_operand_shape(a, ctx) == () for a in args[1:]):
+        base_shape = _gather_operand_shape(args[0], ctx, faq_shape)
+        if base_shape is not None and all(
+            _gather_operand_shape(a, ctx, faq_shape) == () for a in args[1:]
+        ):
             return base_shape[len(args) - 1 :]
         return None
     if op == "reshape":
@@ -1014,7 +1028,7 @@ def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
         shape = tuple(n for n in declared if isinstance(n, int) and n >= 0)
         return shape if len(shape) == len(declared) else None
     if op == "transpose" and len(args) == 1:
-        shape = _gather_operand_shape(args[0], ctx)
+        shape = _gather_operand_shape(args[0], ctx, faq_shape)
         if shape is None:
             return None
         if expr.perm is None:
@@ -1025,7 +1039,7 @@ def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
     if op == "concat" and args:
         parts = []
         for arg in args:
-            shape = _gather_operand_shape(arg, ctx)
+            shape = _gather_operand_shape(arg, ctx, faq_shape)
             if shape is None:
                 return None
             parts.append(shape or (1,))  # Concat promotes scalar inputs to length one.
@@ -1045,10 +1059,12 @@ def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
             return None
     if op == "faq" and not any(isinstance(i, str) for i in expr.output_idx or ()):
         return ()
+    if op == "faq" and faq_shape is not None:
+        return faq_shape(expr)
     if op == "Pre" and len(args) == 1:
-        return _gather_operand_shape(args[0], ctx)
+        return _gather_operand_shape(args[0], ctx, faq_shape)
     if _cell_operator(expr) is not None:
-        shapes = [_gather_operand_shape(arg, ctx) for arg in args]
+        shapes = [_gather_operand_shape(arg, ctx, faq_shape) for arg in args]
         if all(s is not None for s in shapes):
             return _cell_output_shape([s for s in shapes if s is not None], op == "broadcast")
     return None
@@ -1467,10 +1483,24 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
         indexed_faq = isinstance(base, ExprNode) and base.op == "faq"
         zero_ghost = _computed_gather_base(base)
 
+        if arr_name is not None:
+
+            def f_index_of_name(ctx):
+                if arr_name in ctx.locals and np.ndim(ctx.locals[arr_name]) > 0:
+                    return _index_of_cell_value(expr, ctx)
+                idxs = [c(ctx) for c in idx_c]
+                if ctx.recur is not None and arr_name == ctx.recur.name:
+                    return ctx.recur.read(idxs)
+                name = _const_gather_name(arr_name, ctx)
+                return _gather_index(arr_c(ctx), idxs, name, ctx.const_array_boundaries)
+
+            return f_index_of_name
+        base_names = _free_names(base)
+
         def f_index(ctx):
+            if _reads_box(base_names, ctx):
+                return _index_of_cell_value(expr, ctx)
             idxs = [c(ctx) for c in idx_c]
-            if ctx.recur is not None and arr_name == ctx.recur.name:
-                return ctx.recur.read(idxs)
             if indexed_faq:
                 gathered = _gather_faq_over_box(base, idxs, ctx)
                 if gathered is not None:
@@ -1639,6 +1669,13 @@ def _const_gather_subscripts(
     return resolved
 
 
+def _index_count_error(count: int, arr_val: np.ndarray) -> NumpyInterpreterError:
+    """The fault of ``count`` subscripts that do not fit ``arr_val``."""
+    if arr_val.ndim == 0:
+        return IndexOnScalarError()
+    return NumpyInterpreterError(f"index got {count} indices for array of shape {arr_val.shape}")
+
+
 def _gather_index(
     arr_val: float | np.ndarray,
     idxs: list[float | np.ndarray],
@@ -1658,7 +1695,7 @@ def _gather_index(
         # Scalar passed through: if no indices, return it; otherwise that's an error.
         if not idxs:
             return float(arr_val)
-        raise NumpyInterpreterError("index applied to scalar value")
+        raise IndexOnScalarError
     if const_name is not None:
         idxs = _const_gather_subscripts(arr_val, idxs, const_name, boundaries)
     # Vectorized gather: at least one subscript is an ndarray (the stencil fast
@@ -1669,9 +1706,7 @@ def _gather_index(
     # (spatial_discretize._apply_makearray_bcs), so no stencil body reads out of bounds.
     if any(isinstance(i, np.ndarray) for i in idxs):
         if len(idxs) != arr_val.ndim:
-            raise NumpyInterpreterError(
-                f"index got {len(idxs)} indices for array of shape {arr_val.shape}"
-            )
+            raise _index_count_error(len(idxs), arr_val)
         # Per-subscript: rint → intp → 1-based→0-based. float64 ndarrays (the
         # overwhelmingly common case: bound ranges ± affine offsets) skip the
         # no-op asarray, and the -1 runs in place on the astype-owned copy —
@@ -1696,9 +1731,7 @@ def _gather_index(
     # 1-based -> 0-based.
     zero_idx = tuple(int(round(float(i))) - 1 for i in idxs)
     if len(zero_idx) > arr_val.ndim:
-        raise NumpyInterpreterError(
-            f"index got {len(zero_idx)} indices for array of shape {arr_val.shape}"
-        )
+        raise _index_count_error(len(zero_idx), arr_val)
     if (
         zero_ghost
         and len(zero_idx) == arr_val.ndim
@@ -1991,6 +2024,148 @@ def _gather_faq_over_box(
     return _gather_faq_value(closed, _eval_faq(closed, ctx), [*positions, *subscripts])
 
 
+def _free_names(expr: Expr) -> frozenset[str]:
+    """The names in ``expr`` that nothing in it binds: a ``faq`` binds its loop
+    symbols, and a ``makearray`` its ``output_idx``. Kept on the node."""
+    if not isinstance(expr, ExprNode):
+        return frozenset((expr,)) if isinstance(expr, str) else frozenset()
+    names = getattr(expr, "_free_names", None)
+    if names is None:
+        names = frozenset(iter_free_names(expr, seen=set()))
+        setattr(expr, "_free_names", names)
+    return names
+
+
+def _reads_box(names: frozenset[str], ctx: EvalContext) -> bool:
+    """Whether one of ``names`` is a loop symbol that a whole-box tier has bound
+    to an array of its values, one per cell."""
+    return not names.isdisjoint(ctx.locals) and any(
+        name in names and np.ndim(value) > 0 for name, value in ctx.locals.items()
+    )
+
+
+@dataclass
+class _CellRead:
+    """How ``index(base, …)`` reads a ``base`` that changes with the box, and the
+    facts that way of reading rests on."""
+
+    evaluate: Callable[[EvalContext], Any]
+    shapes: dict[str, Shape | None] = field(default_factory=dict)
+    faqs: list[tuple[ExprNode, Shape | None]] = field(default_factory=list)
+    bounds: dict[str, tuple[float, float] | None] = field(default_factory=dict)
+    zero_outside: dict[str, bool] = field(default_factory=dict)
+
+    def holds(self, ctx: EvalContext) -> bool:
+        return (
+            all(_name_shape_at_cell(name, ctx) == shape for name, shape in self.shapes.items())
+            and all(_faq_shape(faq, ctx) == shape for faq, shape in self.faqs)
+            and all(_box_bounds(name, ctx) == found for name, found in self.bounds.items())
+            and all(_zero_outside(name, ctx) == zero for name, zero in self.zero_outside.items())
+        )
+
+
+def _zero_outside(name: str, ctx: EvalContext) -> bool:
+    """Whether a gather of ``name`` reads 0 outside its extent (CONFORMANCE_SPEC
+    §5.5.5): not a const array's, nor a recurrence's own, which fault there."""
+    recurring = ctx.recur is not None and ctx.recur.name == name
+    return not recurring and name not in ctx.const_array_names
+
+
+def _name_shape_at_cell(name: str, ctx: EvalContext) -> Shape | None:
+    return () if name in ctx.locals else _gather_operand_shape(name, ctx)
+
+
+def _faq_shape(faq: ExprNode, ctx: EvalContext) -> Shape | None:
+    """The extents of the output symbols of ``faq``, where its ranges give them."""
+    extents = []
+    for symbol in faq.output_idx or []:
+        if not isinstance(symbol, str):
+            continue
+        try:
+            spec = _resolve_range_spec((faq.ranges or {})[symbol], ctx)
+        except (NumpyInterpreterError, KeyError):
+            return None
+        if isinstance(spec, _RaggedRange):
+            return None
+        extents.append(len(_expand_range(spec)))
+    return tuple(extents)
+
+
+def _box_bounds(name: str, ctx: EvalContext) -> tuple[float, float] | None:
+    values = ctx.locals.get(name)
+    if values is None or not np.size(values):
+        return None
+    return float(np.min(values)), float(np.max(values))
+
+
+def _index_of_cell_value(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
+    """``index(base, s…)`` where ``base`` reads a loop symbol of the box, so that
+    its value over the box holds each cell's number at that cell's own position
+    and is not the array the subscripts address (:mod:`.cell_reads`)."""
+    base = expr.args[0]
+    if isinstance(base, ExprNode) and base.op == "faq" and base.output_idx:
+        idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
+        gathered = _gather_faq_over_box(base, idxs, ctx)
+        if gathered is None:
+            raise NumpyInterpreterError(
+                f"index got {len(idxs)} indices for a faq over {base.output_idx}"
+            )
+        return gathered
+    read: _CellRead | None = getattr(expr, "_cell_read", None)
+    if read is None or not read.holds(ctx):
+        read = _compile_cell_read(expr, ctx)
+        setattr(expr, "_cell_read", read)
+    return read.evaluate(ctx)
+
+
+def _compile_cell_read(expr: ExprNode, ctx: EvalContext) -> _CellRead:
+    read = _CellRead(evaluate=lambda _ctx: None)
+    cell = replace(ctx, locals={name: 0 for name in ctx.locals})
+
+    def faq_shape(faq: ExprNode) -> Shape | None:
+        shape = _faq_shape(faq, ctx)
+        read.faqs.append((faq, shape))
+        return shape
+
+    def shape_of(e: Expr) -> Shape | None:
+        for name in _free_names(e):
+            read.shapes[name] = _name_shape_at_cell(name, ctx)
+        return _gather_operand_shape(e, cell, faq_shape)
+
+    def bounds(name: str) -> tuple[float, float] | None:
+        found = _box_bounds(name, ctx)
+        read.bounds[name] = found
+        return found
+
+    base, *subscripts = expr.args
+    if shape_of(base) == ():
+        raise IndexOnScalarError
+    reader = CellReader(shape_of, lambda e: _reads_box(_free_names(e), ctx), bounds, _cell_operator)
+    try:
+        element = reader.element(base, subscripts)
+    except UnreadableCellError as error:
+        raise NumpyInterpreterError(str(error)) from error
+    rewritten: dict[int, ExprNode] = {}
+
+    def zero_outside(e: Expr) -> Expr:
+        if not isinstance(e, ExprNode):
+            return e
+        found = rewritten.get(id(e))
+        if found is None:
+            found = map_children(e, zero_outside)
+            name = e.args[0] if e.op == "index" and e.args else None
+            if isinstance(name, str) and any(isinstance(s, ExprNode) for s in e.args[1:]):
+                read.zero_outside[name] = _zero_outside(name, ctx)
+                if read.zero_outside[name]:
+                    # A computed array expression, the gather of which reads 0 there.
+                    found.args[0] = ExprNode(op="+", args=[name])
+            rewritten[id(e)] = found
+        return found
+
+    read.evaluate = _compile_expr(zero_outside(element))
+    return read
+
+
 def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
     if not expr.args:
         raise NumpyInterpreterError("index requires at least 1 arg (the array)")
@@ -2004,19 +2179,20 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
     # document one ``is None`` test.
     if ctx.recur is not None and base == ctx.recur.name:
         return ctx.recur.read([eval_expr(a, ctx) for a in expr.args[1:]])
-    if (
-        isinstance(base, ExprNode)
-        and len(expr.args) > 1
-        and not _compiler.every_tier_off()
-        and _has_cell_conditional(base)
-    ):
-        return _compile_expr(expr)(ctx)
-    if isinstance(base, ExprNode) and base.op == "faq":
-        idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
-        gathered = _gather_faq_over_box(base, idxs, ctx)
-        if gathered is not None:
-            return gathered
-        return _gather_faq_value(base, eval_expr(base, ctx), idxs)
+    if isinstance(base, ExprNode):
+        if len(expr.args) > 1:
+            if _reads_box(_free_names(base), ctx):
+                return _index_of_cell_value(expr, ctx)
+            if not _compiler.every_tier_off() and _has_cell_conditional(base):
+                return _compile_expr(expr)(ctx)
+        if base.op == "faq":
+            idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
+            gathered = _gather_faq_over_box(base, idxs, ctx)
+            if gathered is not None:
+                return gathered
+            return _gather_faq_value(base, eval_expr(base, ctx), idxs)
+    elif base in ctx.locals and len(expr.args) > 1 and np.ndim(ctx.locals[base]) > 0:
+        return _index_of_cell_value(expr, ctx)
     arr_val = eval_expr(base, ctx)
     idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
     return _gather_index(
@@ -4812,6 +4988,8 @@ def _gather_faq_factor(
 ) -> np.ndarray | None:
     """Slice a plain gather along each of its named FAQ axes."""
     if len(set(syms)) != len(syms) or _const_gather_name(var, ctx) is not None:
+        return None
+    if var in sym_0based or var in ctx.locals:
         return None
     arr = _resolve_symbol(var, ctx)
     if not isinstance(arr, np.ndarray) or arr.ndim != len(syms):

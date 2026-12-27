@@ -53,6 +53,7 @@ from .numpy_interpreter import (
     _COMPILED_OPS,
     _SCALAR_FUNCS,
     EvalContext,
+    IndexOnScalarError,
     NumpyInterpreterError,
     _apply_atan2,
     _apply_bool_reduce,
@@ -62,10 +63,14 @@ from .numpy_interpreter import (
     _apply_not,
     _apply_pow,
     _compile_expr,
+    _computed_gather_base,
     _const_gather_name,
     _const_gather_subscripts,
+    _free_names,
     _gather_index,
     _has_cell_conditional,
+    _index_count_error,
+    _reads_box,
     _resolve_symbol,
     eval_expr,
 )
@@ -80,24 +85,27 @@ def _gather_hoisted(
     zi: tuple[np.ndarray, ...],
     const_name: str | None = None,
     boundaries: Mapping[str, Sequence[str]] | None = None,
+    spans: tuple[tuple[int, int], ...] | None = None,
 ) -> np.ndarray:
     """The vectorized branch of :func:`_gather_index` with the 0-based intp
     index tuple ``zi`` precomputed at codegen time (every subscript was
     constant-folded, and at least one is an ndarray). Identical values and
     identical errors: ``zi`` was produced by the same rint → intp → −1
-    conversion the per-call branch performs."""
+    conversion the per-call branch performs. ``spans`` holds the least and
+    greatest entry of each of ``zi`` for the gather of a computed array, whose
+    cells outside the array read 0."""
     if not isinstance(arr_val, np.ndarray):
         # _gather_index's scalar branch with a non-empty subscript list.
-        raise NumpyInterpreterError("index applied to scalar value")
+        raise IndexOnScalarError
     if const_name is not None:
         idxs = [z + 1 for z in zi]
         resolved = _const_gather_subscripts(arr_val, idxs, const_name, boundaries)
         if resolved is not idxs:
             zi = tuple(np.asarray(z, dtype=np.intp) - 1 for z in resolved)
     if len(zi) != arr_val.ndim:
-        raise NumpyInterpreterError(
-            f"index got {len(zi)} indices for array of shape {arr_val.shape}"
-        )
+        raise _index_count_error(len(zi), arr_val)
+    if spans is not None and any(lo < 0 or hi >= n for (lo, hi), n in zip(spans, arr_val.shape)):
+        return np.asarray(_gather_index(arr_val, [z + 1 for z in zi], zero_ghost=True))
     return arr_val[zi]
 
 
@@ -117,6 +125,7 @@ _BASE_NS: dict[str, Any] = {
     "_apply_bool_reduce": _apply_bool_reduce,
     "_apply_not": _apply_not,
     "_apply_minmax": _apply_minmax,
+    "_reads_box": _reads_box,
 }
 
 
@@ -137,6 +146,8 @@ class _Emitter:
         self.sym_vars: dict[str, str] = {}
         self.const_names: dict[int, str] = {}
         self.static_memo: dict[int, bool] = {}
+        #: The names the bases of the emitted gathers read.
+        self.base_names: set[str] = set()
         # Constant folding evaluates the SAME compiled closures the interpreter
         # runs, once, against a context whose only content is the box binding —
         # a static subtree by construction touches nothing else.
@@ -266,21 +277,28 @@ class _Emitter:
             if not args:
                 return ("dyn", self.delegate(expr))
             base = args[0]
+            base_names = _free_names(base)
             if len(args) > 1 and (
-                _has_cell_conditional(base) or (isinstance(base, ExprNode) and base.op == "faq")
+                not base_names.isdisjoint(self.env)
+                or _has_cell_conditional(base)
+                or (isinstance(base, ExprNode) and base.op == "faq")
             ):
-                # The compiled gather selects a conditional cell and closes an
-                # indexed FAQ over captured loop axes before evaluating its base.
+                # The compiled gather selects a conditional cell, closes an
+                # indexed FAQ over captured loop axes, and moves the subscripts
+                # of any other base that reads a box symbol to the arrays in it.
                 var = self.fresh("t")
                 self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
                 self.sym_vars.clear()
                 return ("dyn", var)
+            if len(args) > 1:
+                self.base_names |= base_names
             arr = self.emit(args[0])
             subs = [self.emit(a) for a in args[1:]]
             var = self.fresh("t")
             # Resolved per call like the closure tier: whether a NAMED base is a
             # const array is a property of the context that runs the body.
             cname = f"_const_gather_name({self.intern(args[0])}, ctx)"
+            zero_ghost = _computed_gather_base(base)
             if not subs:
                 self.line(f"{var} = _gather_index({self.ref(arr)}, [])")
             elif all(k == "const" for k, _ in subs):
@@ -295,22 +313,26 @@ class _Emitter:
                         z = np.rint(i).astype(np.intp)
                         z -= 1
                         zi.append(z)
+                    spans = None
+                    if zero_ghost and all(z.size for z in zi):
+                        spans = tuple((int(z.min()), int(z.max())) for z in zi)
                     self.line(
                         f"{var} = _gather_hoisted({self.ref(arr)}, "
-                        f"{self.intern(tuple(zi))}, {cname}, ctx.const_array_boundaries)"
+                        f"{self.intern(tuple(zi))}, {cname}, ctx.const_array_boundaries, {spans})"
                     )
                 else:
                     # All-scalar constant subscripts: the scalar branch (with
                     # its partial-index semantics) is cheap; keep it verbatim.
                     self.line(
                         f"{var} = _gather_index({self.ref(arr)}, "
-                        f"{self.intern(list(vals))}, {cname}, ctx.const_array_boundaries)"
+                        f"{self.intern(list(vals))}, {cname}, ctx.const_array_boundaries, "
+                        f"{zero_ghost})"
                     )
             else:
                 items = ", ".join(self.ref(p) for p in subs)
                 self.line(
                     f"{var} = _gather_index({self.ref(arr)}, [{items}], "
-                    f"{cname}, ctx.const_array_boundaries)"
+                    f"{cname}, ctx.const_array_boundaries, {zero_ghost})"
                 )
             self.release(arr, *subs)
             return ("dyn", var)
@@ -448,9 +470,14 @@ def compile_box_body(
                 return lambda ctx: const_arr.copy()
             const_val = ref
             return lambda ctx: const_val
-        src = (
-            "def _boxfn(ctx):\n" + "".join(f"    {ln}\n" for ln in em.lines) + f"    return {ref}\n"
-        )
+        lines = em.lines
+        if em.base_names:
+            # An enclosing box may have bound a name some gather reads its base
+            # from; only the compiled closure reads such a base cell by cell.
+            em.ns["_base_names"] = frozenset(em.base_names)
+            em.ns["_closure"] = _compile_expr(body)
+            lines = ["if _reads_box(_base_names, ctx): return _closure(ctx)", *lines]
+        src = "def _boxfn(ctx):\n" + "".join(f"    {ln}\n" for ln in lines) + f"    return {ref}\n"
         code = compile(src, "<ess-numpy-codegen>", "exec")
         exec(code, em.ns)
         return em.ns["_boxfn"]
