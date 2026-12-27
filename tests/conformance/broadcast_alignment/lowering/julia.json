@@ -1172,18 +1172,19 @@
             ]
           },
           "passes": {
-            "interning": 7
+            "interning": 8
           },
           "rules": [
             "observed SplitDefinitionScalarOperand.declared: output_compiled",
             "observed SplitDefinitionScalarOperand.defined: output_compiled",
+            "observed SplitDefinitionScalarOperand.doubled: output_compiled",
             "observed SplitDefinitionScalarOperand.joined: output_compiled",
             "observed SplitDefinitionScalarOperand.parameter: output_compiled",
             "observed SplitDefinitionScalarOperand.reduced: output_compiled",
             "observed SplitDefinitionScalarOperand.turned: output_compiled"
           ],
           "structure": {
-            "n_obs_inlined": 10
+            "n_obs_inlined": 12
           }
         },
         "tests": [

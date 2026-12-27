@@ -156,30 +156,60 @@
     {
       "test_id": "cells",
       "assertion_idx": 26,
-      "variable": "turned[1]",
+      "variable": "doubled[1]",
       "actual": 10.0
     },
     {
       "test_id": "cells",
       "assertion_idx": 27,
+      "variable": "doubled[2]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "doubled[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "doubled[4]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "doubled[5]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "turned[1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
       "variable": "turned[2]",
       "actual": 20.0
     },
     {
       "test_id": "cells",
-      "assertion_idx": 28,
+      "assertion_idx": 33,
       "variable": "turned[3]",
       "actual": 30.0
     },
     {
       "test_id": "cells",
-      "assertion_idx": 29,
+      "assertion_idx": 34,
       "variable": "turned[4]",
       "actual": 40.0
     },
     {
       "test_id": "cells",
-      "assertion_idx": 30,
+      "assertion_idx": 35,
       "variable": "turned[5]",
       "actual": 0.0
     }

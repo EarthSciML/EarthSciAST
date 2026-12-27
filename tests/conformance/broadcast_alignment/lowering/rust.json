@@ -919,26 +919,29 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 2,
-            "instructions": 4
+            "groups": 3,
+            "instructions": 6
           },
           "passes": {
-            "fuse": 2,
-            "kept_reach": 36,
+            "fuse": 3,
+            "kept_reach": 43,
             "shared_constants": 3,
-            "value_numbering": 7
+            "value_numbering": 8
           },
           "rules": [
             "observed SplitDefinitionScalarOperand.declared: const, taped",
             "observed SplitDefinitionScalarOperand.defined: const, taped",
+            "observed SplitDefinitionScalarOperand.doubled: const, taped",
             "observed SplitDefinitionScalarOperand.half: const, taped",
             "observed SplitDefinitionScalarOperand.joined: const, taped",
             "observed SplitDefinitionScalarOperand.pair: const, taped",
             "observed SplitDefinitionScalarOperand.parameter: const, taped",
             "observed SplitDefinitionScalarOperand.reduced: const, taped",
             "observed SplitDefinitionScalarOperand.s: const, taped",
+            "observed SplitDefinitionScalarOperand.src: const, taped",
             "observed SplitDefinitionScalarOperand.total: const, taped",
-            "observed SplitDefinitionScalarOperand.turned: const, taped"
+            "observed SplitDefinitionScalarOperand.turned: const, taped",
+            "observed SplitDefinitionScalarOperand.twice: const, taped"
           ]
         },
         "tests": [
