@@ -479,14 +479,14 @@ class _CellReader:
         done: dict[int, Expr] = {}
         for array in _arrays(rhs):
             reads = _reads(array, self.name)
-            if array is not rhs and not reads and not self.varies_with_cell(array):
-                # The subscript changes at each sweep cell, but its base does not.
-                done[id(array)] = self.element(replace(array, shared_operand=True), cell)
-                continue
-            element = self.inlined(array, cell)
+            independent = not reads and not self.varies_with_cell(array)
+            element = None if independent and array is not rhs else self.inlined(array, cell)
             if element is not None:
                 done[id(array)] = element
-            elif reads or self.varies_with_cell(array):
+            elif independent:
+                # The subscript changes at each sweep cell, but its base does not.
+                done[id(array)] = self.element(replace(array, shared_operand=True), cell)
+            else:
                 what = f"'{self.name}'" if reads else "the left-hand side's symbols"
                 raise UnsupportedConstructError(
                     "indexed definition",
@@ -687,6 +687,13 @@ def _selected(part: _Part, pieces: list[_Piece], values: dict[int, Expr], cell: 
         if len(ordered) != stride:
             continue
         residue = _node("-", z, _node("*", stride, _node("floor", _node("/", z, stride))))
+
+        # Literal arms form a single constant operand. Keep expressions lazy:
+        # an unselected arm may read a recurrence cell that is not ready yet.
+        entries = [values[ordered[k]] for k in range(stride)]
+        if all(isinstance(v, (int, float)) for v in entries):
+            table = ExprNode(op="const", args=[], value=entries, shared_operand=True)
+            return _node("index", table, _shift(residue, 1))
 
         def select(lo: int, hi: int) -> Expr:
             if hi == lo + 1:

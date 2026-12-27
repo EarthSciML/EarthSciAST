@@ -306,6 +306,11 @@ function _value_at(t::_PieceLeaf, cell, values)::ASTExpr
         quotient = OpExpr("/", ASTExpr[cell[d], IntExpr(stride)])
         base = OpExpr("*", ASTExpr[IntExpr(stride), OpExpr("floor", ASTExpr[quotient])])
         residue = OpExpr("-", ASTExpr[cell[d], base])
+        # Literal arms can be gathered directly. Other arms may require lazy evaluation.
+        if all(i -> values[i] isa Union{IntExpr, NumExpr}, ids)
+            table = OpExpr("const", ASTExpr[]; value = Any[values[i].value for i in ids])
+            return OpExpr("index", ASTExpr[table, OpExpr("+", ASTExpr[residue, IntExpr(1)])])
+        end
         return _by_residue(residue, ids, 1, stride, values)
     end
     # A cell of the part that is no other piece's is the last one's.

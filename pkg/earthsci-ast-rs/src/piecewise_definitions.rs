@@ -756,7 +756,23 @@ impl Part {
                             "*",
                             vec![Expr::Integer(stride), op("floor", vec![quotient])],
                         );
-                        return by_residue(&op("-", vec![z, base]), &ids, 0, values);
+                        let residue = op("-", vec![z, base]);
+                        // Only literal arms can be gathered without evaluating inactive arms.
+                        if ids
+                            .iter()
+                            .all(|i| matches!(values[i], Expr::Integer(_) | Expr::Number(_)))
+                        {
+                            let entries =
+                                ids.iter().map(|i| serde_json::json!(values[i])).collect();
+                            let table = Expr::operator(ExpressionNode {
+                                op: "const".into(),
+                                value: Some(serde_json::Value::Array(entries).into()),
+                                ..Default::default()
+                            });
+                            let position = op("+", vec![residue, Expr::Integer(1)]);
+                            return op("index", vec![table, position]);
+                        }
+                        return by_residue(&residue, &ids, 0, values);
                     }
                 }
                 // A cell of the box that is no other piece's is the last one's.
