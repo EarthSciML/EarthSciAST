@@ -1404,18 +1404,17 @@ fn scalar_sweep_validates_forcing_only_at_load() {
     assert_eq!(super::exec::FORCING_CHECKS.get(), 0);
 }
 
+/// XLA takes a recurrence that reads a forcing only inside a branch.
 #[cfg(feature = "xla")]
 #[test]
-fn xla_refuses_conditional_forcing_before_packing() {
+fn xla_accepts_a_forcing_read_only_inside_a_branch() {
     for cut in [1.6, 1e6] {
         let compiled = conditional_forcing(5, 7, cut);
         for checked in [false, true] {
-            let err = super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
-                .expect_err("the feed cannot defer a forcing fault");
-            assert!(
-                err.to_string().contains("conditional forcing checks"),
-                "{err}"
-            );
+            super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
+                .unwrap_or_else(|e| panic!("cut {cut} checked {checked}: {e}"));
         }
+        super::xla_emit::emit_rhs_checked(&compiled, &HashSet::new())
+            .unwrap_or_else(|e| panic!("cut {cut}: {e}"));
     }
 }
