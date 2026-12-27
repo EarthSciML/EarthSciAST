@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "SplitDefinitionOffsetLast",
-    "description": "Two equations with indexed left-hand sides define `w` between them, over [1, 2] and then [3, 5]. They cover it exactly once, so the system balances (esm-spec §4.9.4), but an indexed definition is run as the definition of the whole array (CONFORMANCE_SPEC §5.36.2), and the frame starting at 1 does not have its extent: the build refuses with array_shape_mismatch, as in `split_definition_offset_first`.",
+    "description": "The equations of split_definition_offset_first in the other order: the array is the same (esm-spec §6.3.1).",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]

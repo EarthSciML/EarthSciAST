@@ -1,0 +1,86 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "loop_named_by_parameter",
+    "description": "`over(p, v)` integrates `p v` over the name passed for `v`. The body of `outer` passes the name `k` for it, and its own parameter for `p`, so the variable `k` passed to `outer` lands in that loop (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "q": "k"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "over": {
+          "params": [
+            "p",
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "p",
+                  "v"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          }
+        },
+        "outer": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "over",
+            "bindings": {
+              "p": "q",
+              "v": "k"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -177,7 +177,7 @@ def extents(lowering: Lowering, e: Expr, scope: Scope) -> Shape:
     if e.op == "index":
         return of_args[0][len(of_args) - 1 :] or next((s for s in of_args[1:] if s), ())
     if e.op == "transpose":
-        return tuple((*of_args[0], 1)[axis] for axis in _permutation(lowering, e, len(of_args[0])))
+        return tuple(of_args[0][axis] for axis in _permutation(lowering, e, len(of_args[0])))
     if e.op == "concat":
         axis = e.axis or 0
         first = list(of_args[0] or (1,))
@@ -314,8 +314,7 @@ def _transpose_element(
     rank = len(extents(lowering, e.args[0], scope))
     source = [Affine(1)] * rank
     for form, axis in zip(forms, _permutation(lowering, e, rank)):
-        if axis < rank:
-            source[axis] = form
+        source[axis] = form
     return read_element(lowering, e.args[0], source, scope)
 
 
@@ -549,10 +548,9 @@ def lower_reshape(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
 
 
 def _permutation(lowering: Lowering, e: ExprNode, rank: int) -> tuple[int, ...]:
-    """The operand's axis that each axis of a transposed array is. A vector
-    becomes a row: its first axis is one past those of the operand."""
+    """The operand's axis that each axis of a transposed array is."""
     if e.perm is None:
-        return tuple(reversed(range(rank))) if rank != 1 else (1, 0)
+        return tuple(reversed(range(rank)))
     if sorted(e.perm) != list(range(rank)):
         lowering.refuse(f"{list(e.perm)} is not a permutation of {rank} axes")
     return tuple(e.perm)
@@ -566,8 +564,6 @@ def lower_transpose(lowering: Lowering, e: ExprNode, scope: Scope) -> Lowered:
     x = _array(lowering, _only_operand(lowering, e), scope)
     shape = builder.shape_of(x)
     permutation = _permutation(lowering, e, len(shape))
-    if len(permutation) > len(shape):
-        return Lowered(builder.reshape(x, (1, *shape)))
     if permutation == tuple(range(len(shape))):
         return Lowered(x)
     return Lowered(builder.add(Transpose(x, permutation)))

@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "SplitDefinitionOffsetFirst",
-    "description": "Two equations with indexed left-hand sides define `w` between them, over [3, 5] and then [1, 2]. They cover it exactly once, so the system balances (esm-spec §4.9.4), but an indexed definition is run as the definition of the whole array (CONFORMANCE_SPEC §5.36.2), and the frame starting at 1 does not have its extent: the build refuses with array_shape_mismatch. The assertions pin what the equations say; the answer this replaces was 0, 0, 3, 4, 5, the first equation alone.",
+    "description": "Two equations with indexed left-hand sides define `w` between them, [3, 5] first and [1, 2] second. Together they cover it once (esm-spec §4.9.4), so they are one array (esm-spec §6.3.1), whichever comes first.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]

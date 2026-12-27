@@ -226,12 +226,18 @@ def stack_recurrence_groups(
     for comp in _sccs(deps):
         if len(comp) < 2:
             continue
-        if not all(_frame(rhs_of[m]) is not None for m in comp):
-            continue
         if not all(_reads_through_index(rhs_of[u], v) for u in comp for v in deps[u] if v in comp):
             continue
         if not any(_reads_offset(rhs_of[u], v) for u in comp for v in comp):
             continue
+        for m in names:
+            if m in comp and _frame(rhs_of[m]) is None:
+                raise RecurrenceError(
+                    "recurrence_unsupported_form",
+                    f"'{m}' is a member of a recurrence group, but its definition is not one "
+                    "`faq` over its cell frame, so the group cannot be swept cell by cell "
+                    "(esm-spec §4.3.1.1, §4.3.1.2).",
+                )
         groups.append(_order_within_cell([n for n in names if n in comp], rhs_of, isets))
     if not groups:
         return observed_eqs

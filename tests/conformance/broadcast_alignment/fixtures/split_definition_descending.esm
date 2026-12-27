@@ -1,0 +1,767 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionDescending",
+    "description": "Pieces over descending ranges (esm-spec §6.3.1). A left-hand side `faq{k in [5, -1, 2]}(w[k])` writes the same cells as an ascending one: `k` names the cell written, so a value given in terms of `k` does not depend on the direction (`symbol`, `whole`, `shifted`, `stepped`, `reads`, `recurrence`). An array aligns by position with the cells in the order written, so its first element goes to cell 5 (`array`, `opposite`), and one over the same descending range agrees with the symbol (`same_range`).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SplitDefinitionDescending": {
+      "variables": {
+        "symbol": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "whole": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "shifted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "stepped": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "reads": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "recurrence": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "same_range": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "array": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "opposite": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "symbol",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "symbol",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "whole",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "shifted",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                4,
+                -1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "shifted",
+                {
+                  "op": "+",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                }
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -2,
+                1
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "stepped",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                4,
+                -2,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "stepped",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "reads",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "reads",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              {
+                "op": "index",
+                "args": [
+                  "symbol",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "recurrence",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "recurrence",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "recurrence",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              },
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "same_range",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "same_range",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "array",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "array",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "opposite",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "opposite",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                5,
+                -1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "symbol[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "symbol[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "symbol[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "symbol[4]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "symbol[5]",
+              "time": 0,
+              "expected": 50
+            },
+            {
+              "variable": "whole[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "whole[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "whole[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "whole[4]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "whole[5]",
+              "time": 0,
+              "expected": 50
+            },
+            {
+              "variable": "shifted[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "shifted[2]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "shifted[3]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "shifted[4]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "shifted[5]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "stepped[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "stepped[2]",
+              "time": 0,
+              "expected": -2
+            },
+            {
+              "variable": "stepped[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "stepped[4]",
+              "time": 0,
+              "expected": -4
+            },
+            {
+              "variable": "stepped[5]",
+              "time": 0,
+              "expected": 50
+            },
+            {
+              "variable": "reads[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "reads[2]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "reads[3]",
+              "time": 0,
+              "expected": 200
+            },
+            {
+              "variable": "reads[4]",
+              "time": 0,
+              "expected": 300
+            },
+            {
+              "variable": "reads[5]",
+              "time": 0,
+              "expected": 400
+            },
+            {
+              "variable": "recurrence[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "recurrence[2]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "recurrence[3]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "recurrence[4]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "recurrence[5]",
+              "time": 0,
+              "expected": 15
+            },
+            {
+              "variable": "same_range[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "same_range[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "same_range[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "same_range[4]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "same_range[5]",
+              "time": 0,
+              "expected": 50
+            },
+            {
+              "variable": "array[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "array[2]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "array[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "array[4]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "array[5]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "opposite[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "opposite[2]",
+              "time": 0,
+              "expected": 50
+            },
+            {
+              "variable": "opposite[3]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "opposite[4]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "opposite[5]",
+              "time": 0,
+              "expected": 20
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

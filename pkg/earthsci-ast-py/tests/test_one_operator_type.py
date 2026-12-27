@@ -140,9 +140,12 @@ def test_load_errors_by_code(case, fixture, error):
     assert _code(lambda: load_path(_p(case, fixture))) == want
 
 
-@pytest.mark.parametrize("case", ["captured_free_name", "call_in_scalar_field"])
+@pytest.mark.parametrize(
+    "case", ["captured_free_name", "captured_argument", "call_in_scalar_field"]
+)
 def test_calls_refused_for_what_the_called_body_does(case):
-    """esm-spec §9.6.3 constraint 5, "Captured names" and "Calls in scalar fields"."""
+    """esm-spec §9.6.3 constraint 5, "Captured names", "Captured arguments" and
+    "Calls in scalar fields"."""
     with open(_p(case, "expected.json"), encoding="utf-8") as f:
         want = json.load(f)
     for name in want["load_refuses"]:
@@ -454,7 +457,7 @@ def test_a_reference_to_a_leaf_bodied_definition_is_typed_by_its_unit_expression
     codes = [e.code for e in validate(loaded).structural_errors]
     assert codes == ["definition_unit_mismatch"]
     # The holder that carries the record is not written back.
-    assert json.loads(to_json(loaded))["models"]["m"]["equations"][0]["rhs"] == "x"
+    assert json.loads(to_json(loaded))["models"]["m"]["equations"][0] == m["equations"][0]
 
 
 def _mount_docs(tmp_path, host_rhs):

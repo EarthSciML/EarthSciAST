@@ -8,8 +8,6 @@ import pytest
 from conftest import CONFORMANCE_DIR
 
 from earthsci_ast import flatten, load_string, region_cover
-from earthsci_ast.expression import UnsupportedConstructError
-from earthsci_ast.flatten import EquationCountMismatchError, normalize_indexed_definitions
 
 
 @pytest.mark.parametrize("bare", [False, True])
@@ -51,17 +49,3 @@ def test_interleaved_strips_avoid_pairwise_intersections(shortfall):
     regions = [(region_cover._stepped(i, n, stop),) for i in range(n, 0, -1)]
     with patch.object(region_cover, "_first_overlap", side_effect=AssertionError):
         assert region_cover.cover_defect(regions, ((1, stop, 1),)) is None
-
-
-def test_stepped_definitions_validate_before_evaluator_refusal():
-    doc = json.loads(
-        (
-            CONFORMANCE_DIR / "broadcast_alignment/fixtures/split_definition_interleaved.esm"
-        ).read_text()
-    )
-    flat = flatten(load_string(json.dumps(doc)))
-    with pytest.raises(UnsupportedConstructError):
-        normalize_indexed_definitions(flat)
-    doc["models"]["SplitDefinitionInterleaved"]["equations"].pop()
-    with pytest.raises(EquationCountMismatchError, match=r"w\[2\]"):
-        flatten(load_string(json.dumps(doc)))

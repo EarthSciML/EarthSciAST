@@ -66,8 +66,8 @@ describe('shared recurrence-rejection corpus (CONFORMANCE_SPEC §5.19.5)', () =>
   it('carries all 29 rejection cases', () => {
     // A dropped case would otherwise be silent coverage loss: `it.each` over a
     // shortened list still reports all green.
-    expect(corpus.cases).toHaveLength(29)
-    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(29)
+    expect(corpus.cases).toHaveLength(34)
+    expect(new Set(corpus.cases.map((c) => c.id)).size).toBe(34)
   })
 
   it.each(corpus.cases.map((c) => [c.id, c] as const))(

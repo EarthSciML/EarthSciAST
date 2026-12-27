@@ -606,6 +606,13 @@ CASES: list[tuple[str, str, str]] = [
         "captured_free_name_caller_loop",
         "conformance/expression_templates/captured_free_name/caller_loop.esm",
     ),
+    # Arguments with the name of a loop of the called body that no loop captures
+    # (esm-spec §9.6.3 constraint 5).
+    (
+        "captured_argument",
+        "captured_argument_legal_arguments",
+        "conformance/expression_templates/captured_argument/legal_arguments.esm",
+    ),
     # Calls passed for operands and dense bounds (esm-spec §9.6.3 constraint 5).
     (
         "call_in_scalar_field",

@@ -1569,7 +1569,7 @@ mod tests {
     }
 
     #[test]
-    fn an_operator_key_binding_can_read_a_captured_loop_index() {
+    fn an_operator_key_binding_can_name_the_loop_it_is_read_in() {
         use serde_json::json;
         let mut doc = json!({
             "esm": "2.6.0", "metadata": {"name": "CapturedKey"},
@@ -1580,8 +1580,10 @@ mod tests {
                     "out": {"type": "unknown"}
                 },
                 "operators": {"count": {"params": ["x"], "body": {
-                    "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 2]},
-                    "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["x", 1]}, 1, 0]}
+                    "op": "index", "args": [{
+                        "op": "faq", "args": [], "output_idx": ["x"], "ranges": {"j": [1, 2]},
+                        "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["x", 1]}, 1, 0]}
+                    }, 1]
                 }}},
                 "equations": [{"lhs": "out", "rhs": {
                     "op": "apply_operator", "args": [], "name": "count", "bindings": {"x": "j"}

@@ -128,6 +128,78 @@ theorem conformDims_ragged (dims : List Nat) (rows : List (List α)) (first seco
     have uneven : ¬ ∀ y ∈ rs, y.length = r.length := fun all => differs (all x member)
     simp [uneven]
 
+/-! ## A right-hand side over the variable it defines -/
+
+/-- Whether an array of extents `own` broadcasts by position onto `dims`: no more
+axes, and along each axis one element or as many as there (esm-spec §4.3.4). -/
+def broadcastsOnto (own dims : List Nat) : Bool :=
+  own.length ≤ dims.length && (own.zip dims).all fun (n, want) => n == 1 || n == want
+
+/-- Fit the value of a whole right-hand side to the extents of the variable it
+defines. Beyond `conformDims`, an array repeats along an axis of one element and
+along the trailing axes it lacks (esm-spec §4.3.4 rule 2). -/
+def broadcastToDims (dims : List Nat) (value : Val α) : Except ConformError (Val α) :=
+  match conformDims dims value, value.arrayData with
+  | .error (.extents actual), some (own, cells) =>
+    if broadcastsOnto own dims then
+      match (ArrayData.coords dims).mapM (ArrayData.broadcastAt ⟨own, cells⟩) with
+      | some cells => .ok (.shaped dims cells)
+      | none => .error (.extents actual)
+    else .error (.extents actual)
+  | result, _ => result
+
+private theorem mapM_some_getElem {β γ : Type} (f : β → Option γ) (xs : List β) (ys : List γ)
+    (mapped : xs.mapM f = some ys) (i : Nat) (x : β) (at_i : xs[i]? = some x) :
+    ∃ y, f x = some y ∧ ys[i]? = some y := by
+  induction xs generalizing ys i with
+  | nil => simp at at_i
+  | cons head tail ih =>
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at mapped
+    obtain ⟨y, here, rest, there, rfl⟩ := mapped
+    cases i with
+    | zero => simp only [List.getElem?_cons_zero, Option.some.injEq] at at_i; subst at_i
+              exact ⟨y, here, rfl⟩
+    | succ i => exact ih rest there i (by simpa using at_i)
+
+/-- A misfitting array that is accepted has the variable's extents, and each cell
+reads the array's element at the same position, its first along an axis of one
+element. -/
+theorem broadcastToDims_cell (dims own : List Nat) (cells : List (Val α)) (value result : Val α)
+    (rectangular : value.arrayData = some (own, cells)) (occupied : cells ≠ [])
+    (differs : own ≠ dims) (accepted : broadcastToDims dims value = .ok result) :
+    ∀ ix, List.Forall₂ (fun n i : Nat => i < n) dims ix →
+      ∃ cell, ArrayData.broadcastAt ⟨own, cells⟩ ix = some cell ∧
+        indexCell result (oneBased ix) = .ok cell := by
+  intro ix valid
+  simp only [broadcastToDims, conformDims_extents_mismatch dims own cells value rectangular
+    occupied differs, rectangular] at accepted
+  split at accepted
+  · split at accepted
+    · rename_i out mapped
+      obtain ⟨cell, reads, located⟩ :=
+        mapM_some_getElem _ _ out mapped _ ix (coords_at_offset dims ix valid)
+      refine ⟨cell, reads, ?_⟩
+      rw [← Except.ok.inj accepted, indexCell_at_offset dims ix out valid, located]
+    · cases accepted
+  · cases accepted
+
+/-- An array with an extent that is neither 1 nor the variable's, or with more
+axes, is refused. -/
+theorem broadcastToDims_misfit (dims own : List Nat) (cells : List (Val α)) (value : Val α)
+    (rectangular : value.arrayData = some (own, cells)) (occupied : cells ≠ [])
+    (misfit : broadcastsOnto own dims = false) :
+    broadcastToDims dims value = .error (.extents own) := by
+  have differs : own ≠ dims := by
+    rintro rfl
+    simp only [broadcastsOnto, le_refl, decide_true, Bool.true_and, List.all_eq_false] at misfit
+    obtain ⟨⟨a, b⟩, member, unequal⟩ := misfit
+    obtain ⟨i, inside, same⟩ := List.mem_iff_getElem.mp member
+    simp only [List.getElem_zip, Prod.mk.injEq] at same
+    simp [← same.1, ← same.2] at unequal
+  simp [broadcastToDims, conformDims_extents_mismatch dims own cells value rectangular occupied
+    differs, rectangular, misfit]
+
 /-! ## `makearray` regions -/
 
 /-- An inverted region leaves the assembled array without extents. -/

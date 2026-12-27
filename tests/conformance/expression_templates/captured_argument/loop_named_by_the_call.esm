@@ -1,0 +1,92 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "loop_named_by_the_call",
+    "description": "The call names the loop `k` itself, but the argument that lands in it is a call of `g`, whose body reads the variable `k`: the call does not show it (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "over",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "g",
+                "bindings": {
+                  "r": "s"
+                }
+              },
+              "v": "k"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "over": {
+          "params": [
+            "p",
+            "v"
+          ],
+          "body": {
+            "op": "integral",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "p",
+                  "v"
+                ]
+              }
+            ],
+            "var": "v",
+            "lower": 0,
+            "upper": 1
+          }
+        },
+        "g": {
+          "params": [
+            "r"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "r",
+              "k"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

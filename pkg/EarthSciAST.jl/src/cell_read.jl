@@ -403,17 +403,102 @@ function _positional_producer_at_cell(f::OpExpr, p::OpExpr, index_sets, derived_
     return OpExpr("index", subs)
 end
 
-# `e` with each array producer in elementwise position (reached from `e`
-# through elementwise operators only) replaced by `read(p)`, or kept where that
-# is `nothing`; every other node is kept whole.
-function _map_elementwise_producers(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+# An array with no index sets of its own, or a `faq` over some.
+_is_array_node(e::ASTExpr) = e isa OpExpr && (
+    _is_array_producer(e) || e.op in _SHAPE_REMAP_OPS ||
+        (e.op == "const" && _assembled_extents(e) !== nothing)
+)
+
+# The static extents of an array node, or `nothing`. `shapes` gives the index sets a
+# variable is declared over, `nothing` for none.
+function _array_node_extents(e::OpExpr, shapes, index_sets, derived_extents)
+    _is_array_faq(e) && return _cell_faq_shape(e, index_sets, derived_extents)
+    if e.op in ("transpose", "concat")
+        known = _operand_extents(e, shapes, index_sets, derived_extents, IdDict{OpExpr, Union{Nothing, _KnownExtents}}())
+        return known === nothing ? nothing : known.extents
+    end
+    e.op == "reshape" || return _assembled_extents(e)
+    e.shape === nothing && return nothing
+    extents = Any[
+        n isa Integer ? Int(n) : _cell_static_range(IndexSetRef(String(n)), index_sets, derived_extents)
+            for n in e.shape
+    ]
+    return any(isnothing, extents) ? nothing : Int[n isa Int ? n : length(n) for n in extents]
+end
+
+# The extents of an operand, and the index sets its axes name, if any.
+const _KnownExtents = @NamedTuple{extents::Vector{Int}, sets::Vector{String}}
+
+# The extents of `e`, an operand of a `transpose` or `concat` (esm-spec §4.3.5) or one
+# itself, `nothing` where they are not known here or do not fit together. A shared node
+# is read once.
+function _operand_extents(e::ASTExpr, shapes, index_sets, derived_extents, memo)
+    known(extents, sets = String[]) = extents === nothing ? nothing : _KnownExtents((extents, sets))
+    function over(sets)
+        ranges = [_cell_static_range(IndexSetRef(String(s)), index_sets, derived_extents) for s in sets]
+        return isempty(sets) || any(isnothing, ranges) ? nothing : known(Int[length(r) for r in ranges], String.(sets))
+    end
+    if e isa VarExpr
+        sets = shapes(e.name)
+        return sets === nothing ? nothing : over(sets)
+    end
+    e isa OpExpr || return known(Int[])
+    return get!(memo, e) do
+        if _is_faq_op(e.op)
+            _is_array_faq(e) || return known(Int[])
+            sets = _producer_index_sets(e)
+            return sets === nothing ? known(_cell_faq_shape(e, index_sets, derived_extents)) : over(sets)
+        end
+        e.op == "const" && !(e.value isa AbstractArray) && return known(Int[])
+        combines = e.op in ("transpose", "concat") || _is_elementwise_node(e)
+        (combines || e.op == "index") || return known(_array_node_extents(e, shapes, index_sets, derived_extents))
+        isempty(e.args) && return nothing
+        read = combines ? e.args : view(e.args, 1:1)
+        args = [_operand_extents(a, shapes, index_sets, derived_extents, memo) for a in read]
+        any(isnothing, args) && return nothing
+        e.op == "index" && return known(args[1].extents[length(e.args):end])
+        if e.op == "transpose"
+            return length(args) == 1 ?
+                known(args[1].extents[_transpose_perm(e, length(args[1].extents)) .+ 1]) : nothing
+        end
+        e.op == "concat" && return known(_concat_extents([a.extents for a in args], something(e.axis, 0) + 1))
+        # By position (esm-spec §4.3.4 rule 2); operands over different index sets align
+        # by name, which is not read here.
+        named = unique(a.sets for a in args if !isempty(a.sets))
+        length(named) > 1 && return nothing
+        out = ones(Int, maximum(a -> length(a.extents), args))
+        for a in args, (d, n) in enumerate(a.extents)
+            out[d] == 1 ? (out[d] = n) : n == 1 || n == out[d] || return nothing
+        end
+        return known(out, isempty(named) ? String[] : only(named))
+    end
+end
+
+# The extents of arrays joined along `axis`, a scalar being one element long.
+function _concat_extents(parts, axis::Int)
+    parts = [isempty(p) ? [1] : copy(p) for p in parts]
+    out = copy(first(parts))
+    checkbounds(Bool, out, axis) || return nothing
+    out[axis] = 0
+    for part in parts
+        length(part) == length(out) || return nothing
+        n, part[axis] = part[axis], out[axis]
+        part == out || return nothing
+        out[axis] += n
+    end
+    return out
+end
+
+# `e` with each array it combines elementwise (reached from `e` through elementwise
+# operators only) replaced by `read` of it; every other node is kept whole.
+function _map_elementwise_arrays(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}())
     e isa OpExpr || return e
     hit = get(memo, e, nothing)
     hit === nothing || return hit
-    r = if _is_array_producer(e)
-        something(read(e), e)
+    r = if _is_array_node(e)
+        read(e)
     elseif _is_elementwise_node(e)
-        na = ASTExpr[_map_elementwise_producers(read, a, memo) for a in e.args]
+        na = ASTExpr[_map_elementwise_arrays(read, a, memo) for a in e.args]
         all(((a, b),) -> a === b, zip(na, e.args)) ? e : reconstruct(e; args = na)
     else
         e
@@ -421,6 +506,10 @@ function _map_elementwise_producers(read, e::ASTExpr, memo::IdDict{OpExpr, ASTEx
     memo[e] = r
     return r
 end
+
+# The same for the array producers alone, kept where `read` of one is `nothing`.
+_map_elementwise_producers(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}) =
+    _map_elementwise_arrays(a -> _is_array_producer(a) ? something(read(a), a) : a, e, memo)
 
 # The element of an array producer in the enclosing cell, or `nothing` if
 # the ranges do not identify that element.
@@ -471,6 +560,89 @@ function _cell_read_nested_producers(e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}, 
     return r
 end
 
+# A gather outside an inline `faq` has no element to read, so its value is 0
+# (esm-spec §4.3.3). `_guard_inline_gathers` writes that test into each gather whose
+# subscript, affine in the loop symbols around it, reaches outside the `faq`: a gather
+# that stays inside is left as it stands. `loops` holds the first and last value of
+# each enclosing loop symbol.
+const _LoopSpans = Dict{String, Tuple{Float64, Float64}}
+
+_is_inline_gather(e::OpExpr) = e.op == "index" && !isempty(e.args) &&
+    e.args[1] isa OpExpr && _is_array_faq(e.args[1])
+
+# Whether `e` holds a gather of an inline `faq`, for each node reached.
+function _holds_inline_gather(e::ASTExpr, seen::IdDict{OpExpr, Bool})::Bool
+    e isa OpExpr || return false
+    hit = get(seen, e, nothing)
+    hit === nothing || return hit
+    held = _is_inline_gather(e)
+    foreach_child(c -> (held |= _holds_inline_gather(c, seen)), e)
+    return seen[e] = held
+end
+
+# The least and greatest value of a subscript, or `nothing` when it is not affine
+# in `loops`.
+function _subscript_span(e::ASTExpr, loops::_LoopSpans)::Union{Nothing, Tuple{Float64, Float64}}
+    e isa IntExpr && return (Float64(e.value), Float64(e.value))
+    e isa NumExpr && return (e.value, e.value)
+    e isa VarExpr && return get(loops, e.name, nothing)
+    (e isa OpExpr && e.op in ("+", "-", "*", "/")) || return nothing
+    spans = [_subscript_span(a, loops) for a in e.args]
+    (isempty(spans) || any(isnothing, spans)) && return nothing
+    length(spans) == 1 && return e.op == "-" ? (-spans[1][2], -spans[1][1]) : spans[1]
+    return foldl(spans) do (a, b), (c, d)
+        e.op == "+" && return (a + c, b + d)
+        e.op == "-" && return (a - d, b - c)
+        return extrema(e.op == "*" ? (a * c, a * d, b * c, b * d) : (a / c, a / d, b / c, b / d))
+    end
+end
+
+# `memos` holds the results found under each set of loops, so a shared node is
+# rewritten once per set.
+function _guard_inline_gathers(
+        e::ASTExpr, loops::_LoopSpans, seen, memos::Dict{_LoopSpans, IdDict{OpExpr, ASTExpr}},
+        index_sets, derived_extents
+    )
+    (e isa OpExpr && _holds_inline_gather(e, seen)) || return e
+    return _guard_inline_gathers(e, loops, seen, memos, get!(IdDict{OpExpr, ASTExpr}, memos, loops), index_sets, derived_extents)
+end
+
+function _guard_inline_gathers(e::ASTExpr, loops, seen, memos, memo::IdDict, index_sets, derived_extents)
+    (e isa OpExpr && _holds_inline_gather(e, seen)) || return e
+    hit = get(memo, e, nothing)
+    hit === nothing || return hit
+    inner = loops
+    if _is_faq_op(e.op) && e.ranges !== nothing
+        inner = copy(loops)
+        for (name, spec) in e.ranges
+            range = _cell_static_range(spec, index_sets, derived_extents)
+            if range === nothing || isempty(range)
+                delete!(inner, name)
+            else
+                inner[name] = minmax(Float64(first(range)), Float64(last(range)))
+            end
+        end
+    end
+    below = inner === loops ? memo : get!(IdDict{OpExpr, ASTExpr}, memos, inner)
+    r = map_children(c -> _guard_inline_gathers(c, inner, seen, memos, below, index_sets, derived_extents), e)
+    if _is_inline_gather(r)
+        f = r.args[1]::OpExpr
+        subs = view(r.args, 2:length(r.args))
+        tests = ASTExpr[]
+        for (name, sub) in zip(_faq_subscript_slots(f, length(subs)), subs)
+            range = name isa AbstractString ?
+                _cell_static_range(get(_ranges_dict(f), name, nothing), index_sets, derived_extents) : (1:1)
+            span = _subscript_span(sub, loops)
+            (range === nothing || span === nothing) && continue
+            span[1] < 1 && push!(tests, OpExpr(">=", ASTExpr[sub, IntExpr(1)]))
+            span[2] > length(range) && push!(tests, OpExpr("<=", ASTExpr[sub, IntExpr(length(range))]))
+        end
+        isempty(tests) ||
+            (r = OpExpr("ifelse", ASTExpr[foldl((a, b) -> OpExpr("and", ASTExpr[a, b]), tests), r, NumExpr(0.0)]))
+    end
+    return memo[e] = r
+end
+
 # A derivative with a `faq` left-hand side also evaluates its right-hand side
 # at each cell. A `makearray` right-hand side has its own output box, handled by
 # the array-equation lowering, and so has a top-level `faq` in the left-hand
@@ -487,16 +659,53 @@ function _cell_read_rhs_producers(
     loops = _output_idx_strings(lhs)
     isempty(loops) && return rhs
     align = _cell_faq_align(lhs, loops)
-    read(p) = _nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents)
-    return _map_elementwise_producers(read, rhs, IdDict{OpExpr, ASTExpr}())
+    frame = _lhs_frame_align(lhs, loops, variables)
+    function read(p)
+        r = _element_at_lhs_cell(lhs, loops, p, frame, variables, index_sets, derived_extents)
+        (r === p && _is_array_producer(p)) || return r
+        return something(_nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents), p)
+    end
+    return _read_variables_at_cell(lhs, _map_elementwise_arrays(read, rhs), loops, variables)
+end
+
+# `rhs` with each array variable it combines elementwise replaced by its element at
+# the cell the left-hand side `lhs` names, placed by index-set name (esm-spec §4.3.4
+# rule 1). A loop symbol of `lhs` shadows a variable.
+function _read_variables_at_cell(lhs::OpExpr, rhs::ASTExpr, loops::Vector{String}, variables)
+    frame = _lhs_frame_align(lhs, loops, variables)
+    frame === nothing && return rhs
+    subscripts = _lhs_subscripts(lhs)
+    function leaf(v, elementwise)
+        var = elementwise && !(v.name in loops) ? get(variables, v.name, nothing) : nothing
+        (var === nothing || var.shape === nothing || isempty(var.shape)) && return v
+        r = _gather_by_name(v, var.shape, frame.axes, loops)
+        r isa OpExpr || _throw_array_shape_mismatch(v, var.shape, frame.axes, last(r))
+        return substitute(r, subscripts)
+    end
+    return _read_at_cell(leaf, (e, _) -> _is_elementwise_node(e) ? nothing : e, rhs)
+end
+
+# The gather a derivative's `faq` left-hand side differentiates.
+function _lhs_gather(lhs::OpExpr)
+    gather = lhs.expr_body::OpExpr
+    return gather.op == "index" ? gather : first(gather.args)
+end
+
+# The cell each symbol of a derivative's `faq` left-hand side names: `k` or `k + c`.
+function _lhs_subscripts(lhs::OpExpr)
+    subscripts = Dict{String, ASTExpr}()
+    for sub in view(_lhs_gather(lhs).args, 2:length(_lhs_gather(lhs).args))
+        shifted = _offset_subscript(sub)
+        shifted === nothing || (subscripts[first(shifted)] = sub)
+    end
+    return subscripts
 end
 
 # The index set each output axis of a derivative's `faq` left-hand side is over:
 # the one its range names, or the one declared for the axis its symbol
 # subscripts. `nothing` when an axis has none.
 function _lhs_frame_align(lhs::OpExpr, loops::Vector{String}, variables)
-    gather = lhs.expr_body::OpExpr
-    gather.op == "index" || (gather = first(gather.args))
+    gather = _lhs_gather(lhs)
     (gather isa OpExpr && gather.op == "index" && first(gather.args) isa VarExpr) || return nothing
     var = get(variables, first(gather.args).name, nothing)
     shape = var === nothing || var.shape === nothing ? String[] : var.shape
@@ -506,7 +715,10 @@ function _lhs_frame_align(lhs::OpExpr, loops::Vector{String}, variables)
         if spec isa IndexSetRef
             push!(axes, spec.from)
         else
-            d = findfirst(a -> a isa VarExpr && a.name == l, view(gather.args, 2:length(gather.args)))
+            d = findfirst(view(gather.args, 2:length(gather.args))) do a
+                shifted = _offset_subscript(a)
+                shifted !== nothing && first(shifted) == l
+            end
             (d === nothing || d > length(shape)) && return nothing
             push!(axes, shape[d])
         end
@@ -517,45 +729,73 @@ end
 # The right-hand `faq` of a derivative with a `faq` left-hand side, read at the
 # left-hand side's cell. An index symbol is local to the `faq` that binds it
 # (esm-spec §4.3), so the right-hand side is an array of its own: over index sets
-# the left-hand side has, it is placed by their names (§4.3.4 rule 1), otherwise
-# its `p`-th element goes to the `p`-th cell, whatever either side calls its
-# symbols and wherever its ranges start. Two sides in one frame are kept as they
-# are: evaluating the body under the left-hand side's symbols is then the same.
-#
-# A right-hand side of fewer axes, or of one element along an axis, is not
-# decided here and is kept as written.
+# the left-hand side has, it is placed by their names (§4.3.4 rule 1), over any
+# other it is refused, and over inline ranges its `p`-th element goes to the `p`-th
+# cell, whatever either side calls its symbols and wherever its ranges start. Two
+# sides in one frame are kept as they are: evaluating the body under the left-hand
+# side's symbols is then the same.
 function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, derived_extents)::ASTExpr
     loops = _output_idx_strings(lhs)
     (isempty(loops) || lhs.ranges === nothing || rhs.ranges === nothing) && return rhs
-    same_symbols = rhs.output_idx == lhs.output_idx
-    same(eq) = same_symbols && all(l -> eq(get(lhs.ranges, l, nothing), get(rhs.ranges, l, nothing)), loops)
+    same_range(l) = _same_cell_range(
+        get(lhs.ranges, l, nothing), get(rhs.ranges, l, nothing), index_sets, derived_extents
+    )
+    frame = _lhs_frame_align(lhs, loops, variables)
     sets = _producer_index_sets(rhs)
-    align = _usable_align(_lhs_frame_align(lhs, loops, variables), loops)
-    same_frame = same((a, b) -> _same_cell_range(a, b, index_sets, derived_extents))
-    if sets !== nothing && align !== nothing && allunique(sets) && issubset(sets, align.axes)
-        same_frame && sets == align.axes && return rhs
-        return _index_wrap_producer(rhs, loops, align)
-    end
-    same_frame && return rhs
-    cells = _cell_faq_shape(lhs, index_sets, derived_extents)
-    elements = _cell_faq_shape(rhs, index_sets, derived_extents)
-    (cells === nothing || elements === nothing) && return rhs
-    if cells != elements
-        length(elements) <= length(cells) &&
-            all(((n, c),) -> n == c || n == 1, zip(elements, cells)) && return rhs
-        throw(
+    one_frame = rhs.output_idx == lhs.output_idx && all(same_range, loops) &&
+        (sets === nothing || frame === nothing || sets == frame.axes)
+    return one_frame ? rhs : _element_at_lhs_cell(lhs, loops, rhs, frame, variables, index_sets, derived_extents)
+end
+
+# The element of the array `e` at the cell the `faq` left-hand side `lhs` names,
+# whose axes are over the index sets of `frame` where those are known: a `faq` over
+# index sets is placed by their names, and one over a set that is not the frame's is
+# refused, whatever its size; any other array is placed by position (esm-spec §4.3.4).
+function _element_at_lhs_cell(
+        lhs::OpExpr, loops::Vector{String}, e::OpExpr, frame::Union{Nothing, _AxisAlign},
+        variables, index_sets, derived_extents
+    )::ASTExpr
+    sets = _producer_index_sets(e)
+    if sets !== nothing && !isempty(sets) && frame !== nothing
+        if allunique(sets) && all(s -> count(isequal(s), frame.axes) == 1, sets)
+            subscripts = _lhs_subscripts(lhs)
+            return OpExpr(
+                "index", ASTExpr[
+                    e; [
+                        lhs.ranges[l] isa IndexSetRef ? VarExpr(l) : get(subscripts, l, VarExpr(l))
+                            for l in (loops[findfirst(isequal(s), frame.axes)] for s in sets)
+                    ]
+                ]
+            )
+        end
+        sets == frame.axes || throw(
             TreeWalkError(
                 ERROR_CODES.ARRAY_SHAPE_MISMATCH,
-                "the left-hand side of an equation names cells over extents $cells, but its " *
-                    "right-hand faq has extents $elements (esm-spec §4.3.4)"
+                "the left-hand side of an equation names cells over the index sets " *
+                    "$(frame.axes), but its right-hand side reads a faq over $sets (esm-spec §4.3.4)"
             )
         )
     end
-    # Two index sets of one size under one symbol: the same positions.
-    static(a, b) = _cell_static_range(a, index_sets, derived_extents) ==
-        _cell_static_range(b, index_sets, derived_extents)
-    same(static) && return rhs
-    return OpExpr("index", ASTExpr[rhs; (_faq_position(lhs.ranges, l, VarExpr(l)) for l in loops)...])
+    extents = _array_node_extents(e, name -> _declared_axes(variables, name), index_sets, derived_extents)
+    return _positional_element(lhs, loops, e, extents, index_sets, derived_extents)
+end
+
+# The element of `e`, an array of `extents` without index sets of its own, at the cell
+# the `faq` left-hand side `lhs` names: its position among the cells along each axis
+# in turn, or 1 where `e` has one element (esm-spec §4.3.4 rule 2). `e` itself when
+# either side's extents are not static.
+function _positional_element(lhs::OpExpr, loops, e::OpExpr, extents, index_sets, derived_extents)
+    cells = _cell_faq_shape(lhs, index_sets, derived_extents)
+    (extents === nothing || cells === nothing) && return e
+    _broadcasts_onto(extents, cells) || throw(
+        TreeWalkError(
+            ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+            "the left-hand side of an equation names cells over extents $cells, but its " *
+                "right-hand side reads an array of extents $extents (esm-spec §4.3.4)"
+        )
+    )
+    subs = ASTExpr[n == 1 ? IntExpr(1) : _faq_position(lhs.ranges, l, VarExpr(l)) for (n, l) in zip(extents, loops)]
+    return OpExpr("index", ASTExpr[e; subs])
 end
 
 # The first array `faq` in an elementwise position of `e` (reached from `e`

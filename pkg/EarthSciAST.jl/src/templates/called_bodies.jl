@@ -1,5 +1,5 @@
 # What the body of a called definition does with the call (esm-spec §9.6.3
-# constraint 5): the two uses that are refused.
+# constraint 5): the three uses that are refused.
 #
 # "Captured names". A name a body spells that is neither a parameter nor a loop
 # symbol the body binds is read in the component where the call stands. When
@@ -8,6 +8,12 @@
 # variable. Such a document is refused with `operator_free_name_captured`. A
 # free name that is not declared is the loop index of the caller, which a body
 # may read.
+#
+# "Captured arguments". The reverse: a call passes a variable of its component
+# for a parameter that the body reads inside a loop of that name, so the
+# expansion would read the loop index where the call names the variable. Such a
+# document is refused with `operator_argument_captured`. A name that a loop
+# around the call binds is that loop's index, which a call may pass.
 #
 # "Calls in scalar fields". A parameter fills a scalar field when the body spells
 # it there, or passes it on to a parameter that does. A call bound to it is
@@ -21,16 +27,18 @@ What the calls in a tree read, each name with the definition whose body spells
 it. `free` holds the names that no loop of the tree binds; `captured` those that
 a loop does bind, under `(loop, name)`. The loop is `nothing` when it has that
 name, else the parameter of the enclosing definition that names it. `fields`
-holds the parameters of the body the tree is that fill a scalar field.
+holds the parameters of the body the tree is that fill a scalar field, and
+`calls` the references of the tree, each with the loop symbols around it.
 """
 struct _CalledReads
     free::OrderedDict{String, String}
     captured::OrderedDict{Tuple{Union{Nothing, String}, String}, String}
     fields::Set{String}
+    calls::Vector{Tuple{Any, Set{String}}}
 end
 _CalledReads() = _CalledReads(
     OrderedDict{String, String}(), OrderedDict{Tuple{Union{Nothing, String}, String}, String}(),
-    Set{String}()
+    Set{String}(), Tuple{Any, Set{String}}[]
 )
 
 """
@@ -45,9 +53,10 @@ struct _CalledBodies
     owner::String
     fields_only::Bool
     bodies::Dict{String, _CalledReads}
+    arguments::_CapturedArguments
 end
 _CalledBodies(named::AbstractDict, owner; fields_only = false) =
-    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}())
+    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named))
 
 # Refuse a call in the body of any definition, called or not, that is bound to a
 # parameter which fills a scalar field.
@@ -60,14 +69,22 @@ end
     _check_called_bodies(c, tree, declared, scope)
 
 Refuse `tree`, an expression or a field of a component that declares `declared`,
-when a loop captures a declared name, or when a call is bound to a parameter
-which fills a scalar field.
+when a loop captures a declared name, whether the body or the call spells it, or
+when a call is bound to a parameter which fills a scalar field.
 """
 function _check_called_bodies(c::_CalledBodies, tree, declared, scope::String)
-    captured = _called_reads(c, tree, nothing, scope).captured
+    reads = _called_reads(c, tree, nothing, scope)
+    captured = reads.captured
     names = [name for (loop, name) in keys(captured) if loop === nothing && name in declared]
-    isempty(names) && return
-    name = minimum(names)
+    isempty(names) || _refuse_free_name(scope, minimum(names), captured)
+    for (call, bound) in reads.calls
+        hit = _captured_argument(c.arguments, call, bound, declared)
+        hit === nothing || _refuse_argument(scope, hit...)
+    end
+    return
+end
+
+function _refuse_free_name(scope, name, captured)
     throw(
         ExpressionTemplateError(
             ERROR_CODES.OPERATOR_FREE_NAME_CAPTURED,
@@ -78,6 +95,16 @@ function _check_called_bodies(c::_CalledBodies, tree, declared, scope::String)
         )
     )
 end
+
+_refuse_argument(scope, name, definition, param) = throw(
+    ExpressionTemplateError(
+        ERROR_CODES.OPERATOR_ARGUMENT_CAPTURED,
+        "$scope: the variable '$name' is passed for the parameter '$param' of definition " *
+            "'$definition', whose body reads '$param' inside a loop over '$name', so the body " *
+            "would read the loop index. Rename the loop or the variable " *
+            "(esm-spec §9.6.3 constraint 5)"
+    )
+)
 
 _refuse_field_call(scope, call, param, callee) = throw(
     ExpressionTemplateError(
@@ -114,6 +141,7 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         _is_apply_node(n) || return
         callee = string(_raw_get(n, "name"))
         haskey(c.named, callee) || return
+        push!(out.calls, (n, bound))
         inner = _body_reads(c, callee)
         bindings = _raw_get(n, "bindings")
         _is_object(bindings) || (bindings = Dict{String, Any}())
@@ -158,21 +186,27 @@ function _raw_free_leaves!(out::Set{String}, x, bound::Set{String})
     end
     _is_object(x) && _raw_get(x, "op") isa AbstractString || return out
     inner = _names_bound_in(x, bound, nothing)
-    read!(v) = _raw_free_leaves!(out, v, inner)
+    _each_read(v -> _raw_free_leaves!(out, v, inner), x)
+    return out
+end
+
+# Call `f` on each expression the raw node `x` holds, and on each name its `join`
+# clauses read.
+function _each_read(f, x)
     for (k, v) in pairs(x)
         key = string(k)
         if _is_operand_field(x, key)
-            _is_array(v) ? foreach(read!, v) : read!(v)
+            _is_array(v) ? foreach(f, v) : f(v)
         elseif key == "bindings" && _is_object(v)
-            foreach(read!, values(v))
+            foreach(f, values(v))
         elseif key == "ranges" && _is_object(v)
             # An entry is an index-set reference (no reads) or a list of bounds.
-            foreach(r -> _is_array(r) && foreach(read!, r), values(v))
+            foreach(r -> _is_array(r) && foreach(f, r), values(v))
         elseif key == "join" && _is_array(v)
-            foreach(n -> n in inner || push!(out, n), _raw_join_names(v))
+            foreach(f, _raw_join_names(v))
         end
     end
-    return out
+    return
 end
 
 # The key columns and overlap envelope factors `join` clauses name.

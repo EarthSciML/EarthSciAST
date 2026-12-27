@@ -31,6 +31,42 @@
         ]
       }
     ],
+    "captured_argument_legal_arguments": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "call_batching": 1,
+            "fuse": 6,
+            "kept_reach": 31,
+            "shared_constants": 4,
+            "value_numbering": 7
+          },
+          "rules": [
+            "observed M.S.b: const, taped",
+            "observed M.beside_the_loop: const, taped",
+            "observed M.body_index: const, taped",
+            "observed M.body_symbol: const, taped",
+            "observed M.caller_index: const, taped",
+            "observed M.dotted: const, taped",
+            "observed M.dropped_call: const, taped",
+            "observed M.left_loop: const, taped",
+            "observed M.not_read: const, taped",
+            "observed M.not_read_in_loop: const, taped",
+            "observed M.renamed: const, taped",
+            "observed M.set_name: const, taped",
+            "observed M.shadowed: const, taped",
+            "observed M.y: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "conditional_gather_control": [
       {
         "lowering": {

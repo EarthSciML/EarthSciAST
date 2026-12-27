@@ -2381,3 +2381,34 @@ fn an_index_set_named_by_a_join_key_in_an_operator_body_stays_bare() {
     assert!(!written.contains("M.rows"), "{written}");
     assert!(!written.contains("M.cols"), "{written}");
 }
+
+/// A call whose argument the body reads as an operand and names in a `join`
+/// stays a reference: both take the component's prefix, so one spelling serves
+/// them (esm-spec §9.6.4 rule 7, CONFORMANCE_SPEC §5.5.6). The document is the
+/// operator of EarthSciIntegrator's fixture `kept_observeds/build_time`, once
+/// called directly and once through a second definition.
+#[test]
+fn a_call_whose_argument_a_join_names_stays_a_reference() {
+    let flat = flatten_doc(include_str!(
+        "fixtures/join/definition_argument_named_by_join.esm"
+    ))
+    .expect("flattens");
+    let mut calls = Vec::new();
+    for eq in &flat.equations {
+        let rhs = serde_json::to_value(&eq.rhs).unwrap();
+        if rhs["op"] == "apply_operator" {
+            calls.push((rhs["name"].clone(), rhs["bindings"].clone()));
+        }
+    }
+    let bindings = serde_json::json!({
+        "x": "Grid.px", "y": "Grid.py", "w": "Grid.west", "s": "Grid.south",
+        "e": "Grid.east", "n": "Grid.north"
+    });
+    assert_eq!(
+        calls,
+        [
+            ("cell_weights".into(), bindings.clone()),
+            ("passed_on".into(), bindings)
+        ]
+    );
+}

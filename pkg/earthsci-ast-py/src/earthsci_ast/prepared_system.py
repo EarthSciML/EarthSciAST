@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from .classification import _derivative_targets
+from .classification import _derivative_targets, index_set_extent
 from .errors import MissingDataError, MissingInitialValueError
 from .esm_types import Expr, ExprNode
 from .flatten import (
@@ -407,12 +407,23 @@ def prepare_system(
         if var is not None and (isinstance(value, (int, float)) or boolean_literal):
             _refuse_unsized_scalar_broadcast(name, var.shape, flat.index_sets)
 
+    sizes = {
+        name: extent
+        for name, entry in flat.index_sets.items()
+        if (extent := index_set_extent(entry)) is not None
+    }
+
+    def refuse_unalignable(name: str, lhs: Expr, rhs: Expr) -> None:
+        _refuse_unalignable_arrays(
+            name, lhs, rhs, shapes.get(name), flat.index_sets, sizes, var_axes
+        )
+
     for name, rhs in ordered_observed:
-        _refuse_unalignable_arrays(name, name, rhs, shapes.get(name), flat.index_sets)
+        refuse_unalignable(name, name, rhs)
     for eq in source_equations:
         target = _differentiated_lhs_target(eq.lhs)
         if target is not None:
-            _refuse_unalignable_arrays(target, eq.lhs, eq.rhs, shapes.get(target), flat.index_sets)
+            refuse_unalignable(target, eq.lhs, eq.rhs)
 
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
     # algebraic elimination and the compile below so the substituted/compiled

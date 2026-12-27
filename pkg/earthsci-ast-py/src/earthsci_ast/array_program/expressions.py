@@ -208,8 +208,8 @@ class Lowering:
 
     def fit(self, value: ValueId, shape: Shape) -> ValueId:
         """``value`` as an array of ``shape``: one element repeats, so does an axis
-        of extent 1 of a value with the rank of ``shape``, and any other value
-        with as many elements gives them in row-major order."""
+        of extent 1 of a value with the rank of ``shape``, and a value may leave
+        out trailing axes of extent 1 (esm-spec §4.3.4 rule 2)."""
         builder = self.builder
         found = builder.shape_of(value)
         if found == shape:
@@ -218,7 +218,7 @@ class Lowering:
             return builder.broadcast(value, shape, range(len(shape)))
         if prod(found) == 1:
             return builder.broadcast(builder.reshape(value, ()), shape)
-        if prod(found) == prod(shape):
+        if found == shape[: len(found)] and prod(found) == prod(shape):
             return builder.reshape(value, shape)
         self.refuse(f"a value of shape {found} cannot fill an array of shape {shape}")
 
@@ -439,10 +439,6 @@ class Lowering:
         variable = flat.observed_variables.get(name) or flat.state_variables.get(name)
         if variable is not None and variable.shape:
             why = f"its value has the shape {found} and it is declared with {shape}"
-            # As many elements in another number of axes is a form this compiler
-            # does not fill; any other difference is a fault of the document.
-            if len(found) != len(shape) and prod(found) == prod(shape):
-                self.refuse(why)
             raise ObservedExtentsError(name, why)
         return value
 

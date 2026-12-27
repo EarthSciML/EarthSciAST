@@ -693,7 +693,7 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
     _refuse_unbound_derivative_subscripts(model)
     # An indexed observed definition can have a whole-array RHS. Normalize the
     # addressing shell first so only genuine cell bodies use its frame.
-    equations = _normalize_indexed_observed_lhs(model.equations, model; vi_vars, index_sets)
+    equations = _normalize_indexed_observed_lhs(model.equations, model; vi_vars, index_sets, derived_extents)
     equations === model.equations || (model = reconstruct(model; equations))
     memo = IdDict{OpExpr, ASTExpr}()
     model = map_expressions(e -> _cell_read_nested_producers(e, memo, index_sets, derived_extents), model)
@@ -711,6 +711,24 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
         p = _first_elementwise_faq(rhs)
         p === nothing || _refuse_unread_body_producer("/equations/$(i - 1)/rhs", eq.lhs, p)
         rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
+    end
+    return _guard_model_inline_gathers(model, index_sets, derived_extents)
+end
+
+# `_guard_inline_gathers` over a model. The right-hand side of an equation with a `faq`
+# left-hand side is read at each of its cells, so it sees that `faq`'s loop symbols.
+function _guard_model_inline_gathers(model::Model, index_sets, derived_extents)
+    seen = IdDict{OpExpr, Bool}()
+    memos = Dict{_LoopSpans, IdDict{OpExpr, ASTExpr}}()
+    guard(e) = _guard_inline_gathers(e, _LoopSpans(), seen, memos, index_sets, derived_extents)
+    model = map_expressions(guard, model)
+    for (i, eq) in enumerate(model.equations)
+        l = eq.lhs
+        (l isa OpExpr && _is_faq_op(l.op) && _holds_inline_gather(eq.rhs, seen)) || continue
+        framed = guard(
+            OpExpr("faq", ASTExpr[]; output_idx = l.output_idx, ranges = l.ranges, expr_body = eq.rhs)
+        )
+        model.equations[i] = Equation(l, framed.expr_body; _comment = eq._comment)
     end
     return model
 end

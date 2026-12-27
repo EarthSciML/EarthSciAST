@@ -1,0 +1,73 @@
+{
+  "fixture": "inline_faq_gather_outside",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "w[1]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "w[2]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "w[3]",
+      "actual": 13.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "w[4]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "w[5]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "plane[1]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "plane[2]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "plane[3]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "plane[4]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "plane[5]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "s",
+      "actual": 2.0
+    }
+  ]
+}

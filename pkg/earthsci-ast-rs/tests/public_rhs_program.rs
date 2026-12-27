@@ -1166,6 +1166,45 @@ fn a_native_program_reports_only_the_state_it_reads() {
 fn an_interpreter_program_may_read_all_of_its_state() {
     let prog = program(&reads_one_of_three(3, 4), Compiler::Interpreter);
     assert_eq!(prog.state_reads(), None);
+    assert_eq!(prog.parameter_reads(), None);
+}
+
+/// A `native` program reports the scalar parameters it reads: `k` through a
+/// rule, `g` and `s` through an observed. Its result does not depend on
+/// `unnamed`.
+#[test]
+fn a_native_program_reports_the_parameters_it_reads() {
+    let mut doc = reads_one_of_three(3, 4);
+    let model = &mut doc["models"]["M"];
+    for (name, value) in [("unnamed", 5.0), ("g", 2.0), ("s", 0.5)] {
+        model["variables"][name] = json!({"type": "parameter", "units": "1", "default": value});
+    }
+    model["variables"]["o"] = json!({"type": "unknown", "units": "1"});
+    let eqs = model["equations"].as_array_mut().unwrap();
+    eqs.push(json!({"lhs": "o", "rhs": {"op": "*", "args": ["g", "s"]}}));
+    let rhs = eqs[1]["rhs"]["expr"].take();
+    eqs[1]["rhs"]["expr"] = json!({"op": "+", "args": [rhs, "o"]});
+    let prog = program(&doc, Compiler::Native);
+    let names: Vec<&str> = prog
+        .parameters()
+        .iter()
+        .map(|s| s.name.rsplit('.').next().unwrap())
+        .collect();
+    let reads = prog.parameter_reads().unwrap();
+    let mut read: Vec<&str> = reads.iter().map(|&k| names[k]).collect();
+    read.sort_unstable();
+    assert_eq!(read, ["g", "k", "s"]);
+
+    let params = prog.parameter_vector(&HashMap::new()).unwrap();
+    let fs = prog.default_forcing();
+    let u = vec![0.75; prog.n_states()];
+    let want = bits(&eval(&prog, &u, &params, 0.0, &fs));
+    for k in 0..params.len() {
+        let mut other = params.clone();
+        other[k] += 1.0;
+        let same = bits(&eval(&prog, &u, &other, 0.0, &fs)) == want;
+        assert_eq!(same, !reads.contains(&k), "{}", names[k]);
+    }
 }
 
 /// `x` reads the first element of a field held at its initial value: the
