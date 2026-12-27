@@ -728,11 +728,16 @@ one value (`CellInput`). `write_lifts` writes the lifts into the equations, as
 the default load does and as `to_json` does before it emits. Every build of a
 document or a system that records a lift is refused with
 `unsupported_construct`, naming the component; build the cell, or the document
-`write_lifts` gives. The recorded form does not yet accept an
-`operator_compose` or `couple` entry between a lifted component and one that is
-not lifted over the same axes: `flatten` refuses it with
-`lift_over_unsupported`, naming the entry
-([EarthSciIntegrator#378](https://github.com/EarthSciML/EarthSciIntegrator/issues/378)).
+`write_lifts` gives. An `operator_compose` entry may put a component that is
+not lifted, such as a transport over the whole field, onto a lifted one
+(`"systems": [lifted, operator]`). The two parts of such a state's tendency
+then stand apart: the cell's system has the lifted components' own terms, and
+the host's system has the state in its lifted shape with the operator's terms
+as its equation. `LiftedCell::field_terms` lists those terms by state; the
+whole tendency is the sum of both parts. A read of the whole time derivative of
+such a state is refused. So is any other entry, except a `variable_map`,
+between a lifted component and one that is not lifted over the same axes:
+`flatten` refuses it with `lift_over_unsupported`, naming the entry.
 
 ### 5.7 Load-time lowering
 
