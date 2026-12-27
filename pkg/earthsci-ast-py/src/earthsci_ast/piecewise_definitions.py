@@ -28,7 +28,7 @@ from typing import Any
 from .classification import index_set_extent
 from .errors import SimulationError
 from .esm_types import Expr, ExprNode, is_aggregate_op
-from .expr_walk import fresh_loops, mentions_free, walk_once
+from .expr_walk import fresh_loops, iter_free_names, mentions_free, walk_once
 from .expression import UnsupportedConstructError
 from .flatten import (
     Contribution,
@@ -100,6 +100,10 @@ def _shift(z: Expr, by: int) -> Expr:
         return z
     if isinstance(z, int):
         return z + by
+    if isinstance(z, ExprNode) and z.op in ("+", "-") and len(z.args) == 2:
+        base, shift = z.args
+        if isinstance(base, str) and type(shift) is int:
+            return _shift(base, by + (shift if z.op == "+" else -shift))
     return _node("+", z, by) if by > 0 else _node("-", z, -by)
 
 
@@ -163,6 +167,9 @@ def _piece(
     named = sum(a.symbol is not None for a in loops)
     if not loops or named != len(outputs) or not (where.keys() == set(outputs) == set(ranges)):
         return None
+    cellwise = cell_expression(lhs, eq.rhs)
+    if cellwise is not None:
+        eq = replace(eq, rhs=cellwise)
     return _Piece(eq, tuple(loops), tuple(where[s] for s in outputs))
 
 
@@ -261,6 +268,39 @@ def _is_array(node: Expr) -> bool:
     return node.op in ("makearray", "reshape", "transpose", "concat")
 
 
+def _arrays(expr: Expr) -> list[ExprNode]:
+    """The array nodes ``expr`` is, or combines elementwise."""
+    found: list[ExprNode] = []
+    seen: set[int] = set()
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, ExprNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if _is_array(node):
+            found.append(node)
+        elif node.op in ELEMENTWISE_OPS:
+            stack.extend(node.args)
+    return found
+
+
+def cell_expression(lhs: Expr, rhs: Expr) -> Expr | None:
+    """The right-hand side ``e`` of ``faq{k}(w[k]) ~ e`` that flattening put in the
+    left-hand side's frame, ``faq{k}(e)``, because it reads ``k``
+    (:func:`~.classification.in_left_hand_frame`), when ``e`` is or combines an
+    array, whose element at the cell is meant; ``None`` for every other ``rhs``."""
+    if not (isinstance(lhs, ExprNode) and isinstance(rhs, ExprNode)):
+        return None
+    if not (is_aggregate_op(lhs.op) and is_aggregate_op(rhs.op)) or rhs.join or rhs.distinct:
+        return None
+    if rhs.filter is not None or rhs.key is not None or not lhs.output_idx:
+        return None
+    if rhs.output_idx != lhs.output_idx or rhs.ranges != lhs.ranges:
+        return None
+    return rhs.expr if _arrays(rhs.expr) else None  # type: ignore[arg-type]
+
+
 class _CellReader:
     """Reads the right-hand side of one piece at a cell of its unknown."""
 
@@ -273,6 +313,7 @@ class _CellReader:
         # The index set each axis of the unknown is over: the one its left-hand
         # side names, else the declared one.
         self.sets = [a.source or (shape[d] if shape else None) for d, a in enumerate(self.loops)]
+        self.symbols = {a.symbol for a in self.loops if a.symbol is not None}
 
     def placement(self, array: ExprNode) -> list[tuple[int | None, int, bool]]:
         """For each axis of ``array``, its extent, the axis of the unknown it lies
@@ -350,16 +391,96 @@ class _CellReader:
             ),
         )
 
+    def varies_with_cell(self, expr: Expr) -> bool:
+        """Whether an array ``expr`` combines reads a symbol of the left-hand side,
+        which names the cell written there too (esm-spec §6.3.1), so that no one
+        array holds the elements of every cell."""
+        seen: set[tuple[int, frozenset[str]]] = set()
+        return bool(self.symbols) and any(
+            name in self.symbols
+            for array in _arrays(expr)
+            for name in iter_free_names(array, seen=seen)
+        )
+
+    def inlined(self, array: ExprNode, cell: list[Expr]) -> Expr | None:
+        """The element of ``array`` at ``cell`` as the body of the ``faq`` it is,
+        with the coordinates of ``cell`` for its output indices, and for the
+        left-hand side's symbols where the ``faq`` does not bind them; ``None``
+        when ``array`` is not a ``faq`` over plain ranges. ``cell`` is in terms of
+        names ``array`` does not bind."""
+        if not is_aggregate_op(array.op) or array.expr is None:
+            return None
+        if not array.output_idx or array.join or array.filter is not None:
+            return None
+        ranges = array.ranges or {}
+        values = {s: v for s, v in self.renamed(cell).items() if s not in ranges}
+        own: set[str] = set()
+        for symbol, (n, d, named) in zip(array.output_idx, self.placement(array)):
+            if not isinstance(symbol, str):
+                continue
+            read = _range_loop(ranges.get(symbol), 0, symbol, self.system.index_sets)
+            if read is None:
+                return None
+            own.add(symbol)
+            written = self.loops[d]
+            if named:
+                values[symbol] = cell[d]
+            elif n == 1 and written.count != 1:
+                values[symbol] = read.first
+            elif n == 1 or read.step == written.step:
+                values[symbol] = _shift(cell[d], read.first - written.first)
+            else:
+                position = self.position(d, cell[d])
+                values[symbol] = _node("+", read.first - read.step, _node("*", read.step, position))
+        kept = {s: r for s, r in ranges.items() if s not in own}
+        if any(isinstance(r, dict) and r.get("of") for r in kept.values()):
+            return None
+        body = substitute(array.expr, values)
+        return replace(array, output_idx=[], ranges=kept, expr=body) if kept else body
+
+    def renamed(self, cell: list[Expr]) -> dict[str, Expr]:
+        """What the left-hand side's symbols are at ``cell``."""
+        return {
+            a.symbol: _shift(z, -a.offset) for a, z in zip(self.loops, cell) if a.symbol is not None
+        }
+
+    def value_at(self, rhs: Expr, cell: list[Expr]) -> Expr:
+        """``rhs`` at ``cell``, in terms of ``cell`` alone, whose names occur
+        nowhere in ``rhs``. An array that reads the unknown is inlined, so that the
+        self-read stands in the recurrence's own frame, and so is one that reads the
+        left-hand side's symbols."""
+        done: dict[int, Expr] = {}
+        for array in _arrays(rhs):
+            reads = _reads(array, self.name)
+            if array is not rhs and not reads and not self.varies_with_cell(array):
+                continue
+            element = self.inlined(array, cell)
+            if element is not None:
+                done[id(array)] = element
+            elif reads or self.varies_with_cell(array):
+                what = f"'{self.name}'" if reads else "the left-hand side's symbols"
+                raise UnsupportedConstructError(
+                    "indexed definition",
+                    f"of '{self.name}', whose right-hand side reads {what} inside a "
+                    f"`{array.op}` that is not a `faq` over plain ranges,",
+                    _EVALUATOR,
+                )
+        return self._read(rhs, cell, done, self.renamed(cell))
+
     def read(self, expr: Expr, cell: list[Expr]) -> Expr:
         """``expr`` at ``cell``, a subscript per axis, with every array it combines
         elementwise replaced by its element there. The left-hand side's symbols
         are left as they are."""
-        return self._read(expr, cell, {})
+        return self._read(expr, cell, {}, {})
 
-    def _read(self, expr: Expr, cell: list[Expr], done: dict[int, Expr]) -> Expr:
+    def _read(
+        self, expr: Expr, cell: list[Expr], done: dict[int, Expr], renamed: dict[str, Expr]
+    ) -> Expr:
         if isinstance(expr, str):
+            if expr in self.symbols:
+                return renamed.get(expr, expr)
             shape = self.system.shapes.get(expr)
-            if not shape or any(expr == a.symbol for a in self.loops):
+            if not shape:
                 return expr
             if shape == self.sets:
                 return _node("index", expr, *cell)
@@ -376,22 +497,26 @@ class _CellReader:
         if _is_array(expr):
             out = self.element(expr, cell)
         elif expr.op in ELEMENTWISE_OPS:
-            args = [self._read(a, cell, done) for a in expr.args]
+            args = [self._read(a, cell, done, renamed) for a in expr.args]
             if any(a is not b for a, b in zip(args, expr.args)):
                 out = replace(expr, args=args)
+        elif renamed:
+            out = substitute(expr, renamed)
         done[id(expr)] = out
         return out
 
     def is_cellwise(self, expr: Expr) -> bool:
-        """Whether every array ``expr`` combines elementwise fills the cells
-        written in the order of the left-hand side's frame. One whose extents are
-        not known here is left to the evaluation."""
+        """Whether every array ``expr`` combines elementwise is one array, filling
+        the cells written in the order of the left-hand side's frame. One whose
+        extents are not known here is left to the evaluation."""
+        if self.varies_with_cell(expr):
+            return False
         seen: set[int] = set()
         stack = [expr]
         while stack:
             node = stack.pop()
             if isinstance(node, str):
-                if node in self.system.shapes and all(node != a.symbol for a in self.loops):
+                if node in self.system.shapes and node not in self.symbols:
                     return False
             elif not isinstance(node, ExprNode) or id(node) in seen:
                 continue
@@ -416,6 +541,15 @@ def _region_value(piece: _Piece, reader: _CellReader) -> Expr:
     scalar, or a ``faq`` with an output index per axis of the unknown."""
     rhs = piece.eq.rhs
     slots: list[str | int] = [1] * len(piece.loops)
+    if reader.varies_with_cell(rhs):
+        cell = fresh_loops([rhs], len(piece.loops))
+        return ExprNode(
+            op="faq",
+            args=[],
+            output_idx=list(cell),
+            ranges={z: list(a.cells[:2]) for z, a in zip(cell, piece.loops)},  # type: ignore[index]
+            expr=reader.value_at(rhs, list(cell)),
+        )
     if isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op) and rhs.output_idx:
         placed = reader.placement(rhs)
         if reader.has_element_per_cell(placed):
@@ -433,59 +567,6 @@ def _region_value(piece: _Piece, reader: _CellReader) -> Expr:
             slots[d] = a.symbol
             ranges[a.symbol] = [a.cells[0] - a.offset, a.cells[1] - a.offset]
     return ExprNode(op="faq", args=[], output_idx=slots, ranges=ranges, expr=body)
-
-
-def _inlined(piece: _Piece, reader: _CellReader, cell: list[Expr]) -> Expr | None:
-    """The body of ``piece``'s right-hand ``faq`` with its output indices replaced
-    by the coordinates of ``cell``, so a self-read stands in the recurrence's own
-    frame; ``None`` when the right-hand side is not such a ``faq``."""
-    rhs = piece.eq.rhs
-    if not (isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op) and rhs.expr is not None):
-        return None
-    if not rhs.output_idx or rhs.join or rhs.filter is not None:
-        return None
-    values: dict[str, Expr] = {}
-    ranges = rhs.ranges or {}
-    for symbol, (n, d, named) in zip(rhs.output_idx, reader.placement(rhs)):
-        if not isinstance(symbol, str):
-            continue
-        read = _range_loop(ranges.get(symbol), 0, symbol, reader.system.index_sets)
-        if read is None:
-            return None
-        written = piece.loops[d]
-        if named:
-            values[symbol] = cell[d]
-        elif n == 1 and written.count != 1:
-            values[symbol] = read.first
-        elif n == 1 or read.step == written.step:
-            values[symbol] = _shift(cell[d], read.first - written.first)
-        else:
-            position = reader.position(d, cell[d])
-            values[symbol] = _node("+", read.first - read.step, _node("*", read.step, position))
-    kept = {s: r for s, r in ranges.items() if s not in values}
-    if any(isinstance(r, dict) and r.get("of") for r in kept.values()):
-        return None
-    body = substitute(rhs.expr, values)
-    return replace(rhs, output_idx=[], ranges=kept, expr=body) if kept else body
-
-
-def _value_at(name: str, piece: _Piece, reader: _CellReader, cell: list[str]) -> Expr:
-    """``piece``'s right-hand side at ``cell``, in terms of ``cell`` alone."""
-    rhs = piece.eq.rhs
-    inlined = _inlined(piece, reader, list(cell))
-    if inlined is not None:
-        return inlined
-    if _is_array(rhs) and _reads(rhs, name):
-        raise UnsupportedConstructError(
-            "indexed definition",
-            f"of '{name}' in pieces, one of which reads '{name}' inside a `{rhs.op}` that is not "  # type: ignore[union-attr]
-            "a `faq` over plain ranges,",
-            _EVALUATOR,
-        )
-    renamed = {
-        a.symbol: _shift(z, -a.offset) for a, z in zip(piece.loops, cell) if a.symbol is not None
-    }
-    return substitute(reader.read(rhs, list(cell)), renamed)
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +673,7 @@ def _combined(name: str, pieces: list[_Piece], system: _System) -> Expr:
     cell = fresh_loops([p.eq.rhs for p in pieces], len(extents))
 
     def loop(part: _Part, ranges: list[Any]) -> ExprNode:
-        values = {i: _value_at(name, pieces[i], readers[i], cell) for i in part.pieces}
+        values = {i: readers[i].value_at(pieces[i].eq.rhs, list(cell)) for i in part.pieces}
         return ExprNode(
             op="faq",
             args=[],
@@ -736,6 +817,20 @@ def combine_piecewise_definitions(flat: FlattenedSystem) -> FlattenedSystem:
     )
 
 
+def _derivative_value(rhs: Expr, lhs: ExprNode, piece: _Piece, reader: _CellReader) -> ExprNode:
+    """``rhs`` as a ``faq`` over the ranges of ``lhs`` that reads its arrays at the
+    cell. Its loops are fresh names where an array reads the symbols of ``lhs``."""
+    outputs, ranges = list(lhs.output_idx or []), dict(lhs.ranges or {})
+    if reader.varies_with_cell(rhs):
+        fresh = dict(zip(outputs, fresh_loops([rhs, lhs], len(outputs))))
+        cell = [_shift(fresh[a.symbol], a.offset) if a.symbol else a.first for a in piece.loops]
+        body = reader.value_at(rhs, cell)
+        outputs, ranges = list(fresh.values()), {fresh[s]: r for s, r in ranges.items()}
+    else:
+        body = reader.read(rhs, piece.cell())
+    return ExprNode(op="faq", args=[], output_idx=outputs, ranges=ranges, expr=body)
+
+
 def read_arrays_at_cells(flat: FlattenedSystem) -> FlattenedSystem:
     """Rewrite each ``faq(D(w[k])) ~ rhs`` whose ``rhs`` is or combines an array,
     other than one with an element per cell in the left-hand side's order, as a
@@ -751,14 +846,10 @@ def read_arrays_at_cells(flat: FlattenedSystem) -> FlattenedSystem:
             name, lhs, _ = found
             piece = _piece(eq, lhs, name, system.index_sets)
             reader = _CellReader(name, piece, system) if piece is not None else None
-            if reader is not None and not reader.is_cellwise(eq.rhs):
-                rhs = ExprNode(
-                    op="faq",
-                    args=[],
-                    output_idx=list(lhs.output_idx or []),
-                    ranges=dict(lhs.ranges or {}),
-                    expr=reader.read(eq.rhs, piece.cell()),  # type: ignore[union-attr]
-                )
+            if reader is not None and (
+                piece.eq is not eq or not reader.is_cellwise(eq.rhs)  # type: ignore[union-attr]
+            ):
+                rhs = _derivative_value(piece.eq.rhs, lhs, piece, reader)  # type: ignore[arg-type]
                 origins = _union_origins(eq.contributions)
                 new = replace(eq, rhs=rhs, contributions=[Contribution(rhs, origins)])
                 changed = True

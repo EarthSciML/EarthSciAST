@@ -2042,11 +2042,14 @@ def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
     elimination substitutes indexed reads, and a per-cell right-hand side under
     an indexed left-hand side matches no driver case. The build rewrites the
     spelling once, before any of its passes look, so both spellings give one
-    answer (issue #232). An equation that writes some of the array's cells keeps
-    its left-hand side: the balance check reads its region (§4.9.4), and
-    :func:`earthsci_ast.piecewise_definitions.combine_piecewise_definitions` puts
-    the pieces together. Returns ``flat`` itself when nothing matches.
+    answer (issue #232). An equation that writes some of the array's cells, or
+    visits them in another order, keeps its left-hand side, and so does one whose
+    right-hand side reads the frame inside an array: the balance check reads its
+    region (§4.9.4), and
+    :func:`earthsci_ast.piecewise_definitions.combine_piecewise_definitions`
+    writes the whole definition. Returns ``flat`` itself when nothing matches.
     """
+    from .piecewise_definitions import cell_expression
     from .region_cover import declared_space
 
     index_sets = flat.index_sets or {}
@@ -2059,6 +2062,11 @@ def normalize_indexed_definitions(flat: FlattenedSystem) -> FlattenedSystem:
         found = _indexed_definition_frame(eq.lhs, unknowns, states)
         if found is not None and (
             writing[found[0]] > 1
+            or cell_expression(eq.lhs, eq.rhs) is not None
+            or any(
+                isinstance(r, (list, tuple)) and len(r) == 3 and r[1] != 1
+                for r in eq.lhs.ranges.values()
+            )
             or None
             not in (
                 region := lhs_region(eq.lhs, index_sets),

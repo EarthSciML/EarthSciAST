@@ -179,7 +179,7 @@ def test_a_shared_operand_is_placed_once():
     for _ in range(depth):
         e = ExprNode(op="+", args=[e, e])
     with patch.object(
-        shape_cover, "_with_trailing_axes", wraps=shape_cover._with_trailing_axes
+        shape_cover, "with_trailing_axes", wraps=shape_cover.with_trailing_axes
     ) as pad:
         placed = shape_cover.place_in_frame(e, ["x"])
         assert pad.call_count == depth
