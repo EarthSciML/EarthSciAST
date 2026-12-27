@@ -3933,6 +3933,8 @@ impl ProgramTables {
 
 /// The compiled tape program.
 pub(crate) struct TapeProgram {
+    /// Scalar parameters used to build join matches, retained for RHS validation.
+    pub baked_params: rustc_hash::FxHashMap<String, f64>,
     /// All instructions: CONST section, then SEGMENT, then CONTINUOUS.
     pub instrs: Vec<Instr>,
     /// Per instruction, the precision its kernels run at (esm-spec §11.3.1):
@@ -3968,6 +3970,9 @@ pub(crate) struct TapeProgram {
     pub provenance: Vec<u32>,
     /// Length of the positional parameter vector this program binds.
     pub params_len: usize,
+    /// Whether the program may read each entry of that vector. One lowered
+    /// and dropped by a later pass counts as read.
+    pub params_read: Vec<bool>,
     /// Step 4: fused elementwise groups (`Instr::Fused` indexes here).
     pub fused: Vec<FusedSpec>,
     /// Lane programs (`Instr::Lanes` indexes here).

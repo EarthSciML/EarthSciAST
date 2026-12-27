@@ -1,0 +1,97 @@
+{
+  "fixture": "split_definition_recurrence_arrays",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "forced[1]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "forced[2]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "forced[3]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "forced[4]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "forced[5]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "seeded[1]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "seeded[2]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "seeded[3]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "seeded[4]",
+      "actual": 15.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "seeded[5]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "chained[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "chained[2]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "chained[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "chained[4]",
+      "actual": 13.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "chained[5]",
+      "actual": 41.0
+    }
+  ]
+}

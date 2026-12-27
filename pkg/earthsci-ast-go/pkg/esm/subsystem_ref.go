@@ -1191,7 +1191,7 @@ func resolveSubsystemMap(subsystems map[string]any, basePath string, visited map
 
 		// Resolve the referenced document's §9.7 machinery with this edge's
 		// bindings, then run the §9.6.3 rewrite fixpoint so the inlined
-		// component carries only normal Expression ASTs (Option A).
+		// component carries only normal Expression ASTs.
 		// This IS a §4.7 mount edge. `mountedLeaf` keeps an axis this leaf cannot
 		// size symbolic so it merges into the MOUNTING registry and closes there
 		// (§9.7.6 site 5), and `mountDeclared` covers the leaf's OWN nested

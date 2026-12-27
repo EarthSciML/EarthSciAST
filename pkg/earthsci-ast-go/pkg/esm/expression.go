@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 )
@@ -65,6 +66,19 @@ func inLeftHandFrame(lhs, rhs Expression) Expression {
 		return rhs
 	}
 	return ExprNode{Op: "faq", Args: []any{}, OutputIdx: slices.Clone(node.OutputIdx), Ranges: ranges, Expr: rhs}
+}
+
+// atLeftHandCell undoes inLeftHandFrame: the value at one cell that lhs writes,
+// whose arrays align with those cells (esm-spec §6.3.1).
+func atLeftHandCell(lhs, rhs Expression) Expression {
+	left, isNode := asExprNode(lhs)
+	right, isFrame := asExprNode(rhs)
+	if !isNode || !isFrame || left.Op != opAggregate || right.Op != opAggregate ||
+		right.Filter != nil || len(right.Join) > 0 || right.Key != nil ||
+		!reflect.DeepEqual(left.OutputIdx, right.OutputIdx) || !reflect.DeepEqual(left.Ranges, right.Ranges) {
+		return rhs
+	}
+	return right.Expr
 }
 
 // FreeVariables returns the set of all variable names that appear in an

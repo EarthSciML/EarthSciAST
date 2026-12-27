@@ -103,6 +103,11 @@ last three for a JSON array of documents. A recurrence with a `join`, or whose
 frame has a range other than `1 … n` off the recurrence axis, is refused as
 unsupported.
 
+`Adapter/Pieces.lean` joins the equations that each define some cells of an array
+into one `faq` over all of it, whose body chooses the piece by the cell's
+coordinates. A gap or an overlap is refused as `equation_count_mismatch`. Pieces
+that read their own array are then checked and swept as one recurrence.
+
 Static `faq.join.on` gates resolve local loop symbols, interval and categorical
 index sets, and rank-one key columns, including constant computed columns.
 Self-joins honor the default side order and explicit `syms`. The evaluator

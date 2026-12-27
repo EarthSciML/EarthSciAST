@@ -858,17 +858,7 @@
      "interpreter",
      "native"
     ]
-   },
-   "named_exclusions": [
-    {
-     "binding": "lean",
-     "compilers": [
-      "interpreter"
-     ],
-     "code": "unsupported_construct",
-     "reason": "The Lean static assertion checker does not evaluate a model that declares operators."
-    }
-   ]
+   }
   },
   {
    "id": "captured_argument_legal_arguments",
@@ -896,17 +886,7 @@
      "interpreter",
      "native"
     ]
-   },
-   "named_exclusions": [
-    {
-     "binding": "lean",
-     "compilers": [
-      "interpreter"
-     ],
-     "code": "unsupported_construct",
-     "reason": "The Lean static assertion checker does not evaluate a model that declares operators."
-    }
-   ]
+   }
   }
  ]
 }

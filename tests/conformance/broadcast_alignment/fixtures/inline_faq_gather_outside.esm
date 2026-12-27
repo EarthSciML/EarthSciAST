@@ -1,0 +1,237 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "InlineFaqGatherOutside",
+    "description": "A `faq` gathered inline outside its range has no element there and reads 0 (esm-spec §4.3.3), as a named array with no value there does.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "InlineFaqGatherOutside": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "plane": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i"
+                  ],
+                  "ranges": {
+                    "i": [
+                      1,
+                      3
+                    ]
+                  },
+                  "expr": {
+                    "op": "+",
+                    "args": [
+                      "i",
+                      10
+                    ]
+                  }
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "plane",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": [
+                      1,
+                      3
+                    ],
+                    "j": [
+                      1,
+                      2
+                    ]
+                  },
+                  "expr": {
+                    "op": "+",
+                    "args": [
+                      "i",
+                      "j"
+                    ]
+                  }
+                },
+                "k",
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s",
+          "rhs": {
+            "op": "+",
+            "args": [
+              2,
+              {
+                "op": "index",
+                "args": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "i"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        3
+                      ]
+                    },
+                    "expr": {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        10
+                      ]
+                    }
+                  },
+                  4
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 0.0,
+              "expected": 11
+            },
+            {
+              "variable": "w[2]",
+              "time": 0.0,
+              "expected": 12
+            },
+            {
+              "variable": "w[3]",
+              "time": 0.0,
+              "expected": 13
+            },
+            {
+              "variable": "w[4]",
+              "time": 0.0,
+              "expected": 0
+            },
+            {
+              "variable": "w[5]",
+              "time": 0.0,
+              "expected": 0
+            },
+            {
+              "variable": "plane[1]",
+              "time": 0.0,
+              "expected": 3
+            },
+            {
+              "variable": "plane[2]",
+              "time": 0.0,
+              "expected": 4
+            },
+            {
+              "variable": "plane[3]",
+              "time": 0.0,
+              "expected": 5
+            },
+            {
+              "variable": "plane[4]",
+              "time": 0.0,
+              "expected": 0
+            },
+            {
+              "variable": "plane[5]",
+              "time": 0.0,
+              "expected": 0
+            },
+            {
+              "variable": "s",
+              "time": 0.0,
+              "expected": 2
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

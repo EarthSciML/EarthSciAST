@@ -1,0 +1,538 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionRecurrence",
+    "description": "Pieces that read other cells of the array they define: a base case written as an element and a step written as a region. The assembled array is an ordinary recurrence (esm-spec §4.3.1.1).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "SplitDefinitionRecurrence": {
+      "variables": {
+        "doubled": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "sums": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "fibonacci": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "rows": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "doubled",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "doubled",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "doubled",
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "sums",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [
+                        1,
+                        2,
+                        3,
+                        4
+                      ]
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "sums",
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "sums",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "fibonacci",
+                "k"
+              ]
+            }
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "fibonacci",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "fibonacci",
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "fibonacci",
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        2
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rows",
+                1,
+                "j"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": [
+                1,
+                2
+              ]
+            },
+            "expr": "j"
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                2,
+                5
+              ],
+              "j": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rows",
+                "i",
+                "j"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": [
+                2,
+                5
+              ],
+              "j": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "rows",
+                    {
+                      "op": "-",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    },
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "doubled[1]",
+              "time": 0.0,
+              "expected": 1
+            },
+            {
+              "variable": "doubled[2]",
+              "time": 0.0,
+              "expected": 2
+            },
+            {
+              "variable": "doubled[3]",
+              "time": 0.0,
+              "expected": 4
+            },
+            {
+              "variable": "doubled[4]",
+              "time": 0.0,
+              "expected": 8
+            },
+            {
+              "variable": "doubled[5]",
+              "time": 0.0,
+              "expected": 16
+            },
+            {
+              "variable": "sums[1]",
+              "time": 0.0,
+              "expected": 1
+            },
+            {
+              "variable": "sums[2]",
+              "time": 0.0,
+              "expected": 2
+            },
+            {
+              "variable": "sums[3]",
+              "time": 0.0,
+              "expected": 4
+            },
+            {
+              "variable": "sums[4]",
+              "time": 0.0,
+              "expected": 7
+            },
+            {
+              "variable": "sums[5]",
+              "time": 0.0,
+              "expected": 11
+            },
+            {
+              "variable": "fibonacci[1]",
+              "time": 0.0,
+              "expected": 1
+            },
+            {
+              "variable": "fibonacci[2]",
+              "time": 0.0,
+              "expected": 1
+            },
+            {
+              "variable": "fibonacci[3]",
+              "time": 0.0,
+              "expected": 2
+            },
+            {
+              "variable": "fibonacci[4]",
+              "time": 0.0,
+              "expected": 3
+            },
+            {
+              "variable": "fibonacci[5]",
+              "time": 0.0,
+              "expected": 5
+            },
+            {
+              "variable": "rows[1,1]",
+              "time": 0.0,
+              "expected": 1
+            },
+            {
+              "variable": "rows[1,2]",
+              "time": 0.0,
+              "expected": 2
+            },
+            {
+              "variable": "rows[2,1]",
+              "time": 0.0,
+              "expected": 2
+            },
+            {
+              "variable": "rows[2,2]",
+              "time": 0.0,
+              "expected": 4
+            },
+            {
+              "variable": "rows[3,1]",
+              "time": 0.0,
+              "expected": 4
+            },
+            {
+              "variable": "rows[3,2]",
+              "time": 0.0,
+              "expected": 8
+            },
+            {
+              "variable": "rows[4,1]",
+              "time": 0.0,
+              "expected": 8
+            },
+            {
+              "variable": "rows[4,2]",
+              "time": 0.0,
+              "expected": 16
+            },
+            {
+              "variable": "rows[5,1]",
+              "time": 0.0,
+              "expected": 16
+            },
+            {
+              "variable": "rows[5,2]",
+              "time": 0.0,
+              "expected": 32
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -454,11 +454,11 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	// docs/rfcs/ast-expression-templates.md). After both passes the JSON has
 	// no apply_operator nodes, no operators blocks, no
 	// imports, and no metaparameters — the typed struct sees only normal
-	// Expression ASTs (Option A round-trip).
+	// Expression ASTs, each expansion marked with the call it came from for a
+	// save (saved_calls.go).
 	//
-	// EXCEPT for the two DECLARATION blocks. §9.6.4 rule 5: Option A expands CALL
-	// SITES; it does not delete DECLARATIONS. The top-level `operators`
-	// registry and `metaparameters` block are peers of `index_sets`, and they
+	// EXCEPT for the two DECLARATION blocks (§9.6.4 rule 5). The top-level
+	// `operators` registry and `metaparameters` block are peers of `index_sets`, and they
 	// survive parse → emit VERBATIM — a template-library file must round-trip to
 	// itself. The resolver restores them onto its own output from an equivalent
 	// pre-folding snapshot (template_resolve.go); they are captured from the
@@ -503,12 +503,12 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 
 	authoredTemplateRHS := authoredTemplateApplications(view)
 
-	expanded, componentTemplates, loweredUnits, err := resolveAndLowerJSONCapturingUnits(jsonStr, o.basePath, o.metaparameters,
+	lowered, err := resolveAndLowerJSONCapturingUnits(jsonStr, o.basePath, o.metaparameters,
 		authoredMountDeclared, authoredOrders, true)
 	if err != nil {
 		return nil, err
 	}
-	jsonStr = expanded
+	jsonStr = lowered.json
 
 	// Parse JSON into our struct. ESMFile implements json.Unmarshaler, so a
 	// top-level decoder's UseNumber setting would NOT reach the nested
@@ -567,12 +567,13 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	// observable in both their results (API_SPEC.md §5.10). See
 	// ReactionSystem.speciesOrder.
 	attachSpeciesOrders(&esmFile)
-	esmFile.componentTemplates = componentTemplates
+	esmFile.componentTemplates = lowered.componentTemplates
+	esmFile.leafCalls = lowered.leafCalls
 	// esm 2.4.0: a loaded document holding a definition block (a surviving
 	// reference's closure) is stamped at least 2.4.0, the version that names
 	// `operators` / `apply_operator` — the floor emit applies (esm-spec §9.6.5,
 	// §9.6.12; templateMachineryMinESM).
-	if len(componentTemplates) > 0 && esmVersionBelow3(map[string]any{"esm": esmFile.ESM}, templateMachineryMinESM) {
+	if len(lowered.componentTemplates) > 0 && esmVersionBelow3(map[string]any{"esm": esmFile.ESM}, templateMachineryMinESM) {
 		esmFile.ESM = templateMachineryMinESM
 	}
 	esmFile.authoredTemplateRHS = authoredTemplateRHS
@@ -601,9 +602,8 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 		return nil, err
 	}
 	esmFile.takeTemplateOrigins()
-	esmFile.rememberTransforms()
 	// Keyed by the live sites as loaded, after every load-time rewrite of them.
-	esmFile.loweredUnitEqs = indexLoweredUnitSites(&esmFile, loweredUnits)
+	esmFile.loweredUnitEqs = indexLoweredUnitSites(&esmFile, lowered.loweredUnits)
 
 	// According to spec Section 2.1a: load() should succeed for valid JSON that
 	// passes schema validation but fails structural validation. Structural issues

@@ -848,6 +848,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	block, renames, byOwner := mergeMountedBlocks(own, ownOrder, name, mounts, esm.keyOrders)
 	renameSubsystemRefs(map[string]any{"subsystems": subsystems}, renames, registryRenames{}, renames[""], "")
 	received.rename(renames)
+	esm.renameDefinitions(key, renames[""])
 	named := make(map[string]any, block.len())
 	for _, n := range block.keys {
 		named[n] = block.get(n)
@@ -905,6 +906,10 @@ func (esm *ESMFile) landTypedTopLevelTemplates(section, name string, comp map[st
 		}
 		comp[k] = res
 	}
+	if esm.leafCalls == nil {
+		esm.leafCalls = map[string]map[string]leafCalls{}
+	}
+	esm.leafCalls[key] = takeLeafCalls(comp)
 	block := matchlessBlock(tpl, order)
 	if block.len() == 0 {
 		return nil

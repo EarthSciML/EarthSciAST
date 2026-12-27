@@ -203,7 +203,8 @@ function _recurrence_axis(name::String, def::OpExpr, idx_names::Vector{String})
     )
     noenv = Dict{String, Tuple{Int, Int}}()
     v = _recurrence_reads_verdict(
-        (_RecurrenceSelfRead(args, noenv, false, name) for args in reads), name, idx_names, env;
+        (_RecurrenceSelfRead(args, noenv, false, name) for args in reads), name,
+        _CellAxis[_CellAxis(n) for n in idx_names], env;
         member_sym = RECURRENCE_MEMBER_SYM
     )
     v isa _RecurrenceProblem && throw(_recurrence_build_error(v, name))

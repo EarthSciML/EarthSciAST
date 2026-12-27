@@ -680,64 +680,6 @@ def _range_count(spec: Any, index_sets: Any) -> int | None:
     return len(range(start, stop + (1 if step > 0 else -1), step)) if step else None
 
 
-def anonymous_extents(node: Any, index_sets: Any) -> list[int] | None:
-    """The extents of ``node``, a ``faq`` with an output index over an inline range
-    or an inline ``const`` array: an array with no index sets of its own, which
-    aligns with others by position (esm-spec §4.3.4 rule 2). ``None`` for any
-    other node, a ``faq`` over index sets (rule 1) included, and for one with an
-    extent that is not static."""
-    if _op(node) == "const":
-        try:
-            dims = _nested_dims(_slot(node, "value", "value"))
-        except _NotNumeric:
-            return None
-        return list(dims) if dims else None
-    indices = _slot(node, "output_idx", "output_idx") if _op(node) == "faq" else None
-    if not indices:
-        return None
-    ranges = _slot(node, "ranges", "ranges") or {}
-    specs = [None if type(name) is int else ranges.get(name) for name in indices]
-    if all(isinstance(spec, Mapping) for spec in specs):
-        return None
-    extents = [
-        1 if type(name) is int else _range_count(spec, index_sets)
-        for name, spec in zip(indices, specs)
-    ]
-    return None if None in extents else extents
-
-
-def anonymous_extent_mismatch(
-    name: str, extents: Any, value: Any, index_sets: Any, elementwise: Any
-) -> str | None:
-    """Why ``value``, the right-hand side of an equation writing cells of ``name``
-    over ``extents``, has no element for some cell, or no cell for some element: it
-    is, or reads through the ops of ``elementwise``, an anonymous array
-    (:func:`anonymous_extents`) with more axes, or with an extent that is neither
-    the cells' nor 1. ``None`` when it has none."""
-    # An expression may hold one object many times; it is asked about once.
-    seen: set[int] = set()
-    stack = [value]
-    while stack:
-        node = stack.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        produced = anonymous_extents(node, index_sets)
-        if produced is None:
-            if _op(node) in elementwise:
-                stack.extend(reversed(_args(node)))
-        elif not set(produced) <= {1} and not (
-            len(produced) <= len(extents)
-            and all(n in (1, want) for n, want in zip(produced, extents))
-        ):
-            return (
-                f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
-                f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
-                f"(esm-spec §4.3.4)"
-            )
-    return None
-
-
 def written_extents(lhs: Any, shape: Any, index_sets: Any) -> list[int] | None:
     """The extents of the cells an equation's left-hand side writes: the
     ``shape`` of a variable written whole, the ranges of an indexed left-hand side,
