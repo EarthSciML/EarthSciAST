@@ -677,31 +677,6 @@ def _selected(part: _Part, pieces: list[_Piece], values: dict[int, Expr], cell: 
         axis, last = part.cut
         halves = (_selected(half, pieces, values, cell) for half in part.halves)
         return _node("ifelse", _node("<=", cell[axis], last), *halves)
-    # One piece per residue of a common stride. Exact coverage guarantees
-    # that each residue occurs once when the first period is fully populated.
-    stride = len(part.pieces)
-    for d, z in enumerate(cell):
-        if stride <= 2 or not all(abs(pieces[i].loops[d].step) == stride for i in part.pieces):
-            continue
-        ordered = {pieces[i].loops[d].first % stride: i for i in part.pieces}
-        if len(ordered) != stride:
-            continue
-        residue = _node("-", z, _node("*", stride, _node("floor", _node("/", z, stride))))
-
-        # Literal arms form a single constant operand. Keep expressions lazy:
-        # an unselected arm may read a recurrence cell that is not ready yet.
-        entries = [values[ordered[k]] for k in range(stride)]
-        if all(isinstance(v, (int, float)) for v in entries):
-            table = ExprNode(op="const", args=[], value=entries, shared_operand=True)
-            return _node("index", table, _shift(residue, 1))
-
-        def select(lo: int, hi: int) -> Expr:
-            if hi == lo + 1:
-                return values[ordered[lo]]
-            mid = (lo + hi) // 2
-            return _node("ifelse", _node("<", residue, mid), select(lo, mid), select(mid, hi))
-
-        return select(0, stride)
     *others, final = part.pieces
     body = values[final]  # the pieces cover the part, so the last needs no test
     for i in reversed(others):
