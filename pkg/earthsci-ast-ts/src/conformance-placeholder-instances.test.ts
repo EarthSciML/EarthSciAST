@@ -38,6 +38,7 @@ interface Manifest {
     equations: unknown[]
     declarations?: Record<string, Record<string, unknown>>
     merged_variable_renames: Record<string, string>
+    placeholder_instances: Record<string, string[]>
   }>
   refusals: Array<{ id: string; path: string; code: string; message_names: string[] }>
 }
@@ -95,6 +96,7 @@ describe('conformance: intermediates of an operator model', () => {
       canonicalizeDocument(expected.equations),
     )
     expect(flat.metadata.mergedVariableRenames).toEqual(expected.merged_variable_renames)
+    expect(flat.metadata.placeholderInstances).toEqual(expected.placeholder_instances)
     for (const [name, fields] of Object.entries(expected.declarations ?? {})) {
       expect(flat.observedVariables[name]).toMatchObject({ name, ...fields })
     }

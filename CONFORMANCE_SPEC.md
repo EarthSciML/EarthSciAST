@@ -8591,9 +8591,11 @@ equation, in order, with references expanded; `comparison` says how a binding
 reads each. `merged_variable_renames` is that field of the flattened metadata:
 the authored name of an intermediate maps onto its instance while it has one,
 so a test or a caller that holds the authored name reads it (§5.35), and is
-absent when it has several. `warning` is the code of the only warning flatten may report, and
-`warning_names` the unmatched variables it names: no instance is ever among
-them. `validate()` reports no error for a case. Every entry of `refusals` is
+absent when it has several. `placeholder_instances` is the metadata's record of
+every such intermediate, by its authored name, with its instances in the order of
+the matched states: one, several, or none. `warning` is the code of the only
+warning flatten may report, and `warning_names` the unmatched variables it names:
+no instance is ever among them. `validate()` reports no error for a case. Every entry of `refusals` is
 refused by flatten with `code`, and the message contains each of
 `message_names`. Refusals are required of flatten only: what `validate()`
 reports for one is not compared, so a binding whose `validate()` defers a deep

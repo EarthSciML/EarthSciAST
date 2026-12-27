@@ -17,7 +17,8 @@
     "equations": "both sides of every equation, in order, with references expanded, each as `canonicalize_document` writes an expression (API_SPEC §5.4)",
     "warning": "the code of the only warning flatten reports, or null when it reports none",
     "declarations": "when present, fields of the named flattened variables",
-    "merged_variable_renames": "the flattened metadata's rename map (esm-libraries-spec §4.7.5), whole"
+    "merged_variable_renames": "the flattened metadata's rename map (esm-libraries-spec §4.7.5), whole",
+    "placeholder_instances": "the flattened metadata's record of every intermediate that depends on `_var` (esm-spec §6.4), by its authored name, with its instances in the order of the matched states, whole; the order of the authored names is not compared"
   },
   "cases": [
     {
@@ -103,6 +104,14 @@
       "merged_variable_renames": {
         "Adv.flux": "Adv.Chem.a.flux",
         "Adv.slope": "Adv.Chem.a.slope"
+      },
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope"
+        ]
       }
     },
     {
@@ -240,7 +249,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "require_match_satisfied",
@@ -363,7 +382,17 @@
           }
         }
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "no_partial_merge_warning",
@@ -486,7 +515,17 @@
           }
         }
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "arrayed",
@@ -679,7 +718,13 @@
           "description": "flux of the carried quantity"
         }
       },
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ]
+      }
     },
     {
       "id": "operator_subsystem",
@@ -780,7 +825,13 @@
           }
         }
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.Limiter.ratio": [
+          "Adv.Chem.a.Limiter.ratio",
+          "Adv.Chem.b.Limiter.ratio"
+        ]
+      }
     },
     {
       "id": "state_in_subsystem",
@@ -865,6 +916,14 @@
       "merged_variable_renames": {
         "Adv.flux": "Adv.Chem.gas.a.flux",
         "Adv.slope": "Adv.Chem.gas.a.slope"
+      },
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.gas.a.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.gas.a.slope"
+        ]
       }
     },
     {
@@ -1024,7 +1083,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "authored_name_one_state",
@@ -1120,6 +1189,14 @@
       "merged_variable_renames": {
         "Adv.flux": "Adv.Chem.a.flux",
         "Adv.slope": "Adv.Chem.a.slope"
+      },
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope"
+        ]
       }
     },
     {
@@ -1257,7 +1334,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "bare_name_not_matched",
@@ -1405,7 +1492,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "own_state_one_state",
@@ -1520,6 +1617,17 @@
         "Adv.flux": "Adv.Chem.a.flux",
         "Adv.slope": "Adv.Chem.a.slope",
         "Adv.old": "Adv.Chem.a.old"
+      },
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope"
+        ],
+        "Adv.old": [
+          "Adv.Chem.a.old"
+        ]
       }
     },
     {
@@ -1657,7 +1765,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "state_merged_away_after",
@@ -1837,7 +1955,17 @@
       },
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Other.y.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Other.y.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "state_merged_away_before",
@@ -1973,7 +2101,15 @@
       },
       "warning_names": [
         "Adv.twice"
-      ]
+      ],
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "no_state_left",
@@ -2038,6 +2174,10 @@
       ],
       "merged_variable_renames": {
         "Chem.a": "Other.y"
+      },
+      "placeholder_instances": {
+        "Adv.flux": [],
+        "Adv.slope": []
       }
     },
     {
@@ -2199,7 +2339,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "bare_name_other_entry_after",
@@ -2347,7 +2497,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "bare_name_other_entry_before",
@@ -2495,7 +2655,17 @@
       "warning_names": [
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Chem.a.flux",
+          "Adv.Chem.b.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Chem.a.slope",
+          "Adv.Chem.b.slope"
+        ]
+      }
     },
     {
       "id": "intermediate_named_like_the_state",
@@ -2549,6 +2719,11 @@
       ],
       "merged_variable_renames": {
         "Loss.q": "Loss.Box.q.q"
+      },
+      "placeholder_instances": {
+        "Loss.q": [
+          "Loss.Box.q.q"
+        ]
       }
     },
     {
@@ -2721,10 +2896,31 @@
         "Rx.inert",
         "Adv.twice"
       ],
-      "merged_variable_renames": {}
+      "merged_variable_renames": {},
+      "placeholder_instances": {
+        "Adv.flux": [
+          "Adv.Rx.A.flux",
+          "Adv.Rx.inert.flux",
+          "Adv.Rx.B.flux"
+        ],
+        "Adv.slope": [
+          "Adv.Rx.A.slope",
+          "Adv.Rx.inert.slope",
+          "Adv.Rx.B.slope"
+        ]
+      }
     }
   ],
   "refusals": [
+    {
+      "id": "operator_onto_operator_intermediate",
+      "path": "fixtures/operator_onto_operator_intermediate.esm",
+      "code": "unresolved_scoped_ref",
+      "message_names": [
+        "Mix.flux"
+      ],
+      "note": "`Mix.flux` depends on `_var` and `Mix` is composed onto another operator model (esm-spec §6.4 point 8)."
+    },
     {
       "id": "ambiguous_in_equation",
       "path": "fixtures/ambiguous_in_equation.esm",
