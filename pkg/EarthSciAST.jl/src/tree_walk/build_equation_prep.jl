@@ -166,6 +166,7 @@ function _normalize_indexed_observed_lhs(
     eqs = _combine_piecewise_definitions(
         eqs, setdiff(observed_here, vi_vars), keys(model.variables), shapes, sets, derived_extents
     )
+    eqs = _read_derivatives_at_cells(eqs, keys(model.variables), shapes, sets, derived_extents)
     out = nothing
     for (i, eq) in enumerate(eqs)
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"

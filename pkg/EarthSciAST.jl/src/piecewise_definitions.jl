@@ -18,21 +18,28 @@
 
 # The cells one left-hand side writes along one axis of its unknown, `cells`, and
 # how it names them: `symbol + offset`, `symbol` an output index over the index
-# set `source` if it is over one, or `nothing` for a literal subscript.
+# set `source` if it is over one, or `nothing` for a literal subscript. `visits` are the
+# same cells in the order of the output index, which may descend.
 struct _PieceAxis
+    visits::StepRange{Int, Int}
     cells::_CoverAxis
     symbol::Union{Nothing, String}
     offset::Int
     source::Union{Nothing, String}
 end
 
+_PieceAxis(visits, symbol, offset, source) =
+    _PieceAxis(visits, _cover_axis(first(visits), step(visits), last(visits)), symbol, offset, source)
+
 # One equation defining some cells: an axis per axis of the unknown and `frame`,
 # the axis each output index of the left-hand side names, in `output_idx` order. An
-# array on the right-hand side aligns with the frame.
+# array on the right-hand side aligns with the frame. `at_cell` says that the right-hand
+# side reads the left-hand side's symbols beside or inside an array.
 struct _Piece
     eq::Equation
     axes::Vector{_PieceAxis}
     frame::Vector{Int}
+    at_cell::Bool
 end
 
 # The box of cells a piece writes, as region_cover.jl spells it.
@@ -95,9 +102,9 @@ function _definition_piece(eq::Equation, name::String, declared, index_sets, der
         at === nothing && return nothing
         spec = cells.ranges[at]
         range = _cell_static_range(spec, index_sets, derived_extents)
-        (range === nothing || step(range) < 1) && return nothing
+        range === nothing && return nothing
         source = spec isa IndexSetRef ? spec.from : nothing
-        push!(axes, _PieceAxis(_CoverAxis(range) .+ Int(offset), symbol, offset, source))
+        push!(axes, _PieceAxis(StepRange{Int, Int}(range) .+ Int(offset), symbol, offset, source))
     end
     named = String[a.symbol for a in axes if a.symbol !== nothing]
     (allunique(named) && issetequal(named, cells.loops)) || return nothing
@@ -106,16 +113,40 @@ function _definition_piece(eq::Equation, name::String, declared, index_sets, der
         scope * s => VarExpr(s) for s in cells.loops if !isempty(scope) && !((scope * s) in declared)
     )
     rhs = isempty(free) ? eq.rhs : _substitute_shared(eq.rhs, free)
+    at_cell = _cell_expression(lhs, rhs, index_sets, derived_extents)
+    rhs = something(at_cell, rhs)
     return _Piece(
         Equation(lhs, rhs; _comment = eq._comment), axes,
-        Int[findfirst(a -> a.symbol == s, axes) for s in cells.loops]
+        Int[findfirst(a -> a.symbol == s, axes) for s in cells.loops], at_cell !== nothing
     )
+end
+
+# The right-hand side `e` of `faq{k}(w[k]) ~ e` that flattening put in the left-hand
+# side's frame, `faq{k}(e)`, because it reads `k` ([`in_left_hand_frame`](@ref)), when
+# `e` is or combines an array, whose element at the cell is meant; `nothing` for every
+# other right-hand side.
+function _cell_expression(lhs::ASTExpr, rhs::ASTExpr, index_sets, derived_extents)
+    (lhs isa OpExpr && rhs isa OpExpr && _is_faq_op(lhs.op) && _is_array_faq(rhs)) || return nothing
+    (rhs.output_idx == lhs.output_idx && rhs.expr_body !== nothing) || return nothing
+    (rhs.join === nothing && rhs.join_gates === nothing && rhs.filter === nothing) || return nothing
+    (rhs.key === nothing && rhs.distinct !== true) || return nothing
+    ours, theirs = _ranges_dict(lhs), _ranges_dict(rhs)
+    issetequal(keys(ours), keys(theirs)) || return nothing
+    all(s -> _same_cell_range(ours[s], theirs[s], index_sets, derived_extents), keys(ours)) || return nothing
+    return isempty(_combined_arrays(rhs.expr_body)) ? nothing : rhs.expr_body
+end
+
+# The array nodes `e` is, or combines elementwise.
+function _combined_arrays(e::ASTExpr)
+    found = OpExpr[]
+    _map_elementwise_arrays(a -> (push!(found, a); a), e)
+    return found
 end
 
 # Whether the piece is one equation over the whole unknown in its own order, which
 # `_normalize_indexed_observed_lhs` rewrites as it stands.
-_is_identity_piece(p::_Piece) = p.frame == eachindex(p.axes) &&
-    all(a -> a.symbol !== nothing && a.offset == 0 && first(a.cells) == 1 && step(a.cells) == 1, p.axes)
+_is_identity_piece(p::_Piece) = !p.at_cell && p.frame == eachindex(p.axes) &&
+    all(a -> a.symbol !== nothing && a.offset == 0 && first(a.visits) == 1 && step(a.visits) == 1, p.axes)
 
 # Whether `e` combines elementwise an array variable over other index sets than `shape`,
 # or over the same ones in another order. A loop symbol of `p` shadows a variable.
@@ -318,10 +349,10 @@ _throw_cell_mismatch(name, detail) = throw(
     TreeWalkError(ERROR_CODES.ARRAY_SHAPE_MISMATCH, "an equation for '$name' $detail (esm-spec §4.3.4)")
 )
 
-# The 1-based position, among the cells `a` writes, of the cell `z`.
+# The 1-based position, in the order `a` visits its cells, of the cell `z`.
 function _piece_position(a::_PieceAxis, z::ASTExpr)
     length(a.cells) == 1 && return IntExpr(1)
-    return _faq_position(Dict{String, Any}("" => Any[first(a.cells), step(a.cells), last(a.cells)]), "", z)
+    return _faq_position(Dict{String, Any}("" => Any[first(a.visits), step(a.visits), last(a.visits)]), "", z)
 end
 
 # For each axis of the array `e`, its extent, the axis of the unknown it lies along,
@@ -363,8 +394,12 @@ _array_subscripts(r::_CellReader, e::OpExpr, cell::Vector{ASTExpr}) = ASTExpr[
 ]
 
 # `e` at `cell`, a subscript per axis, with every array it combines elementwise
-# replaced by its element there. The left-hand side's symbols are left as they are.
-function _read_piece(r::_CellReader, e::ASTExpr, cell::Vector{ASTExpr})
+# replaced by its element there, the one in `elements` if it has one. The left-hand
+# side's symbols are left as they are.
+function _read_piece(
+        r::_CellReader, e::ASTExpr, cell::Vector{ASTExpr},
+        elements::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
+    )
     function leaf(v, _)
         any(a -> a.symbol == v.name, r.piece.axes) && return v
         shape = r.shapes(v.name)
@@ -375,7 +410,8 @@ function _read_piece(r::_CellReader, e::ASTExpr, cell::Vector{ASTExpr})
         )
         return OpExpr("index", ASTExpr[v; (cell[only(d)] for d in along)...])
     end
-    node(a, _) = _is_array_node(a) ? OpExpr("index", ASTExpr[a; _array_subscripts(r, a, cell)]) :
+    node(a, _) = haskey(elements, a) ? elements[a] :
+        _is_array_node(a) ? OpExpr("index", ASTExpr[a; _array_subscripts(r, a, cell)]) :
         _is_elementwise_node(a) ? nothing : a
     return _read_at_cell(leaf, node, e)
 end
@@ -389,53 +425,78 @@ function _reads_name(e::ASTExpr, name::String)
     return found
 end
 
-# The body of the right-hand `faq` with its output indices replaced by the
-# coordinates of `cell`, so a self-read stands in the recurrence's own frame, or
-# `nothing` when the right-hand side is not such a `faq`.
-function _inlined_faq(r::_CellReader, cell::Vector{ASTExpr})
-    rhs = r.piece.eq.rhs
-    (rhs isa OpExpr && _is_array_faq(rhs) && rhs.expr_body !== nothing) || return nothing
-    (rhs.join === nothing && rhs.join_gates === nothing && rhs.filter === nothing) || return nothing
-    ranges = _ranges_dict(rhs)
-    values = Dict{String, ASTExpr}()
-    for (symbol, (n, d, named)) in zip(rhs.output_idx, _array_placement(r, rhs))
+# Whether an array the right-hand side combines reads a symbol of the left-hand side,
+# which names the cell written there too (esm-spec §6.3.1), so that no one array holds
+# the elements of every cell.
+_varies_with_cell(r::_CellReader) = any(a -> _reads_cell(r, a), _combined_arrays(r.piece.eq.rhs))
+
+function _reads_cell(r::_CellReader, a::OpExpr)
+    free = free_variables(a)
+    return any(x -> x.symbol !== nothing && x.symbol in free, r.piece.axes)
+end
+
+# What the left-hand side's symbols are at `cell`.
+_symbols_at(r::_CellReader, cell::Vector{ASTExpr}) = Dict{String, ASTExpr}(
+    a.symbol => _shift_index_position(z, -a.offset)
+        for (a, z) in zip(r.piece.axes, cell) if a.symbol !== nothing
+)
+
+# The element at `cell` of `e`, an array the right-hand side is or combines, as the
+# body of the `faq` it is: with the coordinates of `cell` for its output indices, so a
+# self-read stands in the recurrence's own frame, and for the left-hand side's symbols
+# it does not bind. `nothing` when `e` is not such a `faq`.
+function _inlined_faq(r::_CellReader, e::OpExpr, cell::Vector{ASTExpr})
+    (_is_array_faq(e) && e.expr_body !== nothing) || return nothing
+    (e.join === nothing && e.join_gates === nothing && e.filter === nothing) || return nothing
+    ranges = _ranges_dict(e)
+    values = filter(p -> !haskey(ranges, first(p)), _symbols_at(r, cell))
+    own_symbols = Set{String}()
+    for (symbol, (n, d, named)) in zip(e.output_idx, _array_placement(r, e))
         symbol isa AbstractString || continue
         own = _cell_static_range(ranges[String(symbol)], r.index_sets, r.derived_extents)
         own === nothing && return nothing
+        push!(own_symbols, String(symbol))
         axis = r.piece.axes[d]
         values[String(symbol)] = if named
             cell[d]
         elseif n == 1 && length(axis.cells) > 1
             IntExpr(first(own))
-        elseif n == 1 || step(own) == step(axis.cells)
-            _shift_index_position(cell[d], first(own) - first(axis.cells))
+        elseif n == 1 || step(own) == step(axis.visits)
+            _shift_index_position(cell[d], first(own) - first(axis.visits))
         else
             _faq_coordinate(ranges, String(symbol), _piece_position(axis, cell[d]))
         end
     end
-    kept = Dict{String, Any}(s => v for (s, v) in ranges if !haskey(values, s))
+    kept = Dict{String, Any}(s => v for (s, v) in ranges if !(s in own_symbols))
     any(v -> v isa IndexSetRef && !isempty(v.of), Base.values(kept)) && return nothing
-    body = _substitute_shared(rhs.expr_body, values)
-    return isempty(kept) ? body : reconstruct(rhs; output_idx = Any[], ranges = kept, expr_body = body)
+    body = _substitute_shared(e.expr_body, values)
+    return isempty(kept) ? body : reconstruct(e; output_idx = Any[], ranges = kept, expr_body = body)
 end
 
-# The right-hand side at `cell`, in terms of `cell` alone.
+# The right-hand side at `cell`, in terms of `cell` alone, whose names occur nowhere
+# in it. An array that reads the unknown or the left-hand side's symbols is inlined.
 function _cell_value(r::_CellReader, cell::Vector{ASTExpr})::ASTExpr
-    inlined = _inlined_faq(r, cell)
-    inlined === nothing || return inlined
     rhs = r.piece.eq.rhs
-    _is_array_node(rhs) && _reads_name(rhs, r.name) && throw(
-        TreeWalkError(
-            ERROR_CODES.UNSUPPORTED_CONSTRUCT,
-            "'$(r.name)' is defined in pieces, one of which reads '$(r.name)' inside a " *
-                "`$(rhs.op)` that is not a `faq` over plain ranges"
+    if rhs isa OpExpr && _is_array_node(rhs)
+        inlined = _inlined_faq(r, rhs, cell)
+        inlined === nothing || return inlined
+    end
+    elements = IdDict{OpExpr, ASTExpr}()
+    for a in _combined_arrays(rhs)
+        itself = _reads_name(a, r.name)
+        (itself || _reads_cell(r, a)) || continue
+        element = _inlined_faq(r, a, cell)
+        element === nothing && throw(
+            TreeWalkError(
+                ERROR_CODES.UNSUPPORTED_CONSTRUCT,
+                "an equation for '$(r.name)' reads " *
+                    (itself ? "'$(r.name)'" : "a symbol of its left-hand side") *
+                    " inside a `$(a.op)` that is not a `faq` over plain ranges"
+            )
         )
-    )
-    renamed = Dict{String, ASTExpr}(
-        a.symbol => _shift_index_position(z, -a.offset)
-            for (a, z) in zip(r.piece.axes, cell) if a.symbol !== nothing
-    )
-    return _substitute_shared(_read_piece(r, rhs, cell), renamed)
+        elements[a] = element
+    end
+    return _substitute_shared(_read_piece(r, rhs, cell, elements), _symbols_at(r, cell))
 end
 
 # The right-hand side as the value of a `makearray` region over `box`, cells of the
@@ -443,7 +504,13 @@ end
 function _region_value(r::_CellReader, box::Vector{_CoverAxis})::ASTExpr
     rhs = r.piece.eq.rhs
     axes = r.piece.axes
-    if rhs isa OpExpr && _is_array_faq(rhs) && box == _piece_box(r.piece)
+    if _varies_with_cell(r)
+        loops = _fresh_loops(rhs, length(axes))
+        return _cell_faq(_cell_value(r, ASTExpr[VarExpr(l) for l in loops]), loops, _box_ranges(loops, box))
+    end
+    # A region holds its value's elements in ascending order.
+    ascending = all(a -> step(a.visits) > 0 || length(a.cells) < 2, axes)
+    if ascending && rhs isa OpExpr && _is_array_faq(rhs) && box == _piece_box(r.piece)
         placed = _array_placement(r, rhs)
         if length(placed) == length(r.piece.frame) &&
                 all(((n, d, named),) -> n == length(box[d]) && (!named || _fills_axis(r, d)), placed)
@@ -504,12 +571,14 @@ function _combined_definition(name::String, pieces::Vector{_Piece}, shapes, inde
             values, length(leaf.ids) == 1 ? _region_value(readers[only(leaf.ids)], leaf.box) :
                 _cell_faq(
                     _value_at(leaf, cell, Dict{Int, ASTExpr}(i => _cell_value(readers[i], cell) for i in leaf.ids)),
-                    loops, Dict{String, Any}(l => Any[first(b), last(b)] for (l, b) in zip(loops, leaf.box))
+                    loops, _box_ranges(loops, leaf.box)
                 )
         )
     end
     return length(regions) == 1 ? only(values) : _makearray(regions, values)
 end
+
+_box_ranges(loops, box) = Dict{String, Any}(l => Any[first(b), last(b)] for (l, b) in zip(loops, box))
 
 _makearray(boxes, values) = OpExpr(
     "makearray", ASTExpr[]; regions = [[Any[first(r), last(r)] for r in b] for b in boxes], values
@@ -569,6 +638,38 @@ function _combine_piecewise_definitions(
     end
     isempty(combined) && return eqs
     return Equation[get(combined, i, eq) for (i, eq) in enumerate(eqs) if !(i in dropped)]
+end
+
+# The equations with each `faq(D(w[k])) ~ rhs` whose right-hand side reads `k` beside or
+# inside an array written over loops of fresh names, with every array it combines read
+# at the cell; `eqs` itself when there are none.
+function _read_derivatives_at_cells(eqs::Vector{Equation}, declared, shapes, index_sets, derived_extents)
+    out = eqs
+    for (i, eq) in enumerate(eqs)
+        lhs = eq.lhs
+        (lhs isa OpExpr && _is_faq_op(lhs.op) && lhs.expr_body isa OpExpr && lhs.expr_body.op == "D") || continue
+        gather = _without_derivative(lhs.expr_body)
+        (gather isa OpExpr && gather.op == "index" && first(gather.args) isa VarExpr) || continue
+        name = first(gather.args).name
+        piece = _definition_piece(eq, name, declared, index_sets, derived_extents)
+        piece === nothing && continue
+        reader = _CellReader(name, piece, shapes, index_sets, derived_extents)
+        piece.at_cell || _varies_with_cell(reader) || continue
+        loops = _fresh_loops(ASTExpr[piece.eq.rhs, lhs], length(lhs.output_idx))
+        fresh = Dict{String, ASTExpr}(s => VarExpr(l) for (s, l) in zip(lhs.output_idx, loops))
+        cell = ASTExpr[
+            a.symbol === nothing ? IntExpr(first(a.cells)) : _shift_index_position(fresh[a.symbol], a.offset)
+                for a in piece.axes
+        ]
+        ranges = _ranges_dict(lhs)
+        ranges = Dict{String, Any}(l => ranges[s] for (s, l) in zip(lhs.output_idx, loops))
+        out === eqs && (out = copy(eqs))
+        out[i] = Equation(
+            _cell_faq(_substitute_shared(lhs.expr_body, fresh), loops, ranges),
+            _cell_faq(_cell_value(reader, cell), loops, ranges); _comment = eq._comment
+        )
+    end
+    return out
 end
 
 # `e`, an array without index sets that an equation for the whole of a variable over

@@ -30,7 +30,7 @@ function _shape_mismatch_text(m::_ShapeMismatch, name, shape, initial::Bool)
         (
             "the right-hand side defining it",
             "each axis has the declared extent or one element, and only trailing axes may be " *
-                "left out (esm-spec §6.3, §4.3.4)",
+            "left out (esm-spec §6.3, §4.3.4)",
         )
     return "'$name' declares shape [$(join(shape, ", "))] with extents " *
         "[$(join(m.declared, ", "))], but $what covers [$covered]; $rule"
