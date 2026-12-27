@@ -258,8 +258,10 @@ are otherwise internal to the evaluator closure:
   normalized weights, and every other build-once geometry-derived array
   observed. This is the official inspection surface for conformance runners
   that gate per-pair regridding values (CONFORMANCE_SPEC §5.8). One that reads
-  a scalar parameter is recorded with the parameter's value at the build; the
-  right-hand side computes it again from the value each call has. The others
+  a scalar parameter is filled once at the build, for this record alone, with
+  the value `params` gives the parameter; the right-hand side computes it from
+  the value each call has, and a build with another value has a record of its
+  own. The others
   are deliberately absent from the ODE partition, so no state/observed read
   can reach them.
 * `const_arrays::Dict{String,Any}` — the full const-array registry as

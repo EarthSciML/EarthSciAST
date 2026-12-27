@@ -403,6 +403,32 @@ _rc_rel(op, flip, yes = 1, no = 0) = (a, x) -> _rc_op("ifelse", flip ? _rc_op(op
         dn, tn = _rc_du_doc(tp, :native)
         di, _ = _rc_du_doc(tp, :interpreter)
         @test _rc_same(dn, di)
-        @test get(tn, :geo_kernel, 0) == 0
+        # The build fills the parameter's reader once, for its record alone.
+        @test get(tn, :geo_kernel, 0) == (what == "reads a scalar parameter")
+    end
+    @testset "an array kept out by a scalar parameter is filled once at the build and by no call" begin
+        tp = _rc_arg_doc("argmin"; extra = "w")
+        kernels(f) = (r = _RC.Internal.counting(f); (r[1], get(r[2], :geo_kernel, 0)))
+        insp = _RC.BuildInspection()
+        prob, filled = kernels(() -> _RC.esm_problem(tp, (0.0, 1.0); compiler = :native, inspect = insp))
+        @test filled == 1
+        @test insp.setup_arrays["M.r"] == [Float64(argmin([(x - 0.013) * (x - 0.013) + 0.25 for x in _rc_gens]))]
+        for p in (prob.p, merge(prob.p, (; var"M.w" = 4.0)))
+            _, called = kernels(() -> prob.f!(similar(prob.u0), prob.u0, p, 0.3))
+            @test called == 0
+        end
+    end
+    # The summand is s + w s with s a square: at w = -1000 the largest square
+    # gives the smallest summand.
+    @testset "argmin template that reads a scalar parameter follows it: $compiler" for compiler in (:native, :interpreter)
+        square = _rc_op("-", _rc_ix("g", "k_argmin_1"), 0.013)
+        tp = _rc_arg_doc("argmin"; extra = _rc_op("*", "w", _rc_op("*", square, square)))
+        f!, u0, p, _, vm = _RC.Internal.build(tp; compiler = compiler)
+        squares = [(x - 0.013) * (x - 0.013) for x in _rc_gens]
+        for w in (0.25, -1000.0)
+            du = fill!(similar(u0), NaN)
+            f!(du, u0, merge(p, NamedTuple{(Symbol("M.w"),)}((w,))), 0.3)
+            @test du[vm["M.u"]] === Float64(argmin([s + w * s for s in squares])) - 0.5
+        end
     end
 end
