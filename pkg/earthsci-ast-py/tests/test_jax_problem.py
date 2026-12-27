@@ -33,7 +33,7 @@ from earthsci_ast.cli.compiler_agreement_adapter import (
     fixture_run,
     tests_dir_for,
 )
-from earthsci_ast.compiler import CompilerRefusedRuleError, CompilerUnavailableError
+from earthsci_ast.compiler import CompilerUnavailableError
 from earthsci_ast.elementwise_lift import ElementwiseLiftError
 from earthsci_ast.errors import EarthSciAstError, IcReadsStateError
 from earthsci_ast.problem import EnsembleProblem, initial_rhs
@@ -310,12 +310,12 @@ def test_a_derivative_with_other_extents_is_refused(jax) -> None:
         initial_rhs(_derivative_of_6_cells(turned, "interpreter"))
 
 
-def test_a_derivative_of_another_rank_fills_the_cells_in_order(jax) -> None:
+def test_a_flat_derivative_must_match_the_first_axis(jax) -> None:
     flat = op("reshape", op("const", value=[1, 2, 3, 4, 5, 6]), shape=[6])
-    found, expected = (
-        initial_rhs(_derivative_of_6_cells(flat, compiler)) for compiler in ("jax", "interpreter")
-    )
-    assert found == expected
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        _derivative_of_6_cells(flat, "jax")
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        initial_rhs(_derivative_of_6_cells(flat, "interpreter"))
 
 
 def _reshaped_observed(shape: list[int], reader: object, compiler: str):
@@ -355,10 +355,10 @@ def test_an_observed_with_other_extents_is_a_fault_of_the_document(jax) -> None:
         initial_rhs(_reshaped_observed([3, 2], "o", "interpreter"))
 
 
-def test_an_observed_of_another_rank_is_a_limit_of_the_compiler(jax) -> None:
-    """The interpreter fills the cells with the six elements."""
-    assert len(initial_rhs(_reshaped_observed([6], "o", "interpreter"))) == 6
-    with pytest.raises(CompilerRefusedRuleError, match=r"M\.o"):
+def test_a_flat_observed_must_match_the_first_axis(jax) -> None:
+    with pytest.raises(SimulationError, match="array_shape_mismatch"):
+        initial_rhs(_reshaped_observed([6], "o", "interpreter"))
+    with pytest.raises(SimulationError, match=r"array_shape_mismatch: observed 'M\.o'"):
         _reshaped_observed([6], "o", "jax")
 
 
@@ -393,13 +393,12 @@ def _derivative_of_3_cells(count: int, compiler: str):
 
 
 def test_a_sum_of_aggregates_is_the_whole_box_of_an_indexed_derivative(jax) -> None:
-    """One element does not repeat over the cells: the sum has their extents or is refused."""
+    """A singleton repeats across the cells, but two elements cannot fill three."""
     for compiler in ("interpreter", "jax"):
         assert list(initial_rhs(_derivative_of_3_cells(3, compiler)).values()) == [4, 8, 12]
-    with pytest.raises(SimulationError, match=r"array_shape_mismatch: .*\(1,\).*\(3,\)"):
-        _derivative_of_3_cells(1, "jax")
-    with pytest.raises(SimulationError, match=r"\(1,\).*\(3,\)"):
-        initial_rhs(_derivative_of_3_cells(1, "interpreter"))
+        assert list(initial_rhs(_derivative_of_3_cells(1, compiler)).values()) == [4, 4, 4]
+        with pytest.raises(SimulationError, match=r"array_shape_mismatch: .*\[3\].*\[2\]"):
+            _derivative_of_3_cells(2, compiler)
 
 
 # --------------------------------------------------------------------------- #
