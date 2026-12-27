@@ -540,6 +540,9 @@ shape-constrained rule can only fire on a declared, shaped model variable.
 """
 function _component_shape_env(comp)::Dict{String, Vector{String}}
     env = Dict{String, Vector{String}}()
+    # `_var` has the shape its declaration gives it (esm-spec §6.4).
+    declared = _raw_get(_raw_get(comp, "placeholder"), "shape")
+    _is_array(declared) && (env[PLACEHOLDER_VAR] = String[string(s) for s in declared])
     vars = _raw_get(comp, "variables")
     (vars !== nothing && _is_object(vars)) || return env
     for (vn, vd) in pairs(vars)
@@ -1442,12 +1445,17 @@ end
 # entry writes ("" for the component's own).
 _written_subsystem(entry) = join(split(string(_raw_get(entry, "to")), '.')[2:(end - 1)], '.')
 
-# The static shape environment of `comp` ("") and of each subsystem, by path.
-function _shape_envs(comp, path::String = "", out = Dict{String, Dict{String, Vector{String}}}())
-    out[path] = _component_shape_env(comp)
+# The static shape environment of `comp` ("") and of each subsystem, by path. A
+# subsystem that does not declare `_var` has the declaration `around` it.
+function _shape_envs(
+        comp, path::String = "", out = Dict{String, Dict{String, Vector{String}}}(), around = nothing
+    )
+    env = out[path] = _component_shape_env(comp)
+    around === nothing || get!(env, PLACEHOLDER_VAR, around)
+    around = get(env, PLACEHOLDER_VAR, nothing)
     subs = _raw_get(comp, "subsystems")
     for (k, sub) in pairs(_is_object(subs) ? subs : Dict{String, Any}())
-        _is_object(sub) && _shape_envs(sub, isempty(path) ? string(k) : "$path.$(k)", out)
+        _is_object(sub) && _shape_envs(sub, isempty(path) ? string(k) : "$path.$(k)", out, around)
     end
     return out
 end

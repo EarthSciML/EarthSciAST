@@ -747,7 +747,7 @@ function _evaluate_assertion(
     # message.
     coords_target = nothing
     if a.coords !== nothing
-        shape = _variable_shape(eval_file, owner, loc)
+        shape = _asserted_shape(eval_file, problem, owner, loc)
         coords_target = _coords_cell(a.coords, shape, _shape_extents(insp, eval_file, shape))
     end
 
@@ -775,7 +775,7 @@ function _evaluate_assertion(
             # dimension names are in scope too, bound per cell
             # (`bind_dimension_names`).
             dims = try
-                _variable_shape(eval_file, owner, loc)
+                _asserted_shape(eval_file, problem, owner, loc)
             catch err
                 err isa InlineTestError ? String[] : rethrow()
             end

@@ -713,6 +713,19 @@ struct Reference
 end
 
 """
+    Placeholder
+
+The declaration of `_var`, the state an operator model's equations are written
+for (esm-spec §6.4, "Axes of `_var`"): its index sets, in order.
+"""
+struct Placeholder
+    shape::Vector{String}
+    description::Union{String, Nothing}
+
+    Placeholder(shape; description = nothing) = new(String[shape...], description)
+end
+
+"""
     Distribution
 
 A parameter's value drawn from a probability distribution rather than fixed
@@ -1620,6 +1633,8 @@ struct Model <: SubsystemNode
     system_kind::Union{String, Nothing}
     # The component's own citation (schema `Model.reference`).
     reference::Union{Reference, Nothing}
+    # An operator model's declaration of `_var` (schema `Model.placeholder`).
+    placeholder::Union{Placeholder, Nothing}
 
     Model(
         variables::AbstractDict{String, ModelVariable}, equations::Vector{Equation};
@@ -1632,13 +1647,14 @@ struct Model <: SubsystemNode
         initialization_equations = Equation[],
         guesses = Dict{String, Union{Float64, ASTExpr}}(),
         system_kind = nothing,
-        reference = nothing
+        reference = nothing,
+        placeholder = nothing
     ) =
         new(
         OrderedDict{String, ModelVariable}(variables), equations,
         discrete_events, continuous_events, OrderedDict{String, SubsystemNode}(subsystems),
         tolerance, tests, _dynamic(Vector{Any}, analyses)::Vector{Any},
-        initialization_equations, guesses, system_kind, reference
+        initialization_equations, guesses, system_kind, reference, placeholder
     )
 end
 

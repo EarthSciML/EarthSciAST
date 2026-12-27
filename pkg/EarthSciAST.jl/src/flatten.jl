@@ -998,8 +998,9 @@ function _flatten_unbalanced(
     )
     file, records = _flatten_preflight(file; base_path, load_ref, supplied_names)
     st = _collect_components(file, records)
-    _apply_coupling!(st)
+    operators = _apply_coupling!(st)
     pointwise = _apply_pointwise_lift!(st)
+    _check_lifted_axes(operators, st)
     _merge_repeated_definitions!(st)
     # esm-libraries-spec §4.7.5 step 3a: a right-hand-side time derivative of an
     # ODE unknown resolves to the tendency this system defines for it (esm-spec
@@ -1478,11 +1479,48 @@ function _apply_coupling!(st::FlattenState)
 
     solved_for = collect(keys(st.states))
     species = _species_names(file)
-    unmatched = _unmatched_intermediates(st)
+    independent = _indep_var(file)
+    # A template-registry body reads no component name (`_tpl_explicit_free`
+    # made its free names parameters its references bind), so a replaced or
+    # merged-away name it read is in a reference's bindings, where the rewrites
+    # below reach it like any other site.
+    shapeless = _data_fed_without_shape(file)
+    replaced = Dict{String, Tuple{String, ASTExpr}}()
+    function apply_map!(k, entry)
+        resolved = _retarget_pending_entry(entry, st.merged_renames)
+        rewrite = _apply_variable_map!(
+            st.equations, st.params, resolved;
+            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
+            replaced = replaced, independent = independent
+        )
+        # Every other site naming the replaced parameter follows the
+        # replacement the equations took (esm-libraries-spec §4.7.5).
+        rewrite === nothing || _map_flat_sites!(rewrite, st)
+        return
+    end
+    # An entry that feeds one operator model's parameter from an intermediate of
+    # another one of the same system is read for each state (esm-spec §6.4), so it
+    # is applied before there are instances.
+    ops = _OperatorModels(st)
+    applied = Set{Int}()
+    _saturate!() do
+        joined = Int[
+            k for (k, entry) in enumerate(file.coupling)
+                if entry isa CouplingVariableMap && !(k in applied) && _joins_operators(ops, st, entry)
+        ]
+        for k in joined
+            apply_map!(k, file.coupling[k])
+            file.coupling[k].transform isa ASTExpr && _declare_observed!(st, file.coupling[k].to)
+        end
+        union!(applied, joined)
+        isempty(joined) || _find_dependent!(ops, st)
+        return !isempty(joined)
+    end
+    unmatched = _unmatched_intermediates(st, ops)
     expanded = Set{String}()
     for entry in file.coupling
         (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
-        _expand_placeholders!(st, entry, species, expanded)
+        _expand_placeholders!(st, ops, entry, species, expanded)
         foreach(names -> union!(unmatched, names), values(st.placeholder_instances))
         merged = _apply_operator_compose!(
             st.equations, entry, st.states, st.observeds;
@@ -1490,14 +1528,14 @@ function _apply_coupling!(st::FlattenState)
             index_sets = file.index_sets, registry = st.template_registry, unmatched = unmatched
         )
         _compose_renames!(st.merged_renames, merged)
-        _rename_instance_scopes!(st, merged)
+        _rename_instance_scopes!(st, ops, merged)
     end
     # What no entry found a state for exists zero times. It goes only now: until
     # here it takes part in the matching, whose report names `_var`, and a later
     # entry may still find it a state.
     for entry in file.coupling
         (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
-        _expand_onto_states!(st, entry, String[], expanded)
+        _expand_onto_states!(st, ops, entry, String[], expanded)
     end
     _name_single_instances!(st)
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge
@@ -1512,11 +1550,10 @@ function _apply_coupling!(st::FlattenState)
             e -> _rename_variables(e, renames), st; targets = n -> get(renames, n, n)
         )
     end
-    _check_instance_references(st)
+    _check_instance_references(st, applied)
 
     # A coupling entry's origin index is its 0-based position in the expanded
     # coupling sequence, whatever its kind.
-    independent = _indep_var(file)
     n_observeds = length(st.observeds)
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingCouple || continue
@@ -1531,24 +1568,8 @@ function _apply_coupling!(st::FlattenState)
     # replacement defined takes its declared place.
     length(st.observeds) > n_observeds && _declared_order!(st.observeds, st.declared_unknowns)
 
-    # A template-registry body reads no component name (`_tpl_explicit_free`
-    # made its free names parameters its references bind), so a replaced or
-    # merged-away name it read is in a reference's bindings, where the rewrites
-    # below reach it like any other site.
-    shapeless = _data_fed_without_shape(file)
-    replaced = Dict{String, Tuple{String, ASTExpr}}()
     for (k, entry) in enumerate(file.coupling)
-        entry isa CouplingVariableMap || continue
-        resolved = _retarget_pending_entry(entry, st.merged_renames)
-        rewrite = _apply_variable_map!(
-            st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
-            replaced = replaced, independent = independent
-        )
-        rewrite === nothing && continue
-        # Every other site naming the replaced parameter follows the
-        # replacement the equations took (esm-libraries-spec §4.7.5).
-        _map_flat_sites!(rewrite, st)
+        entry isa CouplingVariableMap && !(k in applied) && apply_map!(k, entry)
     end
     # A `couple` replacement and an expression transform append an observed to
     # the table; it belongs at the end of its component's (§4.7.5 step 4).
@@ -1556,7 +1577,7 @@ function _apply_coupling!(st::FlattenState)
     component(name) = rank[_component_root(name)]
     issorted(keys(st.observeds); by = component) ||
         (st.observeds = OrderedDict(sort!(collect(st.observeds); by = component ∘ first, alg = MergeSort)))
-    return st
+    return ops
 end
 
 # Put `table`, unknowns by name, in the order `declared` lists them.

@@ -236,6 +236,8 @@ const _KNOWN_DIAGNOSTIC_CODES = (
     # esm-spec §6.3.2: `lb` / `ub` on a variable need esm >= 2.1.0, and a
     # bound in the expression form esm >= 2.7.0 (`_VERSION_GATES`, resolve.jl).
     ERROR_CODES.VARIABLE_BOUNDS_VERSION_TOO_OLD,
+    # esm-spec §6.4: a model's `placeholder` needs esm >= 2.8.0.
+    ERROR_CODES.PLACEHOLDER_VERSION_TOO_OLD,
     # esm-spec §8.2.1 data-source location resolution (data_source_urls.jl).
     ERROR_CODES.DATA_SOURCE_URL_UNRESOLVED,
     # esm-spec §2.2.6 `solver.external`: the version gate (`_VERSION_GATES`)

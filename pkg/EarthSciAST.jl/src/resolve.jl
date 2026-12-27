@@ -562,6 +562,12 @@ const _VERSION_GATES = (
         "a variable bound (`lb` / `ub`) in the expression form requires",
         (:root, :mounted_leaf), d -> _variable_bound_offence(d; keep = _is_object)
     ),
+    # §6.4, "Axes of `_var`": the declaration of `_var` in an operator model.
+    placeholder = _VersionGate(
+        (2, 8, 0), ERROR_CODES.PLACEHOLDER_VERSION_TOO_OLD,
+        "a model's `placeholder` requires", (:root, :mounted_leaf),
+        d -> _found(_first_raw_placeholder(_raw_get(d, "models"), "/models"))
+    ),
     # §4.2 "The `faq` tag": a `ParseError`, like the `removed_op` refusal
     # beside it at the wire boundary.
     faq = _VersionGate(

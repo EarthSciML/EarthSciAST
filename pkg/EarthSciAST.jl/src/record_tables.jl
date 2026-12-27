@@ -242,6 +242,12 @@ const RECORD_FIELD_TABLES = (
         ),
     ),
     (
+        T = :Placeholder, fn = :placeholder, rows = (
+            (f = :shape, wire = "shape", kind = :string_vec, mode = :req, emit = :always, pos = true),
+            (f = :description, wire = "description", kind = :string, mode = :opt, emit = :nonnothing),
+        ),
+    ),
+    (
         T = :Metadata, fn = :metadata, rows = (
             (f = :name, wire = "name", kind = :string, mode = :req, emit = :always, pos = true),
             (f = :description, wire = "description", kind = :string, mode = :opt, emit = :nonnothing),
@@ -709,6 +715,10 @@ const RECORD_FIELD_TABLES = (
             ),
             (
                 f = :reference, wire = "reference", kind = :record, of = :reference,
+                mode = :opt, emit = :nonnothing,
+            ),
+            (
+                f = :placeholder, wire = "placeholder", kind = :record, of = :placeholder,
                 mode = :opt, emit = :nonnothing,
             ),
             # schema §4.7 subsystems: per-entry oneOf [Model, SubsystemRef],

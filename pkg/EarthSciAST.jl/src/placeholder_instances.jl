@@ -21,20 +21,28 @@ function _names_read(exprs...)
 end
 
 """
-    _placeholder_unknowns(st, b) -> Vector{String}
+    _placeholder_unknowns(st, b, others = (); fed = nothing) -> Vector{String}
 
 The unknowns of the operator model `b`, and of its subsystems, that depend on
 `_var` (esm-spec §6.4), in document order: an equation that defines one reads
 `_var`, itself or in the bindings of a reference, or reads another such unknown.
 An implicit constraint defines the algebraic unknowns it holds; an
-initialization equation defines no unknown.
+initialization equation defines no unknown. `others` are unknowns of other operator
+models composed onto the same system that depend on `_var`, and `fed` gives the
+names that a `variable_map` not yet applied reads for a parameter.
 """
-function _placeholder_unknowns(st, b::AbstractString)
+function _placeholder_unknowns(st, b::AbstractString, others = (); fed = nothing)
+    seeds = Set{String}([PLACEHOLDER_VAR; others...])
     equations = Tuple{Union{String, Nothing}, Set{String}}[
         (lhs_dependent_variable(fe.eq.lhs), _names_read(fe.eq.lhs, fe.eq.rhs))
             for fe in st.equations if fe.owner == b && !_is_initialization_equation(fe.eq)
     ]
-    any(((_, names),) -> PLACEHOLDER_VAR in names, equations) || return String[]
+    if fed !== nothing
+        for (_, names) in equations, name in intersect(names, keys(fed))
+            union!(names, fed[name])
+        end
+    end
+    any(((_, names),) -> !isdisjoint(names, seeds), equations) || return String[]
     unknowns = String[
         n for n in st.declared_unknowns
             if _component_root(n) == b && (haskey(st.states, n) || haskey(st.observeds, n))
@@ -46,7 +54,7 @@ function _placeholder_unknowns(st, b::AbstractString)
             haskey(reads, target) && union!(reads[target], names)
         end
     end
-    found = Set{String}([PLACEHOLDER_VAR])
+    found = seeds
     _saturate!() do
         n0 = length(found)
         for (name, names) in reads
@@ -97,22 +105,38 @@ function _possible_instances(file::EsmFile)
     candidates = String[name for (name, m) in file.models if _has_placeholder_intermediate(file, name, m)]
     isempty(candidates) && return possible
     entries = filter(e -> e isa CouplingOperatorCompose, _known_coupling(file))
-    operators = intersect(_operator_names(entries), candidates)
-    isempty(operators) && return possible
+    operators, targets = _operator_targets(entries)
+    # One without an intermediate on `_var` may have one on another model's.
+    isdisjoint(operators, candidates) && return possible
     composed = Set{String}(Iterators.flatten(e.systems for e in entries))
     states = _ode_state_names(file, composed)
+    collected = Dict{String, Any}()
     for b in operators
-        st = try
-            _collect_only(file, (b,))
+        haskey(file.models, b) || continue
+        try
+            collected[b] = _collect_only(file, (b,))
         catch e
             e isa InterruptException && rethrow()
-            continue
         end
-        for name in _placeholder_unknowns(st, b)
-            haskey(st.observeds, name) || continue
-            for x in states
-                possible[_instance_name(name, b, x)] = name
-            end
+    end
+    # A parameter that a `variable_map` feeds stands for what it reads.
+    maps = filter(e -> e isa CouplingVariableMap && _component_root(e.to) in operators, _known_coupling(file))
+    fed = Dict{String, Set{String}}(e.to => delete!(_coupling_entry_names(e), e.to) for e in maps)
+    unknowns(b, others) = haskey(collected, b) ? _placeholder_unknowns(collected[b], b, others; fed) : String[]
+    dependent = _dependent_unknowns(unknowns, operators, targets)
+    for b in operators
+        haskey(collected, b) || continue
+        names = String[n for n in get(dependent, b, ()) if haskey(collected[b].observeds, n)]
+        # An expression transform makes its parameter an observed.
+        theirs = Set{String}(n for o in _operator_peers(targets, b) for n in get(dependent, o, ()))
+        append!(
+            names, (
+                e.to for e in maps if e.transform isa ASTExpr && _component_root(e.to) == b &&
+                    !isdisjoint(fed[e.to], theirs)
+            )
+        )
+        for name in names, x in states
+            possible[_instance_name(name, b, x)] = name
         end
     end
     return possible
@@ -194,7 +218,7 @@ end
 # ----------------------------------------------------------------------------
 
 """
-    _expand_placeholders!(st, entry, species, expanded)
+    _expand_placeholders!(st, ops, entry, species, expanded)
 
 Expand `_var` in the equations of the operator models of an `operator_compose`
 entry against the ODE states of its target ([`_placeholder_targets`](@ref)).
@@ -203,26 +227,30 @@ An equation that names `_var` is cloned once per state, where it stands and with
 its contributions; so is every equation of an observed unknown that depends on
 `_var`, which becomes one instance per state (esm-spec §6.4, "Intermediate
 equations"). The instances take the authored declaration's place in the tables,
-and are recorded in `st.placeholder_instances`. Only the equations of this
+and are recorded in `st.placeholder_instances`. An instance has the axes of its
+state that the operator model does not use too, and a read of another operator
+model's intermediate is of the instance for the same state (`ops`,
+[`_OperatorModels`](@ref)). Only the equations of this
 entry's operator models are expanded: another `operator_compose` naming a
 different operator has its own.
 """
-function _expand_placeholders!(st, entry::CouplingOperatorCompose, species, expanded)
+function _expand_placeholders!(st, ops, entry::CouplingOperatorCompose, species, expanded)
     states = _placeholder_targets(st.equations, st.states, species, entry.systems[1])
-    return isempty(states) ? st : _expand_onto_states!(st, entry, states, expanded)
+    return isempty(states) ? st : _expand_onto_states!(st, ops, entry, states, expanded)
 end
 
 # `_expand_placeholders!` onto `states`. With none, the operator models'
 # equations on `_var` and their intermediates are removed.
-function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector{String}, expanded)
+function _expand_onto_states!(st, ops, entry::CouplingOperatorCompose, states::Vector{String}, expanded)
     a = entry.systems[1]
     for b in _operator_names((entry,))
         isempty(states) && b in expanded && continue
         push!(expanded, b)
-        dependent = _placeholder_unknowns(st, b)
+        # An earlier expansion replaced some.
+        dependent = filter(n -> haskey(st.observeds, n) || haskey(st.states, n), get(ops.dependent, b, String[]))
+        single = filter(n -> !haskey(st.observeds, n), dependent)
         if !isempty(dependent)
             isempty(states) || _refuse_taken_scope_name(st, b, a, first(dependent))
-            single = filter(n -> !haskey(st.observeds, n), dependent)
             isempty(single) || length(states) <= 1 || throw(
                 PlaceholderUnknownNotRepeatedError(
                     "operator_compose($a + $b): $(join(single, ", ")) depends on `_var` and is not an " *
@@ -235,13 +263,29 @@ function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector
             name => String[_instance_name(name, b, x) for x in states]
                 for name in dependent if haskey(st.observeds, name)
         )
+        # The other operator models' unknowns that `b` reads for the same state.
+        others = Dict{String, String}(
+            n => o for o in _operator_peers(ops, b) for n in get(ops.dependent, o, ()) if n in ops.repeated
+        )
+        composes = any(fe -> fe.owner == b && PLACEHOLDER_VAR in _names_read(fe.eq.lhs, fe.eq.rhs), st.equations)
+        frames = [composes ? _state_frame(ops, st, a, b, x) : nothing for x in states]
         # For each state, what stands for each repeated unknown.
-        renames = [Dict{String, String}(n => names[k] for (n, names) in made) for k in eachindex(states)]
-        _expand_operator_equations!(st.equations, b, states, renames, made)
+        renames = map(enumerate(states)) do (k, x)
+            Dict{String, String}(
+                [n => _instance_name(n, o, x) for (n, o) in others]..., (n => names[k] for (n, names) in made)...
+            )
+        end
+        _expand_operator_equations!(st, b, states, renames, made, others, frames)
+        if length(states) == 1
+            for name in single
+                st.states[name] = _lift_declaration(only(frames), st, name, st.states[name])
+            end
+        end
         isempty(made) && continue
         rewrite(k) = e -> _substitute_placeholder(e, PLACEHOLDER_VAR, states[k], renames[k])
-        st.states = _with_instances(st.states, made, rewrite)
-        st.observeds = _with_instances(st.observeds, made, rewrite)
+        declare(k, name, v) = _lift_declaration(frames[k], st, name, v)
+        st.states = _with_instances(st.states, made, rewrite, declare)
+        st.observeds = _with_instances(st.observeds, made, rewrite, declare)
         st.guesses = _with_instances(st.guesses, made, rewrite)
         st.declared_unknowns = String[i for n in st.declared_unknowns for i in get(made, n, (n,))]
         merge!(st.placeholder_instances, made)
@@ -249,33 +293,40 @@ function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector
     return st
 end
 
-function _expand_operator_equations!(pool::Vector{_FlatEq}, b, states, renames, made)
+# The equations of `b` for each of `states`: those that define an instance
+# (`made`), or read `_var` or an unknown of `others`, in the frame of the state.
+function _expand_operator_equations!(st, b, states, renames, made, others, frames)
+    pool = st.equations
     out = _FlatEq[]
     for fe in pool
         dep = lhs_dependent_variable(fe.eq.lhs)
-        if fe.owner != b || !(
-                haskey(made, something(dep, "")) || PLACEHOLDER_VAR in _names_read(fe.eq.lhs, fe.eq.rhs)
-            )
+        repeated = fe.owner == b && (
+            haskey(made, something(dep, "")) ||
+                any(n -> n == PLACEHOLDER_VAR || haskey(others, n), _names_read(fe.eq.lhs, fe.eq.rhs))
+        )
+        if !repeated
             push!(out, fe)
             continue
         end
         for (k, x) in enumerate(states)
+            lhs, contribs = frames[k] === nothing ? (fe.eq.lhs, fe.contribs) : _lift_for_state(frames[k], st, fe)
             rewrite(e) = _substitute_placeholder(e, PLACEHOLDER_VAR, x, renames[k])
-            cs = Contribution[Contribution(rewrite(c.expr), c.origins) for c in fe.contribs]
-            push!(out, _with_contribs(fe, cs; lhs = rewrite(fe.eq.lhs)))
+            cs = Contribution[Contribution(rewrite(c.expr), c.origins) for c in contribs]
+            push!(out, _with_contribs(fe, cs; lhs = rewrite(lhs)))
         end
     end
     return append!(empty!(pool), out)
 end
 
 # `table` (unknowns or guesses, by name) with each repeated unknown replaced,
-# where it stands, by its instances; `rewrite(k)` writes the `k`-th one's sites.
-function _with_instances(table::OrderedDict{String, V}, made, rewrite) where {V}
+# where it stands, by its instances; `rewrite(k)` writes the `k`-th one's sites,
+# and `declare(k, name, value)` gives its declaration.
+function _with_instances(table::OrderedDict{String, V}, made, rewrite, declare = (_, _, v) -> v) where {V}
     out = OrderedDict{String, V}()
     for (name, value) in table
         if haskey(made, name)
             for (k, instance) in enumerate(made[name])
-                out[instance] = _rewrite_entry(rewrite(k), value)
+                out[instance] = _rewrite_entry(rewrite(k), declare(k, name, value))
             end
         else
             out[name] = value
@@ -288,7 +339,7 @@ _rewrite_entry(f, e::ASTExpr) = f(e)
 _rewrite_entry(_, guess) = guess
 
 """
-    _rename_instance_scopes!(st, merged)
+    _rename_instance_scopes!(st, ops, merged)
 
 Rename the instance scope of each state that `merged` (the renames an
 `operator_compose` entry made) renames, so that it always carries the state's
@@ -297,9 +348,20 @@ surviving name (esm-spec §6.4, point 2). The old names join `st.merged_renames`
 Two states merged into one have one scope. Their instances of an unknown are
 then the same definition, and the first stands for both.
 """
-function _rename_instance_scopes!(st, merged::AbstractDict)
+function _rename_instance_scopes!(st, ops, merged::AbstractDict)
     moved = OrderedDict{String, String}()
     isempty(merged) && return st
+    # Another operator model may already read an instance that is not made yet.
+    awaited = Dict{String, String}(
+        _instance_name(n, _component_root(n), x) => _instance_name(n, _component_root(n), y)
+            for n in ops.repeated if !haskey(st.placeholder_instances, n) for (x, y) in merged
+    )
+    if !isempty(awaited)
+        _rename_in_pool!(st.equations, awaited)
+        renamed(e) = _rename_variables(e, awaited)
+        st.states = _map_variable_sites(renamed, st.states)
+        st.observeds = _map_variable_sites(renamed, st.observeds)
+    end
     dropped = Set{String}()
     for (name, names) in st.placeholder_instances
         b = _component_root(name)
@@ -362,19 +424,16 @@ function _refuse_taken_scope_name(st, b, head, intermediate)
 end
 
 """
-    _unmatched_intermediates(st) -> Set{String}
+    _unmatched_intermediates(st, ops) -> Set{String}
 
 The authored names of every operator model's intermediates. Neither they nor
 their instances are matched by an `operator_compose` entry (esm-spec §6.4, point
 6), so a `translate` endpoint that names an unknown that depends on `_var` could
 have no effect, and is refused.
 """
-function _unmatched_intermediates(st)
+function _unmatched_intermediates(st, ops)
     entries = filter(e -> e isa CouplingOperatorCompose, st.file.coupling)
-    dependent = Set{String}()
-    for b in _operator_names(entries)
-        union!(dependent, _placeholder_unknowns(st, b))
-    end
+    dependent = Set{String}(Iterators.flatten(values(ops.dependent)))
     isempty(dependent) && return dependent
     for entry in entries
         length(entry.systems) >= 2 || continue
@@ -394,15 +453,16 @@ function _unmatched_intermediates(st)
 end
 
 """
-    _check_instance_references(st)
+    _check_instance_references(st, applied)
 
 Refuse a reference that gives the authored name of an intermediate with several
 instances, or a name in an instance scope that is no instance (esm-spec §6.4,
 point 5), wherever it stands: an equation, a bound, a guess, an update rule, an
 event or a coupling entry. An event or an update rule of the operator model
 itself that gives the authored name is refused as not repeated (point 7).
+`applied` is the positions of the coupling entries already read for each state.
 """
-function _check_instance_references(st)
+function _check_instance_references(st, applied)
     isempty(st.placeholder_instances) && return
     several = filter(((_, names),) -> length(names) > 1, st.placeholder_instances)
     absent = Set{String}(name for (name, names) in st.placeholder_instances if isempty(names))
@@ -483,7 +543,7 @@ function _check_instance_references(st)
         check(_event_names(ev), "an event")
     end
     for (i, entry) in enumerate(st.file.coupling)
-        check(_coupling_entry_names(entry), "coupling[$(i - 1)]")
+        i in applied || check(_coupling_entry_names(entry), "coupling[$(i - 1)]")
     end
     return
 end
@@ -569,4 +629,14 @@ function _asserted_instance(file::EsmFile, problem, owner::AbstractString, name:
     instances = String[i for (i, authored) in possible if authored == asserted && haskey(flat, i)]
     isempty(instances) || throw(PlaceholderInstanceAmbiguousError(asserted, instances, "an assertion"))
     return (owner, name)
+end
+
+# The declared shape of what an assertion reads. An instance may have more axes
+# than its authored declaration (esm-spec §6.4): those of the flattened system.
+function _asserted_shape(file::EsmFile, problem, owner::AbstractString, name::AbstractString)
+    shape = _variable_shape(file, owner, name)
+    problem === nothing && return shape
+    v = get(only(values(problem.run_file.models)).variables, "$owner.$name", nothing)
+    return v === nothing || v.shape === nothing || length(v.shape) <= length(shape) ||
+        !haskey(_possible_instances(file), "$owner.$name") ? shape : String[v.shape...]
 end

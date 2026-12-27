@@ -148,6 +148,7 @@ include("elementwise_lift.jl")
 # esm-spec §4.7 mount helpers (mount-declared metaparameters, data-source
 # `extent` check, mount-edge index-set rename).
 include("mount_lift_over.jl")
+include("placeholder_axes.jl")   # esm-spec §6.4: the axes of `_var`
 include("mounts.jl")
 # Document-scoped solver hints (esm-spec §2.2): the version gate and the §2.2.2
 # tolerance resolution order. After the template files, whose raw-JSON helpers
@@ -305,7 +306,7 @@ export
     OperatorComposeNoMergeError, OperatorComposeRequireMatchError,
     OperatorComposeAmbiguousBareNameError,
     PlaceholderScopeNameTakenError, PlaceholderInstanceAmbiguousError,
-    PlaceholderUnknownNotRepeatedError,
+    PlaceholderUnknownNotRepeatedError, PlaceholderAxisMissingError,
     Domain, Reference, Metadata, EsmFile,
     # Load and emit. `to_json` is listed with the graph exports below.
     load_path, load_string, load_document,
