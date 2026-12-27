@@ -221,7 +221,7 @@ private theorem referenceNamesBinds_subst (bindings : Bindings)
 
 end
 
-private theorem referenceNames_of_binding : ∀ bindings : Binds, referenceNamesBinds bindings = [] →
+theorem referenceNames_of_binding : ∀ bindings : Binds, referenceNamesBinds bindings = [] →
     ∀ name value, bindings.toList.lookup name = some value → referenceNames value = []
   | .nil, _, _, _, found => by simp [Binds.toList] at found
   | .cons _ head tail, free, name, value, found => by

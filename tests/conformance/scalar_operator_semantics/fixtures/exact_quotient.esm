@@ -1,0 +1,651 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "exact_quotient",
+    "description": "Functions with a jump applied to a quotient that a binary64 number holds exactly. `x / c` rounds once, so an exact quotient is that whole number and `floor`, `ceil`, a comparison and a subscript read it as one. A build that multiplies by the rounded reciprocal of `c` instead lands one unit in the last place below or above for many of them, which these functions turn into a whole unit. `millis` holds 2000 whole hours in milliseconds and the divisor is the literal 3600000. The last part takes `floor(log10(x))` at the 23 whole powers of ten that binary64 holds exactly. Each `*_misses` value counts the cells with a wrong answer, so it is 0, and `hours_reached` counts the cells, so a sum over nothing fails. `first_hour` and `scale` are parameters, so no build folds the operands; the second test moves `first_hour` to the epoch.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "conformance",
+      "scalar-operators",
+      "division",
+      "log10"
+    ]
+  },
+  "index_sets": {
+    "instant": {
+      "kind": "interval",
+      "size": 2000
+    },
+    "power": {
+      "kind": "interval",
+      "size": 23
+    }
+  },
+  "models": {
+    "ExactQuotient": {
+      "tolerance": {
+        "rel": 0,
+        "abs": 0
+      },
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "Trivial state, so the document has something to integrate."
+        },
+        "first_hour": {
+          "type": "parameter",
+          "units": "1",
+          "default": 490000.0,
+          "description": "The hour before the first instant, counted from the epoch."
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "One, held by a parameter so that no build folds what it multiplies."
+        },
+        "millis": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "instant"
+          ],
+          "description": "Whole hours in milliseconds, every one an exact binary64 number."
+        },
+        "position": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "instant"
+          ],
+          "description": "The position of each instant."
+        },
+        "whole_hours": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "instant"
+          ],
+          "description": "floor(millis / 3600000)."
+        },
+        "powers": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "power"
+          ],
+          "description": "The powers of ten from 10^0 to 10^22."
+        },
+        "floor_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose floor(millis / 3600000) is not their hour."
+        },
+        "ceil_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose ceil(millis / 3600000) is not their hour."
+        },
+        "hours_reached": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose quotient is at least their hour: all 2000."
+        },
+        "equal_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants whose quotient does not equal their hour."
+        },
+        "subscript_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Instants read at the wrong position by a subscript computed from floor(millis / 3600000)."
+        },
+        "log10_misses": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Powers of ten whose floor(log10(x)) is not their exponent."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "millis",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    "first_hour",
+                    "k"
+                  ]
+                },
+                3600000
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "position",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "scale",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "whole_hours",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "floor",
+              "args": [
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "millis",
+                        "k"
+                      ]
+                    },
+                    3600000
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "powers",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "p"
+            ],
+            "ranges": {
+              "p": {
+                "from": "power"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "scale",
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [
+                        1.0,
+                        10.0,
+                        100.0,
+                        1000.0,
+                        10000.0,
+                        100000.0,
+                        1000000.0,
+                        10000000.0,
+                        100000000.0,
+                        1000000000.0,
+                        10000000000.0,
+                        100000000000.0,
+                        1000000000000.0,
+                        10000000000000.0,
+                        100000000000000.0,
+                        1000000000000000.0,
+                        1e+16,
+                        1e+17,
+                        1e+18,
+                        1e+19,
+                        1e+20,
+                        1e+21,
+                        1e+22
+                      ]
+                    },
+                    "p"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "floor_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "whole_hours",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "+",
+                      "args": [
+                        "first_hour",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "ceil_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "ceil",
+                      "args": [
+                        {
+                          "op": "/",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "millis",
+                                "k"
+                              ]
+                            },
+                            3600000
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "+",
+                      "args": [
+                        "first_hour",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "hours_reached",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">=",
+                  "args": [
+                    {
+                      "op": "/",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "millis",
+                            "k"
+                          ]
+                        },
+                        3600000
+                      ]
+                    },
+                    {
+                      "op": "+",
+                      "args": [
+                        "first_hour",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "equal_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "/",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "millis",
+                            "k"
+                          ]
+                        },
+                        3600000
+                      ]
+                    },
+                    {
+                      "op": "+",
+                      "args": [
+                        "first_hour",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "subscript_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "instant"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "position",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "floor",
+                              "args": [
+                                {
+                                  "op": "/",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "millis",
+                                        "k"
+                                      ]
+                                    },
+                                    3600000
+                                  ]
+                                }
+                              ]
+                            },
+                            "first_hour"
+                          ]
+                        }
+                      ]
+                    },
+                    "k"
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "log10_misses",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "p": {
+                "from": "power"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "floor",
+                      "args": [
+                        {
+                          "op": "log10",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "powers",
+                                "p"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        "p",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                0,
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "recent_hours",
+          "description": "Hours 490001 to 492000 after the epoch.",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "whole_hours[1]",
+              "time": 0.0,
+              "expected": 490001.0
+            },
+            {
+              "variable": "whole_hours[2000]",
+              "time": 0.0,
+              "expected": 492000.0
+            },
+            {
+              "variable": "floor_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "ceil_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "hours_reached",
+              "time": 0.0,
+              "expected": 2000.0
+            },
+            {
+              "variable": "equal_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "subscript_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "log10_misses",
+              "time": 0.0,
+              "expected": 0.0
+            }
+          ]
+        },
+        {
+          "id": "hours_after_the_epoch",
+          "description": "Hours 1 to 2000 after the epoch.",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "parameter_overrides": {
+            "first_hour": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "whole_hours[1]",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "whole_hours[2000]",
+              "time": 0.0,
+              "expected": 2000.0
+            },
+            {
+              "variable": "floor_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "ceil_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "hours_reached",
+              "time": 0.0,
+              "expected": 2000.0
+            },
+            {
+              "variable": "equal_misses",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "subscript_misses",
+              "time": 0.0,
+              "expected": 0.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
