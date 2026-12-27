@@ -98,14 +98,14 @@ function _discover_geometry_vars(
     live_param_names = Set{String}(_key_names(param_arrays))
     has_setup_geometry = has_geometry_seed ||
         _model_has_setup_const_reduction(
-        model, g, index_sets,
-        union(pre_state_names, live_param_names)
+        g, index_sets, union(pre_state_names, live_param_names)
     )
     setup_vars = Set{String}()
     defs = Dict{String, ASTExpr}()
     inline_vars = Set{String}()
+    published_vars = Set{String}()
     if has_setup_geometry
-        setup_vars, defs, live_tainted =
+        setup_vars, defs, live_tainted, published_vars =
             _geometry_setup_vars(
             model, g, pre_state_names, live_param_names; index_sets = index_sets
         )
@@ -158,7 +158,7 @@ function _discover_geometry_vars(
         end
     end
     return (;
-        has_setup_geometry, setup_vars, defs, inline_vars,
+        has_setup_geometry, setup_vars, defs, inline_vars, published_vars,
     )
 end
 
@@ -171,14 +171,12 @@ end
 function _setup_geometry(setup::Set{String}, g::_DefGraph, model::Model, index_sets)
     geometry = Set{String}(n for n in setup if _is_setup_join_reduction(g.defs[n]))
     isempty(geometry) && return geometry
-    scalar_params = Set{String}(
-        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
-    )
+    parametric = _parameter_readers(g, model)
     tables = Set{String}()
     pending = Dict{String, Int}()
     for n in setup
         n in geometry && continue
-        if _is_setup_const_reduction(g.defs[n], index_sets, scalar_params)
+        if !(n in parametric) && _is_setup_const_reduction(g.defs[n], index_sets)
             push!(tables, n)
         else
             pending[n] = count(r -> r in setup, g.reads[n])

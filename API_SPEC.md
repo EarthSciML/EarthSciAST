@@ -1579,6 +1579,12 @@ when every entry of it is, else binary64.
    and `ArgumentError` for a set or workspace that does not belong. A Python
    call raises `SimulationError`, with the fault's `code` for a fault; a fragment
    raises nothing and returns the record of its checks.
+
+   In Julia, `rhs!` throws an `ArgumentError` naming the parameter if `p`
+   changes a value the program retained at build time. This applies to
+   parameters that determine an index set, the rows of a join or an array
+   filled at setup. Parameters used only to compute the initial state are
+   exempt.
 8. **No internal threads.** By default, an evaluation never spawns threads,
    joins threads, or runs on a global pool. In Julia this applies to `rhs!`
    (the Problem's own `f!`, used by `solve`, may use Polyester chunking). In
