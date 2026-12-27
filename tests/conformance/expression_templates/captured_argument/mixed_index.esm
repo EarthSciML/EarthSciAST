@@ -1,0 +1,71 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mixed_index",
+    "description": "The call names the integral index itself. The other read is outside the integral."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "mix",
+            "args": [
+              "k",
+              "k"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "mix": {
+          "params": [
+            "p",
+            "v"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              {
+                "op": "integral",
+                "args": [
+                  "p"
+                ],
+                "var": "v",
+                "lower": 0,
+                "upper": 1
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

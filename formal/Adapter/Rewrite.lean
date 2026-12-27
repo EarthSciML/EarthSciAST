@@ -250,6 +250,10 @@ private structure Read where
   isParam : Bool
   /-- The loops around it in the expression and in the bodies it is passed to. -/
   loops : List Loop
+  /-- Loops surrounding every occurrence of this read. -/
+  always : List String := []
+  /-- A body supplied this name, so the caller cannot pass it as an index. -/
+  hidden : Bool := false
   deriving Inhabited
 
 /-- What the expansion of an expression reads, and the names that calls in it
@@ -265,12 +269,19 @@ private def distinctLoops (loops : List Loop) : List Loop :=
     if kept.any fun other => other.name == loop.name && other.namedBy == loop.namedBy then kept
     else kept ++ [loop]
 
-/-- One read per name, inside the loops of all of them. -/
+/-- Keep the first origin for each name, even through repeated calls in a DAG. -/
+private def mergeCaptures (hits : List (String × ArgumentOrigin)) : List (String × ArgumentOrigin) :=
+  hits.foldl (init := []) fun kept hit =>
+    if kept.any (·.1 == hit.1) then kept else kept ++ [hit]
+
+/-- Union the possible loops and intersect the guaranteed ones across reads. -/
 private def mergeReads (reads : List Read) : List Read :=
   reads.foldl (init := []) fun merged read =>
-    let same (other : Read) := other.name == read.name && other.isParam == read.isParam
+    let same (other : Read) := other.name == read.name && other.isParam == read.isParam && other.hidden == read.hidden
     if merged.any same then merged.map fun other =>
-      if same other then { other with loops := distinctLoops (other.loops ++ read.loops) } else other
+      if same other then { other with
+        loops := distinctLoops (other.loops ++ read.loops)
+        always := other.always.filter read.always.contains } else other
     else merged ++ [read]
 
 /-- The `Landing` of `tree`, from the bottom up. `callee` gives the definition a
@@ -281,7 +292,7 @@ names that a call around `tree` gives to a loop that `tree` is passed into. -/
 private partial def landing (arguments : Arguments) (written : Bool)
     (callee : Json → List String → Option (Rule × Landing)) (shadowed indices : List String) : Json → Landing
   | .str name => if indices.contains name then {} else
-    { reads := [⟨name, (arguments.instanceArgs.lookup name).isSome, []⟩] }
+    { reads := [{ name, isParam := (arguments.instanceArgs.lookup name).isSome, loops := [] }] }
   | tree@(.obj entries) =>
     if isReference tree then
       match callee tree shadowed with
@@ -290,26 +301,34 @@ private partial def landing (arguments : Arguments) (written : Bool)
       let bindings := fields ((field tree "bindings").getD .null)
       let spelled (param : String) := (bindings.lookup param).bind Imports.string?
       let given := bindings.map fun (param, value) =>
-        let loops : List Loop := (body.reads.filter fun (read : Read) => read.isParam && read.name == param).flatMap Read.loops
+        let reads := body.reads.filter fun (read : Read) => read.isParam && read.name == param
+        let loops := reads.flatMap Read.loops
         let own := (loops.filter fun (loop : Loop) => loop.namedBy.isNone).map Loop.name
         -- A loop that the call names itself: its index may be passed into it.
-        let named := loops.filterMap fun (loop : Loop) => if own.contains loop.name then none else loop.namedBy.bind spelled
+        let named := loops.filterMap fun (loop : Loop) =>
+          if own.contains loop.name || !reads.all (·.always.contains loop.name) then none
+          else loop.namedBy.bind spelled
         (param, landing arguments written callee shadowed (named ++ indices) value)
       let isRead param := body.reads.any fun read => read.isParam && read.name == param
       let passed : List Read := body.reads.flatMap fun read =>
-        if !read.isParam then [{ read with loops := [] }] else
+        if !read.isParam then [{ read with loops := [], always := [], hidden := true }] else
           let isOwn name := (arguments.instanceArgs.lookup name).isSome
           let into := read.loops.map fun loop =>
             { loop with
               namedBy := (loop.namedBy.bind spelled).filter isOwn
               origin := some (loop.origin.getD (rule.name, read.name)) }
           ((given.lookup read.name).getD {}).reads.map fun (inner : Read) =>
-            ({ inner with loops := distinctLoops (inner.loops ++ into) } : Read)
+            -- A mixed read survives outside the loop the call itself names.
+            let visible := if inner.hidden then into else
+              (read.loops.zip into).filterMap fun (loop, mapped) =>
+                if loop.namedBy.bind spelled == some inner.name then none else some mapped
+            ({ inner with loops := distinctLoops (inner.loops ++ visible)
+                          always := (inner.always ++ read.always).eraseDups } : Read)
       let captured := passed.filterMap fun read =>
         if read.isParam then none else
           (read.loops.findSome? fun loop => if loop.name == read.name then loop.origin else none).map (read.name, ·)
       let inside := (given.filter fun (param, _) => written || isRead param).flatMap (·.2.captured)
-      ⟨mergeReads passed, body.captured ++ inside ++ captured⟩
+      ⟨mergeReads passed, mergeCaptures (body.captured ++ inside ++ captured)⟩
     else match field tree "op" with
       -- The arguments of an `enum` name it and a member.
       | none | some (.str "enum") => {}
@@ -325,8 +344,9 @@ private partial def landing (arguments : Arguments) (written : Bool)
         let isIndex (read : Read) := if read.isParam then symbols.contains read.name else isLoop read.name
         let reads := (inner.flatMap (·.reads)).filter (!isIndex ·)
         ⟨mergeReads (reads.map fun read =>
-            { read with loops := distinctLoops (read.loops ++ loops) }),
-          (inner.flatMap (·.captured)).filter fun (name, _) => !isLoop name⟩
+            { read with loops := distinctLoops (read.loops ++ loops)
+                        always := (read.always ++ loops.map Loop.name).eraseDups }),
+          mergeCaptures ((inner.flatMap (·.captured)).filter fun (name, _) => !isLoop name)⟩
   | _ => {}
 
 /-- `checkCapturedNames` for the rules whose body is just a variable name. A

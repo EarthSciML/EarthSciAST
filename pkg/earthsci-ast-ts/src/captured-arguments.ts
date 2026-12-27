@@ -31,6 +31,8 @@ interface Landing {
   params: Map<string, Map<string, Origin>>
   /** The names it reads that are no parameter and that no loop in it binds. */
   names: Set<string>
+  /** Loops surrounding every read of each parameter. */
+  always: Map<string, Set<string>>
   /** The names its own calls pass into a loop of that name. */
   captured: Map<string, Origin>
   /** The parameters that name a loop. */
@@ -40,6 +42,7 @@ interface Landing {
 const emptyLanding = (): Landing => ({
   params: new Map(),
   names: new Set(),
+  always: new Map(),
   captured: new Map(),
   loopParams: new Set(),
 })
@@ -158,16 +161,23 @@ class LandingWalk {
    * `around` holds the loops that are around it in the expansion: those same
    * loops, and those of the definitions it is passed to.
    */
-  walk(x: unknown, bound: ReadonlySet<string>, indices: ReadonlySet<string>, around: Around): void {
+  walk(
+    x: unknown,
+    bound: ReadonlySet<string>,
+    indices: ReadonlySet<string>,
+    around: Around,
+    always: ReadonlySet<string> = NO_LOOPS,
+    mixed: ReadonlySet<string> = NO_LOOPS,
+  ): void {
     if (typeof x === 'string') {
       if (indices.has(x)) return
-      if (this.params.has(x)) this.param(x, around)
-      else this.name(x, bound, around)
+      if (this.params.has(x)) this.param(x, around, always, mixed)
+      else this.name(x, bound, mixed.has(x) ? new Map() : around)
       return
     }
     if (!isObject(x) || typeof x.op !== 'string') return
     if (x.op === 'apply_operator') {
-      this.call(x, bound, indices, around)
+      this.call(x, bound, indices, around, always, mixed)
       return
     }
     if (x.op === 'enum') return // its `args` name an enum and a member
@@ -178,19 +188,29 @@ class LandingWalk {
       const own = [...symbols].filter((s) => this.params.has(s))
       for (const p of own) this.out.loopParams.add(p)
       const loops = [...[...symbols].map((s) => this.params.get(s) ?? s), ...keys]
+      always = new Set([...always, ...loops])
       bound = new Set([...bound, ...loops])
       indices = new Set([...indices, ...own])
       around = new Map([...around, ...loops.map((s): [string, undefined] => [s, undefined])])
     }
     for (const child of [...joinNames(x), ...exprChildren(x)]) {
-      this.walk(child, bound, indices, around)
+      this.walk(child, bound, indices, around, always, mixed)
     }
   }
 
-  private param(param: string, around: Around): void {
+  private param(
+    param: string,
+    around: Around,
+    always: ReadonlySet<string>,
+    mixed: ReadonlySet<string>,
+  ): void {
+    const common = this.out.always.get(param)
+    if (common === undefined) this.out.always.set(param, new Set(always))
+    else for (const loop of common) if (!always.has(loop)) common.delete(loop)
     let lands = this.out.params.get(param)
     if (lands === undefined) this.out.params.set(param, (lands = new Map()))
     for (const [loop, origin] of around) {
+      if (mixed.has(param) && loop === this.params.get(param)) continue
       if (!lands.has(loop)) lands.set(loop, origin ?? { definition: this.definition, param })
     }
   }
@@ -212,6 +232,8 @@ class LandingWalk {
     bound: ReadonlySet<string>,
     indices: ReadonlySet<string>,
     around: Around,
+    always: ReadonlySet<string>,
+    mixed: ReadonlySet<string>,
   ): void {
     const callee = this.args.callee(x, this.params)
     for (const name of callee.names) this.name(name, bound, around)
@@ -224,7 +246,23 @@ class LandingWalk {
       // The expansion does not hold an argument the called body does not read.
       if (lands === undefined) continue
       const named = this.args.loopsNamedBy(x, param, this.params)
-      this.walk(given, bound, new Set([...indices, ...named]), new Map([...lands, ...around]))
+      const certain = callee.always.get(param) ?? NO_LOOPS
+      const resolved = (v: string) => this.params.get(v) ?? v
+      const inner = new Set(indices)
+      // Mixed reads survive outside the named loop, exempt from that loop alone.
+      const exempt = new Set([...mixed].filter((v) => !lands.has(resolved(v))))
+      for (const v of named) {
+        if (certain.has(resolved(v))) inner.add(v)
+        else if (!around.has(resolved(v)) || mixed.has(v)) exempt.add(v)
+      }
+      this.walk(
+        given,
+        bound,
+        inner,
+        new Map([...lands, ...around]),
+        new Set([...always, ...certain]),
+        exempt,
+      )
     }
   }
 }

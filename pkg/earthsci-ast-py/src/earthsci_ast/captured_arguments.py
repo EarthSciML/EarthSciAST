@@ -30,10 +30,12 @@ class _Landing:
     own calls pass into a loop of that name; ``loop_params`` — the parameters
     that name a loop."""
 
-    __slots__ = ("params", "names", "captured", "loop_params")
+    __slots__ = ("params", "always", "names", "captured", "loop_params")
 
     def __init__(self) -> None:
         self.params: dict[str, dict[str, _Origin]] = {}
+        # Intersection across reads, alongside the union in params.
+        self.always: dict[str, set[str]] = {}
         self.names: set[str] = set()
         self.captured: dict[str, _Origin] = {}
         self.loop_params: set[str] = set()
@@ -81,7 +83,7 @@ class CapturedArguments:
         to loops around ``param``, and that no loop of the body itself has there.
         In the argument for ``param`` such a name is the index of that loop."""
         generic = self._landing(call["name"], ())
-        loops = generic.params[param].keys()
+        loops = generic.params.get(param, {}).keys()
         own = loops - generic.loop_params
         bindings = call.get("bindings") or {}
         named = (bindings.get(p) for p in loops & generic.loop_params)
@@ -119,20 +121,31 @@ class _LandingWalk:
         self.params = params
         self.out = out
 
-    def walk(self, x: Any, bound: frozenset[str], indices: frozenset[str], around: _Around) -> None:
+    def walk(
+        self,
+        x: Any,
+        bound: frozenset[str],
+        indices: frozenset[str],
+        around: _Around,
+        always: frozenset[str] = frozenset(),
+        mixed: frozenset[str] = frozenset(),
+    ) -> None:
         if isinstance(x, str):
             if x in indices:
                 return
             if x not in self.params:
-                self._name(x, bound, around)
+                self._name(x, bound, {} if x in mixed else around)
             else:
+                self.out.always.setdefault(x, set(always)).intersection_update(always)
                 lands = self.out.params.setdefault(x, {})
                 for loop, origin in around.items():
+                    if x in mixed and loop == self.params[x]:
+                        continue
                     lands.setdefault(loop, origin or (self.definition, x))
         elif not _is_object(x):
             return
         elif x.get("op") == APPLY_OP:
-            self._call(x, bound, indices, around)
+            self._call(x, bound, indices, around, always, mixed)
         elif x.get("op") != "enum":  # its `args` name an enum and a member
             symbols = _tpl_binders(x)
             if symbols:
@@ -142,9 +155,10 @@ class _LandingWalk:
                 self.out.loop_params |= own
                 loops = keys | (symbols - own) | {self.params[p] for p in own}
                 bound, indices = bound | loops, indices | own
+                always = always | loops
                 around = {**around, **dict.fromkeys(loops)}
             for child in (*_tpl_join_names(x), *_tpl_children(x)):
-                self.walk(child, bound, indices, around)
+                self.walk(child, bound, indices, around, always, mixed)
 
     def _name(self, name: str, bound: frozenset[str], around: _Around) -> None:
         """Read ``name``, which is no parameter of this body."""
@@ -156,7 +170,13 @@ class _LandingWalk:
             self.out.captured.setdefault(name, origin)
 
     def _call(
-        self, x: dict, bound: frozenset[str], indices: frozenset[str], around: _Around
+        self,
+        x: dict,
+        bound: frozenset[str],
+        indices: frozenset[str],
+        around: _Around,
+        always: frozenset[str],
+        mixed: frozenset[str],
     ) -> None:
         callee = self.arguments.callee(x, self.params)
         for name in callee.names:
@@ -169,4 +189,20 @@ class _LandingWalk:
             # The expansion does not hold an argument the called body does not read.
             if param in callee.params:
                 named = self.arguments.loops_named_by(x, param, self.params)
-                self.walk(given, bound, indices | named, {**callee.params[param], **around})
+                certain = callee.always[param]
+                lands = callee.params[param]
+                # Only reads inside every occurrence of a named loop disappear.
+                # A mixed read survives, exempt from this loop alone.
+                partial = {v for v in named if self.params.get(v, v) not in certain}
+                exempt = {v for v in mixed if self.params.get(v, v) not in lands}
+                exempt.update(
+                    v for v in partial if self.params.get(v, v) not in around or v in mixed
+                )
+                self.walk(
+                    given,
+                    bound,
+                    indices | (named - partial),
+                    {**lands, **around},
+                    always | certain,
+                    frozenset(exempt),
+                )

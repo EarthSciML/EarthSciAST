@@ -26,6 +26,8 @@ type LoopNames = BTreeMap<String, String>;
 struct Landing {
     /// For each parameter it reads, the loops around it.
     params: BTreeMap<String, BTreeMap<String, Origin>>,
+    /// Loops surrounding every read of each parameter.
+    always: HashMap<String, HashSet<String>>,
     /// The names it reads that are no parameter and that no loop in it binds.
     names: HashSet<String>,
     /// The names its own calls pass into a loop of that name.
@@ -91,7 +93,7 @@ impl<'a> CapturedArguments<'a> {
         };
         let bound = Scope {
             bound: Rc::new(bound.clone()),
-            indices: LoopSymbols::default(),
+            ..Scope::default()
         };
         walk.walk(call, &bound, &Around::new());
         first(&walk.out)
@@ -187,6 +189,8 @@ struct Scope {
     /// The names that are a loop's index there: those of the parameters that name
     /// one, and those the call gives a loop.
     indices: LoopSymbols,
+    always: LoopSymbols,
+    mixed: LoopSymbols,
 }
 
 /// Fills `out` from the body of `definition`, whose parameters are `params`, each
@@ -222,6 +226,8 @@ impl LandingWalk<'_, '_> {
             let mut around = around.clone();
             around.extend(loops.iter().map(|name| (name.clone(), None)));
             let scope = Scope {
+                always: Rc::new(scope.always.union(&loops).cloned().collect()),
+                mixed: scope.mixed.clone(),
                 bound: Rc::new(scope.bound.union(&loops).cloned().collect()),
                 indices: Rc::new(scope.indices.union(&own).cloned().collect()),
             };
@@ -256,10 +262,22 @@ impl LandingWalk<'_, '_> {
             return;
         }
         if !self.params.contains_key(name) {
-            self.name(name, scope, around);
+            if scope.mixed.contains(name) {
+                self.name(name, scope, &Around::new());
+            } else {
+                self.name(name, scope, around);
+            }
         } else {
+            self.out
+                .always
+                .entry(name.clone())
+                .and_modify(|common| common.retain(|n| scope.always.contains(n)))
+                .or_insert_with(|| (*scope.always).clone());
             let lands = self.out.params.entry(name.clone()).or_default();
             for (loop_name, origin) in around {
+                if scope.mixed.contains(name) && self.params.get(name) == Some(loop_name) {
+                    continue;
+                }
                 lands.entry(loop_name.clone()).or_insert_with(|| {
                     let here = || (self.definition.to_string(), name.clone());
                     origin.clone().unwrap_or_else(here)
@@ -301,13 +319,28 @@ impl LandingWalk<'_, '_> {
             }
             // The expansion does not hold an argument the called body does not read.
             if let Some(lands) = callee.params.get(param) {
+                let named = self.arguments.loops_named_by(call, param, &self.params);
+                let certain = &callee.always[param];
+                let mut indices = (*scope.indices).clone();
+                // Mixed reads survive outside the named loop, exempt from that loop alone.
+                let mut mixed = (*scope.mixed).clone();
+                mixed.retain(|v| !lands.contains_key(self.params.get(v).unwrap_or(v)));
+                for v in named {
+                    let resolved = self.params.get(&v).unwrap_or(&v);
+                    if certain.contains(resolved) {
+                        indices.insert(v);
+                    } else if !around.contains_key(resolved) || scope.mixed.contains(&v) {
+                        mixed.insert(v);
+                    }
+                }
                 let lands = lands.iter().map(|(n, at)| (n.clone(), Some(at.clone())));
                 let mut inside: Around = lands.collect();
                 inside.extend(around.clone());
-                let named = self.arguments.loops_named_by(call, param, &self.params);
                 let scope = Scope {
                     bound: scope.bound.clone(),
-                    indices: Rc::new(scope.indices.union(&named).cloned().collect()),
+                    indices: Rc::new(indices),
+                    mixed: Rc::new(mixed),
+                    always: Rc::new(scope.always.union(certain).cloned().collect()),
                 };
                 self.walk(given, &scope, &inside);
             }

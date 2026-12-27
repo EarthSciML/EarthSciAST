@@ -14,12 +14,14 @@
     "loop_named_as_parameter.esm",
     "loop_named_by_parameter.esm",
     "loop_named_by_the_call.esm",
+    "mixed_read.esm",
     "mounted_component.esm",
     "nested.esm",
     "nested_in_outer_loop.esm",
     "output_index.esm",
     "reaction_rate.esm",
     "rule_fires.esm",
+    "specialized_loop.esm",
     "subsystem.esm",
     "through_a_call.esm",
     "transform.esm",
@@ -32,6 +34,7 @@
     "legal_arguments.esm",
     "loop_index_parameter.esm",
     "mounted_caller.esm",
-    "receiver.esm"
+    "receiver.esm",
+    "mixed_index.esm"
   ]
 }

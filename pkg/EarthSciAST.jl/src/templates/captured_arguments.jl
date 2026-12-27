@@ -23,12 +23,13 @@ into a loop of that name; `loop_params` the parameters that name a loop.
 """
 struct _Landing
     params::Dict{String, OrderedDict{String, _Origin}}
+    always::Dict{String, Set{String}}  # loops surrounding every read
     names::Set{String}
     captured::Dict{String, _Origin}
     loop_params::Set{String}
 end
 _Landing() = _Landing(
-    Dict{String, OrderedDict{String, _Origin}}(), Set{String}(), Dict{String, _Origin}(), Set{String}()
+    Dict{String, OrderedDict{String, _Origin}}(), Dict{String, Set{String}}(), Set{String}(), Dict{String, _Origin}(), Set{String}()
 )
 
 """
@@ -86,6 +87,7 @@ end
 # for `param` such a name is the index of that loop.
 function _loops_named_by(a::_CapturedArguments, call, param::String, loop_names::Dict{String, String})
     generic = _landing(a, string(_raw_get(call, "name")), Pair{String, String}[])
+    haskey(generic.params, param) || return Set{String}()
     loops = keys(generic.params[param])
     own = setdiff(loops, generic.loop_params)
     bindings = _raw_get(call, "bindings")
@@ -126,15 +128,18 @@ end
 # there: those of the parameters that name one, and those the call gives a loop.
 # `around` holds the loops that are around it in the expansion: those same loops,
 # and those of the definitions it is passed to.
-function _land!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around)
+function _land!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
+        always = _NO_LOOPS, mixed = _NO_LOOPS)
     if x isa AbstractString
         name = String(x)
         name in indices && return
         if !haskey(w.params, name)
-            _land_name!(w, name, bound, around)
+            _land_name!(w, name, bound, name in mixed ? _Around() : around)
         else
+            intersect!(get!(() -> copy(always), w.out.always, name), always)
             lands = get!(() -> OrderedDict{String, _Origin}(), w.out.params, name)
             for (loop, origin) in around
+                name in mixed && loop == w.params[name] && continue
                 get!(lands, loop, something(origin, (w.definition, name)))
             end
         end
@@ -143,7 +148,7 @@ function _land!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, ar
     _is_object(x) || return
     op = _raw_get(x, "op")
     op isa AbstractString || return
-    _is_apply_node(x) && return _land_call!(w, x, bound, indices, around)
+    _is_apply_node(x) && return _land_call!(w, x, bound, indices, around, always, mixed)
     op == "enum" && return  # its `args` name an enum and a member
     symbols = _names_bound_in(x, _NO_LOOPS, _BodyView(Set(keys(w.params)), Dict{String, Any}(), Dict{String, String}()))
     ranges = _raw_get(x, "ranges")
@@ -153,10 +158,11 @@ function _land!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, ar
         own = Set{String}(s for s in symbols if haskey(w.params, s))
         union!(w.out.loop_params, own)
         loops = union(Set{String}(get(w.params, s, s) for s in symbols), keyed)
+        always = union(always, loops)
         bound, indices = union(bound, loops), union(indices, own)
         around = merge(around, _Around(s => nothing for s in sort!(collect(loops))))
     end
-    _each_read(v -> _land!(w, v, bound, indices, around), x)
+    _each_read(v -> _land!(w, v, bound, indices, around, always, mixed), x)
     return
 end
 
@@ -169,7 +175,8 @@ function _land_name!(w::_LandingWalk, name::String, bound::Set{String}, around::
     return
 end
 
-function _land_call!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around)
+function _land_call!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
+        always = _NO_LOOPS, mixed = _NO_LOOPS)
     callee = _callee_landing(w.arguments, x, w.params)
     foreach(name -> _land_name!(w, name, bound, around), callee.names)
     mergewith!((first, _) -> first, w.out.captured, callee.captured)
@@ -182,7 +189,20 @@ function _land_call!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String
         # The expansion does not hold an argument the called body does not read.
         haskey(callee.params, param) || continue
         named = _loops_named_by(w.arguments, x, param, w.params)
-        _land!(w, given, bound, union(indices, named), merge(_Around(callee.params[param]), around))
+        lands = callee.params[param]
+        certain = callee.always[param]
+        resolved(v) = get(w.params, v, v)
+        inner = copy(indices)
+        # Mixed reads survive outside the named loop, exempt from that loop alone.
+        exempt = Set{String}(v for v in mixed if !haskey(lands, resolved(v)))
+        for v in named
+            if resolved(v) in certain
+                push!(inner, v)
+            elseif !haskey(around, resolved(v)) || v in mixed
+                push!(exempt, v)
+            end
+        end
+        _land!(w, given, bound, inner, merge(_Around(lands), around), union(always, certain), exempt)
     end
     return
 end

@@ -24,6 +24,7 @@ type landingOrigin struct{ definition, param string }
 // a loop.
 type landing struct {
 	params     map[string]map[string]landingOrigin
+	always     map[string]nameSet // loops surrounding every read
 	names      nameSet
 	captured   map[string]landingOrigin
 	loopParams nameSet
@@ -31,7 +32,7 @@ type landing struct {
 
 func newLanding() *landing {
 	return &landing{
-		params: map[string]map[string]landingOrigin{}, names: nameSet{},
+		params: map[string]map[string]landingOrigin{}, always: map[string]nameSet{}, names: nameSet{},
 		captured: map[string]landingOrigin{}, loopParams: nameSet{},
 	}
 }
@@ -58,7 +59,7 @@ func (a *capturedArguments) find(
 	if callee.landsInLoopOf(declared) {
 		found := newLanding()
 		w := &landingWalk{arguments: a, out: found}
-		w.walk(call, bound, nil, map[string]landingOrigin{})
+		w.walk(call, bound, nil, map[string]landingOrigin{}, nil, nil)
 		captured = found.captured
 	}
 	for name, origin := range captured {
@@ -146,7 +147,7 @@ func (a *capturedArguments) landing(name string, loopNames map[string]string) *l
 		w.params[p] = p
 	}
 	maps.Copy(w.params, loopNames)
-	w.walk(decl["body"], nil, nil, map[string]landingOrigin{})
+	w.walk(decl["body"], nil, nil, map[string]landingOrigin{}, nil, nil)
 	return out
 }
 
@@ -165,21 +166,30 @@ type landingWalk struct {
 // index there: those of the parameters that name one, and those the call gives a
 // loop. `around` holds the loops that are around it in the expansion: those same
 // loops, and those of the definitions it is passed to.
-func (w *landingWalk) walk(x any, bound, indices nameSet, around map[string]landingOrigin) {
+func (w *landingWalk) walk(x any, bound, indices nameSet, around map[string]landingOrigin, always, mixed nameSet) {
 	switch n := x.(type) {
 	case string:
 		if indices[n] {
 			return
 		}
 		if _, isParam := w.params[n]; !isParam {
+			if mixed[n] {
+				around = nil
+			}
 			w.name(n, bound, around)
 		} else {
 			lands := w.out.params[n]
 			if lands == nil {
 				lands = map[string]landingOrigin{}
 				w.out.params[n] = lands
+				w.out.always[n] = maps.Clone(always)
+			} else {
+				maps.DeleteFunc(w.out.always[n], func(loop string, _ bool) bool { return !always[loop] })
 			}
 			for loop, origin := range around {
+				if mixed[n] && loop == w.params[n] {
+					continue
+				}
 				if origin == (landingOrigin{}) {
 					origin = landingOrigin{w.definition, n}
 				}
@@ -190,12 +200,13 @@ func (w *landingWalk) walk(x any, bound, indices nameSet, around map[string]land
 		op, isOp := n["op"].(string)
 		switch {
 		case isApplyMap(n):
-			w.call(n, bound, indices, around)
+			w.call(n, bound, indices, around, always, mixed)
 			return
 		case !isOp || op == "enum": // the `args` of an enum name it and a member
 			return
 		}
 		if loops, own := w.loops(n); len(loops) > 0 {
+			always = union(always, loops)
 			bound, indices = union(bound, loops), union(indices, own)
 			around = maps.Clone(around)
 			for loop := range loops {
@@ -203,9 +214,9 @@ func (w *landingWalk) walk(x any, bound, indices nameSet, around map[string]land
 			}
 		}
 		for _, name := range tplJoinNames(n) {
-			w.walk(name, bound, indices, around)
+			w.walk(name, bound, indices, around, always, mixed)
 		}
-		tplEachChild(n, func(c any) { w.walk(c, bound, indices, around) })
+		tplEachChild(n, func(c any) { w.walk(c, bound, indices, around, always, mixed) })
 	}
 }
 
@@ -244,7 +255,7 @@ func (w *landingWalk) name(name string, bound nameSet, around map[string]landing
 }
 
 func (w *landingWalk) call(
-	x map[string]any, bound, indices nameSet, around map[string]landingOrigin,
+	x map[string]any, bound, indices nameSet, around map[string]landingOrigin, always, mixed nameSet,
 ) {
 	callee := w.arguments.callee(x, w.params)
 	for name := range callee.names {
@@ -265,7 +276,29 @@ func (w *landingWalk) call(
 			inside := maps.Clone(lands)
 			maps.Copy(inside, around)
 			named := w.arguments.loopsNamedBy(x, param, w.params)
-			w.walk(given, bound, union(indices, named), inside)
+			certain := callee.always[param]
+			resolved := func(v string) string {
+				if n, ok := w.params[v]; ok {
+					return n
+				}
+				return v
+			}
+			// Mixed reads survive outside the named loop, exempt from that loop alone.
+			exempt := nameSet{}
+			for v := range mixed {
+				if _, ok := lands[resolved(v)]; !ok {
+					exempt[v] = true
+				}
+			}
+			for v := range named {
+				if !certain[resolved(v)] {
+					delete(named, v)
+					if _, ok := around[resolved(v)]; !ok || mixed[v] {
+						exempt[v] = true
+					}
+				}
+			}
+			w.walk(given, bound, union(indices, named), inside, union(always, certain), exempt)
 		}
 	}
 }
