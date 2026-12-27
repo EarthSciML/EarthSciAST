@@ -664,7 +664,7 @@
             "n_mat_array_cells": 1,
             "n_mat_array_obs": 1,
             "n_mat_levels": 1,
-            "n_obs_inlined": 6
+            "n_obs_inlined": 7
           }
         },
         "tests": [

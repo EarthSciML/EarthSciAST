@@ -163,6 +163,16 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         )
         @test EarthSciAST.Internal.build(path; compiler) !== nothing
     end
+    @testset "a nested operator cannot hide an array-valued body" begin
+        profile = jop("ifelse", jop(">", "c", 0), _eoa_lit([10, 20, 30, 40]), "other")
+        inner = _eoa_call("profile_or_number", "c" => "c", "other" => "other")
+        operators = Dict(
+            "profile_or_number" => Dict("params" => ["c", "other"], "body" => profile),
+            "shifted" => Dict("params" => ["c", "other"], "body" => jop("+", inner, 1)),
+        )
+        doc = _eoa_doc(_eoa_call("shifted", "c" => 1, "other" => 5), NL; operators)
+        @test_throws "E_TREEWALK_UNSUPPORTED_SHAPE" EarthSciAST.Internal.build(doc; compiler)
+    end
     @testset "what cannot be read there" begin
         for (operand, shape, code) in (
                 (_eoa_lit([1.0, 2.0, 3.0]), N, "array_shape_mismatch"),
