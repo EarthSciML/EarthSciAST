@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Literal, NamedTuple
 
 import jax
@@ -17,6 +18,7 @@ import jax.numpy as jnp
 from jax import lax
 from jax.scipy import special
 
+from ..array_program.names import output_blocks
 from ..array_program.nodes import (
     ArrayProgram,
     Assemble,
@@ -55,8 +57,9 @@ from ..array_program.nodes import (
     ValueId,
     WriteBlock,
     operands,
+    vector_type,
 )
-from ..array_program.targets import LaneTarget, TileTarget, WholeDomain
+from ..array_program.targets import LaneTarget, TileTarget
 from ..array_program.verify import box_shape
 from .emit_gather import (
     emit_gather,
@@ -66,7 +69,7 @@ from .emit_gather import (
     emit_write_block,
 )
 from .emit_loops import emit_call, emit_fold, emit_scan, emit_scatter_fold, emit_sweep
-from .faults import FaultRecord, collect_faults
+from .faults import FaultRecord, collect_faults, faults_where
 from .layout import (
     DerivativeBlock,
     derivative_blocks,
@@ -105,10 +108,12 @@ class Inputs(NamedTuple):
     forcing: Sequence[jax.Array] = ()
     origin: jax.Array | None = None
     cells: jax.Array | None = None
+    active: jax.Array | None = None
 
 
 #: The arguments of a fragment, in order, by the kind of its outputs. A program
-#: for a tile takes ``origin`` after them, and one for lanes ``cells``.
+#: for a tile takes ``origin`` after them, and one for lanes ``cells`` and, where
+#: some lanes are not in use, ``active``.
 _ARGUMENTS: dict[str, tuple[str, ...]] = {
     "derivative": ("u", "aux", "p", "t", "forcing"),
     "observed": ("u", "p", "t", "forcing"),
@@ -123,32 +128,34 @@ class Fragment:
     The arguments depend on what the program computes: ``(u, aux, p, t,
     forcing)`` for derivatives, ``(u, p, t, forcing)`` for observeds, ``(p, t,
     forcing)`` for the initial state and ``(u, z, p, t, dt, forcing)`` for
-    kernels, with ``origin`` after them for a tile and ``cells`` for lanes.
-    ``forcing`` is a tuple of flat column-major buffers. Derivatives and the
-    initial state come back as one vector, observeds and kernels as arrays by
-    name.
+    kernels, with ``origin`` after them for a tile, and for lanes ``cells``, whose
+    indices are counted from one, and an optional ``active``: which lanes are in
+    use, one bool each. The others give zero and fail no check.
+    ``forcing`` is a tuple of flat column-major buffers. Observeds come back as
+    arrays by name, and everything else as one vector: the outputs of a kernel
+    are in the program's order, each column-major.
     """
 
     def __init__(self, program: ArrayProgram, options: EmitOptions) -> None:
-        kind = program.outputs[0].kind if program.outputs else "derivative"
-        self._by_name = kind in ("observed", "kernel")
-        if not self._by_name and not isinstance(program.target, WholeDomain):
-            raise ProgramError(f"no JAX code for {kind} outputs on {program.target}")
+        without_outputs = "kernel" if program.inputs.step_size else "derivative"
+        kind = program.outputs[0].kind if program.outputs else without_outputs
         self.program = program
         self.options = options
         self._kind = kind
+        self._layout = output_blocks(program) if kind == "kernel" else program.inputs.state
         self._arguments = _ARGUMENTS[kind]
         if isinstance(program.target, TileTarget):
             self._arguments += ("origin",)
         elif isinstance(program.target, LaneTarget):
-            self._arguments += ("cells",)
+            self._arguments += ("cells", "active")
 
     def __call__(self, *arguments: Any) -> FragmentOutput:
         values, checks = self._run(arguments)
         outputs = self.program.outputs
-        if self._by_name:
+        if self._kind == "observed":
             return FragmentOutput({o.name: values[o.value] for o in outputs}, checks)
-        return FragmentOutput(pack_derivative(self._blocks(values)), checks)
+        packed = pack_derivative(self._blocks(values), vector_type(self._layout))
+        return FragmentOutput(packed, checks)
 
     def blocks(self, *arguments: Any) -> tuple[tuple[DerivativeBlock, ...], FaultRecord]:
         """The derivative as one entry per variable, and the checks."""
@@ -159,16 +166,27 @@ class Fragment:
 
     def _run(self, arguments: Sequence[Any]) -> tuple[list[jax.Array], FaultRecord]:
         names = self._arguments
-        if len(arguments) != len(names):
+        if len(arguments) not in (len(names), len(names) - names.count("active")):
             raise TypeError(f"expected the arguments {names}, got {len(arguments)}")
         inputs = Inputs(**dict(zip(names, arguments)))
         walk = BlockWalk(self.program, self.options, inputs)
         values = walk.block(self.program.body, ())
-        return values, collect_faults(self.program, values)
+        checks = collect_faults(self.program, values)
+        if inputs.active is not None:
+            checks = faults_where(inputs.active, checks)
+            for output in {o.value for o in self.program.outputs}:
+                values[output] = _in_lanes(inputs.active, values[output])
+        return values, checks
 
     def _blocks(self, values: Sequence[jax.Array]) -> tuple[DerivativeBlock, ...]:
         pieces = [(o.name, o.box, values[o.value]) for o in self.program.outputs]
-        return derivative_blocks(self.program.inputs.state, pieces)
+        return derivative_blocks(self._layout, pieces)
+
+
+def _in_lanes(active: jax.Array, value: jax.Array) -> jax.Array:
+    """``value``, whose first axis is the lanes, and zero where a lane is not in use."""
+    active = jnp.reshape(active, (-1, *(1,) * (value.ndim - 1)))
+    return jnp.where(active, value, jnp.zeros_like(value))
 
 
 def emit(program: ArrayProgram, options: EmitOptions = EmitOptions()) -> Fragment:
@@ -194,6 +212,10 @@ def _computed_once(value: jax.Array) -> jax.Array:
     length of the chain.
     """
     return lax.optimization_barrier(value)
+
+
+#: The inputs whose declared precision a caller's vector or buffer may not have.
+_TYPED_INPUTS = (ReadState, ReadParameter, ReadForcing)
 
 
 class BlockWalk:
@@ -224,6 +246,10 @@ class BlockWalk:
             if emitter is None:
                 raise ProgramError(f"no JAX code for this node: {node}")
             value = emitter(inner, node)
+            if isinstance(node, _TYPED_INPUTS):
+                # A caller may hold a binary32 variable in binary64.
+                element_type = block.types[len(inner._values) - len(parameters)].element_type
+                value = lax.convert_element_type(value, element_type)
             if len(inner._values) in moved and isinstance(node, (Unary, Binary, Select)):
                 value = _computed_once(value)
             inner._values.append(value)
@@ -286,12 +312,8 @@ def _read_forcing(walk: BlockWalk, node: ReadForcing) -> jax.Array:
     return unpack_forcing(walk.inputs.forcing[node.slot], slot)
 
 
-def _read_time(walk: BlockWalk, node: ReadTime) -> jax.Array:
-    return jnp.asarray(_argument(walk, "t"), jnp.float64)
-
-
-def _read_step_size(walk: BlockWalk, node: ReadStepSize) -> jax.Array:
-    return jnp.asarray(_argument(walk, "dt"), jnp.float64)
+def _read_number(name: str, walk: BlockWalk, node: ReadTime | ReadStepSize) -> jax.Array:
+    return jnp.asarray(_argument(walk, name), jnp.float64)
 
 
 def _read_origin(walk: BlockWalk, node: ReadOrigin) -> jax.Array:
@@ -299,7 +321,7 @@ def _read_origin(walk: BlockWalk, node: ReadOrigin) -> jax.Array:
 
 
 def _read_lane_coordinate(walk: BlockWalk, node: ReadLaneCoordinate) -> jax.Array:
-    return jnp.asarray(_argument(walk, "cells")[node.axis_slot], jnp.int64)
+    return jnp.asarray(_argument(walk, "cells")[node.axis_slot], jnp.int64) - 1
 
 
 # --------------------------------------------------------------------------- #
@@ -503,8 +525,8 @@ _EMITTERS: dict[type[Node], Callable[[BlockWalk, Any], jax.Array]] = {
     ReadState: _read_state,
     ReadParameter: _read_parameter,
     ReadForcing: _read_forcing,
-    ReadTime: _read_time,
-    ReadStepSize: _read_step_size,
+    ReadTime: partial(_read_number, "t"),
+    ReadStepSize: partial(_read_number, "dt"),
     ReadOrigin: _read_origin,
     ReadLaneCoordinate: _read_lane_coordinate,
     Unary: _unary,

@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::binders::Binders;
 use crate::compile_error::{ARRAY_EVALUATOR, CompileError, SPLIT_DEFINITION};
 use crate::diagnostic::codes;
-use crate::elementwise_lift::{EwContext, Lift, Position, fresh_loops};
+use crate::elementwise_lift::{CellPosition, EwContext, Lift, fresh_loops};
 use crate::faq::is_faq_op;
 use crate::operator_refs::Instances;
 use crate::region_cover::{Axis, Region, WrittenAxis, check_cover, with_own_loops, written_axes};
@@ -458,8 +458,8 @@ impl Reader<'_, '_, '_> {
         let sets: Vec<String> = (piece.sets.iter())
             .map(|s| s.clone().unwrap_or_default())
             .collect();
-        let positions: Vec<Position> = (piece.frame.iter().zip(&loops.position))
-            .map(|(&d, symbol)| Position {
+        let positions: Vec<CellPosition> = (piece.frame.iter().zip(&loops.position))
+            .map(|(&d, symbol)| CellPosition {
                 symbol: symbol.clone(),
                 extent: Some(piece.count(d)),
             })

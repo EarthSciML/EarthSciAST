@@ -41,6 +41,7 @@ from .simulation_common import (
     _retcode_for_error,
     solve_ivp,
 )
+from .state_precision import round_states, storing_states
 from .sympy_bridge import SimulationError
 
 # A loader provider executes one data-loader field at a simulation time and
@@ -480,7 +481,7 @@ def _run_cadence_segmented_solve(
             fun=_limit_iters(build.rhs_function, maxiters),
             t_span=(t_current, seg_end),
             y0=y_current,
-            method=method,
+            method=storing_states(method, build.narrow_states),
             rtol=rtol,
             atol=atol,
             dense_output=True,
@@ -514,6 +515,7 @@ def _run_cadence_segmented_solve(
                 seg_t, seg_y = sol.t[keep], sol.y[:, keep]
             else:
                 seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
+        seg_y = round_states(seg_y, build.narrow_states)
         if seg_t.size:
             t_chunks.append(seg_t)
             y_chunks.append(seg_y)

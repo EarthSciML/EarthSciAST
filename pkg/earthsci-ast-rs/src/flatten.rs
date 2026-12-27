@@ -4701,6 +4701,8 @@ struct Namespacer<'a> {
     /// (node address, scope id) → (the node, its namespaced form). The node
     /// itself is held so its address cannot be reused while the memo lives.
     memo: HashMap<(*const ExpressionNode, usize), (Expr, Expr)>,
+    /// Share each marked argument across calls before namespacing it.
+    marked: HashMap<(*const ExpressionNode, usize), (Expr, Expr)>,
 }
 
 impl<'a> Namespacer<'a> {
@@ -4722,6 +4724,7 @@ impl<'a> Namespacer<'a> {
             scope_ids: HashMap::from([(vec![independent.to_string()], 0)]),
             root: 0,
             coordinates: HashSet::new(),
+            marked: HashMap::new(),
             memo: HashMap::new(),
         }
     }
@@ -4928,7 +4931,7 @@ impl<'a> Namespacer<'a> {
     /// 2). The body may read that name both as its own loop symbol and as the
     /// site's variable (esm-spec §4.3, "Shadowing"), or in a field that stays as
     /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand.
-    fn apart_from_reference(&self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
+    fn apart_from_reference(&mut self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
         let refs = self.refs?;
         let r = crate::operator_refs::reference_node(node)?;
         let ops = &refs.operators;
@@ -4968,15 +4971,45 @@ impl<'a> Namespacer<'a> {
                 })
         };
         (in_field || (!captures.is_empty() && in_part())).then(|| {
-            let mut root = ops
-                .expanded_root(&Expr::operator(node.clone()))
-                .into_owned();
-            // Still an application to the elementwise lift (esm-spec §9.6.11).
-            if let Expr::Operator(n) = &mut root {
-                std::sync::Arc::make_mut(n).template_origin = Some(r.name.to_string());
+            // Still an application to the elementwise lift, which tells the
+            // arrays the call was given from those its definition computes
+            // (esm-spec §9.6.11).
+            // A root chain has one expansion root. Only the outer
+            // bindings cross it, but every call supplies arguments.
+            let mut expand = |r: &crate::operator_refs::Reference<'_>, outer: bool| {
+                let instance = ops.instance(r).ok()?;
+                let mut bindings = r.bindings.clone();
+                for value in bindings.values_mut() {
+                    let Expr::Operator(n) = value else { continue };
+                    let depth = n.template_argument.unwrap_or_default() + usize::from(outer);
+                    if n.template_argument == Some(depth) {
+                        continue;
+                    }
+                    let key = (std::sync::Arc::as_ptr(n), depth);
+                    let (_, marked) = self.marked.entry(key).or_insert_with(|| {
+                        let mut copy = (**n).clone();
+                        copy.template_argument = Some(depth);
+                        (Expr::Operator(n.clone()), Expr::operator(copy))
+                    });
+                    *value = marked.clone();
+                }
+                Some(instance.bound_body(&crate::operator_refs::Reference {
+                    bindings: &bindings,
+                    ..*r
+                }))
+            };
+            let mut root = expand(&r, true)?;
+            while let Some(next) = crate::operator_refs::reference(&root) {
+                root = expand(&next, false)?;
             }
-            root
-        })
+            if let Expr::Operator(n) = &mut root {
+                let n = std::sync::Arc::make_mut(n);
+                n.template_origin = Some(r.name.to_string());
+                // The last call may return its marked binding directly.
+                n.template_argument = node.template_argument.or(n.template_argument);
+            }
+            Some(root)
+        })?
     }
 
     fn node(&mut self, node: &ExpressionNode, scope: usize) -> Expr {
@@ -8511,6 +8544,37 @@ mod tests {
     use crate::test_support::{ddt, test_file, var};
     use crate::types::{Model, ModelVariable, VariableType};
     use std::collections::HashMap;
+
+    #[test]
+    fn written_out_calls_share_namespaced_arguments() {
+        use serde_json::json;
+        let call = |p: &str, w: serde_json::Value| json!({"op":"apply_operator","args":[],"name":"fan","bindings":{"p":p,"w":w}});
+        let two = json!({"op":"*", "args":["p", {"op":"faq","args":[],"output_idx":[],
+            "ranges":{"q":{"from":"lev"}},"expr":"p"}]});
+        let doc = json!({"esm":"2.6.0","metadata":{"name":"sharing"},
+        "index_sets":{"lev":{"kind":"interval","size":3}},
+        "models":{"M":{"variables":{"q":{"type":"parameter","default":2},"y":{"type":"unknown"}},
+                "equations":[{"lhs":"y","rhs":"q"}],
+            "operators":{
+                "fan":{"params":["p","w"],"body":{"op":"+","args":[two,"w"]}},
+                "pair":{"params":["p","w"],"body":{"op":"+","args":[two,
+                    call("p",json!("w")),call("p",json!("w"))]}}
+            }}}});
+        let file = crate::load_string(&doc.to_string()).unwrap();
+        let registry = crate::flatten_refs::prepare(&file);
+        let locals = HashSet::from(["q".to_string()]);
+        let subsys = HashSet::new();
+        let mut ns =
+            Namespacer::new("M", &subsys, &locals, "t").with_refs(registry.component("models.M"));
+        let mut rhs = json!("q");
+        for _ in 0..8 {
+            rhs =
+                json!({"op":"apply_operator","args":[],"name":"pair","bindings":{"p":"q","w":rhs}});
+        }
+        let out = ns.expr(&serde_json::from_value(rhs).unwrap());
+        assert!(matches!(out, Expr::Operator(n) if n.op == "+"));
+        assert!(ns.memo.len() < 8 * 30, "{} visits", ns.memo.len());
+    }
 
     #[test]
     fn test_flatten_empty_file_errors() {

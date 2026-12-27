@@ -717,6 +717,7 @@ fn typed_plain(node: &ExpressionNode) -> bool {
         expect_cadence,
         attrs,
         template_origin,
+        template_argument,
     } = node;
     wrt.is_none()
         && dim.is_none()
@@ -746,6 +747,7 @@ fn typed_plain(node: &ExpressionNode) -> bool {
         && expect_cadence.is_none()
         && attrs.is_none()
         && template_origin.is_none()
+        && template_argument.is_none()
 }
 
 fn same_expr(x: &Expr, y: &Expr) -> bool {

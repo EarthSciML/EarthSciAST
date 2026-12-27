@@ -317,6 +317,33 @@
    "named_exclusions": []
   },
   {
+   "id": "written_out_application",
+   "path": "../flatten_wire/fixtures/written_out_application.esm",
+   "model": "M",
+   "golden": "golden/written_out_application.json",
+   "tags": [
+    "expression_templates",
+    "elementwise_application",
+    "faq"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "literal_argument_definition",
    "path": "refused/literal_argument_definition.esm",
    "model": "DefinitionLiteralArgument",

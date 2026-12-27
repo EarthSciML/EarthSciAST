@@ -151,6 +151,10 @@ const (
 	// constraint 5). Load error, or a flatten error for the transform of a
 	// coupling library.
 	codeOperatorFreeNameCaptured = "operator_free_name_captured"
+	// codeOperatorFieldBoundToCall: a call is passed for a parameter that fills a
+	// scalar field of the definition's body (esm-spec §9.6.3 constraint 5). Load
+	// error, or a flatten error for the transform of a coupling library.
+	codeOperatorFieldBoundToCall = "operator_field_bound_to_call"
 	// codeOperatorDefinesCoreOp: a definition whose `defines`, written or
 	// inferred, is the name of a core operator (esm-spec §9.6.12 "Core names
 	// are reserved"). Load error.

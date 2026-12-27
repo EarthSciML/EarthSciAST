@@ -911,6 +911,7 @@ def _binning_coord_arrays(
     factor_scope: dict[str, str] | None = None,
     producer_seed_nodes: list[ExprNode] | None = None,
     input_arrays: dict[str, np.ndarray] | None = None,
+    element_types: Mapping[str, str] | None = None,
 ) -> dict[str, np.ndarray]:
     """Materialize the JOIN-FREE observeds a ``distinct`` producer reads, ONCE at
     setup, and return them as a name → array registry (RFC §5.3).
@@ -944,6 +945,7 @@ def _binning_coord_arrays(
         index_sets=index_sets,
         input_arrays=dict(input_arrays or {}),
         factor_scope=dict(factor_scope or {}),
+        element_types=dict(element_types or {}),
     )
     join_free = [
         (name, rhs)
@@ -1039,6 +1041,7 @@ def _frontdoor_extents_and_members(
     factor_scope: dict[str, str],
     loader_arrays: dict[str, np.ndarray],
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
+    element_types: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, int], dict[str, list]]:
     """Run the value-invention front-door ONCE at setup and return the
     derived-index-set extents AND the derived-set MEMBERS (RFC §5.3 / §6.1;
@@ -1076,6 +1079,7 @@ def _frontdoor_extents_and_members(
             factor_scope,
             producer_seed_nodes=producer_seed_nodes,
             input_arrays=loader_arrays,
+            element_types=element_types,
         ).items()
     }
     for k, v in (loader_arrays or {}).items():
@@ -1550,26 +1554,6 @@ def _declared_shape_lookup(flat: FlattenedSystem) -> Callable[[str], Any]:
         return None
 
     return shape_of
-
-
-def _element_types(flat: FlattenedSystem) -> dict[str, str]:
-    """``flattened variable name`` -> its declared ``element_type``.
-
-    esm-spec §11.3.1 lets a VARIABLE override the document-wide
-    ``domain.element_type``; a variable that declares none is absent here and
-    follows the document. Threaded into every EvalContext the build spawns
-    because the recurrence sweep needs it per cell: the value a later cell reads
-    at a lag is a cell of the variable being defined, so it carries that
-    variable's precision at every step of the fold, not only when the finished
-    array is handed back (CONFORMANCE_SPEC §5.19.3a). Empty for every document
-    that declares no per-variable precision."""
-    out: dict[str, str] = {}
-    for table in (flat.state_variables, flat.observed_variables, flat.parameters):
-        for name, var in table.items():
-            declared = getattr(var, "element_type", None)
-            if declared:
-                out[name] = str(declared)
-    return out
 
 
 def _align_named_operands(
