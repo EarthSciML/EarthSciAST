@@ -5040,7 +5040,8 @@ impl<'a> Namespacer<'a> {
             if let Expr::Operator(n) = &mut root {
                 let n = std::sync::Arc::make_mut(n);
                 n.template_origin = Some(r.name.to_string());
-                n.template_argument = node.template_argument;
+                // The last call may return its marked binding directly.
+                n.template_argument = node.template_argument.or(n.template_argument);
             }
             Some(root)
         })?

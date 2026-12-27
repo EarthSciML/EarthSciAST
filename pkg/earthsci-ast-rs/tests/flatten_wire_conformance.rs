@@ -472,6 +472,13 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
             "root_literal",
             pass(json!({"op": "reshape", "args": ["x"], "shape": [3]})),
         ),
+        (
+            "root_identity",
+            call(
+                "identity",
+                json!({"a": op("+", json!([two, {"op": "reshape", "args": ["x"], "shape": [3]}]))}),
+            ),
+        ),
         ("is_a_call_of_w", pass(json!("w"))),
         (
             "twice",
@@ -502,6 +509,7 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
             json!({"params": ["p", "w"], "body": body}),
         );
     }
+    operators.insert("identity".into(), json!({"params": ["a"], "body": "a"}));
     operators.insert(
         "double".into(),
         json!({"params": ["a"], "body": {
