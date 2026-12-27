@@ -149,19 +149,19 @@ def test_a_model_is_classified_a_fixed_number_of_times():
 
 def test_extents_are_compared_once_for_a_shared_operand(monkeypatch):
     asked = []
-    extents_of = classification.anonymous_extents
+    extents_of = shape_cover.positional_extents
     monkeypatch.setattr(
-        classification,
-        "anonymous_extents",
-        lambda node, index_sets: asked.append(node) or extents_of(node, index_sets),
+        shape_cover,
+        "positional_extents",
+        lambda node, *args: asked.append(node) or extents_of(node, *args),
     )
     e = ExprNode(op="const", args=[], value=[1.0, 2.0, 3.0])
     depth = 10
     for _ in range(depth):
         e = ExprNode(op="+", args=[e, e])
-    message = classification.anonymous_extent_mismatch("u", [4], e, {}, {"+"})
+    message = shape_cover.anonymous_extent_mismatch("u", [4], e, {}, {})
     assert message is not None and "extents [3]" in message
-    assert classification.anonymous_extent_mismatch("u", [3], e, {}, {"+"}) is None
+    assert shape_cover.anonymous_extent_mismatch("u", [3], e, {}, {}) is None
     assert len(asked) == 2 * (depth + 1)
 
 

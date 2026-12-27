@@ -14,7 +14,6 @@ from . import compiler as _compiler
 from ._show import show_equation, show_expr
 from .classification import (
     _derivative_targets,
-    anonymous_extent_mismatch,
     written_extents,
     indexed_observed_extent_mismatch,
     is_implicit_lhs,
@@ -30,7 +29,6 @@ from .flatten import (
     _integrated_state_names,
 )
 from .index_alignment import (
-    ELEMENTWISE_OPS,
     align_expression,
     axis_sizes,
     first_unalignable_operand,
@@ -46,7 +44,7 @@ from .numpy_interpreter import (
 from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
 from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
-from .shape_cover import place_in_frame, with_trailing_axes
+from .shape_cover import anonymous_extent_mismatch, place_in_frame, with_trailing_axes
 from .serialize import _serialize_expression
 from .simulation_common import (
     coerce_inline_array,
@@ -549,14 +547,20 @@ def _assert_driver_equations_are_appliable(
 
 
 def _refuse_unalignable_arrays(
-    name: str, lhs: Expr, rhs: Expr, shape: tuple[int, ...] | None, index_sets: dict[str, Any]
+    name: str,
+    lhs: Expr,
+    rhs: Expr,
+    shape: tuple[int, ...] | None,
+    index_sets: dict[str, Any],
+    sizes: dict[str, int],
+    var_axes: dict[str, tuple[str, ...]],
 ) -> None:
     """Refuse an equation for ``name`` whose right-hand side is, or combines
     elementwise, an anonymous array that does not fit the cells it writes."""
     extents = written_extents(lhs, shape, index_sets)
     if extents is None:
         return
-    mismatch = anonymous_extent_mismatch(name, extents, rhs, index_sets, ELEMENTWISE_OPS)
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, sizes, var_axes)
     if mismatch is not None:
         raise SimulationError(mismatch)
 

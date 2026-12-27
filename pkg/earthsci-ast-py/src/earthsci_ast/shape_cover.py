@@ -14,7 +14,7 @@ singleton output index stands for (:func:`place_in_frame`). Mirrors Rust's
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -279,7 +279,7 @@ class ForeignSetError(ValueError):
 
 
 def positional_extents(
-    node: Any, sizes: dict[str, int], shapes: Mapping[str, list[str]] | None = None
+    node: Any, sizes: dict[str, int], shapes: Mapping[str, Sequence[str]] | None = None
 ) -> list[int | None] | None:
     """The extents of an array without named axes, ``None`` where one is not a
     count: an array written out in place (:func:`assembled_extents`), a concrete reshape, an
@@ -320,7 +320,7 @@ class _Extents:
     """The extents of the operands of a ``transpose`` or ``concat`` (esm-spec
     §4.3.5), ``None`` where they are not known here or do not fit together."""
 
-    def __init__(self, sizes: dict[str, int], shapes: Mapping[str, list[str]]) -> None:
+    def __init__(self, sizes: dict[str, int], shapes: Mapping[str, Sequence[str]]) -> None:
         self.sizes = sizes
         self.shapes = shapes
         self.memo: dict[int, _Known | None] = {}  # by node object: a shared one is read once
@@ -335,7 +335,7 @@ class _Extents:
             self.memo[id(e)] = self._of_node(e, op)
         return self.memo[id(e)]
 
-    def _over(self, sets: list[str] | None) -> _Known | None:
+    def _over(self, sets: Sequence[str] | None) -> _Known | None:
         extents = tuple(self.sizes[s] for s in sets or () if s in self.sizes)
         return _Known(extents, tuple(sets)) if sets and len(extents) == len(sets) else None
 
@@ -396,6 +396,42 @@ def _broadcast(operands: list[_Known]) -> _Known | None:
             return None
         out.append(seen.pop() if seen else 1)
     return _Known(tuple(out), next((a.sets for a in operands if a.sets), ()))
+
+
+def anonymous_extent_mismatch(
+    name: str,
+    extents: Sequence[int],
+    value: Any,
+    sizes: dict[str, int],
+    shapes: Mapping[str, Sequence[str]],
+) -> str | None:
+    """Why ``value``, the right-hand side of an equation writing cells of ``name``
+    over ``extents``, has no element for some cell, or no cell for some element: it
+    is, or combines elementwise, an array without named axes
+    (:func:`positional_extents`) with more axes, or with an extent that is neither
+    the cells' nor 1. ``None`` when it has none."""
+    # An expression may hold one object many times; it is asked about once.
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        produced = positional_extents(node, sizes, shapes)
+        if produced is None:
+            if _op(node) in ELEMENTWISE_OPS:
+                stack.extend(reversed(_args(node)))
+        elif None not in produced and (
+            len(produced) > len(extents)
+            or any(n not in (1, want) for n, want in zip(produced, extents))
+        ):
+            return (
+                f"array_shape_mismatch: an equation for '{name}' writes cells over extents "
+                f"{list(extents)}, but its right-hand side reads an array of extents {produced} "
+                f"(esm-spec §4.3.4)"
+            )
+    return None
 
 
 def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
