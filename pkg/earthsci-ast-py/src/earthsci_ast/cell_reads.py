@@ -136,8 +136,6 @@ class CellReader:
 
     def _read_transpose(self, e: ExprNode, at: list[Expr]) -> Expr:
         rank = len(self._shape(e.args[0]))
-        if e.perm is None and rank == 1:
-            return self._read(e.args[0], at[1:])
         source: list[Expr] = [1] * rank
         for axis, s in zip(e.perm if e.perm is not None else reversed(range(rank)), at):
             source[axis] = s

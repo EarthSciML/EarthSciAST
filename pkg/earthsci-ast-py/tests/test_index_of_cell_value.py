@@ -111,6 +111,7 @@ ARRAY_CASES = {
 }
 _SCALED = _op("*", ARRAYS["parameter"], "i")
 ARRAY_CASES |= {
+    "vector-transpose": _op("transpose", _SCALED),
     "concat": _op("concat", _SCALED, _op("+", ARRAYS["state"], "i"), axis=0),
     "reshape": _op("transpose", _op("reshape", _SCALED, shape=[1, 3])),
     "reshape-row": _op("reshape", _op("concat", _SCALED, ARRAYS["state"], axis=0), shape=[2, 3]),
