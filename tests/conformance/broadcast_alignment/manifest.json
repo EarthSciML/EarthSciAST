@@ -1744,6 +1744,135 @@
           "native"
         ]
       }
+    },
+    {
+      "id": "split_definition_descending",
+      "path": "fixtures/split_definition_descending.esm",
+      "model": "SplitDefinitionDescending",
+      "golden": "golden/split_definition_descending.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "descending-range",
+        "esm-spec-4.3.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: left-hand sides over descending ranges, alone and beside other pieces.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_reads_cell",
+      "path": "fixtures/indexed_rhs_reads_cell.esm",
+      "model": "IndexedRhsReadsCell",
+      "golden": "golden/indexed_rhs_reads_cell.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "reads-cell",
+        "esm-spec-4.3.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: right-hand sides that combine an array and read the left-hand side's symbol.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_reads_cell_derivative",
+      "path": "fixtures/indexed_rhs_reads_cell_derivative.esm",
+      "model": "IndexedRhsReadsCellDerivative",
+      "golden": "golden/indexed_rhs_reads_cell_derivative.json",
+      "tags": [
+        "indexed-lhs",
+        "derivative",
+        "reads-cell",
+        "descending-range",
+        "esm-spec-4.3.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. Each tendency is constant, so the state at t = 1 is the right-hand side.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_recurrence_reads_cell",
+      "path": "fixtures/split_definition_recurrence_reads_cell.esm",
+      "model": "SplitDefinitionRecurrenceReadsCell",
+      "golden": "golden/split_definition_recurrence_reads_cell.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "reads-cell",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: self-reading right-hand arrays that read the left-hand side's symbol.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }

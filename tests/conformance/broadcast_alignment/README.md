@@ -104,6 +104,9 @@ authored here because no shared document covered them:
 | `split_definition_recurrence` | pieces that read other cells of the array: a base case and a step (esm-spec §4.3.1.1) | authored here |
 | `split_definition_recurrence_shifted` | the same with a left-hand side renamed or shifted against the right-hand side: a self-read is measured from the cell written (esm-spec §4.3.1.1) | authored here |
 | `split_definition_recurrence_small_pieces` | the same with pieces of one cell each, and pieces over interleaved steps that read each other's cells | authored here |
+| `split_definition_descending` | state-free: left-hand sides over descending ranges. The loop symbol names the cell written, so a value in terms of it does not depend on the direction; an array aligns with the cells in the order the range runs (esm-spec §6.3.1) | authored here |
+| `indexed_rhs_reads_cell`, `indexed_rhs_reads_cell_derivative` | a right-hand side that is or combines an array and reads the left-hand side's symbol: the symbol names the cell inside the array too, unless a node there binds it (esm-spec §6.3.1) | authored here |
+| `split_definition_recurrence_reads_cell` | the same where the right-hand array also reads the array being defined | authored here |
 | `split_definition_gap`, `split_definition_overlap`, `split_definition_stepped_overlap` | **fault**: pieces that leave a cell unwritten, or write one twice, are `equation_count_mismatch` (esm-spec §4.9.4) | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
