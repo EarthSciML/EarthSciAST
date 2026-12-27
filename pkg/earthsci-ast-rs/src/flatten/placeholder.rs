@@ -925,11 +925,11 @@ fn expand_block(
             block.equations.push(fe);
             continue;
         }
-        for k in 0..expansion.states.len() {
+        for (k, frame) in frames.iter().enumerate() {
             // Each clone keeps B's contributions, and so B's component as their
             // origin.
             let mut clone = fe.clone();
-            if let Some((lhs, contributions)) = frames[k].as_ref().and_then(|f| f.equation(i)) {
+            if let Some((lhs, contributions)) = frame.as_ref().and_then(|f| f.equation(i)) {
                 let mut contributions = contributions.iter();
                 clone.eq.lhs = rewrite(lhs, k);
                 clone.map_contributions(|_| {
