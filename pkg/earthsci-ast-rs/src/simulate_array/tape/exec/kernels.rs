@@ -1354,6 +1354,13 @@ unsafe fn index_gather_runs(
     });
 }
 
+/// Whether any element is `NaN`: a branch-free pass over each block of
+/// elements, so that the loop vectorizes.
+pub(super) fn any_nan(a: &[f64]) -> bool {
+    a.chunks(256)
+        .any(|c| c.iter().fold(false, |any, v| any | v.is_nan()))
+}
+
 /// `Instr::DataGather`: `dst` (contiguous row-major over `spec.shape`)
 /// receives, per element, what [`DataGatherSpec::at`] resolves its
 /// subscripts `subs` to: the source element, the zero ghost, or `NaN` at a
@@ -1997,6 +2004,87 @@ mod tests {
                     assert_eq!(dst[k].to_bits(), fold(x).to_bits(), "{rel:?} {x} on {w:?}");
                 }
             }
+        }
+    }
+
+    /// Every path of [`data_gather`] (one subscript, two to four direct ones,
+    /// the nested loops, the odometer) writes `NaN` at an element whose
+    /// subscript is outside the source, and only there: what a rule's fault
+    /// scan starts from.
+    #[test]
+    fn every_data_gather_path_marks_its_faults_with_nan() {
+        use super::super::super::ir::{DataAt, ScalarReadKind};
+        use crate::value_invention::BoundaryKind;
+        for m in 1..=5usize {
+            for shape in [&[7usize][..], &[3, 5], &[2, 3, 4], &[2, 3, 2, 2]] {
+                for contiguous in [true, false] {
+                    let n = total(shape);
+                    let spec = DataGatherSpec {
+                        subs: SmallVec::new(),
+                        kind: ScalarReadKind::ConstArray {
+                            name: "C".into(),
+                            policy: SmallVec::from_elem(BoundaryKind::Error, m),
+                        },
+                        src_shape: SmallVec::from_elem(3, m),
+                        shape: shape.iter().copied().collect(),
+                        order: None,
+                        reversed: false,
+                    };
+                    let src: Vec<f64> = (0..3usize.pow(m as u32)).map(|v| v as f64).collect();
+                    let src_strides = rm_strides(&spec.src_shape);
+                    let view = SrcView {
+                        ptr: src.as_ptr(),
+                        shape: &spec.src_shape,
+                        strides: &src_strides,
+                    };
+                    // Subscripts 1 to 3, and past either end at a few cells.
+                    let vals: Vec<Vec<f64>> = (0..m)
+                        .map(|d| {
+                            (0..n)
+                                .map(|k| match (k * 5 + d * 3) % 11 {
+                                    0 => 0.0,
+                                    1 => 4.0,
+                                    v => (v % 3 + 1) as f64,
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let strides = if contiguous {
+                        rm_strides(shape)
+                    } else {
+                        cm_strides(shape)
+                    };
+                    let subs: Vec<Rv> = vals
+                        .iter()
+                        .map(|v| Rv::V {
+                            ptr: v.as_ptr(),
+                            strides: strides.clone(),
+                        })
+                        .collect();
+                    let mut dst = vec![-1.0; n];
+                    let faulted = unsafe { data_gather(dst.as_mut_ptr(), &spec, &view, &subs) };
+                    let mut any = false;
+                    for (k, got) in dst.iter().enumerate() {
+                        let at = spec.at(|d| unsafe { data_gather_sub(&subs[d], &spec.shape, k) });
+                        let what = format!("{m} subscripts over {shape:?}, element {k}");
+                        match at {
+                            DataAt::Elem(p) => assert_eq!(*got, src[p], "{what}"),
+                            DataAt::Ghost => panic!("{what}: a const array has no ghost"),
+                            DataAt::Fault { .. } => {
+                                any = true;
+                                assert!(got.is_nan(), "{what}: {got}");
+                            }
+                        }
+                    }
+                    assert!(any && faulted && any_nan(&dst));
+                }
+            }
+        }
+        assert!(!any_nan(&[0.0; 600]));
+        for k in [0, 255, 256, 599] {
+            let mut a = [0.0; 600];
+            a[k] = f64::NAN;
+            assert!(any_nan(&a), "element {k}");
         }
     }
 }

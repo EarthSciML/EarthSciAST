@@ -29,7 +29,8 @@ pub mod lanes;
 pub mod rhs;
 
 use earthsci_ast::{
-    Alg, Compiler, ProblemOptions, Rhs, SolveOptions, esm_problem, load_document, solve,
+    Alg, Compiler, ProblemOptions, Rhs, SolveOptions, esm_problem, load_document, rhs_program,
+    solve,
 };
 use serde_json::Value;
 
@@ -772,6 +773,76 @@ pub fn supply_state_defaults(doc: &mut serde_json::Value) {
             {
                 v["default"] = serde_json::json!(0.0);
             }
+        }
+    }
+}
+
+/// Table reads behind a condition, with one to three subscripts computed from
+/// the state. A subscript outside its table where the condition fails is no
+/// fault, one where it holds is the interpreter's fault: the same code and
+/// message, with the same values otherwise. Host and wasm32 both run it, so
+/// every target marks a missed read the way its fault scan expects.
+pub fn check_guarded_table_reads() {
+    let u = || serde_json::json!({"op": "index", "args": ["u", "i"]});
+    let sub = |k: i64| serde_json::json!({"op": "+", "args": [{"op": "floor", "args": [u()]}, k]});
+    for m in 1..=3usize {
+        let table = (0..m).fold(serde_json::json!(1.5), |v, _| serde_json::json!([v, v, v]));
+        let mut read = vec![serde_json::json!("C")];
+        read.extend((0..m).map(|d| sub(if d == 0 { 3 } else { 2 })));
+        let c_axes = &["a", "b", "c"][..m];
+        let doc = serde_json::json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "guarded_table_reads"},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["i"], "default": 0.0},
+                    "C": {"type": "unknown", "shape": c_axes}
+                },
+                "equations": [
+                    {"lhs": "C", "rhs": {"op": "const", "args": [], "value": table}},
+                    {
+                        "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                                "expr": {"op": "D", "args": [u()], "wrt": "t"},
+                                "ranges": {"i": [1, 6]}},
+                        "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                                "ranges": {"i": [1, 6]},
+                                "expr": {"op": "ifelse", "args": [
+                                    {"op": ">", "args": [u(), -1.0]},
+                                    {"op": "index", "args": read}, 0.0]}}
+                    }
+                ]
+            }}
+        });
+        // `floor(u) + 3` leaves the table below `u = -2`, which the condition
+        // never reads, and from `u = 1` on, which it does.
+        let run = |compiler, state: &[f64; 6]| {
+            let doc = load_document(&doc).unwrap_or_else(|e| panic!("load: {e}"));
+            let prob = esm_problem(&doc, (0.0, 1.0), options(compiler, None))
+                .unwrap_or_else(|e| panic!("build: {e}"));
+            let prog = rhs_program(&prob).unwrap_or_else(|e| panic!("rhs_program: {e}"));
+            let p = prog
+                .parameter_vector(&std::collections::HashMap::new())
+                .unwrap();
+            let (mut ws, mut du) = (prog.new_workspace(), [f64::NAN; 6]);
+            prog.eval_into(
+                state,
+                &[],
+                &p,
+                0.0,
+                &prog.default_forcing(),
+                &mut du,
+                &mut ws,
+            )
+            .map(|()| du.map(f64::to_bits))
+            .map_err(|e| e.to_string())
+        };
+        for (state, faults) in [
+            ([0.5, -0.5, -4.5, 0.25, -9.0, 0.0], false),
+            ([0.5, -0.5, -4.5, 1.25, -9.0, 7.0], true),
+        ] {
+            let want = run(Compiler::Interpreter, &state);
+            assert_eq!(want.is_err(), faults, "{m} subscripts: {want:?}");
+            assert_eq!(run(Compiler::Native, &state), want, "{m} subscripts");
         }
     }
 }

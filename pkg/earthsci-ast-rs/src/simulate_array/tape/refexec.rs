@@ -578,7 +578,7 @@ fn run_program(
             }
             Instr::FaultScan { spec } => {
                 let scan = &prog.tables.fault_scans[*spec as usize];
-                let first = scan.first(&prog.tables.faults, |op, at| match (op, at) {
+                let cond = |op: &Operand, at: Option<(&[usize], &[usize])>| match (op, at) {
                     (Operand::Const(d), Some((shape, cell))) => {
                         prog.tables.const_data[*d as usize].values
                             [super::ir::slab_flat(shape, cell, prog.col_major)]
@@ -608,7 +608,14 @@ fn run_program(
                         RefVal::Scalar(v) => v,
                         RefVal::Arr(_) => panic!("a scalar condition reads a scalar"),
                     },
-                });
+                };
+                let missed = |s: SlotId| match &slots[s as usize] {
+                    Some(RefVal::Arr(a)) => a.iter().any(|v| v.is_nan()),
+                    Some(RefVal::Scalar(v)) => v.is_nan(),
+                    // Its branch was not taken.
+                    None => false,
+                };
+                let first = scan.first(&prog.tables.faults, cond, missed);
                 if let Some((key, msg)) = first {
                     crate::simulate_array::eval::latch_ordered_fault(scan.rule, &key, || msg);
                 }

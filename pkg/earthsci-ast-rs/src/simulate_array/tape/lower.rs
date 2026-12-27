@@ -2721,6 +2721,7 @@ impl<'m> TapeBuilder<'m> {
                 .expect("a fault key ends with its sequence number"),
             path,
             what,
+            read: None,
         })
     }
 

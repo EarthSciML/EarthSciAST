@@ -9,7 +9,8 @@
 
 use super::taped;
 use super::test_support::{
-    ab, agrees_or_refuses, compile, d_eq, doc, idx, lit, minus, no_params, opcount, plus,
+    AbOptions, Scratches, ab, ab_harness, agrees_or_refuses, compare_tape_at, compile, d_eq,
+    d_eq_over, doc, idx, lit, minus, no_params, opcount, plus, seeded_state,
 };
 use crate::simulate_array::ConstArrayScope;
 use crate::value_invention::BoundaryKind;
@@ -366,6 +367,125 @@ fn guarded_run_time_subscript_faults_only_where_taken() {
         let mut maps = params(&[("o", 0.0)]);
         maps.extend(params(&[("o", 2.0)]));
         ab(&compiled, &maps);
+    }
+}
+
+/// Several guarded reads of two tables in one rule. The scan checks only the
+/// reads that met a subscript outside their table: with one outside only where
+/// no branch reads it nothing faults, and among several that are read the
+/// oracle's first is the one named, element by element.
+#[test]
+fn guarded_reads_of_two_tables_fault_in_the_oracles_order() {
+    let compiled = {
+        let u = || idx(json!("u"), &[json!("i")]);
+        let when = |op: &str, at: f64, read: serde_json::Value| json!({"op": "ifelse", "args": [{"op": op, "args": [u(), at]}, read, 0.0]});
+        compile(doc(
+            json!({
+                "u": {"type": "unknown", "shape": ["i"]},
+                "C": {"type": "unknown", "shape": ["c"]},
+                "E": {"type": "unknown", "shape": ["c"]}
+            }),
+            vec![
+                json!({"lhs": "C", "rhs": lit(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])}),
+                json!({"lhs": "E", "rhs": lit(&[0.5, 1.5, 2.5, 3.5, 4.5, 5.5])}),
+                d_eq(
+                    "u",
+                    6,
+                    plus(
+                        plus(
+                            when(">", 0.0, idx(json!("C"), &[state_sub(4)])),
+                            when("<", 0.0, idx(json!("E"), &[state_sub(2)])),
+                        ),
+                        when(">", 3.0, idx(json!("E"), &[state_sub(2)])),
+                    ),
+                ),
+            ],
+        ))
+    };
+    // `C` faults where `u >= 3`, the first read of `E` where `u < -1`, and
+    // the second read of `E` is outside its table where `u < -1`, which its
+    // condition never reaches, or `u >= 5`.
+    let mut faults = HashSet::new();
+    for state in [
+        [0.5, 1.5, 2.5, -0.5, -0.25, 0.75],
+        [0.5, 3.5, -1.5, 1.0, 1.0, 1.0],
+        [0.5, -1.5, 3.5, 1.0, 1.0, 1.0],
+        [5.5, 1.0, 1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0, 1.0, -2.5],
+    ] {
+        crate::simulate_array::take_const_array_oob();
+        compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
+        faults.insert(crate::simulate_array::take_const_array_oob());
+        compare_tape_at(&compiled, &HashMap::new(), &state, 0.0);
+    }
+    assert!(faults.contains(&None) && faults.len() >= 4, "{faults:?}");
+}
+
+/// A guarded read with one to four computed subscripts over a box of one to
+/// four axes, through every executor and both storage orders: a subscript
+/// outside the table in a taken arm faults as the oracle does, one outside
+/// only in untaken arms does not, and the scan starts from the read's slot.
+#[test]
+fn guarded_reads_fault_as_the_oracle_does_for_every_rank() {
+    let axes = ["i", "j", "k", "l"];
+    for rank in 1..=4usize {
+        let out = &axes[..rank];
+        let at: Vec<serde_json::Value> = out.iter().map(|a| json!(a)).collect();
+        let ranges: serde_json::Map<_, _> = out
+            .iter()
+            .enumerate()
+            .map(|(d, a)| (a.to_string(), json!([1, 2 + (d as i64) % 2])))
+            .collect();
+        let sub = |k: i64| plus(floor(idx(json!("u"), &at)), json!(k));
+        for m in 1..=4usize {
+            let c_axes = &["a", "b", "c", "d"][..m];
+            let table = (0..m).fold(json!(1.5), |v, _| json!([v, v, v]));
+            // `floor(u) + 2` is outside where `u < -1`, which the arm never
+            // reads; `floor(u) + 3` also where `u >= 1`, which it does.
+            for (k, faults) in [(2, false), (3, true)] {
+                let mut subs = vec![sub(k)];
+                subs.resize(m, sub(2));
+                subs.rotate_right(m / 2);
+                let body = json!({"op": "ifelse", "args": [
+                    {"op": ">", "args": [idx(json!("u"), &at), 0.0]},
+                    idx(json!("C"), &subs), 0.0]});
+                let compiled = compile(doc(
+                    json!({
+                        "u": {"type": "unknown", "shape": out},
+                        "C": {"type": "unknown", "shape": c_axes}
+                    }),
+                    vec![
+                        json!({"lhs": "C", "rhs": {"op": "const", "args": [], "value": table}}),
+                        d_eq_over("u", out, json!(ranges), body),
+                    ],
+                ));
+                let opts = AbOptions {
+                    params: &no_params(),
+                    seeds: 4,
+                    lo: -2.0,
+                    hi: 2.0,
+                    times: &[0.0],
+                    scratches: Scratches::FreshWithFaults,
+                    row_major_and_split: true,
+                };
+                let prog = ab_harness(&compiled, &opts).fused;
+                let cands: Vec<_> = (prog.tables.fault_scans.iter())
+                    .flat_map(|s| &s.cands)
+                    .collect();
+                assert!(
+                    !cands.is_empty() && cands.iter().all(|c| c.read.is_some()),
+                    "rank {rank}, {m} subscripts"
+                );
+                let n = compiled.state_variable_names().len();
+                let latched = (0..4).any(|seed| {
+                    crate::simulate_array::take_const_array_oob();
+                    let state = seeded_state(n, seed, -2.0, 2.0);
+                    compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
+                    crate::simulate_array::take_const_array_oob().is_some()
+                });
+                assert_eq!(latched, faults, "rank {rank}, {m} subscripts, + {k}");
+            }
+        }
     }
 }
 

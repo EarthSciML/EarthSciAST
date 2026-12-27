@@ -266,6 +266,11 @@ fn lane_forms_beyond_a_column() {
     portable::lanes::check_forms_beyond_a_column();
 }
 
+#[wasm_bindgen_test]
+fn guarded_table_reads() {
+    portable::check_guarded_table_reads();
+}
+
 /// One wasm test per scaling family, over its committed small fixtures.
 macro_rules! scaling_family {
     ($test:ident, $family:literal) => {
