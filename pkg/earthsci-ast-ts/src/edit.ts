@@ -19,6 +19,7 @@ import type {
   CouplingVariableMap,
   Expr,
 } from './types.js'
+import { keepDefinitions } from './saved-calls.js'
 import { substituteInModel } from './substitute.js'
 import { deepEqualExpr, inLeftHandFrame, unboundNames } from './expression.js'
 import { forEachEquation, isReferenceStub } from './traverse.js'
@@ -426,10 +427,7 @@ export function removeEvent(model: Model, name: string): Model {
  */
 export function addCoupling(file: EsmFile, entry: CouplingEntry): EsmFile {
   const coupling = file.coupling || []
-  return {
-    ...file,
-    coupling: [...coupling, entry],
-  }
+  return keepDefinitions({ ...file, coupling: [...coupling, entry] }, file)
 }
 
 /**
@@ -450,7 +448,7 @@ export function removeCoupling(file: EsmFile, index: number): EsmFile {
   // omits the `coupling` key rather than leaving `[]`. This is the single
   // convention shared by every editing op in this module.
   const newCoupling = coupling.filter((_, i) => i !== index)
-  return withCollection(file, 'coupling', newCoupling)
+  return keepDefinitions(withCollection(file, 'coupling', newCoupling), file)
 }
 
 /**
@@ -523,7 +521,7 @@ export function merge(fileA: EsmFile, fileB: EsmFile): EsmFile {
     ...(fileA.coupling || []),
     ...(fileB.coupling || []),
   ])
-  return result
+  return keepDefinitions(result, fileA, fileB)
 }
 
 /**
@@ -542,13 +540,13 @@ export function extract(file: EsmFile, componentName: string): EsmFile {
   // Check models
   if (file.models && componentName in file.models) {
     extracted.models = { [componentName]: file.models[componentName] }
-    return extracted
+    return keepDefinitions(extracted, file)
   }
 
   // Check reaction systems
   if (file.reaction_systems && componentName in file.reaction_systems) {
     extracted.reaction_systems = { [componentName]: file.reaction_systems[componentName] }
-    return extracted
+    return keepDefinitions(extracted, file)
   }
 
   // NOTE: `data_sources` is deliberately NOT searched. From 1.0.0 a data source
