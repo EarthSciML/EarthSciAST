@@ -649,6 +649,13 @@ pub struct FlattenMetadata {
     /// is what this crate's build reads, not part of the interchange form.
     #[serde(skip)]
     pub reserved_liftings: Vec<(String, String, String)>,
+    /// Every intermediate of an operator model that depends on `_var`, by its
+    /// authored name, with its instances in the order of the matched states
+    /// (esm-spec §6.4). One with a single instance is also in
+    /// [`FlattenMetadata::merged_variable_renames`]: there the authored name
+    /// names the instance.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub placeholder_instances: IndexMap<String, Vec<String>>,
 }
 
 /// Who authored one [`Contribution`] to a flattened equation
@@ -1696,6 +1703,7 @@ pub(crate) fn flatten_with_original_maps(
         merged_variable_renames,
         coupling_rewritten_names,
         bound_inputs,
+        intermediates,
         ..
     } = apply_coupling_entries(file, &mut per_system, &parameter_sources, &operators)?;
 
@@ -1862,6 +1870,7 @@ pub(crate) fn flatten_with_original_maps(
             coupling_rewritten_names,
             bound_inputs,
             reserved_liftings: reserved_liftings(file),
+            placeholder_instances: intermediates.made,
         },
     };
     // Phase 6: the composed system balances (esm-spec §4.9.4, the flatten

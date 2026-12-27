@@ -28,6 +28,7 @@ type placeholderCase struct {
 	Equations             json.RawMessage           `json:"equations"`
 	Declarations          map[string]map[string]any `json:"declarations"`
 	MergedVariableRenames map[string]string         `json:"merged_variable_renames"`
+	PlaceholderInstances  map[string][]string       `json:"placeholder_instances"`
 }
 
 type placeholderManifest struct {
@@ -120,6 +121,11 @@ func TestPlaceholderInstancesCases(t *testing.T) {
 			if !maps.Equal(flat.Metadata.MergedVariableRenames, tc.MergedVariableRenames) {
 				t.Errorf("renames %v, want %v", flat.Metadata.MergedVariableRenames, tc.MergedVariableRenames)
 			}
+			instances := map[string][]string{}
+			for _, intermediate := range flat.Metadata.PlaceholderInstances {
+				instances[intermediate.Name] = append([]string{}, intermediate.Instances...)
+			}
+			mustEqualJSON(t, instances, tc.PlaceholderInstances)
 			for name, fields := range tc.Declarations {
 				i := slices.IndexFunc(flat.ObservedVariables, func(v FlattenedVariable) bool { return v.Name == name })
 				if i < 0 {

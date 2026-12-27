@@ -92,6 +92,7 @@ def test_the_flattened_system_is_the_recorded_one(case):
     assert list(flat.observed_variables) == case["observed_variables"]
     assert _equations(flat) == canonicalize_document(case["equations"])
     assert flat.metadata.merged_variable_renames == case["merged_variable_renames"]
+    assert flat.metadata.placeholder_instances == case["placeholder_instances"]
     for name, fields in case.get("declarations", {}).items():
         declared = flat.observed_variables[name]
         assert declared.name == name

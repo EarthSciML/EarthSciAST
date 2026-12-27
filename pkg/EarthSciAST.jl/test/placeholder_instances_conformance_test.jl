@@ -80,6 +80,8 @@ _pi_flat(document) = first(_pi_flatten(_pi_load(document)))
             @test _pi_equations(flat) == String[canonical_expr_json(eq) for eq in case.equations]
             @test Dict(flat.metadata.merged_variable_renames) ==
                 Dict(String(k) => String(v) for (k, v) in case.merged_variable_renames)
+            @test Dict(flat.metadata.placeholder_instances) ==
+                Dict(String(k) => String.(v) for (k, v) in case.placeholder_instances)
             for (name, fields) in get(case, :declarations, Dict()), (field, value) in fields
                 declared = getfield(flat.observed_variables[String(name)], field)
                 @test declared == (value isa AbstractVector ? String.(value) : value)

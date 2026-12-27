@@ -40,8 +40,7 @@ pub(super) struct Expansion {
 impl Expansion {
     /// The name of the instance of `unknown` for `state`.
     fn instance(&self, unknown: &str, state: &str) -> String {
-        let operator = &self.operator;
-        format!("{operator}.{state}.{}", &unknown[operator.len() + 1..])
+        instance_name(&self.operator, unknown, state)
     }
 
     /// The unknowns that have instances.
@@ -63,13 +62,19 @@ impl Expansion {
     }
 }
 
+/// The name of the instance for `state` of `unknown`, an unknown of `operator`.
+fn instance_name(operator: &str, unknown: &str, state: &str) -> String {
+    format!("{operator}.{state}.{}", &unknown[operator.len() + 1..])
+}
+
 /// How the names of the document's intermediates resolve.
 #[derive(Default)]
 pub(crate) struct Names {
     /// Every authored name whose intermediate has one instance, onto it.
     pub(super) renames: IndexMap<String, String>,
-    /// Every authored name whose intermediate has several, or none, with them.
-    ambiguous: IndexMap<String, Vec<String>>,
+    /// Every authored name, with its instances in the order of the matched
+    /// states ([`super::FlattenMetadata::placeholder_instances`]).
+    pub(super) made: IndexMap<String, Vec<String>>,
     /// Every instance, onto its authored name.
     pub(super) authored: IndexMap<String, String>,
     /// Every instance name a merge of its state replaced, onto the instance.
@@ -86,14 +91,10 @@ impl Names {
                 for instance in &instances {
                     out.authored.insert(instance.clone(), name.clone());
                 }
-                match instances.as_slice() {
-                    [one] => {
-                        out.renames.insert(name.clone(), one.clone());
-                    }
-                    _ => {
-                        out.ambiguous.insert(name.clone(), instances);
-                    }
+                if let [one] = instances.as_slice() {
+                    out.renames.insert(name.clone(), one.clone());
                 }
+                out.made.insert(name.clone(), instances);
             }
         }
         for (gone, name) in merged {
@@ -111,13 +112,20 @@ impl Names {
 
     /// The authored names, none of which the flattened system has.
     pub(super) fn gone(&self) -> impl Iterator<Item = &String> {
-        self.renames.keys().chain(self.ambiguous.keys())
+        self.made.keys()
+    }
+
+    /// Every authored name that names no one instance: it has several, or none.
+    fn ambiguous(&self) -> impl Iterator<Item = (&String, &Vec<String>)> {
+        self.made
+            .iter()
+            .filter(|(_, instances)| instances.len() != 1)
     }
 
     /// Resolve the authored names the blocks read.
     pub(super) fn resolve_blocks(&self, blocks: &mut [SystemBlock]) -> Result<(), FlattenError> {
         retarget_merged_names(blocks, &self.renames);
-        if !self.ambiguous.is_empty() {
+        if self.ambiguous().next().is_some() {
             for block in blocks.iter() {
                 check_block(self, block)?;
             }
@@ -132,7 +140,7 @@ impl Names {
     ) -> Result<(), FlattenError> {
         // The names come from a set: report the first in document order.
         let read: HashSet<&String> = names.into_iter().collect();
-        let Some((name, instances)) = self.ambiguous.iter().find(|(n, _)| read.contains(n)) else {
+        let Some((name, instances)) = self.ambiguous().find(|(n, _)| read.contains(n)) else {
             return Ok(());
         };
         if instances.is_empty() {
@@ -481,22 +489,42 @@ pub(super) fn follow_merges(
 ) -> Result<IndexMap<String, String>, FlattenError> {
     let mut renames = IndexMap::new();
     for expansion in expansions {
-        for k in 0..expansion.states.len() {
-            let Some(survivor) = made.get(&expansion.states[k]) else {
+        let b = blocks
+            .iter()
+            .position(|block| block.name == expansion.operator)
+            .expect("an expansion names a block");
+        let mut states: Vec<String> = expansion
+            .states
+            .iter()
+            .filter(|state| !made.contains_key(*state))
+            .cloned()
+            .collect();
+        // Two states merged into one leave two instances with one definition,
+        // and one of them stands for both.
+        let mut dropped: HashSet<String> = HashSet::new();
+        for state in &mut expansion.states {
+            let Some(survivor) = made.get(state) else {
                 continue;
             };
-            let block = blocks
-                .iter()
-                .find(|block| block.name == expansion.operator)
-                .expect("an expansion names a block");
-            check_scope(&expansion.operator, survivor, block)?;
-            for name in expansion.observed() {
-                renames.insert(
-                    expansion.instance(name, &expansion.states[k]),
-                    expansion.instance(name, survivor),
-                );
+            check_scope(&expansion.operator, survivor, &blocks[b])?;
+            let repeats = states.contains(survivor);
+            let (operator, unknowns) = (&expansion.operator, &expansion.unknowns);
+            for (name, _) in unknowns.iter().filter(|(_, observed)| **observed) {
+                let gone = instance_name(operator, name, state);
+                if repeats {
+                    dropped.insert(gone.clone());
+                }
+                renames.insert(gone, instance_name(operator, name, survivor));
             }
-            expansion.states[k] = survivor.clone();
+            *state = survivor.clone();
+            states.push(survivor.clone());
+        }
+        let mut seen = HashSet::new();
+        expansion.states.retain(|state| seen.insert(state.clone()));
+        if !dropped.is_empty() {
+            blocks[b].equations.retain(|fe| {
+                compose_dependent(&fe.eq.lhs).is_none_or(|name| !dropped.contains(name))
+            });
         }
     }
     if renames.is_empty() {

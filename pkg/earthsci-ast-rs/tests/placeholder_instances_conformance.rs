@@ -96,6 +96,11 @@ fn every_case_flattens_to_its_hand_written_system() {
             case["merged_variable_renames"],
             "{id}: renames"
         );
+        assert_eq!(
+            json!(flat.metadata.placeholder_instances),
+            case["placeholder_instances"],
+            "{id}: instances"
+        );
 
         match case["warning"].as_str() {
             None => assert!(warnings.is_empty(), "{id}: {warnings:?}"),
@@ -151,6 +156,37 @@ fn document(name: &str) -> Value {
 
 fn load_value(document: &Value) -> EsmFile {
     earthsci_ast::load_string(&document.to_string()).expect("the document loads")
+}
+
+/// Two states merged into one have one scope: their instances are then the same
+/// definition, and one stands for both.
+#[test]
+fn two_states_merged_into_one_have_one_scope() {
+    let mut doc = document("state_merged_away_after");
+    doc["models"]
+        .as_object_mut()
+        .expect("models")
+        .remove("Diag");
+    let coupling = doc["coupling"].as_array_mut().expect("coupling");
+    let mut second = coupling[1].clone();
+    second["translate"] = json!({"Other.y": "Chem.b"});
+    coupling.push(second);
+    let flat = flatten(&load_value(&doc)).expect("the document flattens");
+    let mut observed: Vec<&String> = flat.observed_variables.keys().collect();
+    observed.sort();
+    assert_eq!(
+        json!(observed),
+        json!(["Adv.Other.y.flux", "Adv.Other.y.slope", "Adv.twice"])
+    );
+    assert_eq!(flat.equations.len(), 4);
+    let renames = &flat.metadata.merged_variable_renames;
+    for name in ["Adv.Chem.a.flux", "Adv.Chem.b.flux", "Adv.flux"] {
+        assert_eq!(renames[name], "Adv.Other.y.flux");
+    }
+    assert_eq!(
+        json!(flat.metadata.placeholder_instances),
+        json!({"Adv.flux": ["Adv.Other.y.flux"], "Adv.slope": ["Adv.Other.y.slope"]})
+    );
 }
 
 /// `_var` stands for the target's ODE states, never for an observed or
