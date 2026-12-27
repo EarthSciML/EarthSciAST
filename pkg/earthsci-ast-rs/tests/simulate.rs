@@ -144,6 +144,7 @@ fn make_model(
         variables.insert(n, v);
     }
     Model {
+        placeholder: None,
         analyses: None,
         name: Some(name.to_string()),
         subsystems: None,
@@ -1149,6 +1150,7 @@ fn test_error_unknown_variable_in_array_model_rejected() {
     let mut variables = indexmap::IndexMap::new();
     variables.insert("u".to_string(), u);
     let model = Model {
+        placeholder: None,
         analyses: None,
         name: Some("ArrUnknown".to_string()),
         subsystems: None,

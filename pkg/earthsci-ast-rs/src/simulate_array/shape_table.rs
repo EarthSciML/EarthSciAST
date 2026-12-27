@@ -237,6 +237,8 @@ pub(crate) struct BuiltVariables {
     /// The flattened system's observeds: the authored ones, and the variables a
     /// coupling defines. Empty for a build that applied no coupling.
     pub(crate) observeds: std::collections::HashSet<String>,
+    /// [`crate::flatten::FlattenMetadata::placeholder_instances`].
+    pub(crate) instances: indexmap::IndexMap<String, Vec<String>>,
 }
 
 impl BuiltVariables {
@@ -244,6 +246,7 @@ impl BuiltVariables {
     pub(crate) fn set_coupled(&mut self, flat: &crate::flatten::FlattenedSystem) {
         self.bound_inputs = flat.metadata.bound_inputs.clone();
         self.observeds = flat.observed_variables.keys().cloned().collect();
+        self.instances = flat.metadata.placeholder_instances.clone();
     }
 
     /// `name`'s non-empty axes: the table's, else, for an input a coupling

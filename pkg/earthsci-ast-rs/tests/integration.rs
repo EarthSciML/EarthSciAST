@@ -289,6 +289,8 @@ mod pde_inline_reference_dimension_names_conformance;
 mod pde_vectorized_eval;
 #[path = "pipeline_flatten_rewrites.rs"]
 mod pipeline_flatten_rewrites;
+#[path = "placeholder_axes_conformance.rs"]
+mod placeholder_axes_conformance;
 #[path = "placeholder_instances_conformance.rs"]
 mod placeholder_instances_conformance;
 #[path = "pointwise_lift_values.rs"]

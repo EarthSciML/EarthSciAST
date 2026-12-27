@@ -110,6 +110,8 @@ pub(crate) const VARIABLE_BOUNDS: usize = 7;
 pub(crate) const SPECIAL_FUNCTIONS: usize = 8;
 /// Index of the expression-form variable bound gate.
 pub(crate) const EXPRESSION_BOUNDS: usize = 9;
+/// Index of the operator model `placeholder` gate.
+pub(crate) const PLACEHOLDER: usize = 10;
 
 /// The ops that arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
 pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", "erfc"];
@@ -128,6 +130,7 @@ pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", 
 /// | variable `lb` / `ub` | 2.1.0 | yes | yes | no | no | yes |
 /// | `gamma` / `loggamma` / `erf` / `erfc` op | 2.6.0 | yes | yes | yes | yes | yes |
 /// | variable `lb` / `ub` in the expression form | 2.7.0 | yes | yes | no | no | yes |
+/// | a model's `placeholder` | 2.8.0 | yes | yes | no | no | yes |
 ///
 /// `solver.external` and `solver.time_span` describe one run of the root, so
 /// a mounted document's are not refused for their version (esm-spec §2.2.6,
@@ -135,7 +138,7 @@ pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", 
 /// The two bound gates share one code: a document below 2.1.0 meets the
 /// first, one at 2.1.0 to below 2.7.0 that writes an expression bound the
 /// second (esm-spec §6.3.2 "Version gate").
-pub(crate) static VERSIONED: [VersionGate; 10] = [
+pub(crate) static VERSIONED: [VersionGate; 11] = [
     VersionGate {
         construct: "`faq` op",
         min: (1, 1),
@@ -298,6 +301,22 @@ pub(crate) static VERSIONED: [VersionGate; 10] = [
             )
         },
     },
+    VersionGate {
+        construct: "a model's `placeholder`",
+        min: (2, 8),
+        code: codes::PLACEHOLDER_VERSION_TOO_OLD,
+        kinds: ROOT_LEAF,
+        group: Group::Content,
+        floor: true,
+        find: first_placeholder_pointer,
+        from_facts: Some(|f| f.placeholder.clone()),
+        message: |esm, path| {
+            format!(
+                "a model's `placeholder` arrives at esm 2.8.0; file declares {esm}. Offending \
+                 path: {path}"
+            )
+        },
+    },
 ];
 
 /// A document's declared `esm` string and its `(major, minor)`, or `None`
@@ -444,6 +463,21 @@ fn first_op_with_units(view: &Value) -> Option<String> {
     found
 }
 
+/// The pointer of the first model's `placeholder` (esm-spec §6.4), a model
+/// before its subsystems.
+pub(crate) fn first_placeholder_pointer(view: &Value) -> Option<String> {
+    fn in_models(models: Option<&Value>, at: &str) -> Option<String> {
+        models?.as_object()?.iter().find_map(|(name, model)| {
+            let here = format!("{at}/{}", crate::json_visit::pointer_token(name));
+            if model.get("placeholder").is_some() {
+                return Some(format!("{here}/placeholder"));
+            }
+            in_models(model.get("subsystems"), &format!("{here}/subsystems"))
+        })
+    }
+    in_models(view.get("models"), "/models")
+}
+
 /// The pointer of `solver.<field>` when the top-level block carries it.
 fn solver_field(view: &Value, field: &str) -> Option<String> {
     view.get("solver")
@@ -495,6 +529,10 @@ mod tests {
             codes::VARIABLE_BOUNDS_VERSION_TOO_OLD
         );
         assert_eq!(VERSIONED[EXPRESSION_BOUNDS].min, (2, 7));
+        assert_eq!(
+            VERSIONED[PLACEHOLDER].code,
+            codes::PLACEHOLDER_VERSION_TOO_OLD
+        );
     }
 
     /// Every construct that can reach a document through a mount — it is
@@ -631,6 +669,22 @@ mod tests {
         });
         raise_emit_floors(&mut plain);
         assert_eq!(plain["esm"], "2.1.0");
+    }
+
+    /// A document declaring esm below 2.8.0 that a mount gave a `placeholder` is
+    /// saved as 2.8.0.
+    #[test]
+    fn emit_floor_covers_a_placeholder() {
+        let mut doc = json!({
+            "esm": "2.7.0",
+            "models": { "M": { "subsystems": { "S": { "placeholder": { "shape": ["x"] } } } } }
+        });
+        assert_eq!(
+            first_placeholder_pointer(&doc).as_deref(),
+            Some("/models/M/subsystems/S/placeholder")
+        );
+        raise_emit_floors(&mut doc);
+        assert_eq!(doc["esm"], "2.8.0");
     }
 
     /// Each of the four ops is refused below 2.6.0 at its own pointer, by every

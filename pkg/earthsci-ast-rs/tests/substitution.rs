@@ -164,6 +164,7 @@ fn test_model_substitution() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,

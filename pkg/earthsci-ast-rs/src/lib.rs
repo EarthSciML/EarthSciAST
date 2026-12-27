@@ -362,8 +362,8 @@ pub use types::{
     DiscreteEventTrigger, DiscretizedFrom, Distribution, DistributionParam, Domain, Equation,
     EsmFile, Expr, ExpressionNode, FunctionalUpdate, HasSubsystems, InlineValue, Metadata, Model,
     ModelAnalysis, ModelTest, ModelTestAssertion, ModelVariable, Operator, ParameterSweep,
-    ParameterUpdate, ParameterUpdateSpec, Plot, PlotAxis, PlotSeries, PlotValue, PlotY, Reaction,
-    ReactionSystem, RecordsPerFile, RegionBound, Solver, SolverTimeSpan, Species,
+    ParameterUpdate, ParameterUpdateSpec, Placeholder, Plot, PlotAxis, PlotSeries, PlotValue,
+    PlotY, Reaction, ReactionSystem, RecordsPerFile, RegionBound, Solver, SolverTimeSpan, Species,
     StoichiometricEntry, Subsystem, SubsystemRef, SweepDimension, SweepRange, TimePoint, TimeSpan,
     Tolerance, UnitConversion, UpdateValue, VariableBound, VariableMapTransform, VariableType,
 };
