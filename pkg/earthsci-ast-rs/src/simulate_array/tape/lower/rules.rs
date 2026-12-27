@@ -904,6 +904,7 @@ impl<'m> TapeBuilder<'m> {
             slab: SlabLayout::default(),
             provenance,
             params_len: self.param_names.len(),
+            params_read: self.param_read.iter().map(|r| r.get()).collect(),
             fused: Vec::new(),
             lanes: Vec::new(),
             fuse_stats: FuseStats::default(),
