@@ -643,6 +643,19 @@ function _lift_elementwise_array_def(name::String, rhs::ASTExpr, shape, w::_Axis
     lifted = IdDict{OpExpr, ASTExpr}()
     lift(x) = x isa OpExpr ? get!(() -> place(x), lifted, x) : place(x)
     function place(x)
+        # A scalar call signature describes its arguments, but its body can
+        # still combine array literals. Place those operands at this cell
+        # just as if the expression had been written here.
+        if x isa OpExpr && _tpl_is_call(x) && !_tpl_is_elem(x)
+            tt = _build_templates()
+            if tt !== nothing
+                def = _tpl_def(tt, x.name)
+                if def.closed !== nothing && _mentions_anonymous_array(def.closed.body) &&
+                        _constant_array_operand(tt, x) === nothing
+                    return lift(_expand_array_call(tt, x))
+                end
+            end
+        end
         # Recurse through the elementwise operators to the operands they
         # combine. `Pre` is a `:control` op but not elementwise (esm-spec
         # §4.3.4): it reads the value before an event, not a cell.
