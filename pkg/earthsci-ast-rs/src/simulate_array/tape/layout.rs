@@ -159,7 +159,7 @@ fn reversed_offsets(shape: &[usize]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-fn src_shape<'a>(prog: &'a TapeProgram, src: &SrcRef) -> &'a [usize] {
+pub(super) fn src_shape<'a>(prog: &'a TapeProgram, src: &SrcRef) -> &'a [usize] {
     match src {
         SrcRef::Slot(s) => &prog.tables.slots[*s as usize].shape,
         SrcRef::State(ix) => &prog.state_vars[*ix as usize].shape,
@@ -259,6 +259,7 @@ fn each_reversible(prog: &TapeProgram) -> bool {
 /// say whether it carries axes.
 fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
     let TapeProgram {
+        baked_params: _,
         instrs,
         precision: _,
         n_const: _,

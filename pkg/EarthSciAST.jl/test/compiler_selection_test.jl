@@ -125,7 +125,7 @@ end
 
     @testset "the vocabulary is closed" begin
         @test CSEL.COMPILER_VOCABULARY ===
-            (:interpreter, :native, :xla, :mtk, :sympy)
+            (:interpreter, :native, :xla, :mtk, :sympy, :jax)
         doc = _CSEL_AGREE[1]
 
         # Outside the vocabulary.
@@ -156,7 +156,9 @@ end
         # unavailable compiler that quietly became `compiler_unknown` would tell
         # a caller the vocabulary had shrunk.
         @test Base.get_extension(EarthSciAST, :EarthSciASTReactantExt) === nothing
-        for (v, needle) in ((:xla, "Reactant"), (:sympy, "Python"))
+        for (v, needle) in (
+                (:xla, "Reactant"), (:sympy, "Python binding"), (:jax, "Python binding"),
+            )
             e = try
                 esm_problem(doc, (0.0, 1.0); compiler = v)
                 nothing
@@ -317,7 +319,7 @@ end
     # `:interpreter` is the simple oracle: it walks, deliberately, and it is
     # not written to agree with the compiled path, which is what makes the
     # comparison worth making. `:native` is the universally available default;
-    # `sympy`/`mtk` take only some documents and `xla` needs heavy dependencies,
+    # `sympy`/`mtk` take only some documents and `xla`/`jax` need heavy dependencies,
     # so `native` is the one that has to cover everything.
     @testset "native and interpreter read the same observed field: $(basename(f))" for
         (f, names) in [

@@ -18,8 +18,11 @@ Every value a provider delivers is a dyadic rational, so the right-hand side at
 |---|---|
 | Julia | `pkg/EarthSciAST.jl/test/conformance_provider_forcing_test.jl` |
 | Rust | `pkg/earthsci-ast-rs/tests/provider_forcing_conformance.rs` |
+| Python | `pkg/earthsci-ast-py/tests/test_provider_forcing_program.py`, gated by `scripts/run-program-surface-conformance.py` |
 
-Python's `rhs_program` raises `compiler_unavailable`; TypeScript and Go have no
+Python runs the cases under `compiler="jax"`, the only one of its compilers with an
+`rhs_program`, and compares checks 3 and 4 at the algebraic tolerance class of
+CONFORMANCE_SPEC.md §5.38.2 instead of bitwise. TypeScript and Go have no
 simulator.
 
 ## Providers
@@ -35,8 +38,10 @@ provider, and otherwise it is discrete with those refresh times.
 - Rust: a `DataProvider` whose `sample()` returns the field (const
   providers only, `slope = 0`), whose `refresh(t)` returns `Some` of the field
   at `t`, and whose `refresh_times()` returns the times.
+- Python: `sample(t)` returns the field at `t`; a discrete provider also has
+  `refresh(when)` and `refresh_times()`.
 
-Every Problem is built with `compiler = native` and the manifest's `tspan`, and
+Every Problem is built with the binding's compiler (`compilers`) and the manifest's `tspan`, and
 with `sample_time` when a case gives one.
 
 ## Checks every case runs

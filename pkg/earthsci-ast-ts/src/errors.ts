@@ -242,12 +242,13 @@ export const ERROR_CODES = {
   // `compiler_unknown` / `compiler_unavailable` / `compiler_refused_rule` —
   //   the three ways naming a compiler can fail (API_SPEC §5.8,
   //   esm-libraries-spec §2.5.10). `esm_problem(..., compiler=...)` draws from a
-  //   closed vocabulary (`interpreter`, `native`, `xla`, `mtk`, `sympy`): the
-  //   value is outside it; it is inside it but this binding, build or process
-  //   cannot provide it; or the chosen compiler cannot run this document and
-  //   names the rule it refused. None is ever answered by running a different
-  //   compiler. This binding does not simulate, so it never raises any of them;
-  //   the entries keep the §9.6.6 vocabulary uniform across the five registries.
+  //   closed vocabulary (`interpreter`, `native`, `xla`, `mtk`, `sympy`,
+  //   `jax`): the value is outside it; it is inside it but this binding, build
+  //   or process cannot provide it; or the chosen compiler cannot run this
+  //   document and names the rule it refused. None is ever answered by running a
+  //   different compiler. This binding does not simulate, so it never raises any
+  //   of them; the entries keep the §9.6.6 vocabulary uniform across the five
+  //   registries.
   COMPILER_UNKNOWN: 'compiler_unknown',
   COMPILER_UNAVAILABLE: 'compiler_unavailable',
   COMPILER_REFUSED_RULE: 'compiler_refused_rule',
@@ -507,6 +508,9 @@ export const ERROR_CODES = {
   // A loop around a call binds the name of a declared variable that the
   // definition's body spells (esm-spec §9.6.3 constraint 5).
   OPERATOR_FREE_NAME_CAPTURED: 'operator_free_name_captured',
+  // A call is passed for a parameter that fills a scalar field of the
+  // definition's body (esm-spec §9.6.3 constraint 5).
+  OPERATOR_FIELD_BOUND_TO_CALL: 'operator_field_bound_to_call',
   OPERATOR_DEFINES_CORE_OP: 'operator_defines_core_op',
   DEFINITION_UNIT_MISMATCH: 'definition_unit_mismatch',
   DEPRECATED_FIELD: 'deprecated_field',

@@ -899,7 +899,7 @@ impl Problem {
 
     /// [`Problem::build`] naming WHICH compiler builds the right-hand side
     /// (API_SPEC §5.8's closed vocabulary — `native`, `interpreter`, `xla`,
-    /// `mtk`, `sympy`). `undefined` is `native`, and `native` is strict.
+    /// `mtk`, `sympy`, `jax`). `undefined` is `native`, and `native` is strict.
     ///
     /// A separate entry point rather than a sixth argument on `build`, because
     /// `build`'s five arguments are `solve`'s leading five and a host calls

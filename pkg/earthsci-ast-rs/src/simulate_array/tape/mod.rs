@@ -107,6 +107,8 @@ mod scan_shift;
 #[cfg(test)]
 mod scatter_tests;
 mod shared_consts;
+#[cfg(test)]
+mod short_pattern_tests;
 mod sink;
 mod slab;
 #[cfg(test)]
@@ -150,6 +152,7 @@ pub(crate) use ir::*;
 #[doc(hidden)]
 pub use lower::MAX_PROMOTED_ELEMS;
 pub(crate) use lower::StandaloneError;
+pub(in crate::simulate_array) use lower::baked_join_key_params;
 use lower::build_tape_program;
 #[cfg(test)]
 pub(in crate::simulate_array) use lower::take_sub_box_key_comparisons;

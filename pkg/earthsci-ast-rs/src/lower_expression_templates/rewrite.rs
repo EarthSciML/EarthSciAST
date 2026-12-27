@@ -1384,9 +1384,9 @@ fn check_surviving_refs(
 }
 
 /// Check every definition `node` references against the component registry
-/// `definitions` (esm-spec §9.6.9), and that no loop captures a name of
-/// `declared`, those declared where `node` stands (§9.6.3 constraint 5), naming
-/// `scope` in the diagnostic.
+/// `definitions` (esm-spec §9.6.9), and what the bodies do with the calls
+/// (§9.6.3 constraint 5), with `declared` the names declared where `node`
+/// stands, naming `scope` in the diagnostic.
 pub(crate) fn check_definition_references(
     node: &Value,
     definitions: Option<&Value>,
@@ -1399,7 +1399,7 @@ pub(crate) fn check_definition_references(
         .unwrap_or_default();
     let node = to_shared(node);
     check_surviving_refs(&node, &named, scope, &mut PtrSet::default())?;
-    CapturedNames::new(&named).check(&node, declared, scope)
+    CalledBodies::new(&named, scope).check(&node, declared, scope)
 }
 
 /// What a firing of `rule` writes in place of the matched node (esm-spec §9.6.3
@@ -1407,7 +1407,7 @@ pub(crate) fn check_definition_references(
 /// parameter the match never bound being bound to its own name. A rule whose
 /// body is a single leaf writes the leaf (for one of its parameters, what that
 /// parameter bound): there is no body to share. `keep_leaf` writes the
-/// reference all the same, for the check of captured names ([`CapturedNames`]).
+/// reference all the same, for the check of captured names ([`CalledBodies`]).
 /// Mirrors the Julia reference `_rule_reference`.
 fn rule_reference(rule: &MatchRule, captured: &Binds, keep_leaf: bool) -> Sv {
     let shared = matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_));
@@ -2246,16 +2246,17 @@ fn lower_components(
                 })?;
             }
         }
-        let mut captures = CapturedNames::new(&l.named);
+        let mut bodies = CalledBodies::new(&l.named, &l.scope);
+        bodies.check_definitions()?;
         for s in sites.iter().filter(|s| s.comp == li) {
             match &s.field {
                 SiteField::Comp { key, .. } | SiteField::Sub { key, .. } => {
-                    captures.check_field(&s.tree, key, &s.subsystem, &l.declared, &s.scope)?;
+                    bodies.check_field(&s.tree, key, &s.subsystem, &l.declared, &s.scope)?;
                 }
                 SiteField::Transform(_) => {
                     let scope = format!("{} coupling transform", l.scope);
                     let declared = l.declared.get(&s.subsystem).cloned().unwrap_or_default();
-                    captures.check(&s.tree, &declared, &scope)?;
+                    bodies.check(&s.tree, &declared, &scope)?;
                 }
             }
         }

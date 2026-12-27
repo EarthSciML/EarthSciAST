@@ -122,6 +122,15 @@
       "note": "The loops around a call are those of the nodes around it, of a left-hand faq, and those around the calls that lead to it. A free name the component does not declare is the loop index of the caller, which stays legal (Q-181)."
     },
     {
+      "id": "spec.9.6.3.field-takes-no-call",
+      "section": "9.6.3",
+      "quote": "A call bound to such a parameter MUST be refused with `operator_field_bound_to_call`, even when it expands to a name the field admits: the field takes a literal, and a call is none.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "rewrite",
+      "note": "Such a parameter is spelled in a scalar field or as an enum argument of the body, or passed on to a parameter that is. Operands and dense range bounds are not scalar fields. Order independence of expansion (section 9.6.4 rule 2) relies on it (Q-183)."
+    },
+    {
       "id": "spec.9.6.3.expansion-no-evaluation",
       "section": "9.6.3",
       "quote": "Expansion MUST NOT depend on argument evaluation.",
