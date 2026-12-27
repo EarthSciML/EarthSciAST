@@ -21,8 +21,9 @@ Mirrors ``piecewise_definitions.jl`` and ``piecewise_definitions.rs``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 from .classification import index_set_extent
@@ -37,9 +38,9 @@ from .flatten import (
     FlattenedSystem,
     _union_origins,
 )
-from .index_alignment import ELEMENTWISE_OPS
+from .index_alignment import ELEMENTWISE_OPS, promoted_axes
 from .region_cover import Axis, Box, _shifted_index, _stepped, cover_defect, show_element
-from .shape_cover import positional_extents
+from .shape_cover import operand_shapes, positional_extents
 from .substitute import substitute
 
 _EVALUATOR = "Python array interpreter"
@@ -358,7 +359,7 @@ class _CellReader:
         if named:
             found: list[int | None] | None = [sizes.get(s) for s in named]
         else:
-            found = positional_extents(array, sizes, self.system.shapes)
+            found = positional_extents(array, sizes, self.system.operands)
         return found if found and None not in found else None
 
     def has_element_per_cell(self, placed: list[tuple[int | None, int, bool]]) -> bool:
@@ -653,6 +654,7 @@ def _selected(part: _Part, pieces: list[_Piece], values: dict[int, Expr], cell: 
         axis, last = part.cut
         halves = (_selected(half, pieces, values, cell) for half in part.halves)
         return _node("ifelse", _node("<=", cell[axis], last), *halves)
+    # The document writes out its pieces, so this chain does not grow with the grid.
     *others, final = part.pieces
     body = values[final]  # the pieces cover the part, so the last needs no test
     for i in reversed(others):
@@ -716,7 +718,7 @@ def _combined(name: str, pieces: list[_Piece], system: _System) -> Expr:
 
 class _System:
     """What the rewrites read of a flattened system: its index sets, their known
-    extents, and the declared shape of every array."""
+    extents, the declared shape of every array, and what is known of a joined operand."""
 
     def __init__(self, flat: FlattenedSystem) -> None:
         self.index_sets: Mapping[str, Any] = flat.index_sets or {}
@@ -731,6 +733,12 @@ class _System:
             for name, var in part.items()
             if var.shape
         }
+        self._flat = flat
+
+    @cached_property
+    def operands(self) -> Mapping[str, Sequence[str]]:
+        """:func:`.shape_cover.operand_shapes` of the system."""
+        return operand_shapes(self._flat, self.sizes, promoted_axes(self._flat))
 
 
 def _written_cells(eq: FlattenedEquation) -> tuple[str, ExprNode, bool] | None:

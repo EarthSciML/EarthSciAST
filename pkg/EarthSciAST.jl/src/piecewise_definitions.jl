@@ -294,7 +294,8 @@ _value_at(t::_PieceCut, cell, values)::ASTExpr = OpExpr(
     ]
 )
 function _value_at(t::_PieceLeaf, cell, values)::ASTExpr
-    # A cell of the part that is no other piece's is the last one's.
+    # A cell of the part that is no other piece's is the last one's. The document writes
+    # out its pieces, so this chain does not grow with the grid.
     body = values[last(t.ids)]
     for k in (length(t.ids) - 1):-1:1
         body = OpExpr("ifelse", ASTExpr[_membership(t.cells[k], t.box, cell), values[t.ids[k]], body])
@@ -326,23 +327,25 @@ end
 
 # Reads the right-hand side of `piece`, an equation for `name`, at one of its cells.
 # `sets` is the index set each axis of `name` is over, where one is known, and
-# `shapes` gives a variable's declared index sets.
-struct _CellReader{S}
+# `shapes` gives a variable's declared index sets, `operands` what is known of its axes
+# (`_operand_shapes`).
+struct _CellReader{S, O}
     name::String
     piece::_Piece
     sets::Vector{Union{Nothing, String}}
     shapes::S
+    operands::O
     index_sets::Any
     derived_extents::Any
 end
 
-function _CellReader(name::String, piece::_Piece, shapes, index_sets, derived_extents)
+function _CellReader(name::String, piece::_Piece, shapes, operands, index_sets, derived_extents)
     declared = shapes(name)
     sets = Union{Nothing, String}[
         a.source !== nothing ? a.source : declared === nothing ? nothing : declared[d]
             for (d, a) in enumerate(piece.axes)
     ]
-    return _CellReader(name, piece, sets, shapes, index_sets, derived_extents)
+    return _CellReader(name, piece, sets, shapes, operands, index_sets, derived_extents)
 end
 
 _throw_cell_mismatch(name, detail) = throw(
@@ -374,7 +377,7 @@ function _array_placement(r::_CellReader, e::OpExpr)
             r.name, "writes cells over the index sets $(r.sets[frame]), but reads a faq over $named"
         )
     end
-    extents = _array_node_extents(e, r.shapes, r.index_sets, r.derived_extents)
+    extents = _array_node_extents(e, r.operands, r.index_sets, r.derived_extents)
     extents === nothing && throw(
         TreeWalkError(
             ERROR_CODES.UNSUPPORTED_CONSTRUCT,
@@ -541,7 +544,7 @@ function _fills_axis(r::_CellReader, d::Int)
 end
 
 # The definition of the whole of `name` that `pieces` make up.
-function _combined_definition(name::String, pieces::Vector{_Piece}, shapes, index_sets, derived_extents)::ASTExpr
+function _combined_definition(name::String, pieces::Vector{_Piece}, shapes, operands, index_sets, derived_extents)::ASTExpr
     pieces = filter(p -> all(a -> !isempty(a.cells), p.axes), pieces)
     isempty(pieces) && throw(
         TreeWalkError(ERROR_CODES.EQUATION_COUNT_MISMATCH, "no equation writes a cell of '$name' (esm-spec §4.9.4)")
@@ -549,7 +552,7 @@ function _combined_definition(name::String, pieces::Vector{_Piece}, shapes, inde
     shape = shapes(name)
     boxes = _piece_box.(pieces)
     space = _covered_space(name, boxes, _static_space(shape, index_sets, derived_extents))
-    readers = [_CellReader(name, p, shapes, index_sets, derived_extents) for p in pieces]
+    readers = [_CellReader(name, p, shapes, operands, index_sets, derived_extents) for p in pieces]
     if !any(p -> _reads_name(p.eq.rhs, name), pieces) && all(_box_dense, boxes)
         # One piece writes the whole unknown.
         length(pieces) == 1 && length(pieces[1].frame) == length(space) &&
@@ -594,10 +597,10 @@ end
 
 # The equations with the definitions of each unknown of `observed` written in pieces
 # combined into one whole-array definition; `eqs` itself when there are none. `shapes`
-# gives a variable's declared index sets (`nothing` for none), `declared` the names of
-# every variable.
+# gives a variable's declared index sets (`nothing` for none), `operands` what is known
+# of its axes, `declared` the names of every variable.
 function _combine_piecewise_definitions(
-        eqs::Vector{Equation}, observed, declared, shapes, index_sets, derived_extents
+        eqs::Vector{Equation}, observed, declared, shapes, operands, index_sets, derived_extents
     )
     at = OrderedDict{String, Vector{Int}}()
     for (i, eq) in enumerate(eqs)
@@ -631,7 +634,7 @@ function _combine_piecewise_definitions(
                 _starts_past_one_unsized(only(pieces), shapes(name), index_sets, derived_extents)
         ) && continue
         combined[first(is)] = Equation(
-            VarExpr(name), _combined_definition(name, pieces, shapes, index_sets, derived_extents);
+            VarExpr(name), _combined_definition(name, pieces, shapes, operands, index_sets, derived_extents);
             _comment = eqs[first(is)]._comment
         )
         union!(dropped, view(is, 2:length(is)))
@@ -643,7 +646,7 @@ end
 # The equations with each `faq(D(w[k])) ~ rhs` whose right-hand side reads `k` beside or
 # inside an array written over loops of fresh names, with every array it combines read
 # at the cell; `eqs` itself when there are none.
-function _read_derivatives_at_cells(eqs::Vector{Equation}, declared, shapes, index_sets, derived_extents)
+function _read_derivatives_at_cells(eqs::Vector{Equation}, declared, shapes, operands, index_sets, derived_extents)
     out = eqs
     for (i, eq) in enumerate(eqs)
         lhs = eq.lhs
@@ -653,7 +656,7 @@ function _read_derivatives_at_cells(eqs::Vector{Equation}, declared, shapes, ind
         name = first(gather.args).name
         piece = _definition_piece(eq, name, declared, index_sets, derived_extents)
         piece === nothing && continue
-        reader = _CellReader(name, piece, shapes, index_sets, derived_extents)
+        reader = _CellReader(name, piece, shapes, operands, index_sets, derived_extents)
         piece.at_cell || _varies_with_cell(reader) || continue
         loops = _fresh_loops(ASTExpr[piece.eq.rhs, lhs], length(lhs.output_idx))
         fresh = Dict{String, ASTExpr}(s => VarExpr(l) for (s, l) in zip(lhs.output_idx, loops))
@@ -680,10 +683,10 @@ end
 # whole: not a literal operand, a `concat`, or a `reshape` or `transpose` that is
 # anything but a whole definition.
 function _spread_anonymous_array(
-        name::String, e::OpExpr, whole::Bool, definition::Bool, shape, want, shapes, index_sets, derived_extents
+        name::String, e::OpExpr, whole::Bool, definition::Bool, shape, want, operands, index_sets, derived_extents
     )
     _producer_index_sets(e) === nothing || return e
-    extents = _array_node_extents(e, shapes, index_sets, derived_extents)
+    extents = _array_node_extents(e, operands, index_sets, derived_extents)
     kept = e.op in _SHAPE_REMAP_OPS ? definition && whole && e.op != "concat" : whole || e.op != "const"
     (extents === nothing || (extents == want && kept)) && return e
     if !_broadcasts_onto(extents, want)
@@ -701,7 +704,7 @@ end
 # The equations with the arrays without index sets of every whole-array right-hand side
 # spread: the right-hand side itself in `w ~ …`, whose elementwise operands
 # `_lift_elementwise_array_def` places, and every array `D(w) ~ …` combines.
-function _spread_whole_array_rhs(eqs::Vector{Equation}, shapes, index_sets, derived_extents)
+function _spread_whole_array_rhs(eqs::Vector{Equation}, shapes, operands, index_sets, derived_extents)
     out = eqs
     for (i, eq) in enumerate(eqs)
         name = _equation_target(eq.lhs)
@@ -713,7 +716,7 @@ function _spread_whole_array_rhs(eqs::Vector{Equation}, shapes, index_sets, deri
         want = length.(space)
         rhs = _map_elementwise_arrays(
             e -> _spread_anonymous_array(
-                name, e, e === eq.rhs, definition, shape, want, shapes, index_sets, derived_extents
+                name, e, e === eq.rhs, definition, shape, want, operands, index_sets, derived_extents
             ), eq.rhs
         )
         rhs === eq.rhs && continue

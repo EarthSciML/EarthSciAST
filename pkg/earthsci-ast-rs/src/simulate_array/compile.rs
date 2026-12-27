@@ -1576,6 +1576,7 @@ fn refuse_whole_array_mismatches(
         i64::try_from(extents[0]).ok()
     };
     let shapes = crate::structural::promoted_var_shapes(model);
+    let shapes = crate::shape_cover::operand_shapes(model, &set_size, shapes);
     for eq in &model.equations {
         let name = match &eq.lhs {
             Expr::Variable(v) => v,
@@ -6388,6 +6389,7 @@ fn place_named_producers(
         i64::try_from(extent).ok()
     };
     let declared = shapes.declared_map(|_| true);
+    let declared = crate::shape_cover::operand_shapes(model, &set_size, declared);
     for eq in &mut model.equations {
         let indexed_frame = faq_node(&eq.lhs).filter(|_| faq_node(&eq.rhs).is_some());
         let (target, literals) = match &eq.lhs {

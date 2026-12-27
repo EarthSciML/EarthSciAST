@@ -97,6 +97,7 @@ from .index_ranges import expand_range as _expand_range
 from .index_ranges import makearray_extents
 from .json_walk import pointer_token
 from .reactions import derive_odes
+from .shape_cover import is_data_fed
 from .sharing import sharing_is_on
 from .region_cover import Box, lhs_region, same_cells, with_own_loops
 from .structural_checks import (
@@ -3490,7 +3491,7 @@ def _carry_data_fed_source_shape(
         source = comp.parameters.get(entry.from_var)
         if source is None:
             continue
-        if not _is_data_fed(source):
+        if not is_data_fed(source):
             return
         source_shape = list(source.shape or [])
         if entry.from_var in shapeless and not source_shape:
@@ -3556,18 +3557,6 @@ def _data_fed_without_shape(esm_file: EsmFile) -> frozenset[str]:
             if param.shape is None and data_fed(param.update):
                 names.add(f"{rname}.{param.name}")
     return frozenset(names)
-
-
-def _is_data_fed(var: FlattenedVariable) -> bool:
-    """True iff ``var`` carries a ``kind: "data"`` update with a ``from``
-    binding (esm-spec §5.4) -- the rule :func:`_loader_fields` lowers to a
-    :class:`LoaderField`, so the two agree on which parameters are data-fed."""
-    updates = var.update if isinstance(var.update, list) else [var.update]
-    return any(
-        getattr(u, "kind", None) == "data" and getattr(u, "from_source", None) is not None
-        for u in updates
-        if u is not None
-    )
 
 
 def _expr_references_var(expr: Expr, name: str) -> bool:

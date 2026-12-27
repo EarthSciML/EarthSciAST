@@ -1222,6 +1222,7 @@ pub(crate) fn lift_elementwise_applications_with(
         lifts,
         lifted,
     } = plan_elementwise_lift(model, &mut ctx)?;
+    let shapes = crate::shape_cover::operand_shapes(model, set_size, shapes);
     let mut rewritten: Vec<(usize, Expr)> = Vec::new();
     for (k, lift) in lifts.into_iter().enumerate() {
         let Some((lhs, axes)) = lift else { continue };

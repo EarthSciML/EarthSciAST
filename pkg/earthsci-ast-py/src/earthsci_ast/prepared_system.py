@@ -36,6 +36,7 @@ from .precision import (
 )
 from .recurrence_group import stacked_element_types
 from .shared_expressions import SharedExpressions
+from .shape_cover import operand_shapes
 from .system_resolution import (
     _algebraically_defined_states,
     _align_named_operands,
@@ -212,7 +213,9 @@ def resolve_driver_equations(
 ) -> list[FlattenedEquation]:
     """``equations`` with their named operands aligned, and the variables that a
     simple ``v[i] = <body>`` among them defines replaced by that body."""
-    aligned, _ = _align_named_operands(equations, [], var_axes, axis_sizes(flat.index_sets))
+    sizes = axis_sizes(flat.index_sets)
+    operands = operand_shapes(flat, sizes, var_axes)
+    aligned, _ = _align_named_operands(equations, [], var_axes, sizes, operands)
     remaining, eliminated = _collect_algebraic_substitutions(aligned)
     if not eliminated:
         return remaining
@@ -412,10 +415,11 @@ def prepare_system(
         for name, entry in flat.index_sets.items()
         if (extent := index_set_extent(entry)) is not None
     }
+    operands = operand_shapes(flat, sizes, var_axes)
 
     def refuse_unalignable(name: str, lhs: Expr, rhs: Expr) -> None:
         _refuse_unalignable_arrays(
-            name, lhs, rhs, shapes.get(name), flat.index_sets, sizes, var_axes
+            name, lhs, rhs, shapes.get(name), flat.index_sets, sizes, operands
         )
 
     for name, rhs in ordered_observed:
@@ -429,7 +433,7 @@ def prepare_system(
     # algebraic elimination and the compile below so the substituted/compiled
     # trees already carry the aligned operands.
     _, ordered_observed = _align_named_operands(
-        [], ordered_observed, var_axes, axis_sizes(flat.index_sets)
+        [], ordered_observed, var_axes, axis_sizes(flat.index_sets), operands
     )
     working_equations = resolve_driver_equations(source_equations, var_axes, flat)
 

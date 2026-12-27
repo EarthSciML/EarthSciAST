@@ -14,15 +14,20 @@ singleton output index stands for (:func:`place_in_frame`). Mirrors Rust's
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from graphlib import CycleError, TopologicalSorter
+from typing import TYPE_CHECKING, Any
 
 from .classification import _args, _op, _slot
 from .esm_types import ExprNode
 from .expr_walk import walk_once
 from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import makearray_extents
+
+if TYPE_CHECKING:
+    from .flatten import FlattenedSystem, FlattenedVariable
 
 #: What a right-hand side gives values to: every element of the unknown (a
 #: definition, or ``D(u)``), or the elements an initial condition sets, which
@@ -285,7 +290,7 @@ def positional_extents(
     count: an array written out in place (:func:`assembled_extents`), a concrete reshape, an
     aggregation with an output index over an inline interval, or a ``transpose`` or
     ``concat`` of arrays of known extents, a variable's from the index sets ``shapes``
-    gives it. ``None`` for any other node."""
+    gives it (:func:`operand_shapes`). ``None`` for any other node."""
     op = _op(node)
     if op == "reshape":
         shape = _slot(node, "shape", "shape")
@@ -336,8 +341,10 @@ class _Extents:
         return self.memo[id(e)]
 
     def _over(self, sets: Sequence[str] | None) -> _Known | None:
-        extents = tuple(self.sizes[s] for s in sets or () if s in self.sizes)
-        return _Known(extents, tuple(sets)) if sets and len(extents) == len(sets) else None
+        if sets is None:
+            return None
+        extents = tuple(self.sizes[s] for s in sets if s in self.sizes)
+        return _Known(extents, tuple(sets)) if len(extents) == len(sets) else None
 
     def _of_node(self, e: Any, op: str) -> _Known | None:
         if op in ("transpose", "concat") or op in ELEMENTWISE_OPS:
@@ -398,6 +405,69 @@ def _broadcast(operands: list[_Known]) -> _Known | None:
     return _Known(tuple(out), next((a.sets for a in operands if a.sets), ()))
 
 
+def operand_shapes(
+    flat: FlattenedSystem, sizes: dict[str, int], shapes: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``shapes``, the index sets of the shaped variables of ``flat``, with an empty
+    entry for each variable without a declared shape that is known to be a scalar:
+    the independent variable, a parameter that no data source feeds and whose default
+    is no array, an unknown integrated as a whole, and one whose definition gives a
+    scalar. Any other stays out: its extents are not known (esm-spec §4.3.4). None is
+    added when nothing in ``flat`` joins or transposes arrays, which is all these are
+    read for."""
+    seen: set[int] = set()
+    if not any(
+        _op(node) in ("transpose", "concat")
+        for eq in flat.equations
+        for node in walk_once(eq.rhs, seen)
+    ):
+        return dict(shapes)
+    known = {name: axes for name, axes in shapes.items() if axes}
+    scalars = set(flat.independent_variables)
+    for name, var in flat.parameters.items():
+        array = isinstance(var.default, (list, tuple)) or getattr(var.default, "ndim", 0)
+        if not array and not is_data_fed(var):
+            scalars.add(name)
+    definitions: dict[str, Any] = {}
+    for eq in flat.equations:
+        if isinstance(eq.lhs, str):
+            definitions[eq.lhs] = eq.rhs
+        elif _op(eq.lhs) == "D" and isinstance(_args(eq.lhs)[0], str):
+            scalars.add(_args(eq.lhs)[0])
+    for table in (flat.parameters, flat.state_variables, flat.observed_variables):
+        scalars.update(name for name, var in table.items() if var.shape == [])
+    known.update((name, []) for name in scalars if name not in known)
+    order = TopologicalSorter(
+        {
+            name: {n for n in walk_once(rhs) if isinstance(n, str) and n in definitions}
+            for name, rhs in definitions.items()
+            if name not in known
+        }
+    )
+    with contextlib.suppress(CycleError):
+        order.prepare()  # what a cycle of definitions leaves unread stays unknown
+    while order.is_active() and (ready := order.get_ready()):
+        for name in ready:
+            if name not in known:
+                found = _Extents(sizes, known).of(definitions[name])
+                if found is not None and not found.extents:
+                    known[name] = []
+        order.done(*ready)
+    return known
+
+
+def is_data_fed(var: FlattenedVariable) -> bool:
+    """True iff ``var`` carries a ``kind: "data"`` update with a ``from``
+    binding (esm-spec §5.4) -- the rule :func:`.flatten._loader_fields` lowers to a
+    :class:`.flatten.LoaderField`, so the two agree on which parameters are data-fed."""
+    updates = var.update if isinstance(var.update, list) else [var.update]
+    return any(
+        getattr(u, "kind", None) == "data" and getattr(u, "from_source", None) is not None
+        for u in updates
+        if u is not None
+    )
+
+
 def anonymous_extent_mismatch(
     name: str,
     extents: Sequence[int],
@@ -434,11 +504,16 @@ def anonymous_extent_mismatch(
     return None
 
 
-def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
+def with_trailing_axes(
+    node: ExprNode,
+    rank: int,
+    sizes: dict[str, int] | None = None,
+    shapes: Mapping[str, Sequence[str]] | None = None,
+) -> ExprNode:
     """An array without named axes that leaves out trailing axes of a result
     of ``rank`` axes, with one element on each of them, along which it repeats
     (esm-spec §4.3.4 rule 2)."""
-    own = positional_extents(node, {})
+    own = positional_extents(node, sizes or {}, shapes)
     if own is None or len(own) >= rank:
         return node
     missing = rank - len(own)
@@ -464,7 +539,14 @@ def with_trailing_axes(node: ExprNode, rank: int) -> ExprNode:
     )
 
 
-def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
+def place_in_frame(
+    expr: Any,
+    axes: list[str],
+    *,
+    by_name: bool = True,
+    sizes: dict[str, int] | None = None,
+    shapes: Mapping[str, Sequence[str]] | None = None,
+) -> Any:
     """``expr`` with each aggregation on its value path put in the frame of a
     target over ``axes``.
 
@@ -477,7 +559,8 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
     One with as many output indices as the target has axes gets a fresh index
     over the target's axis for each singleton ``1``, along which it repeats
     (§4.3.1). An operand without named axes that leaves out trailing axes of the
-    target repeats along them (§4.3.4 rule 2)."""
+    target repeats along them (§4.3.4 rule 2); ``sizes`` and ``shapes`` are those of
+    :func:`positional_extents`."""
     placed: dict[int, Any] = {}  # by node object, so a shared operand stays shared
 
     def in_frame(node: ExprNode) -> ExprNode:
@@ -490,7 +573,7 @@ def place_in_frame(expr: Any, axes: list[str], *, by_name: bool = True) -> Any:
             if isinstance(arg, ExprNode):
                 key = id(arg)
                 if key not in placed:
-                    placed[key] = in_frame(with_trailing_axes(arg, len(axes)))
+                    placed[key] = in_frame(with_trailing_axes(arg, len(axes), sizes, shapes))
                 arg = placed[key]
             args.append(arg)
         if all(new is old for new, old in zip(args, node.args, strict=True)):

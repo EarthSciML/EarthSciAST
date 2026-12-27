@@ -29,7 +29,7 @@ use crate::elementwise_lift::{CellPosition, EwContext, Lift, fresh_loops};
 use crate::faq::is_faq_op;
 use crate::operator_refs::Instances;
 use crate::region_cover::{Axis, Region, WrittenAxis, check_cover, with_own_loops, written_axes};
-use crate::shape_cover::unnamed_extents;
+use crate::shape_cover::{operand_shapes, unnamed_extents};
 use crate::structural::producer_index_sets;
 use crate::substitute::substitute_shared;
 use crate::types::{Equation, Expr, ExpressionNode, IndexSet, Model, RangeSpec, RegionBound};
@@ -760,7 +760,9 @@ impl Part {
                 op("ifelse", std::iter::once(below).chain(arms).collect())
             }
             Self::Leaf { cells, pieces } => {
-                // A cell of the box that is no other piece's is the last one's.
+                // A cell of the box that is no other piece's is the last one's. The
+                // document writes out its pieces, so this chain does not grow with
+                // the grid.
                 let (last, others) = pieces.split_last().expect("a box of cells has a piece");
                 others
                     .iter()
@@ -1051,6 +1053,7 @@ pub(crate) fn place_indexed_equations(
     }
     let mut shapes = crate::structural::promoted_var_shapes(model);
     shapes.retain(|_, axes| !axes.is_empty() && axes.iter().all(|a| index_sets.contains_key(a)));
+    let shapes = operand_shapes(model, set_size, shapes);
     let operators = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
         registry.iter(),
     ));
@@ -1061,10 +1064,14 @@ pub(crate) fn place_indexed_equations(
         shapes: &shapes,
         set_size,
     };
+    let declared = |name: &str| {
+        let axes = shapes.get(name).map(Vec::as_slice);
+        axes.filter(|axes| !axes.is_empty())
+    };
     let mut rewritten: HashMap<usize, Equation> = HashMap::new();
     let mut dropped: HashSet<usize> = HashSet::new();
     for (name, at) in definitions {
-        let declared = shapes.get(name).map(Vec::as_slice);
+        let declared = declared(name);
         // Alone, a bare-index definition takes its range from the right-hand side
         // or is refused (esm-spec §6.3.1).
         if let [i] = at.as_slice()
@@ -1105,7 +1112,7 @@ pub(crate) fn place_indexed_equations(
     }
     for (name, i) in derivatives {
         let eq = &model.equations[i];
-        let declared = shapes.get(name).map(Vec::as_slice);
+        let declared = declared(name);
         let Some(piece) = Piece::of(eq, declared, set_size, &operators) else {
             continue;
         };

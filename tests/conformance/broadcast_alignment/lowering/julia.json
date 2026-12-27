@@ -1134,6 +1134,63 @@
         ]
       }
     ],
+    "split_definition_scalar_joined": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "SplitDefinitionScalarJoined.a"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed SplitDefinitionScalarJoined.piece: output_compiled",
+            "observed SplitDefinitionScalarJoined.whole: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_scalar_operand": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "SplitDefinitionScalarOperand.a",
+              "SplitDefinitionScalarOperand.a0"
+            ]
+          },
+          "passes": {
+            "interning": 7
+          },
+          "rules": [
+            "observed SplitDefinitionScalarOperand.declared: output_compiled",
+            "observed SplitDefinitionScalarOperand.defined: output_compiled",
+            "observed SplitDefinitionScalarOperand.joined: output_compiled",
+            "observed SplitDefinitionScalarOperand.parameter: output_compiled",
+            "observed SplitDefinitionScalarOperand.reduced: output_compiled",
+            "observed SplitDefinitionScalarOperand.turned: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_state": [
       {
         "lowering": {
@@ -1435,6 +1492,75 @@
             "n_acc_kernels": 6,
             "n_classmerge_blocked": 4,
             "n_classmerge_in": 7,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "whole_rhs_scalar_operand": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "WholeRhsScalarOperand.a"
+            ]
+          },
+          "passes": {
+            "interning": 11
+          },
+          "rules": [
+            "observed WholeRhsScalarOperand.aligned: output_compiled",
+            "observed WholeRhsScalarOperand.operand: output_compiled",
+            "observed WholeRhsScalarOperand.spread: output_compiled",
+            "observed WholeRhsScalarOperand.turned: output_compiled",
+            "observed WholeRhsScalarOperand.whole: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "whole_rhs_scalar_operand_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 5,
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "WholeRhsScalarOperandDerivative.a"
+            ]
+          },
+          "passes": {
+            "interning": 16,
+            "taken_branch": 10
+          },
+          "rules": [
+            "equation D(WholeRhsScalarOperandDerivative.beside)[_p0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.indexed)[k=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.operand)[_lp0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.spread)[_lp0=4,_lp1=2]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.whole)[_lp0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation WholeRhsScalarOperandDerivative.s: scalar_codegen",
+            "equation ic(WholeRhsScalarOperandDerivative.beside): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.indexed): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.operand): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.spread): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.whole): setup_constant"
+          ],
+          "structure": {
+            "n_array_contractions": 5,
             "n_scalar_entries": 1
           }
         },
