@@ -4,8 +4,9 @@
 //!
 //! An equation is read for one state with the state's other axes added to every
 //! intermediate, by the rewrite `lift_over` applies to a mounted component
-//! ([`crate::lift_over`]). Like that rewrite, it reads the equation with its
-//! references expanded. An equation without added axes keeps its references.
+//! ([`crate::lift_over`]). It keeps its references: a definition is lifted once
+//! for the added axes, and every copy references the lifted one. The expansion of
+//! a reference is read here only to see which axes the reference spans.
 
 use super::placeholder::{dependent_unknowns, differentiated, instance_name, names_of};
 use super::{
@@ -14,8 +15,10 @@ use super::{
 };
 use crate::Model;
 use crate::diagnostic::{codes, err};
-use crate::lift_over::{Placement, lift_for_state, replicate_default, spanned_shapes, state_table};
-use crate::operator_refs::Instances;
+use crate::lift_over::{
+    LiftedDefinitions, Placement, lift_for_state, replicate_default, spanned_shapes, state_table,
+};
+use crate::operator_refs::{Instances, OperatorRegistry};
 use crate::types::HasSubsystems;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -49,6 +52,8 @@ pub(super) struct OperatorModels {
     /// Every instance an operator model reads of a peer, by its name: the
     /// unknown, its state, and the operator model that reads it.
     reads: IndexMap<String, (String, String, String)>,
+    /// The definitions lifted for the states with added axes.
+    lifted: LiftedDefinitions,
 }
 
 /// The index sets an operator model uses, and the most axes its equations give
@@ -59,8 +64,7 @@ struct Use {
     rank: usize,
 }
 
-/// Both sides of an equation as JSON, references expanded, the right side as its
-/// contributions.
+/// Both sides of an equation as JSON, the right side as its contributions.
 type Sides = (Value, Vec<Value>);
 
 /// How the equations of an operator model are read for a state of one shape.
@@ -190,6 +194,12 @@ impl OperatorModels {
                 }
             }
         }
+    }
+
+    /// The definitions that the equations read per state reference and that no
+    /// registry held.
+    pub(super) fn lifted_definitions(&self) -> IndexMap<String, Value> {
+        self.lifted.made()
     }
 
     /// Every unknown that depends on `_var`, by operator model.
@@ -457,9 +467,10 @@ impl OperatorModels {
             foreign: &foreign,
         };
         let own = shapes[VAR_PLACEHOLDER].clone();
+        let written = self.written_sides(b, blocks, operators.registry())?;
         let mut tables = HashMap::new();
-        let mut equations = Vec::with_capacity(sides.len());
-        for (fe, (lhs, contributions)) in block.equations.iter().zip(sides) {
+        let mut equations = Vec::with_capacity(written.len());
+        for (fe, (lhs, contributions)) in block.equations.iter().zip(&written) {
             // The shape `_var` has where the equation stands.
             let here = self.declared_at(&scope_of(fe, &block.name)).unwrap_or(&own);
             if added.is_empty() && *here == own {
@@ -469,7 +480,7 @@ impl OperatorModels {
             let table = tables.entry(here).or_insert_with(|| {
                 let mut shapes = shapes.clone();
                 shapes.insert(VAR_PLACEHOLDER.to_string(), here.clone());
-                state_table(shapes, &self.index_sets, placement)
+                state_table(shapes, &self.index_sets, placement, &self.lifted)
             });
             let mut left = Expr::Integer(0);
             let mut right = Vec::with_capacity(contributions.len());
@@ -487,6 +498,28 @@ impl OperatorModels {
             stored,
             equations,
         }))
+    }
+
+    /// Both sides of every equation of block `b`, with its references.
+    fn written_sides(
+        &mut self,
+        b: usize,
+        blocks: &[SystemBlock],
+        registry: &OperatorRegistry,
+    ) -> Result<Vec<Sides>, FlattenError> {
+        let mut read = |e: &Expr| {
+            let written = serde_json::to_value(e).map_err(|why| {
+                refusal(codes::LIFT_OVER_UNSUPPORTED, format!("an equation: {why}"))
+            })?;
+            Ok(self.lifted.resolve(&written, registry, &self.index_sets))
+        };
+        (blocks[b].equations.iter())
+            .map(|fe| {
+                let contributions = fe.contributions.iter().map(|c| read(&c.expr));
+                let contributions = contributions.collect::<Result<_, FlattenError>>()?;
+                Ok((read(&fe.eq.lhs)?, contributions))
+            })
+            .collect()
     }
 
     /// The axes of every name the equations of `block` read, directly or through

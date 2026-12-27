@@ -1705,6 +1705,7 @@ pub(crate) fn flatten_with_original_maps(
         bound_inputs,
         intermediates,
         operator_models,
+        operators: all_operators,
         ..
     } = apply_coupling_entries(
         file,
@@ -1714,6 +1715,15 @@ pub(crate) fn flatten_with_original_maps(
         operator_models,
         &joined.entries,
     )?;
+
+    if let Some(all) = all_operators {
+        let sides = per_system.iter().flat_map(|block| &block.equations);
+        let sides = sides.flat_map(|fe| [&fe.eq.lhs, &fe.eq.rhs]);
+        let used = all.registry().reachable(sides);
+        let mut lifted = operator_models.lifted_definitions();
+        lifted.retain(|name, _| used.contains(name));
+        flat_reg.registry.extend(lifted);
+    }
 
     // Phase 4: conflict detection after coupling.
     detect_conflicts(file, &per_system)?;
@@ -3025,6 +3035,9 @@ struct CouplingOutcome {
     intermediates: placeholder::Names,
     /// What the operator models use and read (esm-spec §6.4).
     operator_models: placeholder_axes::OperatorModels,
+    /// The definitions of the document and those lifted for states with added
+    /// axes, once there are any.
+    operators: Option<crate::operator_refs::Instances>,
 }
 
 /// Phase 3 of [`flatten`]: apply `operator_compose`, `couple`, and
@@ -5630,9 +5643,18 @@ fn apply_coupling_entry(
             // equations are ordinary direct matches.
             if let Some((a, b)) = composed_pair(systems, per_system) {
                 let models = &mut outcome.operator_models;
-                let expansion = placeholder::expand_entry(a, b, per_system, models, operators)?;
+                let known = outcome.operators.as_ref().unwrap_or(operators);
+                let expansion = placeholder::expand_entry(a, b, per_system, models, known)?;
                 outcome.expansions.extend(expansion);
+                let lifted = models.lifted_definitions();
+                if !lifted.is_empty() {
+                    let mut all = operators.registry().to_json();
+                    all.extend(lifted);
+                    let all = crate::operator_refs::OperatorRegistry::from_json(&all);
+                    outcome.operators = Some(crate::operator_refs::Instances::new(all));
+                }
             }
+            let operators = outcome.operators.as_ref().unwrap_or(operators);
             let made = apply_operator_compose(
                 systems,
                 translate.as_ref(),

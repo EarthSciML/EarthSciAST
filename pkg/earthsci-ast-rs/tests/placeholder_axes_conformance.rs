@@ -68,6 +68,67 @@ fn names_shapes_and_warnings() {
     }
 }
 
+/// A definition is lifted once and referenced: no equation holds the expansion of
+/// one, and states with the same axes reference the same definitions.
+#[test]
+fn references_are_kept() {
+    fn walk(e: &Value, ops: &mut Vec<String>, names: &mut Vec<String>) {
+        if let Some(op) = e["op"].as_str() {
+            ops.push(op.to_string());
+            if op == "apply_operator" {
+                names.push(text(e, "name").to_string());
+            }
+        }
+        match e {
+            Value::Array(items) => items.iter().for_each(|x| walk(x, ops, names)),
+            Value::Object(node) => node.values().for_each(|x| walk(x, ops, names)),
+            _ => {}
+        }
+    }
+    let read = |e: Value| {
+        let (mut ops, mut names) = (Vec::new(), Vec::new());
+        walk(&e, &mut ops, &mut names);
+        (ops, names)
+    };
+    let manifest = common::tier_manifest(CATEGORY);
+    let mut checked = 0;
+    for case in entries(&manifest, "cases") {
+        let Some(expected) = case.get("references") else {
+            continue;
+        };
+        checked += 1;
+        let id = text(case, "id");
+        let flat = flatten_reporting(&load(case).expect(id)).0.expect(id);
+        let (held, _) = read(json!(flat.template_registry));
+        for op in entries(expected, "only_in_definitions") {
+            let op = op.as_str().expect("an operator").to_string();
+            assert!(held.contains(&op), "{id}: no definition holds {op}");
+            for eq in &flat.equations {
+                let (ops, _) = read(json!([eq.lhs, eq.rhs]));
+                assert!(!ops.contains(&op), "{id}: {op} in {}", json!(eq));
+            }
+        }
+        let referenced = |name: &Value| {
+            let name = name.as_str().expect("a name");
+            let eq = flat.equations.iter().find(|eq| {
+                let lhs = json!(eq.lhs);
+                lhs == name || lhs["args"][0] == name || lhs["expr"]["args"][0]["args"][0] == name
+            });
+            let eq = eq.unwrap_or_else(|| panic!("{id}: no equation for {name}"));
+            read(json!(eq.rhs)).1
+        };
+        for group in entries(expected, "same_definitions") {
+            let group = group.as_array().expect("names");
+            let first = referenced(&group[0]);
+            assert!(!first.is_empty(), "{id}: no reference for {}", group[0]);
+            for other in &group[1..] {
+                assert_eq!(referenced(other), first, "{id}: {other}");
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
 #[test]
 #[cfg(feature = "solve")]
 fn values() {
@@ -83,6 +144,120 @@ fn values() {
                 r.actual, r.message
             );
         }
+    }
+}
+
+/// Each column of a copy is what a state with that column alone gets, whatever
+/// a reference passes and whatever its definition binds.
+#[test]
+#[cfg(feature = "solve")]
+fn a_lifted_definition_reads_the_column() {
+    let op = |op: &str, args: Value| json!({"op": op, "args": args});
+    let index = |v: Value, s: Value| json!({"op": "index", "args": [v, s]});
+    let over = |l: &str, e: Value| json!({"op": "faq", "args": [], "output_idx": [l], "ranges": {l: {"from": "x"}}, "expr": e});
+    let sum = |l: &str, e: Value| json!({"op": "faq", "args": [], "output_idx": [], "ranges": {l: {"from": "x"}}, "expr": e});
+    let call = |name: &str, bindings: Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings});
+    let define = |params: Value, body: Value| json!({"params": params, "body": body});
+    let operators = json!({
+        "tot": define(json!(["f"]), sum("k", index(json!("f"), json!("k")))),
+        // Its argument may name its loop, `i`, which is then this one.
+        "weighted": define(json!(["f", "s"]),
+            sum("i", op("*", json!(["s", index(json!("f"), json!("i"))])))),
+        "reversed": define(json!(["f"]),
+            over("i", index(json!("f"), op("-", json!([4, "i"]))))),
+        "along": define(json!(["f", "axis"]), json!({
+            "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "axis"}},
+            "expr": op("*", json!([3.0, index(json!("f"), json!("i"))])),
+        })),
+        "outer": define(json!(["a"]), op("*", json!([
+            "a", call("tot", json!({"f": op("*", json!(["a", 2.0]))}))]))),
+        "last": define(json!(["f"]), op("*", json!([7.0, index(json!("f"), json!(3))]))),
+    });
+    let var_at = |l: &str| index(json!("_var"), json!(l));
+    let rules = [
+        (
+            "an argument that names a loop of the body",
+            over(
+                "i",
+                call("weighted", json!({"f": "_var", "s": var_at("i")})),
+            ),
+        ),
+        (
+            "an element of a reference",
+            over(
+                "i",
+                index(call("reversed", json!({"f": "_var"})), json!("i")),
+            ),
+        ),
+        (
+            "an index set as an argument",
+            call("along", json!({"f": "_var", "axis": "x"})),
+        ),
+        (
+            "a definition that references another",
+            call("outer", json!({"a": "_var"})),
+        ),
+        (
+            "a computed array that reads a loop",
+            over(
+                "i",
+                call(
+                    "tot",
+                    json!({"f": over("j", op("*", json!([var_at("j"), "i"])))}),
+                ),
+            ),
+        ),
+        (
+            "a reference as a region",
+            json!({"op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 3]]],
+                "values": [call("last", json!({"f": "_var"})),
+                           json!({"op": "faq", "args": [], "output_idx": ["i"],
+                                  "ranges": {"i": [2, 3]}, "expr": var_at("i")})]}),
+        ),
+    ];
+    let path = common::category_dir(CATEGORY).join("fixtures/keeps_references.esm");
+    let source = std::fs::read_to_string(path).expect("a fixture");
+    let source: Value = serde_json::from_str(&source).expect("JSON");
+    for (what, rhs) in rules {
+        let mut doc = source.clone();
+        let adv = &mut doc["models"]["Adv"];
+        adv["operators"] = operators.clone();
+        adv["variables"] = json!({"q": {"type": "unknown", "units": "1", "shape": ["x"]}});
+        adv["equations"] = json!([
+            {"lhs": {"op": "D", "args": ["_var"], "wrt": "t"}, "rhs": "q"},
+            {"lhs": "q", "rhs": rhs},
+        ]);
+        // The first column of `n` is `g`.
+        let rows = (1..=3).flat_map(|x| {
+            ["g", "n"].map(|state| {
+                let mut coords = json!({"x": x});
+                if state == "n" {
+                    coords["bin"] = json!(1);
+                }
+                json!({"variable": format!("Adv.Chem.{state}.q"), "time": 0.0,
+                       "expected": 0.0, "coords": coords})
+            })
+        });
+        doc["models"]["Chem"]["tests"][0]["assertions"] = rows.collect();
+        let file = earthsci_ast::load_string(&doc.to_string()).expect(what);
+        let results = earthsci_ast::run_inline_tests(&file, None, &Default::default());
+        assert_eq!(results.len(), 6, "{what}");
+        for pair in results.chunks(2) {
+            let (alone, column) = (pair[0].actual, pair[1].actual);
+            assert!(
+                alone.is_some_and(f64::is_finite),
+                "{what}: {}",
+                pair[0].message
+            );
+            assert_eq!(alone, column, "{what}: {}", pair[1].message);
+        }
+        let flat = flatten(&file).expect(what);
+        let copy = flat
+            .equations
+            .iter()
+            .find(|eq| json!(eq.lhs) == "Adv.Chem.n.q");
+        let copy = json!(copy.expect(what).rhs).to_string();
+        assert!(copy.contains("apply_operator"), "{what}: {copy}");
     }
 }
 

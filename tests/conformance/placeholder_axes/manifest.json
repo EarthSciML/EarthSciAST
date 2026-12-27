@@ -15,7 +15,8 @@
     "observed_variables": "the names of the observed unknowns, in order",
     "shapes": "the declared shape of the named flattened variables",
     "warning": "the code of the only warning flatten reports, or null",
-    "values": "a binding with an evaluator runs the inline tests of the fixture; how the equations of an added axis are written is not compared"
+    "values": "a binding with an evaluator runs the inline tests of the fixture; how the equations of an added axis are written is not compared beyond `references`",
+    "references": "in a binding whose flattened system holds references: no equation contains an operator of `only_in_definitions`, the definitions hold each of them, and the right sides of the equations of each list in `same_definitions` reference the same definitions, at least one"
   },
   "cases": [
     {
@@ -83,6 +84,87 @@
         ]
       },
       "warning": null
+    },
+    {
+      "id": "keeps_references",
+      "path": "fixtures/keeps_references.esm",
+      "note": "A definition is read for the added axis once, and the equations of both states reference it. One of its arguments is a computed array.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n",
+        "Chem.m"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.flux",
+        "Adv.Chem.n.flux",
+        "Adv.Chem.m.flux",
+        "Adv.Chem.g.part",
+        "Adv.Chem.n.part",
+        "Adv.Chem.m.part",
+        "Adv.Chem.g.size",
+        "Adv.Chem.n.size",
+        "Adv.Chem.m.size"
+      ],
+      "shapes": {
+        "Adv.Chem.g.flux": [
+          "x_stag"
+        ],
+        "Adv.Chem.g.part": [
+          "x"
+        ],
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.n.part": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.m.part": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.g.size": [
+          "x"
+        ],
+        "Adv.Chem.n.size": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.size": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null,
+      "references": {
+        "only_in_definitions": [
+          "max",
+          "abs"
+        ],
+        "same_definitions": [
+          [
+            "Adv.Chem.n.flux",
+            "Adv.Chem.m.flux"
+          ],
+          [
+            "Adv.Chem.n.part",
+            "Adv.Chem.m.part"
+          ],
+          [
+            "Adv.Chem.n.size",
+            "Adv.Chem.m.size"
+          ],
+          [
+            "Chem.n",
+            "Chem.m"
+          ]
+        ]
+      }
     },
     {
       "id": "state_with_its_axes_in_another_order",

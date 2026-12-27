@@ -8636,15 +8636,22 @@ system, reads the instance for the same state ("Another operator model's
 intermediate").
 
 Every entry of `cases` flattens to the named states and observeds, in order, with
-the declared `shapes`. The equations of an instance with added axes are not
-compared, because a binding may write them as a lift or hold the operator model
-once with the axes beside it. A binding with an evaluator runs the inline tests
-of the fixture instead, whose values are computed by hand and confirmed
-with the operator models written out per state; TypeScript and Go
-check that flatten gives the names and shapes and that `validate()` reports no
-error. Every entry of `refusals` is refused with `code`, at load for
+the declared `shapes`. How the equations of an instance with added axes are
+written is compared only by an entry's `references`, because a binding may write
+them as a lift or hold the operator model once with the axes beside it. A binding
+with an evaluator runs the inline tests of the fixture instead, whose values are
+computed by hand and confirmed with the operator models written out per state;
+TypeScript and Go check that flatten gives the names and shapes and that
+`validate()` reports no error. Every entry of `refusals` is refused with `code`, at load for
 `placeholder_version_too_old` and `undefined_index_set` and at flatten for
 the others, and the message contains each of `message_names`.
+
+`references` holds in a binding whose flattened system carries operator
+references (Rust and Julia). A definition is read for the added axes once, and
+the copies of an equation reference that reading: no flattened equation contains
+an operator of `only_in_definitions`, each of which stands in some carried
+definition, and the right-hand sides of the equations of each list in
+`same_definitions` reference the same definitions, at least one.
 
 `scheme_on_the_placeholder` and `state_with_its_axes_in_another_order` have one
 operator model and differ in the order of the state's axes.
