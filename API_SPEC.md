@@ -733,8 +733,14 @@ not lifted, such as a transport over the whole field, onto a lifted one
 (`"systems": [lifted, operator]`). The two parts of such a state's tendency
 then stand apart: the cell's system has the lifted components' own terms, and
 the host's system has the state in its lifted shape with the operator's terms
-as its equation. `LiftedCell::field_terms` lists those terms by state; the
-whole tendency is the sum of both parts. A read of the whole time derivative of
+as its equation; the whole tendency is the sum of both. An operator model
+written for `_var` (esm-spec §6.4) is held once, not written out for each state:
+`FlattenedSystem::applied` names the state that stands in the place of `_var`,
+the states it stands for, their shape and the operator models
+(`AppliedOperators`), and those states' own equations do not have the terms. An
+operator model with a `translate`, an event or a start value of `_var`, or an
+equation that is matched by another name, is refused there with
+`lift_over_unsupported`. A read of the whole time derivative of
 such a state is refused. So is any other entry, except a `variable_map`,
 between a lifted component and one that is not lifted over the same axes:
 `flatten` refuses it with `lift_over_unsupported`, naming the entry.

@@ -697,42 +697,59 @@ fn flatten_transported(doc: &Value, column: &Value) -> Result<FlattenedSystem, S
     flatten(&file).map_err(|e| e.to_string())
 }
 
-/// The host has the states a component of it is composed onto, with that
-/// component's terms and no others; the cell has its own terms, as alone.
+fn applied(flat: &FlattenedSystem) -> Value {
+    serde_json::to_value(&flat.applied).unwrap()
+}
+
+/// The right-hand side of the equation of `D(name)`.
+fn tendency<'f>(flat: &'f FlattenedSystem, name: &str) -> &'f Expr {
+    let of = |e: &&earthsci_ast::Equation| serde_json::to_value(&e.lhs).unwrap()["args"][0] == name;
+    let mut equations = flat.equations.iter().filter(of);
+    let equation = equations.next().unwrap_or_else(|| panic!("D({name})"));
+    assert!(equations.next().is_none(), "{name} has one equation");
+    &equation.rhs
+}
+
+/// An operator model written for `_var` stays one equation of one state, with
+/// the list of the states it is composed onto. Those are states of the host
+/// without the term; the cell has its own terms, as alone.
 #[test]
-fn a_term_over_the_whole_field_stays_with_the_host() {
+fn an_operator_is_held_once_for_all_the_states() {
     let doc = transported();
     let flat = flatten_transported(&doc, &transported_column()).unwrap();
     let [cell] = flat.lifted.as_slice() else {
         panic!("one cell")
     };
     assert_eq!(
-        cell.field_terms.keys().collect::<Vec<_>>(),
-        ["Chem.a", "Chem.b"]
+        applied(&flat),
+        json!([{
+            "target": "Chem", "state": "Chem_each.state", "shape": ["x", "y", "lev"],
+            "states": ["Chem.a", "Chem.b"], "operators": ["Wind"]
+        }])
     );
-    for name in ["Chem.a", "Chem.b"] {
+    let states = ["Chem.a", "Chem.b", "Chem_each.state"];
+    for name in states {
         let shape = flat.state_variables[name].shape.as_ref().unwrap();
         assert_eq!(shape, &["x", "y", "lev"]);
-        let at = flat
-            .equations
-            .iter()
-            .position(|e| format!("{:?}", e.lhs).contains(name))
-            .unwrap();
-        assert_eq!(flat.equation_contributions[at], cell.field_terms[name]);
-        let [term] = cell.field_terms[name].as_slice() else {
-            panic!("one term")
-        };
-        assert_eq!(flat.equations[at].rhs, term.expr);
-        assert!(format!("{:?}", term.expr).contains(name));
-        assert_eq!(
-            term.origins,
-            [earthsci_ast::TermOrigin::Component {
-                component: "Wind".into()
-            }]
-        );
     }
-    // The two tendencies, and no zero.
-    assert_eq!(flat.equations.len(), 2);
+    assert_eq!(flat.state_variables.len(), 3);
+    assert_eq!(flat.equations.len(), 3);
+    for name in ["Chem.a", "Chem.b"] {
+        assert_eq!(tendency(&flat, name), &Expr::Number(0.0));
+    }
+    let term = tendency(&flat, "Chem_each.state");
+    let text = serde_json::to_string(term).unwrap();
+    assert!(text.contains("Chem_each.state") && text.contains("Wind.u"));
+    let at = flat.equations.iter().position(|e| &e.rhs == term).unwrap();
+    let [contribution] = flat.equation_contributions[at].as_slice() else {
+        panic!("one contribution, and no zero")
+    };
+    assert_eq!(
+        contribution.origins,
+        [earthsci_ast::TermOrigin::Component {
+            component: "Wind".into()
+        }]
+    );
     assert!(!flat.observed_variables.contains_key("Chem.r"));
     assert!(!flat.state_variables.contains_key("Chem.r"));
 
@@ -742,8 +759,145 @@ fn a_term_over_the_whole_field_stays_with_the_host() {
     let alone = flatten_transported(&alone, &transported_column()).unwrap();
     let equations = |cell: &LiftedCell| serde_json::to_value(&cell.system.equations).unwrap();
     assert_eq!(equations(&alone.lifted[0]), equations(cell));
-    assert!(alone.lifted[0].field_terms.is_empty());
+    assert!(alone.applied.is_empty());
     assert!(!alone.state_variables.contains_key("Chem.a"));
+}
+
+/// Operator models composed onto the same states share the state that stands
+/// for `_var`, so one reads another's intermediate of the same state. An
+/// intermediate exists once, by its authored name.
+#[test]
+fn operators_composed_onto_the_same_states_share_an_entry() {
+    let mut doc = transported();
+    let shape = json!(["x", "y", "lev"]);
+    let d = json!({"op": "D", "args": ["_var"], "wrt": "t"});
+    doc["models"]["Mixing"] = json!({
+        "variables": {
+            "k": {"type": "parameter", "units": "1/s", "default": 0.5},
+            "flux": {"type": "unknown", "units": "1/s", "shape": shape}
+        },
+        "equations": [
+            {"lhs": "flux", "rhs": {"op": "*", "args": ["k", "_var"]}},
+            {"lhs": d, "rhs": {"op": "-", "args": ["flux"]}}
+        ]
+    });
+    doc["models"]["Limited"] = json!({
+        "variables": {"mixing": {"type": "parameter", "units": "1/s", "shape": shape, "default": 0.0}},
+        "equations": [{"lhs": d, "rhs": {"op": "min", "args": ["mixing", "_var"]}}]
+    });
+    doc["coupling"] = json!([
+        {"type": "operator_compose", "systems": ["Chem", "Wind"]},
+        {"type": "operator_compose", "systems": ["Chem", "Mixing"]},
+        {"type": "operator_compose", "systems": ["Chem", "Limited"]},
+        {"type": "variable_map", "from": "Mixing.flux", "to": "Limited.mixing",
+         "transform": "param_to_var"}
+    ]);
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    let [entry] = flat.applied.as_slice() else {
+        panic!("one entry: {:?}", flat.applied)
+    };
+    assert_eq!(entry.operators, ["Wind", "Mixing", "Limited"]);
+    assert_eq!(entry.states, ["Chem.a", "Chem.b"]);
+    // Two zeros, the state in the place of `_var` and the one flux.
+    assert_eq!(flat.equations.len(), 4);
+    let text = serde_json::to_string(tendency(&flat, &entry.state)).unwrap();
+    assert_eq!(text.matches("Mixing.flux").count(), 2, "{text}");
+}
+
+/// The states of one entry have one shape.
+#[test]
+fn each_shape_of_the_states_has_an_entry() {
+    let mut doc = transported();
+    let d = json!({"op": "D", "args": ["_var"], "wrt": "t"});
+    doc["models"]["Wind"]["equations"] =
+        json!([{"lhs": d, "rhs": {"op": "*", "args": ["u", "_var"]}}]);
+    doc["models"]["Wind"]["variables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("k");
+    let mut column = transported_column();
+    let d = json!({"op": "D", "args": ["ground"], "wrt": "t"});
+    column["models"]["Chem"]["variables"]["ground"] =
+        json!({"type": "unknown", "units": "1", "default": 3.0});
+    column["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": d, "rhs": 0.0}));
+    let flat = flatten_transported(&doc, &column).unwrap();
+    let found: Vec<_> = flat
+        .applied
+        .iter()
+        .map(|a| (&a.state[..], &a.shape, &a.states))
+        .collect();
+    let of = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                "Chem_each.state",
+                &of(&["x", "y", "lev"]),
+                &of(&["Chem.a", "Chem.b"])
+            ),
+            ("Chem_each.state_2", &of(&["x", "y"]), &of(&["Chem.ground"]))
+        ]
+    );
+}
+
+/// A term for one state by its name is that state's equation in the host.
+#[test]
+fn a_term_for_one_state_is_its_equation() {
+    let mut doc = transported();
+    doc["models"]["Source"] = json!({
+        "variables": {
+            "a": {"type": "unknown", "units": "1", "shape": ["x", "y", "lev"]},
+            "e": {"type": "parameter", "units": "1/s", "shape": ["x", "y", "lev"], "default": 0.5}
+        },
+        "equations": [{"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": "e"}]
+    });
+    doc["coupling"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "type": "operator_compose", "systems": ["Chem", "Source"],
+            "translate": {"Chem.a": "Source.a"}
+        }));
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert_eq!(flat.applied[0].operators, ["Wind"]);
+    let text = serde_json::to_string(tendency(&flat, "Chem.a")).unwrap();
+    assert!(text.contains("Source.e"), "{text}");
+    assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
+}
+
+#[test]
+fn an_operator_that_cannot_be_held_once_is_refused() {
+    let refused = |doc: &Value, part: &str| {
+        let refusal = flatten_transported(doc, &transported_column()).unwrap_err();
+        assert!(
+            refusal.contains("lift_over_unsupported") && refusal.contains(part),
+            "{part}: {refusal}"
+        );
+    };
+    let mut doc = transported();
+    doc["coupling"][0]["translate"] = json!({"Chem.a": "Wind.k"});
+    refused(&doc, "a `translate`");
+
+    let mut doc = transported();
+    let equations = doc["models"]["Wind"]["equations"].as_array_mut().unwrap();
+    equations.push(json!({"lhs": {"op": "ic", "args": ["_var"]}, "rhs": 1.0}));
+    refused(&doc, "a start value of `_var`");
+
+    let mut doc = transported();
+    doc["models"]["Wind"]["continuous_events"] = json!([
+        {"conditions": [{"op": "-", "args": ["_var", 1.0]}], "affects": [{"lhs": "_var", "rhs": 1.0}]}
+    ]);
+    refused(&doc, "an event of `_var`");
+
+    let mut doc = transported();
+    doc["models"]["Wind"]["variables"]["b"] =
+        json!({"type": "unknown", "units": "1", "shape": ["x", "y", "lev"]});
+    let equations = doc["models"]["Wind"]["equations"].as_array_mut().unwrap();
+    equations.push(json!({"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": "k"}));
+    refused(&doc, "an equation for 'b'");
 }
 
 /// A component of the host may read a lifted variable that no operator adds
@@ -757,7 +911,7 @@ fn the_host_reads_a_variable_of_a_component_it_adds_terms_to() {
     });
     let flat = flatten_transported(&doc, &transported_column()).unwrap();
     assert_eq!(flat.observed_named_axes()["Seen.s"], ["x", "y", "lev"]);
-    assert_eq!(flat.equations.len(), 3);
+    assert_eq!(flat.equations.len(), 4);
 }
 
 #[test]
@@ -1505,8 +1659,9 @@ fn a_reaction_system_joins_a_cell_only_over_the_same_axes() {
     let edge = doc["reaction_systems"]["Chem"].as_object_mut().unwrap();
     edge.remove("lift_over");
     let flat = flatten(&recording(&doc).unwrap()).unwrap();
-    let terms = &flat.lifted[0].field_terms;
-    assert_eq!(terms.keys().collect::<Vec<_>>(), ["Col.A", "Col.B"]);
+    for name in ["Col.A", "Col.B"] {
+        assert!(flat.state_variables.contains_key(name), "{name}");
+    }
 }
 
 #[test]

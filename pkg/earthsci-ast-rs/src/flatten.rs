@@ -837,6 +837,12 @@ pub struct FlattenedSystem {
     /// serialized) after any other load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lifted: Vec<crate::lift_record::LiftedCell>,
+    /// The operator models written for `_var` whose equations this system holds
+    /// once, each list with the states it is composed onto. Empty (and omitted
+    /// when serialized) where every operator is written out for each state it is
+    /// composed onto, as any load but a recording one leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<crate::lift_record::AppliedOperators>,
     /// Provenance metadata.
     pub metadata: FlattenMetadata,
 }
@@ -1831,6 +1837,7 @@ pub(crate) fn flatten_with_original_maps(
         loader_fields,
         lifted_shapes,
         lifted: Vec::new(),
+        applied: Vec::new(),
         metadata: FlattenMetadata {
             source_systems,
             coupling_rules_applied,
