@@ -134,7 +134,7 @@ struct LaneInner {
     n_inputs: usize,
     /// What those values are, to tell whether another program's fit.
     row: Arc<InputRow>,
-    n_params: usize,
+    params: super::ParamRule,
     declared: Arc<HashSet<String>>,
     /// Lane programs use the document precision for all variables.
     precision: crate::precision::Precision,
@@ -581,9 +581,7 @@ impl LaneProgram {
         // Cleared until this gather succeeds: a failed gather leaves the
         // buffers half-written, and they must not evaluate.
         inputs.forcing = None;
-        if p.len() != inner.n_params {
-            return Err(shape("p", inner.n_params, p.len()));
-        }
+        inner.params.check(p)?;
         check_forcing(forcing, &inner.forcing_signature)?;
         let at = inner.capacity * inner.n_inputs;
         self.write_cells::<true>(&mut inputs.bufs.state, at, cells, n)?;
@@ -823,7 +821,7 @@ impl LaneProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
-        check_lengths(&inner.blocks, u, aux, du, p, inner.n_params)?;
+        check_lengths(&inner.blocks, u, aux, du, p, &inner.params)?;
         self.check_workspace(ws)?;
         check_forcing(forcing, &inner.forcing_signature)?;
         // U19: each lane's time; a padding lane takes lane 1's. A batch
@@ -4962,7 +4960,7 @@ pub(super) fn build(
                 gathers,
                 rows,
             }),
-            n_params: compiled.param_names.len(),
+            params: prog.inner.param_rule.clone(),
             declared: Arc::clone(&prog.inner.declared),
             precision,
             pass_records,

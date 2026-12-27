@@ -59,6 +59,8 @@ _eoa_call(name, b...) = Dict("op" => "apply_operator", "args" => Any[], "name" =
         @test du(_eoa_lit([[1.0, 2.0, 3.0]]), NL) == repeat([2.0 4.0 6.0], 4, 1)
         tbl = Dict("tbl" => Dict("params" => [], "body" => _eoa_lit([1.0, 2.0, 3.0, 4.0])))
         @test du(_eoa_call("tbl"), NL; operators = tbl) == repeat(col, 1, 3)
+        scaled = Dict("scaled" => Dict("params" => ["factor"], "body" => jop("*", "factor", _eoa_lit([1, 2, 3, 4]))))
+        @test du(_eoa_call("scaled", "factor" => 3), NL; operators = scaled) == repeat(3 .* col, 1, 3)
     end
     @testset "other axes without a name" begin
         u = Dict("w" => Dict("type" => "unknown"))
