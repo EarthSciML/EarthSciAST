@@ -25,10 +25,12 @@ structure Scope where
 
 /-- One equation for some cells of an unknown: the cells, and for each axis its
 subscript and the index set its range names. `frame` holds the axis each output
-index names, in `output_idx` order. -/
+index names, in `output_idx` order. `visits` holds the index each axis writes first
+and the step to the next, which is negative where its range descends. -/
 structure Piece where
   subscripts : List Subscript
   grid : Grid
+  visits : List (Int × Int)
   sets : List (Option String)
   frame : List Nat
   rhs : Ast
@@ -42,9 +44,15 @@ private def count (axis : Esm.Flatten.Regions.Axis) : Nat :=
 
 /-! ## Reading a left-hand side -/
 
-/-- The indices of an ascending range with known bounds, and its index set. -/
-private def range? (sizes : List (String × Nat)) (symbol : String) :
-    Ranges → Option (Esm.Flatten.Regions.Axis × Option String)
+/-- A range with known bounds: its indices, the first and the step to the next in the
+order it runs, and its index set. -/
+private structure Span where
+  axis : Esm.Flatten.Regions.Axis
+  first : Int := 1
+  step : Int := 1
+  set : Option String := none
+
+private def range? (sizes : List (String × Nat)) (symbol : String) : Ranges → Option Span
   | .nil => none
   | .cons name tuple rest =>
     if name != symbol then range? sizes symbol rest else do
@@ -52,13 +60,13 @@ private def range? (sizes : List (String × Nat)) (symbol : String) :
         | [start, stop] => some (start, 1, stop)
         | [start, step, stop] => some (start, step, stop)
         | _ => none
-      guard (0 < step)
-      -- The step of a range of one index says nothing.
       let axis ← stepped start step stop
-      return (if count axis == 1 then { start, stop := start } else axis, none)
+      -- The step of a range of one index says nothing.
+      return if count axis == 1 then { axis := { start, stop := start }, first := start }
+        else { axis, first := start, step }
   | .fromSet name set rest =>
     if name != symbol then range? sizes symbol rest else do
-      return ({ start := 1, stop := ← sizes.lookup set }, some set)
+      return { axis := { start := 1, stop := ← sizes.lookup set }, set }
   | .fromRagged name _ _ rest => if name != symbol then range? sizes symbol rest else none
 
 private def subscript? : Ast → Option Subscript
@@ -88,15 +96,20 @@ def read (sizes : List (String × Nat)) (lhs rhs : Ast) : Option Piece := do
           subscripts.all fun | .shifted _ offset => offset == 0 | .literal _ => true)
       pure symbols
   let output ← output.mapM fun symbol => return (symbol, ← range? sizes symbol ranges)
-  let .grid grid := Target.region (.element (output.map fun (s, axis, _) => (s, axis)) subscripts)
+  let .grid grid := Target.region (.element (output.map fun (s, span) => (s, span.axis)) subscripts)
     | none
   let frame ← output.mapM fun (symbol, _) => subscripts.findIdx? fun
     | .shifted name _ => name == symbol
     | .literal _ => false
   return {
     subscripts, grid, frame, rhs
+    visits := subscripts.map fun
+      | .shifted name offset => match output.lookup name with
+        | some span => (span.first + offset, span.step)
+        | none => (offset, 1)
+      | .literal index => (index, 1)
     sets := subscripts.map fun
-      | .shifted name _ => (output.lookup name).bind Prod.snd
+      | .shifted name _ => (output.lookup name).bind (·.set)
       | .literal _ => none }
 
 /-! ## Reading an array at the cell being written -/
@@ -132,13 +145,13 @@ private inductive Placement where
   | repeated
 
 /-- The index of the element read at a cell, on an axis whose indices are
-`start`, `start + step`, …. -/
-private def Placement.index (grid : Grid) (start step : Int) : Placement → Ast
+`start`, `start + step`, …. `visits` is that of the piece that writes the cell. -/
+private def Placement.index (visits : List (Int × Int)) (start step : Int) : Placement → Ast
   | .repeated => .num start 0
   | .byName axis => .var (cellSymbol axis)
   | .byPosition axis =>
     let cell := Ast.var (cellSymbol axis)
-    let (first, width) := (grid[axis]?.map fun a => (a.start, (a.skip + 1 : Int))).getD (1, 1)
+    let (first, width) := visits[axis]?.getD (1, 1)
     if step == width then shifted cell (start - first)
     else shifted (.node "*" [.node "/" [shifted cell (-first), .num width 0], .num step 0]) start
 
@@ -187,15 +200,15 @@ private def Ranges.without (names : List String) : Ranges → Ranges
 /-- The element of an array at a cell. A `faq` gives its body there, so that a
 self-read in it is in terms of the cell; one whose fold order or join depends on
 its output indices is gathered from instead. -/
-private def element (sizes : List (String × Nat)) (grid : Grid) (placements : List Placement)
+private def element (sizes : List (String × Nat)) (visits : List (Int × Int)) (placements : List Placement)
     (array : Ast) : Except String Ast := do
-  let gathered := Ast.node "index" (array :: placements.map (·.index grid 1 1))
+  let gathered := Ast.node "index" (array :: placements.map (·.index visits 1 1))
   let inline (output : List OutputIndex) (ranges : Ranges)
       (build : Ranges → (Ast → Except String Ast) → Except String Ast) : Except String Ast := do
     let some values := (output.zip placements).mapM fun
         | (.singleton, _) => some none
-        | (.symbol name, placement) => (range? sizes name ranges).map fun (axis, _) =>
-          some (name, placement.index grid axis.start (axis.skip + 1))
+        | (.symbol name, placement) => (range? sizes name ranges).map fun span =>
+          some (name, placement.index visits span.first span.step)
       | return gathered
     let σ := values.filterMap id
     build (← replaceRanges σ (Ranges.without (σ.map Prod.fst) ranges)) (replace σ)
@@ -230,7 +243,7 @@ private partial def atCell (scope : Scope) (name : String) (piece : Piece) (e : 
     let axes := (scope.shapes.lookup operand).getD []
     if axes.isEmpty then return e
     let some placements := byName axes | mismatch s!"{operand} over {axes}"
-    element scope.sizes piece.grid placements e
+    element scope.sizes piece.visits placements e
   | _ =>
     let own ← match expressionDims e scope.dims with
       | .ok (some own) => pure own
@@ -238,13 +251,13 @@ private partial def atCell (scope : Scope) (name : String) (piece : Piece) (e : 
     if own.isEmpty then return e
     if let some axes := (faqAxes e).bind fun (output, ranges) => namedAxes output ranges then
       if let some placements := byName axes then
-        return ← element scope.sizes piece.grid placements e
+        return ← element scope.sizes piece.visits placements e
       if piece.frame.all fun axis => (sets[axis]?.join).isSome then
         mismatch s!"a faq over {axes}"
     let written := piece.frame.map fun axis => (piece.grid[axis]?.map count).getD 0
     unless broadcastsOnto own written do
       mismatch s!"an array of extents {own} over cells of extents {written}"
-    element scope.sizes piece.grid ((own.zip (written.zip piece.frame)).map fun (n, count, axis) =>
+    element scope.sizes piece.visits ((own.zip (written.zip piece.frame)).map fun (n, count, axis) =>
       if n == count then .byPosition axis else .repeated) e
 
 private partial def readsArray (scope : Scope) : Ast → Bool
@@ -296,7 +309,7 @@ def define (scope : Scope) (name : String) (pieces : List Piece) : Except String
     unsupported s!"{name} has no declared shape and its first index is not 1"
   let extents := space.map (·.2.toNat)
   let ordered := match pieces with
-    | [piece] => piece.frame.length == rank && piece.grid.all fun axis => axis.start == 1 && axis.skip == 0
+    | [piece] => piece.frame.length == rank && piece.visits.all (· == (1, 1))
     | _ => false
   if let (true, [piece]) := (ordered, pieces) then
     let written := piece.grid.map count
