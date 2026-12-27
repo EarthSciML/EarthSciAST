@@ -473,6 +473,39 @@
         ]
       }
     ],
+    "compose_translated_definition_with_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 2
+          },
+          "kernels": {
+            "box of rank 1: loop loop x1": 1,
+            "listed cells: const box x2": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 1
+          },
+          "rules": [
+            "equation D(A.v)[k=3]: affine",
+            "equation D(A.w)[k=3]: affine",
+            "equation D(A.z)[_lp0=3]: affine"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 3
+          }
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
     "computed_array_argument": [
       {
         "lowering": {
@@ -631,7 +664,7 @@
             "n_mat_array_cells": 1,
             "n_mat_array_obs": 1,
             "n_mat_levels": 1,
-            "n_obs_inlined": 6
+            "n_obs_inlined": 7
           }
         },
         "tests": [

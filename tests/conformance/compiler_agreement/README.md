@@ -69,6 +69,11 @@ Design decisions of record (2026-09-21) that this tier implements:
 > `.github/workflows/mtk-compiler.yml` rather than in the default conformance
 > run — same triggers, so the same frequency.
 >
+> **Python is `bindings_required` for `jax`** and runs all eight fixtures with
+> no refusals; every fixture's `required` map names it. The runtime is the
+> package's `jax` extra with JAX's 64-bit mode on, so the producer lives in the
+> `python-jax` job of the conformance workflow, which provides both.
+>
 > **Rust crossed the ratchet for `xla` on 2026-09-22**: `esm_problem(…,
 > compiler = Xla)` emits the model's tape as an XLA computation and runs the
 > compiled right-hand side (and the finite-difference Jacobian differenced out
@@ -267,7 +272,7 @@ Field rules:
   gets when nobody has an opinion, and a conformance tier has one
   (`API_SPEC.md` §5.8).
 * **`required`** maps a binding to the compilers that MUST run this fixture.
-  It governs `xla`, `mtk`, `sympy` and Python's `native`; `interpreter`, and
+  It governs `xla`, `mtk`, `sympy`, `jax` and Python's `native`; `interpreter`, and
   `native` in Julia and Rust, are required for every fixture whatever the map
   says, so a refusal from either is RED. The maps still name `native` for
   Julia, Rust and Python: for the first two that restates the rule, and for
@@ -551,7 +556,7 @@ Two cases the outcome table does not name, decided by the runner:
 
 The named-exclusion list is therefore the coverage backlog of `xla`, `mtk` and
 `sympy` alone, and this tier is where it is read and burned down. `native` has
-no backlog to list.
+no backlog to list, and neither does `jax`, which every fixture requires.
 
 A fixture's `required` map is also checked against the availability ledger: a
 fixture that requires `<binding>/<compiler>` to RUN it while
@@ -610,7 +615,7 @@ Exit codes:
 
 | Code | When |
 |---|---|
-| 0 | the self-test passed, or every required binding answered within tolerance. An unrequired refusal from `xla`, `mtk` or `sympy` and an unavailable optional compiler are both green, and both are named in the report AND on the console |
+| 0 | the self-test passed, or every required binding answered within tolerance. An unrequired refusal from `xla`, `mtk`, `sympy` or `jax` and an unavailable optional compiler are both green, and both are named in the report AND on the console |
 | 1 | a mismatch; an `error`; an `interpreter` or `native` refusal; a refusal from a binding+compiler a fixture's `required` map names; an `unavailable` (or an unregistered adapter) from a `bindings_required` binding; a broken adapter; or a self-test failure |
 | 2 | a manifest or configuration error and no run attempted: the manifest is missing or malformed, the two ledgers contradict each other, a tolerance override carries no reason, a requested compiler is not in the manifest, a requested binding is `scope_excluded`, or a golden is missing for a producer run |
 
@@ -624,7 +629,7 @@ and for the same reason.
 Stages in `scripts/test-conformance.sh` are one per binding per compiler, named
 `compiler-agreement <compiler> producer (<binding>)`: `interpreter` and `native`
 for Julia, Rust and Python; `xla` for Julia and Rust; `mtk` for Julia; `sympy`
-for Python. `compiler-agreement self-test` is the always-on guard and needs no
+and `jax` for Python. `compiler-agreement self-test` is the always-on guard and needs no
 live binding.
 
 **Where each compiler is gated.** The DEFAULT run of `test-conformance.sh` is
@@ -640,6 +645,7 @@ workflow that provisions it, at the same frequency as the main conformance run:
 | `interpreter`, `native` | the default run (each binding's own job in `.github/workflows/conformance-testing.yml`) |
 | `mtk` | `.github/workflows/mtk-compiler.yml` — Julia only, same triggers as the conformance workflow, its own depot cache keyed on `scripts/compiler_agreement_mtk_env/Project.toml` |
 | `xla` | the `rust-xla` job of `.github/workflows/xla-backends.yml`, which fetches the 144 MB `xla_extension` and exports `XLA_EXTENSION_DIR` first |
+| `jax` | the `python-jax` job of `.github/workflows/conformance-testing.yml`, which installs the `jax` extra and runs `test-conformance.sh --jax-only`: this stage, the compiled leg of `../compiled_rhs/` and every inline-test tier, under `jax`, and the Python `interpreter` stage of the inline-test tiers that it is compared with |
 | `sympy` | not yet wired |
 
 `--compiler-agreement-only` runs the self-test plus that compiler's producer

@@ -28,7 +28,6 @@ from .simulation_array import (  # noqa: F401
     _order_observed_equations,
     _simulate_with_numpy,
     _time_varying_observeds,
-    _vi_lhs_base,
     evaluate_rhs,
     observed_at_state,
 )
@@ -71,3 +70,4 @@ from .simulation_scalar import (  # noqa: F401
 from .sympy_bridge import (
     SimulationError,  # noqa: F401 — re-exported (earthsci_ast.__init__ imports it here)
 )
+from .value_invention import _vi_lhs_base  # noqa: F401
