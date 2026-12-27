@@ -1,5 +1,5 @@
 //! What the body of a called definition does with the call (esm-spec §9.6.3
-//! constraint 5): the two uses that are refused.
+//! constraint 5): the three uses that are refused.
 //!
 //! "Captured names". A name a body spells that is neither a parameter nor a
 //! loop symbol the body binds is read in the component where the call stands.
@@ -9,11 +9,18 @@
 //! A free name that is not declared is the loop index of the caller, which a
 //! body may read.
 //!
+//! "Captured arguments". The reverse: a call passes a variable of its component
+//! for a parameter that the body reads inside a loop of that name, so the
+//! expansion would read the loop index where the call names the variable. Such a
+//! document is refused with `operator_argument_captured`. A name that a loop
+//! around the call binds is that loop's index, which a call may pass.
+//!
 //! "Calls in scalar fields". A parameter fills a scalar field when the body
 //! spells it there, or passes it on to a parameter that does. A call bound to it
 //! is refused with `operator_field_bound_to_call`: the field takes a literal,
 //! and a call is none, even one whose body is just a name.
 
+use super::captured_arguments::{Captured, CapturedArguments};
 use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -31,6 +38,8 @@ struct CalledReads {
     fields: HashSet<String>,
     /// The first call bound to such a parameter, in the tree or below it.
     refused: Option<ExpressionTemplateError>,
+    /// The references of the tree, each with the loop symbols around it.
+    calls: Vec<(Sv, LoopSymbols)>,
 }
 
 /// Checks the calls that `named`, the registry of the component `owner`,
@@ -41,6 +50,7 @@ pub(super) struct CalledBodies<'a> {
     owner: &'a str,
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
+    arguments: CapturedArguments<'a>,
 }
 
 impl<'a> CalledBodies<'a> {
@@ -50,6 +60,7 @@ impl<'a> CalledBodies<'a> {
             owner,
             bodies: HashMap::new(),
             fields_only: false,
+            arguments: CapturedArguments::new(named),
         }
     }
 
@@ -67,8 +78,9 @@ impl<'a> CalledBodies<'a> {
     }
 
     /// Refuse `tree`, an expression or a field of a component that declares
-    /// `declared`, when a loop captures a declared name, or when a call is bound
-    /// to a parameter which fills a scalar field.
+    /// `declared`, when a loop captures a declared name, whether the body or the
+    /// call spells it, or when a call is bound to a parameter which fills a scalar
+    /// field.
     pub(super) fn check(
         &mut self,
         tree: &Sv,
@@ -83,18 +95,37 @@ impl<'a> CalledBodies<'a> {
             .captured
             .iter()
             .find(|((loop_param, name), _)| loop_param.is_none() && declared.contains(name));
-        let Some(((_, name), definition)) = hit else {
-            return Ok(());
-        };
-        Err(err(
-            codes::OPERATOR_FREE_NAME_CAPTURED,
-            format!(
-                "{scope}: the body of definition '{definition}' reads the variable '{name}', and \
-                 a loop over '{name}' is around the call, so the body would read the loop index. \
-                 Rename the loop, or pass the variable as a parameter (esm-spec §9.6.3 \
-                 constraint 5)"
-            ),
-        ))
+        if let Some(((_, name), definition)) = hit {
+            return Err(err(
+                codes::OPERATOR_FREE_NAME_CAPTURED,
+                format!(
+                    "{scope}: the body of definition '{definition}' reads the variable '{name}', \
+                     and a loop over '{name}' is around the call, so the body would read the loop \
+                     index. Rename the loop, or pass the variable as a parameter (esm-spec §9.6.3 \
+                     constraint 5)"
+                ),
+            ));
+        }
+        for (call, bound) in &reads.calls {
+            let Some(hit) = self.arguments.find(call, bound, declared) else {
+                continue;
+            };
+            let Captured {
+                name,
+                definition,
+                param,
+            } = hit;
+            return Err(err(
+                codes::OPERATOR_ARGUMENT_CAPTURED,
+                format!(
+                    "{scope}: the variable '{name}' is passed for the parameter '{param}' of \
+                     definition '{definition}', whose body reads '{param}' inside a loop over \
+                     '{name}', so the body would read the loop index. Rename the loop or the \
+                     variable (esm-spec §9.6.3 constraint 5)"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// [`Self::check`] over `tree`, the field `key` of the component at the
@@ -134,12 +165,8 @@ impl<'a> CalledBodies<'a> {
         let SNode::Obj(decl) = &**decl else {
             return None;
         };
-        let params: HashSet<String> = match obj_get(decl, "params").map(|v| &**v) {
-            Some(SNode::Arr(params)) => params.iter().filter_map(as_name).cloned().collect(),
-            _ => HashSet::new(),
-        };
         let view = BodyView {
-            params,
+            params: params_of(decl),
             lit: HashMap::new(),
             kinds: HashMap::new(),
         };
@@ -169,7 +196,7 @@ impl<'a> CalledBodies<'a> {
     fn scan(&mut self, tree: &Sv, bv: Option<&BodyView>, scope: &str) -> CalledReads {
         let mut out = CalledReads::default();
         let is_param = |name: &str| bv.is_some_and(|view| view.params.contains(name));
-        visit_in_loops(tree, bv, &mut |fields, bound| {
+        visit_in_loops(tree, bv, &mut |node, fields, bound| {
             if obj_op(fields) != Some(APPLY_OP) {
                 return;
             }
@@ -179,10 +206,8 @@ impl<'a> CalledBodies<'a> {
             let Some(inner) = self.body(callee) else {
                 return;
             };
-            let bindings: &[(String, Sv)] = match obj_get(fields, "bindings").map(|b| &**b) {
-                Some(SNode::Obj(bindings)) => bindings,
-                _ => &[],
-            };
+            out.calls.push((node.clone(), bound.clone()));
+            let bindings = bindings_of(fields);
             if out.refused.is_none() {
                 out.refused.clone_from(&inner.refused);
             }
@@ -240,7 +265,23 @@ impl<'a> CalledBodies<'a> {
     }
 }
 
-fn as_name(node: &Sv) -> Option<&String> {
+/// The `bindings` entries of a reference.
+pub(super) fn bindings_of(call: &[(String, Sv)]) -> &[(String, Sv)] {
+    match obj_get(call, "bindings").map(|b| &**b) {
+        Some(SNode::Obj(bindings)) => bindings,
+        _ => &[],
+    }
+}
+
+/// The `params` of a definition.
+pub(super) fn params_of(decl: &[(String, Sv)]) -> HashSet<String> {
+    match obj_get(decl, "params").map(|v| &**v) {
+        Some(SNode::Arr(params)) => params.iter().filter_map(as_name).cloned().collect(),
+        _ => HashSet::new(),
+    }
+}
+
+pub(super) fn as_name(node: &Sv) -> Option<&String> {
     match &**node {
         SNode::Str(s) => Some(s),
         _ => None,
@@ -270,52 +311,62 @@ fn free_leaves(node: &Sv, bound: &HashSet<String>, out: &mut HashSet<String>) {
         extended = bound.union(&own).cloned().collect();
         &extended
     };
-    let children = |v: &Sv, out: &mut HashSet<String>| match &**v {
-        SNode::Arr(items) => items.iter().for_each(|c| free_leaves(c, inner, out)),
-        SNode::Obj(_) | SNode::Str(_) => free_leaves(v, inner, out),
-        _ => {}
-    };
+    for name in join_names(fields) {
+        if !inner.contains(name) {
+            out.insert(name.clone());
+        }
+    }
+    each_child(fields, &mut |child| free_leaves(child, inner, out));
+}
+
+/// Call `f` on each expression the raw operator node `fields` holds.
+pub(super) fn each_child(fields: &[(String, Sv)], f: &mut impl FnMut(&Sv)) {
     for (key, v) in fields {
         match (key.as_str(), &**v) {
-            ("args" | "values" | "lower" | "upper" | "expr" | "filter" | "key", _) => {
-                children(v, out);
-            }
-            ("bindings", SNode::Obj(entries)) => {
-                entries.iter().for_each(|(_, c)| free_leaves(c, inner, out));
-            }
+            (
+                "args" | "values" | "lower" | "upper" | "expr" | "filter" | "key",
+                SNode::Arr(items),
+            ) => items.iter().for_each(&mut *f),
+            ("args" | "values" | "lower" | "upper" | "expr" | "filter" | "key", _) => f(v),
+            ("bindings", SNode::Obj(entries)) => entries.iter().for_each(|(_, c)| f(c)),
             // An entry is an index-set reference (no reads) or a list of bounds.
-            ("ranges", SNode::Obj(entries)) => entries
-                .iter()
-                .filter(|(_, r)| matches!(&**r, SNode::Arr(_)))
-                .for_each(|(_, r)| children(r, out)),
-            ("join", SNode::Arr(clauses)) => {
-                clauses.iter().for_each(|c| join_names(c, inner, out));
+            ("ranges", SNode::Obj(entries)) => {
+                for (_, range) in entries {
+                    if let SNode::Arr(bounds) = &**range {
+                        bounds.iter().for_each(&mut *f);
+                    }
+                }
             }
             _ => {}
         }
     }
 }
 
-/// Add to `out` the names one `join` clause reads: the key columns of its `on`
-/// and the envelope factors of its `overlap`. Its `syms` are binders.
-fn join_names(clause: &Sv, bound: &HashSet<String>, out: &mut HashSet<String>) {
-    let SNode::Obj(clause) = &**clause else {
-        return;
+/// The names the `join` clauses of a raw operator node read: the key columns of
+/// each `on` and the envelope factors of each `overlap`. A clause's `syms` are
+/// binders.
+pub(super) fn join_names(fields: &[(String, Sv)]) -> Vec<&String> {
+    let Some(SNode::Arr(clauses)) = obj_get(fields, "join").map(|v| &**v) else {
+        return Vec::new();
     };
     let mut lists: Vec<&Sv> = Vec::new();
-    if let Some(SNode::Arr(pairs)) = obj_get(clause, "on").map(|v| &**v) {
-        lists.extend(pairs);
-    }
-    if let Some(SNode::Obj(overlap)) = obj_get(clause, "overlap").map(|v| &**v) {
-        lists.extend(obj_get(overlap, "src_env"));
-        lists.extend(obj_get(overlap, "tgt_env"));
-    }
-    for list in lists {
-        if let SNode::Arr(names) = &**list {
-            let names = names.iter().filter_map(as_name);
-            out.extend(names.filter(|n| !bound.contains(*n)).cloned());
+    for clause in clauses {
+        let SNode::Obj(clause) = &**clause else {
+            continue;
+        };
+        if let Some(SNode::Arr(pairs)) = obj_get(clause, "on").map(|v| &**v) {
+            lists.extend(pairs);
+        }
+        if let Some(SNode::Obj(overlap)) = obj_get(clause, "overlap").map(|v| &**v) {
+            lists.extend(obj_get(overlap, "src_env"));
+            lists.extend(obj_get(overlap, "tgt_env"));
         }
     }
+    let names = lists.into_iter().filter_map(|list| match &**list {
+        SNode::Arr(names) => Some(names),
+        _ => None,
+    });
+    names.flatten().filter_map(as_name).collect()
 }
 
 /// The names a component and each of its subsystems declare, by the dotted path

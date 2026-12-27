@@ -1191,11 +1191,12 @@ pub(crate) struct TapeBuilder<'m> {
     discrete_forcing: &'m HashSet<String>,
     forcings: Vec<ForcingRef>,
     forcing_ix: FxHashMap<String, u32>,
-    /// The slot an UNCONDITIONAL load of `forcings[i]` defined, so every later
-    /// read shares it; `forcing_journal` records the insertions of the current
-    /// rule for rollback.
-    forcing_loaded: FxHashMap<u32, LV>,
-    forcing_journal: Vec<u32>,
+    /// The slot the load of `forcings[i]` defined, which every later read
+    /// shares, and whether that load or a later check has latched the entry's
+    /// fault on every path; `forcing_journal` records what the current rule
+    /// replaced, for rollback.
+    forcing_loaded: FxHashMap<u32, (LV, bool)>,
+    forcing_journal: Vec<(u32, Option<(LV, bool)>)>,
     rules: Vec<RuleInfo>,
     /// Parallel to `rules`: the deepest decline reason of each rule that did
     /// not lower. Any `Some` means the build yields no program.
@@ -2307,8 +2308,10 @@ impl<'m> TapeBuilder<'m> {
     /// name.
     ///
     /// One [`Instr::LoadForcing`] per forcing, in the section its cadence
-    /// allows, shared by every later read. A load made inside a conditional
-    /// branch is not shared, since the branch may not run.
+    /// allows, shared by every later read. A read inside a conditional branch
+    /// faults only when the branch runs, so there the load goes ahead of the
+    /// branch (and of the recurrence whose body holds it) and latches nothing,
+    /// and the branch keeps an [`Instr::CheckForcing`].
     fn forcing_read(&mut self, name: &str) -> LResult<Option<LV>> {
         let Some(shape) = self.forcing_shapes.get(name).cloned() else {
             if self.forcing_unsized.contains(name) {
@@ -2328,28 +2331,56 @@ impl<'m> TapeBuilder<'m> {
                 ix
             }
         };
-        if let Some(lv) = self.forcing_loaded.get(&ix) {
-            return Ok(Some(lv.clone()));
-        }
         let cadence = if self.discrete_forcing.contains(name) {
             Cadence::Segment
         } else {
             Cadence::Const
         };
-        let sec = self.placement(cadence);
-        let scalar = shape.is_empty();
-        let out = self.new_slot(&shape, &DimI::from_elem(1, shape.len()), scalar, sec);
-        self.emit(Instr::LoadForcing { forcing: ix, out }, sec);
-        let lv = if scalar {
-            LV::Scalar(out)
-        } else {
-            LV::Arr(out)
+        let conditional = self.in_branch();
+        let held = self.forcing_loaded.get(&ix).cloned();
+        if let Some((lv, true)) = held {
+            return Ok(Some(lv));
+        }
+        let lv = match held {
+            Some((lv, _)) => lv,
+            None => {
+                debug_assert!(
+                    cadence <= self.home,
+                    "a rule reads a later section's forcing"
+                );
+                let sec = cadence.min(self.home);
+                let scalar = shape.is_empty();
+                let out = self.new_slot(&shape, &DimI::from_elem(1, shape.len()), scalar, sec);
+                let load = Instr::LoadForcing {
+                    forcing: ix,
+                    quiet: conditional,
+                    out,
+                };
+                // Past the open branch's buffer: the load runs whether or not
+                // the branch does.
+                self.push_stream(load, crate::precision::active(), sec);
+                let lv = if scalar {
+                    LV::Scalar(out)
+                } else {
+                    LV::Arr(out)
+                };
+                self.set_forcing_loaded(ix, lv.clone(), !conditional);
+                if !conditional {
+                    return Ok(Some(lv));
+                }
+                lv
+            }
         };
-        if !self.in_branch() {
-            self.forcing_loaded.insert(ix, lv.clone());
-            self.forcing_journal.push(ix);
+        self.emit(Instr::CheckForcing { forcing: ix }, self.placement(cadence));
+        if !conditional {
+            self.set_forcing_loaded(ix, lv.clone(), true);
         }
         Ok(Some(lv))
+    }
+
+    fn set_forcing_loaded(&mut self, ix: u32, lv: LV, checked: bool) {
+        let prev = self.forcing_loaded.insert(ix, (lv, checked));
+        self.forcing_journal.push((ix, prev));
     }
 
     // -- scopes / VN ----------------------------------------------------------

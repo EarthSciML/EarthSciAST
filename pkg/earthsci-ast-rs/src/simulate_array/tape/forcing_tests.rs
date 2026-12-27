@@ -633,3 +633,40 @@ fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
     call(9.0, 1, 1.0, 0, 1);
     call(9.0, 3, 3.0, 1, 1);
 }
+
+/// A forcing a conditional read loads and an unconditional read then shares:
+/// one load, and the unconditional read still faults on every path.
+#[test]
+fn an_unconditional_read_after_a_conditional_one_shares_its_load_and_faults() {
+    let n = 4usize;
+    let mut doc = forced_doc(n as i64);
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "+", "args": [
+        {"op": "ifelse", "args": [{"op": ">", "args": ["t", 1.0]},
+            {"op": "index", "args": ["bc", "i"]}, 0.25]},
+        "k"]});
+    let compiled = compile(doc);
+    feed(&compiled, n, 1.0, 0.7);
+    let params = HashMap::new();
+    let param_vec = compiled.debug_resolve_params(&params);
+    let build = || taped(compiled.build_tape_opts(&HashSet::new(), None));
+    let (prog, report) = build();
+    assert!(report.fallbacks.is_empty(), "{report}");
+    assert_eq!(opcount(&prog, "LoadForcing"), 2, "{report}");
+    let mut scratch = scratch_with(&compiled, prog);
+    let state = state_of(n, 1);
+    for t in [0.0, 2.0] {
+        crate::simulate_array::take_const_array_oob();
+        let (oracle, _) = compiled.debug_eval_rhs(&state, t, &params);
+        assert_bits_eq(
+            &fast_dy(&compiled, &mut scratch, &state, t, &param_vec),
+            &oracle,
+            &format!("t {t}"),
+        );
+        assert!(crate::simulate_array::take_const_array_oob().is_none());
+    }
+    // `bc` is read on every path by the tendency.
+    let mut scratch = scratch_with(&compiled, build().0);
+    compiled.forcing_handle().borrow_mut().remove("M.bc");
+    fast_dy(&compiled, &mut scratch, &state, 0.0, &param_vec);
+    assert!(crate::simulate_array::take_const_array_oob().is_some());
+}

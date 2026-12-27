@@ -1,0 +1,55 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_component",
+    "description": "M defines `f`, which sums over `k`. L, mounted in M from a file, declares `k` and passes it to `f` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "A scalar"
+        }
+      },
+      "equations": [],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "subsystems": {
+        "L": {
+          "ref": "./mounted_caller.esm"
+        }
+      }
+    }
+  }
+}

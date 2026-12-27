@@ -840,13 +840,20 @@ jobs:
 
       # The suite's own compiler cache replaces the adapters' from here on.
       - name: Restore Rust compiler cache
-        if: matrix.rust == 'stable'
+        if: matrix.rust == 'stable' || matrix.scaling
         id: compiler-cache
         uses: ./.github/actions/rust-compiler-cache
         with:
           scope: tests
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
           profile: test-builds-wasm-opt0
+
+      # The checks, WASM and native builds together exceed 512 MiB. Writing
+      # early misses evicts the native entries before cargo test reaches them.
+      # Keep restored entries in place unless we can publish a new snapshot.
+      - name: Preserve restored Rust compiler entries
+        if: steps.compiler-cache.outcome == 'success' && (steps.compiler-cache.outputs.hit == 'true' || github.event_name != 'push' || github.ref != 'refs/heads/main')
+        run: echo "SCCACHE_LOCAL_RW_MODE=READ_ONLY" >> "$GITHUB_ENV"
 
       # Registry + git checkouts ONLY -- deliberately NOT `target`.
       #
@@ -1035,12 +1042,6 @@ jobs:
         id: rust-scaling-toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install sccache
-        if: ${{ !cancelled() && steps.rust-scaling-toolchain.outcome == 'success' }}
-        uses: taiki-e/install-action@v2
-        with:
-          tool: sccache
-
       # Cache only the optimized adapter executable. The key covers Cargo
       # build inputs (including the embedded schema and stdlib), the workflow,
       # compiler and runner OS image. Fixtures are read at runtime, so changes
@@ -1087,7 +1088,10 @@ jobs:
         id: rust-scaling-build
         env:
           RUSTFLAGS: -C llvm-args=-align-loops=64
-          RUSTC_WRAPPER: sccache
+          # Use a separate server so the release build always writes to its
+          # own cache, even while the native server is running read-only.
+          SCCACHE_SERVER_PORT: '4227'
+          SCCACHE_LOCAL_RW_MODE: READ_WRITE
           SCCACHE_DIR: ${{ runner.temp }}/earthsci-scaling-sccache
           SCCACHE_CACHE_SIZE: 512M
         # Keep solve enabled as in the sweep so the timed build includes the
