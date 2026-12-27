@@ -1,10 +1,21 @@
 {
-  "description": "Validation warnings for the precision-source fixtures (esm-spec §11.3.3 P8). `warnings` maps a fixture to the `(code, path)` of every entry of the validation result's non-unit `warnings` list, in any order; `unit_warnings` carries none of them. `legacy_version` is an esm version below the §11.3.3 gate: the same document declaring it has declared binary64 precision and draws no warning. All five bindings assert both.",
+  "description": "Validation warnings for the precision-source fixtures (esm-spec §11.3.3 P8). `warnings` maps a fixture to the `(code, path)` of every entry of the validation result's non-unit `warnings` list, in any order; `unit_warnings` carries none of them. `legacy_version` is an esm version below the §11.3.3 gate: the same document declaring it has declared binary64 precision and draws no warning. All five bindings assert both. `derivatives` gives, per fixture and working precision of the root (`unspecified` as the document is written, else `domain.element_type` set to it), every element of the derivative at the start, compared exactly, and `build_errors` the code the build refuses it with; the bindings in `evaluated_by` read them from here, and Julia and Rust pin the same numbers in their own tests.",
   "legacy_version": "2.3.0",
   "warnings": {
     "key_comparison.esm": [
       { "code": "key_precision_unspecified", "path": "/models/M/equations/0/rhs" },
       { "code": "key_precision_unspecified", "path": "/models/M/equations/0/rhs" }
     ]
+  },
+  "evaluated_by": ["python"],
+  "derivatives": {
+    "rounding.esm": {
+      "unspecified": [1.0, 1.0],
+      "Float64": [1.0, 1.0],
+      "Float32": [0.9999999403953552, 0.9999999403953552]
+    }
+  },
+  "build_errors": {
+    "key_comparison.esm": { "Float32": "key_precision_insufficient" }
   }
 }

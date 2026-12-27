@@ -11,7 +11,6 @@ closed.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -44,6 +43,7 @@ from .nodes import (
     ValueType,
     map_operands,
     operands,
+    signed,
 )
 from .result_types import BOOLEAN_OPS, FLOAT_TYPES, result_type
 
@@ -250,9 +250,7 @@ class Builder:
             rules=tuple(rules),
             signature="",
         )
-        # Every part is a frozen dataclass of plain values, and a constant array
-        # shows as its content digest, so equal programs have equal text.
-        return replace(program, signature=hashlib.sha256(repr(program).encode()).hexdigest())
+        return signed(program)
 
 
 def _renumber_constants(block: Block, used: dict[int, int]) -> Block:

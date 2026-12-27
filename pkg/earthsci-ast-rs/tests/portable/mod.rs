@@ -225,9 +225,21 @@ pub const INLINE_TIER_DOCS: &[(&str, &str, &str)] = &[
     ),
     tier_doc!(
         "declared_shape_cover",
+        "definition_operand_of_computed_definition",
+        "conformance/declared_shape_cover/fixtures/definition_operand_of_computed_definition.esm",
+        "DefinitionOperandOfComputedDefinition"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
         "definition_operand_chosen",
         "conformance/declared_shape_cover/fixtures/definition_operand_chosen.esm",
         "DefinitionOperandChosen"
+    ),
+    tier_doc!(
+        "declared_shape_cover",
+        "definition_operand_chosen_in_definition",
+        "conformance/declared_shape_cover/fixtures/definition_operand_chosen_in_definition.esm",
+        "DefinitionOperandChosenInDefinition"
     ),
     tier_doc!(
         "declared_shape_cover",

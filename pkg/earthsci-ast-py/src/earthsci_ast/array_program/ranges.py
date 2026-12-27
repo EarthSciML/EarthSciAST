@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from ..esm_types import ExprNode
-from ..index_ranges import expand_range
+from ..index_ranges import index_values
 from ..simulation_array import _resolve_index_set_shape
 from .expressions import Lowering
 from .nodes import Affine, AxisPosition
@@ -84,7 +84,7 @@ def resolve_range(lowering: Lowering, spec: Any) -> IndexRange:
         return SteppedRange(1, 1, shape[0])
     if not isinstance(spec, Sequence) or not all(type(bound) is int for bound in spec):
         lowering.refuse(f"the range {spec!r} has a bound that is not an integer")
-    count = len(expand_range(list(spec)))
+    count = len(index_values(list(spec)))
     return SteppedRange(spec[0], spec[1] if len(spec) == 3 else 1, count)
 
 

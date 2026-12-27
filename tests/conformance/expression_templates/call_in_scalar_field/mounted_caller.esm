@@ -1,0 +1,56 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_caller",
+    "description": "Calls `total` with a call of its own `which`, and leaves `total` to the component that mounts it (mounted_component.esm)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "L": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "total",
+            "args": [
+              "a",
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "which",
+                "bindings": {}
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "which": {
+          "params": [],
+          "body": "cells"
+        }
+      }
+    }
+  }
+}
