@@ -483,6 +483,12 @@ mutable struct _RhsShared
     const slots::Vector{ForcingSlot}
     const default::ForcingSet
     const factory::_WsFactory
+    # The parameters whose value the build put into the program: slot => value.
+    const fixed::Vector{Pair{Int, Float64}}
+end
+
+function _fixed_slots(params::Vector{ParamSlot}, fixed::Dict{String, Float64})
+    return Pair{Int, Float64}[k => fixed[s.name] for (k, s) in enumerate(params) if haskey(fixed, s.name)]
 end
 
 function _ws_refuse(what)
@@ -836,16 +842,30 @@ end
 )
 
 function _check_parameters(shared::_RhsShared, p, call::AbstractString)
-    p isa AbstractVector || return nothing
+    p isa Union{AbstractVector, NamedTuple} || return nothing
     n = length(shared.params)
-    length(p) == n || throw(
+    p isa AbstractVector && length(p) != n && throw(
         DimensionMismatch(
             "$call: `p` has $(length(p)) elements; the program has $n parameters" *
                 (n == 0 ? "" : " ($(join((s.name for s in shared.params), ", ")))")
         )
     )
+    # A parameter that decided something of the program at its build (an index
+    # set, a join's rows, an array filled at setup) has no other value there.
+    @inbounds for (k, built) in shared.fixed
+        v = _parameter_value(p isa NamedTuple ? p[Symbol(shared.params[k].name)] : p[k])
+        isequal(v, built) || v == built || _refuse_fixed(shared.params[k].name, v, built, call)
+    end
     return nothing
 end
+_parameter_value(x) = x isa Float64 ? x : Float64(x)
+@noinline _refuse_fixed(name, v, built, call) = throw(
+    ArgumentError(
+        "$call: `p` gives '$name' the value $v, but this program was built with $built and the " *
+            "build read it (it decides an index set, the rows of a join or an array filled at " *
+            "setup); build the problem again with that value, `esm_problem(…; p = Dict(\"$name\" => $v))`"
+    )
+)
 
 # Load `fs` into the workspace when it is not the set the workspace holds: the
 # one copy per (workspace, set), never one per call.
@@ -1113,7 +1133,9 @@ function _program_shared(seed::_ProgramSeed, p, pa, f!, n::Int, cap::_WsCapture)
         slots, Vector{Float64}[vec(copy(a)) for a in bufs],
         _next_set_epoch()
     )
-    return _RhsShared(params, slots, default, _ws_factory(f!, n, cap, slots, bufs))
+    return _RhsShared(
+        params, slots, default, _ws_factory(f!, n, cap, slots, bufs), _fixed_slots(params, cap.fixed)
+    )
 end
 
 # A derived program's: its parent's signatures and default set, and a factory
@@ -1129,7 +1151,8 @@ _derived_shared(
     _ws_factory(
         f!, n, cap, parent.slots, _slot_buffers(parent.slots, pa),
         lane_bufs, geo_bufs, lepoch
-    )
+    ),
+    union(parent.fixed, _fixed_slots(parent.params, cap.fixed))
 )
 
 # Re-lower a program's recorded front-door product under `spec`, under the
@@ -1412,7 +1435,7 @@ function _current_program(b::_ProblemBuild, live::AbstractDict)
         cur = RhsProgram(
             prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.flat,
             prog.front, prog.f!, prog.internal, prog.shapes, prog.layout, prog.maps,
-            _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory),
+            _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory, sh.fixed),
             prog.memo, prog.passes
         )
         b.program[] = cur

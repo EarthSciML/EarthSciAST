@@ -5,7 +5,7 @@
     "authors": [
       "EarthSciAST test suite"
     ],
-    "description": "Applications whose expansion is a bare name (esm-spec §9.6.11): id(p) = p, over x on [lev]. An equation's whole right-hand side (y), an operand (z), nested (twice, via), replicated over a declared shape (field), a field initial condition (c), a dropped binding (picked), a body whose bare name is no parameter (free) a component mounted from another file (Leaf), a derivative (u) and a loop symbol of an indexed left-hand side (level). plain = x and doubled = x + x apply nothing and stay as written."
+    "description": "Applications whose expansion is a bare name (esm-spec §9.6.11): id(p) = p, over x on [lev]. An equation's whole right-hand side (y), an operand (z), nested (twice, via), replicated over a declared shape (field), a field initial condition (c), a dropped binding (picked), a body whose bare name is no parameter (free) a component mounted from another file (Mounted), a derivative (u) and a loop symbol of an indexed left-hand side (level). plain = x and doubled = x + x apply nothing and stay as written."
   },
   "index_sets": {
     "lev": {
@@ -312,7 +312,7 @@
         }
       ]
     },
-    "Leaf": {
+    "Mounted": {
       "ref": "./bare_name_leaf.esm"
     }
   }

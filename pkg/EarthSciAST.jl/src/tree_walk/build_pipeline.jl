@@ -186,8 +186,9 @@ function _build_lower_and_classify(
     setdiff!(fill_only_vars, mat_array_vars)
     union!(mat_array_vars, fill_only_vars)
 
+    published_vars = setdiff(geo.published_vars, geo.setup_vars, discrete_vars, recur_vars)
     return _VariableClasses(
-        equations, folded_array_obs, geo.setup_vars, geo.defs, geom_inline_vars,
+        equations, folded_array_obs, geo.setup_vars, geo.defs, published_vars, geom_inline_vars,
         array_inline_vars, discrete_vars, const_obs_vars, const_obs_arrays,
         mat_array_vars, gated_geom_vars, fill_only_vars
     )
@@ -210,6 +211,10 @@ function _build_partition_and_materialize(
         # below (`_materialize_geometry_setup`, the `ic` evaluation) record the
         # names they resolve, which is what makes a parameter STRUCTURAL.
         param_reads::Union{Nothing, Set{String}} = nothing,
+        # The reads that decide the initial state alone.
+        ic_reads::Union{Nothing, Set{String}} = param_reads,
+        # Given the values of `cls.published_vars` at the build's parameters.
+        published::Union{Nothing, Dict{String, Array{Float64}}} = nothing,
         # The start of the run and the sampler of the data-fed parameters'
         # values there (`_start_sampler`), which the `ic` right-hand sides
         # read (esm-spec §11.4.2).
@@ -246,16 +251,23 @@ function _build_partition_and_materialize(
     # Materialize the per-pair-area / A_ij setup arrays into const arrays BEFORE
     # index-set ranges are resolved.
     geom_setup_arrays = Dict{String, AbstractArray{Float64}}()
+    fill_setup(names, known) = _materialize_geometry_setup(
+        names, cls.geom_defs, model, const_arrays, index_sets, derived_extents;
+        vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
+        const_obs_arrays = known, const_array_boundaries = const_array_boundaries
+    )
     if !isempty(cls.geom_setup_vars)
         _note_host_arithmetic!("the setup-time arrays " * join(sort!(collect(cls.geom_setup_vars)), ", "))
         geom_setup_arrays = _with_param_reads(param_reads) do
-            _materialize_geometry_setup(
-                cls.geom_setup_vars,
-                cls.geom_defs, model, const_arrays, index_sets, derived_extents;
-                vi_maps = vi_maps.maps, param_overrides = parameter_overrides,
-                const_obs_arrays = cls.const_obs_arrays,
-                const_array_boundaries = const_array_boundaries
-            )
+            fill_setup(cls.geom_setup_vars, cls.const_obs_arrays)
+        end
+    end
+    # For the record alone: outside the sink of the parameter reads, and not in
+    # `geom_setup_arrays`, so nothing the build makes reads these.
+    if published !== nothing && !isempty(cls.published_vars)
+        known = merge(Dict{String, AbstractArray{Float64}}(cls.const_obs_arrays), geom_setup_arrays)
+        for (n, arr) in fill_setup(cls.published_vars, known)
+            published[n] = _float64_array(arr)
         end
     end
     # Geometry-setup vars (per-pair area / A_ij / their bin buffers) are
@@ -316,11 +328,13 @@ function _build_partition_and_materialize(
                     ode_equations, index_sets, vi_maps,
                     join_key_arrays, join_var_shapes, join_obs_defs, derived_extents
                 ),
-                _resolve_join_gates(
-                    ic_seeds,
-                    index_sets, vi_maps, join_key_arrays,
-                    join_var_shapes, join_obs_defs, derived_extents
-                ),
+                _with_param_reads(ic_reads) do
+                    _resolve_join_gates(
+                        ic_seeds,
+                        index_sets, vi_maps, join_key_arrays,
+                        join_var_shapes, join_obs_defs, derived_extents
+                    )
+                end,
             )
         end
     end
@@ -413,7 +427,7 @@ function _build_partition_and_materialize(
             nothing, nothing, _EMPTY_IC_SYSTEM
         )
     end
-    ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(param_reads) do
+    ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(ic_reads) do
         plan = _ic_plan(
             model, scalar_ics, raw_field_ics;
             param_scope = param_scope, base_arrays = join_key_arrays,
@@ -465,9 +479,9 @@ end
 function _build_state_layout(
         model::Model, cls::_VariableClasses, parts::_EquationPartition;
         initial_conditions::AbstractDict, index_sets::AbstractDict, const_arrays::AbstractDict, vi_vars::Set{String},
-        # Build-time parameter-read sink (see `_record_param_read`): the field-ic fold
-        # below is the fourth build-time consumer of the parameter scope.
-        param_reads::Union{Nothing, Set{String}} = nothing,
+        # Build-time parameter-read sink (see `_record_param_read`) of the field-ic
+        # fold below, a build-time consumer of the parameter scope.
+        ic_reads::Union{Nothing, Set{String}} = nothing,
         # Filled with the slots nothing gave a starting value (`_build_u0`).
         unvalued::Union{Nothing, Vector{Int}} = nothing
     )
@@ -533,7 +547,7 @@ function _build_state_layout(
     # cells, are evaluated over its lane-shaped blocks.
     own_u0 = _range_initial_state(_range_spec_now())
     u0 = if own_u0
-        fold_fields! = set -> _with_param_reads(param_reads) do
+        fold_fields! = set -> _with_param_reads(ic_reads) do
             _fold_field_ics!(
                 set, parts.field_ics, array_cells, var_map,
                 parts.ic_start.scalars,
@@ -1611,7 +1625,10 @@ function _build_evaluator_impl_inner(
 
     # The build-time parameter-read sink: continued from the front door (which
     # already recorded binning-coordinate derivation + value invention) or fresh.
+    # What the initial state reads is kept apart: another value of it moves the
+    # initial state, not the right-hand side.
     param_reads = _param_reads === nothing ? Set{String}() : _param_reads
+    ic_reads = Set{String}()
 
     # ---- Phase 2: ODE partition + setup materialization + equation rewrites ----
     parts = _build_partition_and_materialize(
@@ -1620,7 +1637,8 @@ function _build_evaluator_impl_inner(
         const_array_boundaries = const_array_boundaries,
         param_arrays = param_arrays, parameter_overrides = parameter_overrides, vi_vars = _vi_vars,
         vi_extents = _vi_extents, vi_maps = _vi_maps,
-        param_reads = param_reads,
+        param_reads = param_reads, ic_reads = ic_reads,
+        published = products === nothing ? nothing : products.setup_arrays,
         ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
         ic_sample = _ic_sample
     )
@@ -1653,7 +1671,7 @@ function _build_evaluator_impl_inner(
     layout = _build_state_layout(
         model, cls, parts;
         initial_conditions = initial_conditions, index_sets = index_sets, const_arrays = ic_const_arrays,
-        vi_vars = _vi_vars, param_reads = param_reads,
+        vi_vars = _vi_vars, ic_reads = ic_reads,
         unvalued = products === nothing ? nothing : empty!(products.unvalued_slots)
     )
 
@@ -1678,9 +1696,12 @@ function _build_evaluator_impl_inner(
     # ---- The parameter partition ----
     # Every build-time consumer has now run, so the read set is complete.
     # Published to whichever sinks the caller supplied; never changes the build.
+    for n in param_reads
+        haskey(parts.param_scope, n) && _range_note_fixed!(n, parts.param_scope[n])
+    end
     if _param_classes !== nothing || products !== nothing
         classes = _classify_parameters(
-            model, parts.param_names, param_reads,
+            model, parts.param_names, union(param_reads, ic_reads),
             const_arrays, param_arrays
         )
         if _param_classes !== nothing

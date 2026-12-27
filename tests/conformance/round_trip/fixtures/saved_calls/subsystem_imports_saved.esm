@@ -1,0 +1,179 @@
+{
+  "esm": "2.6.0",
+  "index_sets": {
+    "inner.cells": {
+      "kind": "interval",
+      "size": 4
+    },
+    "sink_cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "metadata": {
+    "description": "esm-spec \u00a79.7.2: an inline subsystem imports definitions for its own equations, at any depth, exactly as a component does. Sink binds N = 3 and renames `cells`, so `g` is 2 * F_in, `h` is 2 * F_in through the operator `twice` and `n` is 3 * F_in. Sink.Inner imports the same file with N = 4 under a prefix, so its `n` is 4 * a. Both index sets join the document's registry.",
+    "name": "own_equations"
+  },
+  "models": {
+    "Asm": {
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": 1
+        }
+      ],
+      "operators": {
+        "inner.times_n": {
+          "body": {
+            "args": [
+              "x",
+              4
+            ],
+            "op": "*"
+          },
+          "defines": "times_n",
+          "params": [
+            "x"
+          ],
+          "reference_only": true
+        },
+        "scale_by": {
+          "body": {
+            "args": [
+              "x",
+              "c"
+            ],
+            "op": "*"
+          },
+          "defines": "scale_by",
+          "params": [
+            "x",
+            "c"
+          ],
+          "reference_only": true
+        },
+        "times_n": {
+          "body": {
+            "args": [
+              "x",
+              3
+            ],
+            "op": "*"
+          },
+          "defines": "times_n",
+          "params": [
+            "x"
+          ],
+          "reference_only": true
+        },
+        "twice": {
+          "body": {
+            "args": [
+              2,
+              "x"
+            ],
+            "op": "*"
+          },
+          "defines": "twice",
+          "params": [
+            "x"
+          ],
+          "reference_only": true
+        }
+      },
+      "subsystems": {
+        "Sink": {
+          "equations": [
+            {
+              "lhs": "g",
+              "rhs": {
+                "args": [],
+                "bindings": {
+                  "c": 2,
+                  "x": "F_in"
+                },
+                "name": "scale_by",
+                "op": "apply_operator"
+              }
+            },
+            {
+              "lhs": "h",
+              "rhs": {
+                "args": [],
+                "bindings": {
+                  "x": "F_in"
+                },
+                "name": "twice",
+                "op": "apply_operator"
+              }
+            },
+            {
+              "lhs": "n",
+              "rhs": {
+                "args": [],
+                "bindings": {
+                  "x": "F_in"
+                },
+                "name": "times_n",
+                "op": "apply_operator"
+              }
+            }
+          ],
+          "subsystems": {
+            "Inner": {
+              "equations": [
+                {
+                  "lhs": "n",
+                  "rhs": {
+                    "args": [],
+                    "bindings": {
+                      "x": "a"
+                    },
+                    "name": "inner.times_n",
+                    "op": "apply_operator"
+                  }
+                }
+              ],
+              "variables": {
+                "a": {
+                  "default": 5,
+                  "type": "parameter",
+                  "units": "1"
+                },
+                "n": {
+                  "type": "unknown",
+                  "units": "1"
+                }
+              }
+            }
+          },
+          "variables": {
+            "F_in": {
+              "default": 3,
+              "type": "parameter",
+              "units": "1"
+            },
+            "g": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "h": {
+              "type": "unknown",
+              "units": "1"
+            },
+            "n": {
+              "type": "unknown",
+              "units": "1"
+            }
+          }
+        }
+      },
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

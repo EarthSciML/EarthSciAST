@@ -1667,7 +1667,7 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
     e isa OpExpr || return true
     # A whole array literal needs the array view. Indexed literals are
     # handled by the index branch without walking the base as a scalar.
-    e.op == "const" && e.value isa AbstractVector && return false
+    _as_array_literal(e) === nothing || return false
     if _tpl_is_call(e)
         inner = _tpl_call_info(tt, e.name)
         inner === nothing && return false
@@ -1738,8 +1738,6 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         # The body is evaluated once per term; a range may be empty.
         return _tpl_call_walk!(tt, e.expr_body, true, info)
     end
-    # A whole array literal needs a view so the caller can place its axes.
-    _as_array_literal(e) === nothing || return false
     (e.op in _TPL_CALL_OPS && _tpl_structless(e)) || return false
     isempty(_bound_symbols(e)) || return false
     for (j, a) in enumerate(e.args)
