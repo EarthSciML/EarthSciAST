@@ -40,6 +40,7 @@ does not read.
 | `imported_transform_application` | `fixtures/imported_transform_application.esm` | The same transforms, brought in by a `coupling_import` (esm-spec §10.10.3). |
 | `mounted_transform_application` | `fixtures/mounted_transform_application.esm` | The same for a receiver mounted from another file, whose definitions the transforms name (esm-spec §10.4), one of them with an argument its body never reads. |
 | `faq_beside_application` | `fixtures/faq_beside_application.esm` | An array-valued `faq` as an operand beside an application is read at the cell like a bare array: `y = id(x) + faq{i}(2*v[i])` becomes `y = faq{l}(x[l] + (faq{i}(2*v[i]))[l])`. |
+| `written_out_application` | `fixtures/written_out_application.esm` | Calls that flattening writes out as their expansion, because no one spelling of an argument serves every place the body puts it (esm-libraries-spec §4.7.5 step 2): `lev` is an array and the index set it is over, and `q` is a scalar and a loop symbol of the body. Whether one is elementwise is decided as on its reference (esm-spec §9.6.11). An array that the definition computes over an argument it reads whole makes no call elementwise, so the calls from `whole` to `loop_symbol`, the derivative and the initial condition of `u` stay as written; `own_array`, `total`, `nested_total`, `array_argument` and `beside_application` are lifted. Its inline tests give every element, and also run in the `template_array_args` tier. |
 
 ## The golden form
 

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! earthsci-compiler-agreement-adapter-rust --manifest <manifest.json> \
-//!     --output <out.json> --compiler <interpreter|native|xla|mtk|sympy>
+//!     --output <out.json> --compiler <interpreter|native|xla|mtk|sympy|jax>
 //! ```
 //!
 //! Discovered by the runner via `$EARTHSCI_COMPILER_AGREEMENT_ADAPTER_RUST` or

@@ -376,8 +376,8 @@ with no heavy external dependencies** — the codegen a binding already carries,
 its own tape, its own vectorized array library — which is exactly why it is the
 default: it is the one member that is both fast and always available. The
 remaining members are **specialty compilers**, each special in one of two ways:
-`sympy` and `mtk` work only for some documents, and `xla` requires a heavy
-external dependency to exist at all. A binding MUST NOT make `native` depend on
+`sympy` and `mtk` work only for some documents, and `xla` and `jax` require a
+heavy external dependency to exist at all. A binding MUST NOT make `native` depend on
 something a caller has to install, and MUST NOT make `interpreter` fast at the
 cost of sharing machinery with the compilers it checks.
 
@@ -557,7 +557,7 @@ among them by inspecting the document, silently. **`compiler` makes the choice
 the caller's and the outcome readable.**
 
 **The vocabulary is closed**, and the same in every binding:
-`interpreter`, `native`, `xla`, `mtk`, `sympy`. `API_SPEC.md` §5.8 carries the
+`interpreter`, `native`, `xla`, `mtk`, `sympy`, `jax`. `API_SPEC.md` §5.8 carries the
 per-binding spelling and the per-binding coverage table; this section states
 what each value MEANS, which is the part a binding must not reinterpret.
 
@@ -609,6 +609,18 @@ what each value MEANS, which is the part a binding must not reinterpret.
   documents.* A lambdified SymPy **scalar** right-hand side. It refuses array
   documents, and it refuses an algebraic constraint it cannot solve rather than
   dropping the equation.
+- **`jax`** — *a specialty compiler, and the kind that needs a heavy external
+  dependency.* A right-hand side compiled through JAX, offered by the Python
+  binding only. As for `xla`, its availability is a property of the
+  installation and the process, not of the document: without JAX, on a Python
+  older than 3.12, or with JAX's 64-bit mode off, the binding answers
+  `compiler_unavailable` naming what is missing. Naming it changes how the
+  right-hand side is evaluated, not who integrates it: `solve` runs the same
+  host integrator as the binding's other compilers, unless the caller names
+  another. Its results agree with the
+  other compilers' within a tolerance and not to the bit
+  (`CONFORMANCE_SPEC.md` §5.38.2). It is meant to cover what `native` covers,
+  so a refusal of anything else is a gap to close.
 
 **The default is `native`, and it is strict.** A binding MUST build under
 `native` when no compiler is named. It MUST NOT choose `interpreter`, or any
@@ -673,8 +685,8 @@ document, which is a defect.
 
 #### 2.5.11 Range-restricted right-hand sides
 
-A Problem's right-hand side covers the whole model over the whole domain. Julia
-and Rust also expose it as a program value, `rhs_program(prob)`, from which a
+A Problem's right-hand side covers the whole model over the whole domain. Julia,
+Rust and Python also expose it as a program value, `rhs_program(prob)`, from which a
 caller derives one operator's program by provenance (`select(prog; writes,
 terms)`, a rewrite of the flattened system keyed by the per-term origins of
 §4.7.5), asks how far its owned output reaches into each state along a
@@ -683,13 +695,13 @@ from an extended local array (`restrict`; Rust `tile`), or evaluates it over a
 run-time list of cells or columns (`lanes`), or evaluates it at a run-time list
 of cells in its own whole-domain layout, writing only those cells
 (`cell_program`). Index space stays global, and each restricted evaluation is
-bitwise the selected program's whole-domain evaluation. A lane program reads
+bitwise the selected program's whole-domain evaluation (under `jax`, within the
+tolerances of `CONFORMANCE_SPEC.md` §5.38.2). A lane program reads
 an operator reference (§9.6.4) through its body and never expands it. The surface, the selection rules, the tile and lane semantics, the
 layouts and the four `range_*` diagnostics are normative in `API_SPEC.md` §5.8,
 "Range-restricted right-hand sides"; `CONFORMANCE_SPEC.md` §5.50 is the gate.
-Tiles, lanes and cell programs require `compiler = native` and are refused with
-`compiler_unavailable` under any other. Python exports the entry points and
-raises `compiler_unavailable` from each.
+Tiles, lanes and cell programs require `compiler = native`, in Python
+`compiler = jax`, and are refused with `compiler_unavailable` under any other.
 
 #### 2.5.12 The public right-hand side
 
@@ -705,9 +717,9 @@ A construction option, `runtime_array_parameters`, makes shaped parameters
 (all of them, or only the named ones) run-time forcing-set inputs instead of
 baked constants. The surface and the
 semantics are normative in `API_SPEC.md` §5.8, "The public right-hand side";
-`CONFORMANCE_SPEC.md` §5.51 is the gate. Python exports `rhs_program`,
-`forcing_set` and `default_forcing_set`, and raises `compiler_unavailable` from
-each.
+`CONFORMANCE_SPEC.md` §5.51 is the gate. Python implements it under
+`compiler = jax`, where a program is a pure function and has no workspace, and
+raises `compiler_unavailable` under its other compilers.
 
 #### 2.5.13 Strip and expose
 
@@ -717,7 +729,7 @@ because running the model without the construct reports a number the document
 does not describe. An external integrator that runs those constructs ITSELF
 needs them handed over instead. `esm_problem` therefore takes `strip`, a set of
 construct classes drawn from `continuous_events`, `discrete_events`,
-`parameter_updates` and `algebraic`; empty is the default and changes nothing.
+`parameter_updates`, `algebraic` and `initialization`; empty is the default and changes nothing.
 For each class the caller names, the build removes the class's constructs from
 what it lowers, compiles the rest, and returns them as one structured object,
 `stripped(prob)`, flattened and fully namespaced. Algebraic unknowns leave the
@@ -737,8 +749,9 @@ JSON, the kernel spec, the ABI and the three diagnostics
 (`stripped_problem_not_solvable`, `kernel_output_unresolved`,
 `affect_reads_post_value`) are normative in `API_SPEC.md` §5.8, "Strip and
 expose"; `CONFORMANCE_SPEC.md` §5.57 is the gate. Julia and Rust implement all of
-it under `compiler = native` and `interpreter`. Python implements `strip` and
-`stripped` in full and raises `compiler_unavailable` from `compile_kernels`.
+it under `compiler = native` and `interpreter`, and Python under `jax`. Python's
+`native` and `interpreter` implement `strip` and `stripped` and raise
+`compiler_unavailable` from `compile_kernels`.
 
 #### 2.5.14 Optimization passes
 
@@ -3087,9 +3100,9 @@ faster["Box.T_air"][-1]   # 2097.5
 
 **Inputs.** `esm_problem` takes a path, a decoded `dict`, an `EsmFile` or a `FlattenedSystem`. `p` and `u0` accept dot-namespaced names (`"Box.k"`) or bare names (`"k"`). A key that names no single parameter or state is an error, not a silently ignored binding (esm-spec §6.6.2). A state with no `u0` entry falls back to its `ic` equation, then its declared default. The other keywords (`providers`, `metaparameters`, `callback`, `compiler`, ...) are as in §2.5.2.
 
-**Solving.** `alg` is a SciPy `solve_ivp` method name and defaults to `"LSODA"`. `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
+**Solving.** `alg` is a SciPy `solve_ivp` method name, and `None`, the default, means `"LSODA"`. `backend` names another integrator, as a function or an installed package, for a Problem built with `compiler="jax"`; `alg` is then that integrator's (API_SPEC.md §3). `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
 
-**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
+**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"jax"` compiles the right-hand side through JAX, while `solve` still integrates on the host with SciPy unless a `backend` is named; a rule it cannot lower raises `compiler_refused_rule` at construction. It needs Python 3.12 or newer, the `jax` extra, and JAX's 64-bit mode (`JAX_ENABLE_X64=1`, or `jax.config.update("jax_enable_x64", True)` before the Problem is built), and raises `CompilerUnavailableError` without them. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
 
 **What is refused.** Every refusal happens at construction, not mid-run:
 

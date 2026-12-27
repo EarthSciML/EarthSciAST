@@ -62,7 +62,7 @@ mod chain;
 mod fused;
 mod interp;
 mod kernels;
-pub(super) use kernels::COUNT_SCAN_MAX;
+pub(super) use kernels::{COUNT_SCAN_MAX, gather_strides};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod body_split_tests;
 mod lane_fold;
@@ -84,8 +84,12 @@ pub(crate) use probe::SelectProbe;
 mod regfile;
 mod resolve;
 mod rows;
+mod short;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
+pub(crate) use short::ShortCode;
+#[cfg(test)]
+pub(super) use short::{take_short_groups, without_short_groups};
 #[cfg(test)]
 mod simd_tests;
 

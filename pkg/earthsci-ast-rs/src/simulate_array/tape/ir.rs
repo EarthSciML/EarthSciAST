@@ -2276,6 +2276,10 @@ pub(crate) struct FusedSpec {
     /// outer span before the spans it holds. An executor that ignores them
     /// computes every span, with the same bits.
     pub skips: Vec<MicroSkip>,
+    /// The micro-ops for a small box ([`super::exec::ShortCode`]),
+    /// worked out when the group first runs; `None` inside when its box is
+    /// larger.
+    pub short: std::sync::OnceLock<Option<super::exec::ShortCode>>,
 }
 
 /// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).
@@ -3929,6 +3933,8 @@ impl ProgramTables {
 
 /// The compiled tape program.
 pub(crate) struct TapeProgram {
+    /// Scalar parameters used to build join matches, retained for RHS validation.
+    pub baked_params: rustc_hash::FxHashMap<String, f64>,
     /// All instructions: CONST section, then SEGMENT, then CONTINUOUS.
     pub instrs: Vec<Instr>,
     /// Per instruction, the precision its kernels run at (esm-spec §11.3.1):

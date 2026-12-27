@@ -1,19 +1,25 @@
 /**
- * The free names of definition bodies that a loop around a call captures
- * (esm-spec §9.6.3 constraint 5, "Captured names").
+ * What the body of a called definition does with the call (esm-spec §9.6.3
+ * constraint 5): the two uses that are refused.
  *
- * A name a body spells that is neither a parameter nor a loop symbol the body
- * binds is read in the component where the call stands. When that component
- * declares it, and a node around the call binds it as a loop symbol, the
- * expansion would read the loop index where the body names the variable. Such a
- * document is refused with `operator_free_name_captured`. A free name that is
- * not declared is the loop index of the caller, which a body may read.
+ * "Captured names". A name a body spells that is neither a parameter nor a loop
+ * symbol the body binds is read in the component where the call stands. When
+ * that component declares it, and a node around the call binds it as a loop
+ * symbol, the expansion would read the loop index where the body names the
+ * variable. Such a document is refused with `operator_free_name_captured`. A
+ * free name that is not declared is the loop index of the caller, which a body
+ * may read.
+ *
+ * "Calls in scalar fields". A parameter fills a scalar field when the body
+ * spells it there, or passes it on to a parameter that does. A call bound to it
+ * is refused with `operator_field_bound_to_call`: the field takes a literal, and
+ * a call is none, even one whose body is just a name.
  */
 
 import { ERROR_CODES } from './errors.js'
 import { freeLeaves } from './flatten-template-registry.js'
 import { compareUtf8 } from './json-rewrite.js'
-import { EsmMachineryError } from './lower-expression-templates.js'
+import { EsmMachineryError, structuralParams } from './lower-expression-templates.js'
 import { isObject } from './object-utils.js'
 import { NO_LOOPS, visitInLoops } from './operator-definitions.js'
 
@@ -27,21 +33,39 @@ interface CalledReads {
    * `undefined` when the loop has the name itself.
    */
   captured: Map<string, { loop: string | undefined; name: string; definition: string }>
+  /** The parameters of the body the tree is that fill a scalar field. */
+  fields: Set<string>
 }
 
-/** Checks the calls that `definitions`, one component's registry, resolve. */
-export class CapturedNames {
+/** Checks the calls that `definitions`, the registry of the component `owner`, resolve. */
+export class CalledBodies {
   /** What each definition's body reads, computed once. */
   private readonly bodies = new Map<string, CalledReads>()
 
-  constructor(private readonly definitions: Record<string, unknown>) {}
+  constructor(
+    private readonly definitions: Record<string, unknown>,
+    private readonly owner: string,
+    private readonly fieldsOnly = false,
+  ) {}
+
+  /**
+   * Refuse a call in the body of any definition, called or not, that is bound to
+   * a parameter which fills a scalar field.
+   */
+  checkDefinitions(): void {
+    const fields = new CalledBodies(this.definitions, this.owner, true)
+    for (const [name, decl] of Object.entries(this.definitions)) {
+      if (isObject(decl)) fields.body(name, decl)
+    }
+  }
 
   /**
    * Refuse `tree`, an expression or a field of a component that declares
-   * `declared`, when a loop captures a declared name.
+   * `declared`, when a loop captures a declared name, or when a call is bound to
+   * a parameter which fills a scalar field.
    */
   check(tree: unknown, declared: ReadonlySet<string>, scope: string): void {
-    const [hit] = [...this.scan(tree, new Set()).captured.values()]
+    const [hit] = [...this.scan(tree, new Set(), scope).captured.values()]
       .filter(({ loop, name }) => loop === undefined && declared.has(name))
       .sort((a, b) => compareUtf8(a.name, b.name))
     if (hit === undefined) return
@@ -58,20 +82,23 @@ export class CapturedNames {
     const known = this.bodies.get(name)
     if (known !== undefined) return known
     const params = new Set((decl.params as string[] | undefined) ?? [])
-    const reads = this.scan(decl.body, params)
-    const leaves = new Set<string>()
-    freeLeaves(decl.body, NO_LOOPS, leaves)
-    for (const n of leaves) if (!params.has(n) && !n.includes('.')) reads.free.set(n, name)
+    const reads = this.scan(decl.body, params, `${this.owner}.operators.${name}`)
+    for (const p of structuralParams(decl.body, params, false)) reads.fields.add(p)
+    if (!this.fieldsOnly) {
+      const leaves = new Set<string>()
+      freeLeaves(decl.body, NO_LOOPS, leaves)
+      for (const n of leaves) if (!params.has(n) && !n.includes('.')) reads.free.set(n, name)
+    }
     this.bodies.set(name, reads)
     return reads
   }
 
   /**
    * What the references in `tree`, a body with `params` or a component's field,
-   * read through the definitions they name.
+   * read through the definitions they name. `scope` names the tree in a refusal.
    */
-  private scan(tree: unknown, params: Set<string>): CalledReads {
-    const out: CalledReads = { free: new Map(), captured: new Map() }
+  private scan(tree: unknown, params: Set<string>, scope: string): CalledReads {
+    const out: CalledReads = { free: new Map(), captured: new Map(), fields: new Set() }
     const capture = (loop: string | undefined, name: string, definition: string): void => {
       const key = JSON.stringify([loop, name])
       if (!out.captured.has(key)) out.captured.set(key, { loop, name, definition })
@@ -82,6 +109,19 @@ export class CapturedNames {
       const decl = Object.hasOwn(this.definitions, n.name) ? this.definitions[n.name] : undefined
       if (!isObject(decl)) return
       const inner = this.body(n.name, decl)
+      const bindings = isObject(n.bindings) ? n.bindings : {}
+      for (const [param, given] of Object.entries(bindings)) {
+        if (!inner.fields.has(param)) continue
+        if (isObject(given) && given.op === 'apply_operator') {
+          throw new EsmMachineryError(
+            ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
+            `${scope}: a call of '${String(given.name)}' is bound to the parameter '${param}' of ` +
+              `definition '${n.name}', which fills a scalar field, where only a literal may stand. ` +
+              `Write the literal in place of the call (esm-spec §9.6.3 constraint 5)`,
+          )
+        }
+        if (typeof given === 'string' && params.has(given)) out.fields.add(given)
+      }
       const loopParams = [...bound].filter((s) => params.has(s))
       for (const [name, definition] of inner.free) {
         if (bound.has(name) && !params.has(name)) capture(undefined, name, definition)
@@ -93,7 +133,7 @@ export class CapturedNames {
           capture(undefined, name, definition)
           continue
         }
-        const given = isObject(n.bindings) ? n.bindings[loop] : undefined
+        const given = bindings[loop]
         if (typeof given !== 'string') continue
         if (params.has(given)) capture(given, name, definition)
         else if (given === name) capture(undefined, name, definition)

@@ -140,21 +140,22 @@ def test_load_errors_by_code(case, fixture, error):
     assert _code(lambda: load_path(_p(case, fixture))) == want
 
 
-def test_a_loop_may_not_capture_a_variable_a_called_body_reads():
-    """esm-spec §9.6.3 constraint 5, "Captured names"."""
-    with open(_p("captured_free_name", "expected.json"), encoding="utf-8") as f:
+@pytest.mark.parametrize("case", ["captured_free_name", "call_in_scalar_field"])
+def test_calls_refused_for_what_the_called_body_does(case):
+    """esm-spec §9.6.3 constraint 5, "Captured names" and "Calls in scalar fields"."""
+    with open(_p(case, "expected.json"), encoding="utf-8") as f:
         want = json.load(f)
     for name in want["load_refuses"]:
-        path = _p("captured_free_name", name)
+        path = _p(case, name)
         assert _code(lambda path=path: load_path(path)) == want["code"], name
         report = validate_path(path)
         assert not report.is_valid, name
         assert any(want["code"] in e.message for e in report.schema_errors), name
     for name in want["flatten_refuses"]:
-        file = load_path(_p("captured_free_name", name))
+        file = load_path(_p(case, name))
         assert _code(lambda file=file: flatten(file)) == want["code"], name
     for name in want["valid"]:
-        flatten(load_path(_p("captured_free_name", name)))
+        flatten(load_path(_p(case, name)))
 
 
 def test_defines_core_op_names_the_definition_and_the_core_op():

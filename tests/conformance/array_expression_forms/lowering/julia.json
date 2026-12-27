@@ -664,7 +664,7 @@
             "n_mat_array_cells": 1,
             "n_mat_array_obs": 1,
             "n_mat_levels": 1,
-            "n_obs_inlined": 6
+            "n_obs_inlined": 7
           }
         },
         "tests": [
@@ -885,7 +885,8 @@
             "array_contraction_codegen": 4,
             "classmerge_round1_merge": 1,
             "codegen_kernel": 2,
-            "scalar_codegen": 1
+            "scalar_codegen": 1,
+            "state_gather_in_range": 1
           },
           "kernels": {
             "box of rank 2": 1,
