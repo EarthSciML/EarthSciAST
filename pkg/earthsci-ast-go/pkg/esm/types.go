@@ -377,7 +377,9 @@ const (
 
 // Model represents an ODE system
 type Model struct {
-	Reference        *Reference               `json:"reference,omitempty"`
+	Reference *Reference `json:"reference,omitempty"`
+	// Placeholder is an operator model's declaration of `_var` (esm-spec §6.4).
+	Placeholder      *Placeholder             `json:"placeholder,omitempty"`
 	Variables        map[string]ModelVariable `json:"variables"`
 	Equations        []Equation               `json:"equations"`
 	DiscreteEvents   []DiscreteEvent          `json:"discrete_events,omitempty"`

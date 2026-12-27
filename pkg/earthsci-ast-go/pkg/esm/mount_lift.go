@@ -222,6 +222,63 @@ type mountLift struct {
 	shapes    mountLiftVariables
 	indexSets map[string]any
 	label     string
+	// stored is for an operator model's equations read for one state (esm-spec
+	// §6.4, "Axes of `_var`"): the axes of each name that has some of `axes`, in
+	// the order its array has them. Every other name is read on its own axes. It
+	// is nil in a mounted component, whose variables all have the axes in front.
+	stored map[string][]string
+	// foreign is those of stored that another component declares. A gather of
+	// one has a subscript for every axis, and stands as authored.
+	foreign map[string]bool
+}
+
+// place gives one item for each axis of key's lifted array, in its order, from
+// one for each lift axis and one for each axis key has in the component.
+func (l mountLift) place(key string, lifted, own []any) ([]any, error) {
+	if l.stored == nil {
+		return slices.Concat(lifted, own), nil
+	}
+	axes, ok := l.stored[key]
+	if !ok {
+		return own, nil
+	}
+	shape := l.shapes[key]
+	if len(own) != len(shape) {
+		return nil, l.unsupported("cannot read %q, which has the axes %v here, with %d subscripts", key, shape, len(own))
+	}
+	taken := make([]bool, len(own))
+	out := make([]any, len(axes))
+	for i, axis := range axes {
+		if added := slices.Index(l.axes, axis); added >= 0 {
+			out[i] = lifted[added]
+			continue
+		}
+		for j := range own {
+			if !taken[j] && shape[j] == axis {
+				out[i], taken[j] = own[j], true
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// replicate is an array default of key with a copy for every cell of the lift
+// axes, the first axis outermost.
+func (l mountLift) replicate(value any, key string) (any, error) {
+	for i := len(l.axes) - 1; i >= 0; i-- {
+		axis := l.axes[i]
+		count, ok := asInt64Strict(l.host.size(axis))
+		if !ok || count < 0 || int64(int(count)) != count {
+			return nil, l.unsupported("cannot replicate the array default of %q over index set %q without a folded integer size", key, axis)
+		}
+		items := make([]any, int(count))
+		for j := range items {
+			items[j] = value
+		}
+		value = items
+	}
+	return value, nil
 }
 
 // applyMountLiftOver runs on the extracted component after its own load and
@@ -250,6 +307,10 @@ func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[st
 }
 
 func collectMountLift(system map[string]any, scope string, shapes mountLiftVariables, equations *[]mountLiftEquation) {
+	if placeholder, ok := system["placeholder"].(map[string]any); ok {
+		// `_var` has the shape its declaration gives it (esm-spec §6.4).
+		shapes[scopedName(scope, operatorPlaceholderVar)] = liftStrings(placeholder["shape"])
+	}
 	vars, _ := system["variables"].(map[string]any)
 	for name, raw := range vars {
 		decl, _ := raw.(map[string]any)
@@ -562,21 +623,16 @@ func (l mountLift) system(system map[string]any, scope string) error {
 		key := scopedName(scope, name)
 		decl["shape"] = liftJSONStrings(append(slices.Clone(l.axes), l.shapes[key]...))
 		if value, ok := decl["default"].([]any); ok {
-			var replica any = value
-			for i := len(l.axes) - 1; i >= 0; i-- {
-				axis := l.axes[i]
-				count, ok := asInt64Strict(l.host.size(axis))
-				if !ok || count < 0 || int64(int(count)) != count {
-					return l.unsupported("cannot replicate the array default of %q over index set %q without a folded integer size", key, axis)
-				}
-				items := make([]any, int(count))
-				for j := range items {
-					items[j] = replica
-				}
-				replica = items
+			replica, err := l.replicate(value, key)
+			if err != nil {
+				return err
 			}
 			decl["default"] = replica
 		}
+	}
+	if placeholder, ok := system["placeholder"].(map[string]any); ok {
+		shape, _ := placeholder["shape"].([]any)
+		placeholder["shape"] = append(liftJSONStrings(l.axes), shape...)
 	}
 	eqs, _ := system["equations"].([]any)
 	for _, raw := range eqs {
@@ -629,14 +685,34 @@ type mountLiftCell struct {
 	own       []string
 	at        map[string]string
 	outputFAQ map[string]any
+	// target is the variable the equation defines, whose axes the result has.
+	target string
 }
 
-func (l mountLift) cell(scope string, outer, own, axes []string) mountLiftCell {
+// result is the output indices of the lifted result over the loops own.
+func (c mountLiftCell) result(own []string) ([]string, error) {
+	out, err := c.place(c.target, liftJSONStrings(c.outer), liftJSONStrings(own))
+	return liftStrings(out), err
+}
+
+// readsLifted reports whether the `index` arguments args read a lifted variable
+// at the cell.
+func (c mountLiftCell) readsLifted(args []any) bool {
+	outer := liftJSONStrings(c.outer)
+	if c.stored == nil {
+		return len(args) > len(outer) && slices.Equal(args[1:1+len(outer)], outer)
+	}
+	name, _ := args[0].(string)
+	return len(outer) > 0 && c.stored[name] != nil &&
+		!slices.ContainsFunc(outer, func(loop any) bool { return !slices.Contains(args[1:], loop) })
+}
+
+func (l mountLift) cell(scope, target string, outer, own, axes []string) mountLiftCell {
 	at := make(map[string]string, len(axes))
 	for i, axis := range axes {
 		at[axis] = own[i]
 	}
-	return mountLiftCell{mountLift: l, scope: scope, outer: outer, own: own, at: at}
+	return mountLiftCell{mountLift: l, scope: scope, outer: outer, own: own, at: at, target: target}
 }
 
 func (l mountLift) equation(eq map[string]any, scope string) error {
@@ -672,29 +748,35 @@ func (l mountLift) equation(eq map[string]any, scope string) error {
 				axes[i] = axis
 			}
 		}
-		cell := l.cell(scope, outer, own, axes)
+		cell := l.cell(scope, key, outer, own, axes)
 		cell.outputFAQ = node
 		rhs, err = cell.prependFAQ(node, ranges)
 		m, _ := rhs.(map[string]any)
 		lhsRanges, _ = m["ranges"].(map[string]any)
 	case node["op"] == "makearray":
-		rhs, err = l.cell(scope, outer, own, shape).wholeMakearray(node, ranges, seen)
+		rhs, err = l.cell(scope, key, outer, own, shape).wholeMakearray(node, ranges, seen)
 		lhsRanges = maps.Clone(ranges)
 		liftRanges(lhsRanges, own, shape)
 	default:
 		liftRanges(ranges, own, shape)
 		var body any
-		body, err = l.cell(scope, outer, own, shape).rewrite(eq["rhs"], nil)
-		rhs, lhsRanges = liftFAQ(ranges, loops, body), ranges
+		body, err = l.cell(scope, key, outer, own, shape).rewrite(eq["rhs"], nil)
+		rhs, lhsRanges = body, ranges
 	}
 	if err != nil {
 		return err
+	}
+	output, err := l.cell(scope, key, outer, own, nil).result(own)
+	if err != nil {
+		return err
+	}
+	if node["op"] != "makearray" && len(topOutput) == 0 {
+		rhs = liftFAQ(ranges, output, rhs)
 	}
 	if lhs, ok := eq["lhs"].(map[string]any); ok && lhs["op"] == "index" {
 		eq["lhs"] = target
 	}
 	if derivative {
-		output := append(slices.Clone(outer), own...)
 		index := liftOp("index", append([]any{target}, liftJSONStrings(output)...)...)
 		d := liftOp("D", index)
 		d["wrt"] = "t"
@@ -803,15 +885,19 @@ func (c mountLiftCell) rewrite(raw any, bound map[string]bool) (any, error) {
 		if !ok || bound[node] {
 			return raw, nil
 		}
-		args := append([]any{node}, liftJSONStrings(c.outer)...)
+		own := []any{}
 		for _, axis := range c.shapes[key] {
 			loop, ok := c.at[axis]
 			if !ok {
 				return nil, c.unsupported("cannot read %q per cell without a result loop over %q", node, axis)
 			}
-			args = append(args, loop)
+			own = append(own, loop)
 		}
-		return liftOp("index", args...), nil
+		subscripts, err := c.place(key, liftJSONStrings(c.outer), own)
+		if err != nil || len(subscripts) == 0 {
+			return raw, err
+		}
+		return liftOp("index", append([]any{node}, subscripts...)...), nil
 	case []any:
 		out := make([]any, len(node))
 		for i, item := range node {
@@ -1082,10 +1168,10 @@ func (c mountLiftCell) rewriteIndex(node map[string]any, bound map[string]bool) 
 		return node, nil
 	}
 	base := args[0]
-	newArgs := []any{base}
+	lifted := ""
 	if name, ok := base.(string); ok && !bound[name] {
-		if _, local := c.shapes.resolve(c.scope, name); local {
-			newArgs = append(newArgs, liftJSONStrings(c.outer)...)
+		if key, local := c.shapes.resolve(c.scope, name); local && !c.foreign[name] {
+			lifted = key
 		}
 	} else if c.readsComponent(base, bound) {
 		faq, ok := base.(map[string]any)
@@ -1096,14 +1182,20 @@ func (c mountLiftCell) rewriteIndex(node map[string]any, bound map[string]bool) 
 		if err != nil {
 			return nil, err
 		}
-		newArgs[0] = rewritten
+		base = rewritten
 	}
 	subs, err := c.rewrite(args[1:], bound)
 	if err != nil {
 		return nil, err
 	}
+	subscripts := subs.([]any)
+	if lifted != "" {
+		if subscripts, err = c.place(lifted, liftJSONStrings(c.outer), subscripts); err != nil {
+			return nil, err
+		}
+	}
 	out := maps.Clone(node)
-	out["args"] = append(newArgs, subs.([]any)...)
+	out["args"] = append([]any{base}, subscripts...)
 	return out, nil
 }
 
@@ -1159,7 +1251,6 @@ func (c mountLiftCell) rewriteIndexedFAQ(node map[string]any, bound map[string]b
 		return nil, err
 	}
 	inputs, _ := out["args"].([]any)
-	outer := liftJSONStrings(c.outer)
 	var collect func(any)
 	collect = func(value any) {
 		switch expr := value.(type) {
@@ -1173,9 +1264,9 @@ func (c mountLiftCell) rewriteIndexedFAQ(node map[string]any, bound map[string]b
 			}
 			if expr["op"] == "index" {
 				args, _ := expr["args"].([]any)
-				if len(args) > len(c.outer) {
+				if len(args) > 1 {
 					name, named := args[0].(string)
-					if named && slices.Equal(args[1:1+len(outer)], outer) &&
+					if named && c.readsLifted(args) &&
 						!slices.ContainsFunc(inputs, func(input any) bool { return input == name }) {
 						inputs = append(inputs, name)
 					}
@@ -1204,8 +1295,9 @@ func (c mountLiftCell) prependFAQ(node, liftRanges map[string]any) (map[string]a
 	orig, _ := node["ranges"].(map[string]any)
 	maps.Copy(ranges, orig)
 	out["ranges"] = ranges
-	out["output_idx"] = liftJSONStrings(append(slices.Clone(c.outer), c.own...))
-	return out, nil
+	output, err := c.result(c.own)
+	out["output_idx"] = liftJSONStrings(output)
+	return out, err
 }
 
 // substituteLiftLoops respects nested faq binders and leaves structural axis
@@ -1466,7 +1558,11 @@ func (c mountLiftCell) wholeMakearray(node, ranges map[string]any, seen map[stri
 		if len(dims) != len(c.own) {
 			return nil, c.unsupported("a makearray region has rank %d for a rank-%d variable", len(dims), len(c.own))
 		}
-		newRegions[i] = append(slices.Clone(liftBounds), dims...)
+		region, err := c.place(c.target, liftBounds, dims)
+		if err != nil {
+			return nil, err
+		}
+		newRegions[i] = region
 		if slices.ContainsFunc(dims, func(raw any) bool {
 			pair, _ := raw.([]any)
 			if len(pair) != 2 {
@@ -1479,7 +1575,6 @@ func (c mountLiftCell) wholeMakearray(node, ranges map[string]any, seen map[stri
 			newValues[i] = 0
 			continue
 		}
-		var err error
 		newValues[i], err = c.wholeRegionValue(values[i], ranges, dims, regionLoops)
 		if err != nil {
 			return nil, err
@@ -1526,5 +1621,6 @@ func (c mountLiftCell) wholeRegionValue(raw any, ranges map[string]any, dims []a
 	if err != nil {
 		return nil, err
 	}
-	return liftFAQ(regionRanges, append(slices.Clone(c.outer), regionLoops...), body), nil
+	output, err = c.result(regionLoops)
+	return liftFAQ(regionRanges, output, body), err
 }

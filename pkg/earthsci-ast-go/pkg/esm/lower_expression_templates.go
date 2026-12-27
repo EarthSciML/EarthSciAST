@@ -754,6 +754,10 @@ func visitInLoops(tree any, bv *bodyView, fn func(n map[string]any, bound nameSe
 // variable.
 func componentShapeEnv(comp map[string]any) map[string][]string {
 	env := map[string][]string{}
+	// `_var` has the shape its declaration gives it (esm-spec §6.4).
+	if placeholder, ok := comp["placeholder"].(map[string]any); ok {
+		env[operatorPlaceholderVar] = liftStrings(placeholder["shape"])
+	}
 	vars, ok := comp["variables"].(map[string]any)
 	if !ok {
 		return env
@@ -1911,6 +1915,13 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 				Lp.mounted, Lp.path, Lp.at, Lp.constrained = mounted, path, at, constrained
 				Lp.leafBodies = leaves
 				Lp.shapeEnv = componentShapeEnv(subsystemAt(compObj, path))
+				// `_var` has the subsystem's own declaration, or else the one around it.
+				for around := path; around != "" && Lp.shapeEnv[operatorPlaceholderVar] == nil; {
+					around = around[:max(strings.LastIndexByte(around, '.'), 0)]
+					if shape := componentShapeEnv(subsystemAt(compObj, around))[operatorPlaceholderVar]; shape != nil {
+						Lp.shapeEnv[operatorPlaceholderVar] = shape
+					}
+				}
 				byPath[key] = Lp
 				return Lp, nil
 			}
