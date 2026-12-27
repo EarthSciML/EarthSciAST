@@ -112,6 +112,43 @@
         ]
       }
     ],
+    "exact_calendar": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "ExactCalendar.first_day",
+              "ExactCalendar.first_era"
+            ]
+          },
+          "passes": {
+            "interning": 8
+          },
+          "rules": [
+            "equation ExactCalendar.s: scalar_codegen",
+            "observed ExactCalendar.day_misses: output_compiled",
+            "observed ExactCalendar.hour_misses: output_compiled",
+            "observed ExactCalendar.midnights: output_compiled",
+            "observed ExactCalendar.minute_misses: output_compiled",
+            "observed ExactCalendar.month_misses: output_compiled",
+            "observed ExactCalendar.second_misses: output_compiled",
+            "observed ExactCalendar.year_misses: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 9,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "recent_days_and_eras",
+          "before_the_epoch"
+        ]
+      }
+    ],
     "hour_template": [
       {
         "lowering": {
