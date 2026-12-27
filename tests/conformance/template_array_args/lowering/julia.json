@@ -460,6 +460,63 @@
           "template_array_args_unread_param_t0"
         ]
       }
+    ],
+    "written_out_application": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.lev",
+              "M.x"
+            ],
+            "numeric": [
+              "M.q"
+            ]
+          },
+          "passes": {
+            "interning": 49
+          },
+          "rules": [
+            "equation D(M.u)[_lp0=3]: affine",
+            "equation ic(M.u): setup_codegen",
+            "observed M.array_argument: output_compiled",
+            "observed M.beside_application: output_compiled",
+            "observed M.beside_array: output_compiled",
+            "observed M.beside_scalar: output_compiled",
+            "observed M.in_a_loop: output_compiled",
+            "observed M.loop_symbol: output_compiled",
+            "observed M.negated_whole: output_compiled",
+            "observed M.nested: output_compiled",
+            "observed M.nested_operand: output_compiled",
+            "observed M.nested_total: output_compiled",
+            "observed M.over_two: output_compiled",
+            "observed M.own_array: output_compiled",
+            "observed M.scalar_argument: output_compiled",
+            "observed M.scaled_whole: output_compiled",
+            "observed M.total: output_compiled",
+            "observed M.unshaped_out: output_compiled",
+            "observed M.whole: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 20
+          }
+        },
+        "tests": [
+          "written_out_application_t0"
+        ]
+      }
     ]
   }
 }

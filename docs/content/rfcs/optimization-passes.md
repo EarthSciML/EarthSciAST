@@ -398,7 +398,16 @@ is left out when:
 A minimum or maximum is never listed (a NaN term decides it), nor a fold from
 the top of its window.
 
-A contraction is listed only when it keeps at most 3% of its terms
+The kept terms are first tried as a short fixed pattern, at any share of kept
+terms up to half the window. Where at most four terms per output cell count,
+and which ones depends on one output axis alone, the fold becomes that many
+elementwise terms, each reading its contracted position from a table over
+that axis. Where every output cell keeps the same terms, the fold stays a
+fold, over the kept positions alone. In both forms the other axes stay
+contiguous. A cell with fewer terms than its pattern folds dropped ones to
+fill up.
+
+Any other contraction is listed, and only when it keeps at most 3% of its terms
 (`ESS_SPARSE_CONTRACTION_MAX_KEPT_PERMILLE`, a tuning value, default 30 per
 mille). A listed term costs more than a term of the dense fold (its indices
 are read from the list, and runs are short), so a contraction that keeps much

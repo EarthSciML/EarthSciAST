@@ -1,7 +1,7 @@
 {
   "category": "provider_forcing",
   "version": "1.0",
-  "description": "Run-time data providers and the forcing they give a Problem and its rhs_program (API_SPEC §5.8, \"Forcing sets\"; esm-libraries-spec §2.5.2). Each case builds the fixture with a set of providers and checks the program's forcing slots, its default forcing set, the program's right-hand side at the default state with that set, and the Problem's own right-hand side at its initial state. Every comparison is bitwise against the values below.",
+  "description": "Run-time data providers and the forcing they give a Problem and its rhs_program (API_SPEC §5.8, \"Forcing sets\"; esm-libraries-spec §2.5.2). Each case builds the fixture with a set of providers and checks the program's forcing slots, its default forcing set, the program's right-hand side at the default state with that set, and the Problem's own right-hand side at its initial state. Every comparison is against the values below, bitwise where `compilers` says so.",
   "spec": [
     "API_SPEC.md §5.8 (Forcing sets: Default)",
     "esm-libraries-spec.md §2.5.2 (providers are sampled at construction)"
@@ -9,19 +9,42 @@
   "compiler": "native",
   "bindings_required": [
     "julia",
-    "rust"
+    "rust",
+    "python"
   ],
+  "compilers": {
+    "native": {
+      "bindings_required": [
+        "julia",
+        "rust"
+      ],
+      "comparison": "bitwise"
+    },
+    "jax": {
+      "bindings_required": [
+        "python"
+      ],
+      "comparison": "forcing_slots and default_forcing bitwise; du_default and problem_du at the algebraic class of CONFORMANCE_SPEC §5.38.2, relative to the largest magnitude of the field"
+    }
+  },
   "scope_excluded": {
-    "python": "No native program (API_SPEC §5.8): rhs_program raises compiler_unavailable.",
+    "python": {
+      "compilers": [
+        "interpreter",
+        "native",
+        "sympy"
+      ],
+      "reason": "Only the jax compiler has a program (API_SPEC §5.8); under the others rhs_program raises compiler_unavailable. Their Problems do read the providers."
+    },
     "typescript": "No simulator (API_SPEC §3, capability profiles).",
     "go": "No simulator (API_SPEC §3, capability profiles)."
   },
-  "provider": "A provider entry is passed under `key` in the construction option `providers`. It delivers one field, keyed by `key`, whose value at time t is base + slope * t elementwise; `base` is nested row-major (outer list = first index) over `shape`, and a 0-d field is one number. `refresh_times` empty makes it a const provider; otherwise it is discrete with those refresh times. Julia: `provider_sample(p, t)` returns that field (a 0-d one as a one-element vector) and `provider_refresh_times(p)` the times. Rust: a `CadenceProvider` whose `materialize()` returns the field at `slope = 0` (const providers only), whose `refresh(t)` returns `Some` of the field at t, and whose `refresh_times()` returns the times.",
+  "provider": "A provider entry is passed under `key` in the construction option `providers`. It delivers one field, keyed by `key`, whose value at time t is base + slope * t elementwise; `base` is nested row-major (outer list = first index) over `shape`, and a 0-d field is one number. `refresh_times` empty makes it a const provider; otherwise it is discrete with those refresh times. Julia: `provider_sample(p, t)` returns that field (a 0-d one as a one-element vector) and `provider_refresh_times(p)` the times. Rust: a `CadenceProvider` whose `materialize()` returns the field at `slope = 0` (const providers only), whose `refresh(t)` returns `Some` of the field at t, and whose `refresh_times()` returns the times. Python: `sample(t)` returns the field at t (`slope = 0` for a const provider), and a discrete provider also has `refresh(when)` and `refresh_times()`.",
   "checks": {
     "forcing_slots": "forcing_slots(prog) equals forcing_slots: name, shape and kind, in this order",
     "default_forcing": "each buffer of default_forcing_set(prog) / prog.default_forcing() equals default_forcing[slot], column-major, bitwise",
-    "du_default": "the program's right-hand side at default_state(prog), the default parameter vector, t = tspan[0] and the default forcing set equals du_default bitwise",
-    "problem_du": "the Problem's own right-hand side (Julia: prob.f!; Rust: the SolveRhs handle from EsmProblem::debug_solve_rhs) at its initial state, its parameters and t = tspan[0] equals du_default bitwise"
+    "du_default": "the program's right-hand side at default_state(prog), the default parameter vector, t = tspan[0] and the default forcing set equals du_default",
+    "problem_du": "the Problem's own right-hand side (Julia: prob.f!; Rust: the SolveRhs handle from EsmProblem::debug_solve_rhs; Python: the Problem's derivative function, without a `sample_time`) at its initial state, its parameters and t = tspan[0] equals du_default"
   },
   "document": "fixtures/provider_forcing.esm",
   "tspan": [

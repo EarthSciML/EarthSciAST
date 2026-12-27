@@ -95,6 +95,19 @@ class ReturnCode(str, Enum):
     Failure = "Failure"
 
 
+@dataclass(frozen=True)
+class IntegratorPrecision:
+    """The precision an integrator uses for each class of values (esm-spec
+    §11.3.2)."""
+
+    #: The accepted states: ``"Float32"``, ``"Float64"``, or ``"mixed"`` when each
+    #: is in the precision its variable declares and those differ.
+    state: str = "Float64"
+    time: str = "Float64"
+    norms: str = "Float64"
+    linear_algebra: str = "Float64"
+
+
 @dataclass
 class Solution:
     """What :func:`earthsci_ast.problem.solve` returns.
@@ -131,6 +144,8 @@ class Solution:
     #: which is the overwhelming majority; the field is defaulted so every
     #: construction site that does not know the map is unaffected.
     merged_renames: dict[str, str] = field(default_factory=dict)
+    #: What the integrator computed in; ``None`` when nothing was integrated.
+    precision: IntegratorPrecision | None = None
 
     # ---- name-keyed access (esm-libraries-spec §2.5.7) --------------------
     def __getitem__(self, key: str | int) -> np.ndarray:

@@ -1320,6 +1320,11 @@ function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
         slots = Dict{String, ASTExpr}(_tpl_binding_sentinel(k) => v for (k, v) in b)
         return _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
     end
+    return _expand_array_call(tt, call)
+end
+
+function _expand_array_call(tt::_TplTable, call::OpExpr)
+    b = something(call.bindings, Dict{String, ASTExpr}())
     nb = Dict{String, ASTExpr}(k => v for (k, v) in b if !startswith(k, _TPL_FREE))
     ex = _expand_expr_refs(reconstruct(call; bindings = nb), tt.reg)
     m = Dict{String, ASTExpr}()

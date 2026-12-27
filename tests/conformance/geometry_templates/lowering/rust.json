@@ -56,11 +56,15 @@
     "spherical_fan": [
       {
         "lowering": {
-          "fusion": {},
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
           "passes": {
-            "fuse": 44,
-            "kept_reach": 13,
-            "shared_constants": 270,
+            "fuse": 45,
+            "kept_reach": 12,
+            "shared_constants": 273,
+            "sparse_contraction": 1,
             "value_numbering": 70
           },
           "rules": [

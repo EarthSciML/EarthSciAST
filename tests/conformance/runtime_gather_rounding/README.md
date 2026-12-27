@@ -26,9 +26,9 @@ rounding to even gives 0, 20, 20 and 40), at `1/0`, `-1/0` and `0/0` (each the
 zero ghost), and an inline `const` table at 2.5 (its third element). The four reads outside the array are
 integrated (`D(rate_x) = g_x` from 0, asserted at t = 1), so each is read by
 the right-hand side's run-time gather rather than by the assertion's own
-evaluation of an observed at a sampled state. Every
-binding the tier requires runs it under `interpreter` and `native`; the golden
-is the Julia interpreter's.
+evaluation of an observed at a sampled state. Julia and Rust run it under
+`interpreter` and `native`, and Python under `jax`; the golden is the Julia
+interpreter's.
 
 Negative halves land outside every array under either rule, so no gather can
 tell them apart. Each binding pins them in its own unit tests (Julia:
@@ -36,8 +36,9 @@ tell them apart. Each binding pins them in its own unit tests (Julia:
 
 ## Scope
 
-Python is scope-excluded: its run-time gather rounds a half to even and lets
-NumPy wrap a subscript of 0 or below to the far end of the axis. That is a
-known divergence, not a refusal, and is recorded in the manifest until Python's
-gather takes the same rule. Lean excludes the fixture because shaped variables
+Python's `interpreter` and `native` compilers are scope-excluded: their run-time
+gather rounds a half to even and lets NumPy wrap a subscript of 0 or below to
+the far end of the axis. That is a known divergence, not a refusal, and is
+recorded in the manifest until that gather takes the same rule. Python's `jax`
+compiler follows the rule and is required. Lean excludes the fixture because shaped variables
 are outside its scalar model.

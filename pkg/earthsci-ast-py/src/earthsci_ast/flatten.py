@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -41,6 +41,7 @@ from .classification import (
     lhs_targets,
     observed_unknowns,
     ode_states,
+    reading_unchanged_models,
 )
 from .error_handling import (
     ARRAY_SHAPE_MISMATCH,
@@ -1979,7 +1980,7 @@ def _indexed_definition_frame(
 
     Only the ``faq`` shell is recognized. The bare ``index(V, i)`` spelling
     §6.3.1's worked example uses is run by
-    :func:`earthsci_ast.simulation_array._bare_index_definition_rhs`.
+    :func:`earthsci_ast.system_resolution._bare_index_definition_rhs`.
     """
     if not (isinstance(lhs, ExprNode) and is_aggregate_op(lhs.op)):
         return None
@@ -2095,9 +2096,11 @@ def _collect_model(
     # `inlined_unknowns` is the narrower strict `y ~ f(…)` set §6.3.1 sanctions
     # for INLINING specifically, so their difference is exactly the arrayed
     # observeds that materialize into a buffer instead of being substituted away.
-    observed = set(observed_unknowns(model))
-    inlined = set(inlined_unknowns(model))
-    states = set(ode_states(model))
+    with reading_unchanged_models():
+        observed = set(observed_unknowns(model))
+        inlined = set(inlined_unknowns(model))
+        states = set(ode_states(model))
+        _refuse_indexed_extent_mismatch(model, index_sets)
     for var_name in model.variables:
         full_name = f"{full_prefix}.{var_name}"
         if full_name in dotted.differentiated:
@@ -2107,7 +2110,6 @@ def _collect_model(
             if full_name in dotted.bare:
                 inlined.add(var_name)
     materialized = observed - inlined
-    _refuse_indexed_extent_mismatch(model, index_sets)
 
     # The namespacing scope, hoisted ABOVE the variable loop because a
     # parameter's `update` expressions are namespaced inside it (they are
@@ -4255,7 +4257,10 @@ def _refuse_conflicting_initial_conditions(
     counted statically is read as all of them."""
     set_by: dict[str, set[int] | None] = {}
     clashes: list[str] = []
+    times_set = Counter(target for target, _ in ics)
     for target, value in ics:
+        if times_set[target] == 1:
+            continue
         cells: set[int] | None = None
         var = flat.state_variables.get(target)
         extents = [

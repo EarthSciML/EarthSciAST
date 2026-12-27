@@ -30,7 +30,9 @@
 //! is expanded.
 //!
 //! Where flattening had to write a reference as its expansion, the expansion's
-//! root carries [`ExpressionNode::template_origin`] and is read the same way.
+//! root carries [`ExpressionNode::template_origin`] and each argument in it
+//! [`ExpressionNode::template_argument`], and whether it is elementwise is
+//! decided as on the reference.
 //!
 //! An equation with no such reference is left exactly as it was: a shaped
 //! read an author wrote by hand in a reduction body or a subscript is never
@@ -882,7 +884,55 @@ impl ValueOperand {
 /// The extent of an index set, where it is known.
 type SetSize<'a> = &'a dyn Fn(&str) -> Option<i64>;
 
-type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
+type WalkSeen = HashSet<(usize, Position, Vec<String>)>;
+
+/// Where [`walk`] stands with respect to the applications around it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Position {
+    /// Inside an application.
+    inside: bool,
+    /// How many written-out calls the walk is in the definition's own text of,
+    /// rather than in an argument. A definition reads whole every array it
+    /// computes, so one makes no application elementwise (esm-spec §9.6.11).
+    own: usize,
+}
+
+impl Position {
+    const INSIDE: Position = Position {
+        inside: true,
+        own: 0,
+    };
+
+    /// A binding or a value position in the application this stands in.
+    fn applied(self) -> Position {
+        Position {
+            inside: true,
+            ..self
+        }
+    }
+
+    /// At `node`, before the expansion it may be the root of: an argument
+    /// belongs to the text around the written-out calls it was passed to.
+    fn at(self, node: &ExpressionNode) -> Position {
+        Position {
+            own: self
+                .own
+                .saturating_sub(node.template_argument.unwrap_or_default()),
+            ..self
+        }
+    }
+
+    /// In the expansion `node` is the root of, if it is one.
+    fn within(self, node: &ExpressionNode) -> Position {
+        match node.template_origin {
+            Some(_) => Position {
+                inside: true,
+                own: self.own + 1,
+            },
+            None => self,
+        }
+    }
+}
 
 /// Give `f` every array read whole in a value position of `expr` (esm-spec
 /// §9.6.11), and whether the read is inside a reference: a binding read in a
@@ -893,36 +943,40 @@ type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
 /// filter of a reduction `faq` and the subscripts of an `index`, where a
 /// definition reads its scalar-role parameters: a reference is read through
 /// its bindings, each where its parameter's role puts it, never expanded. The
-/// root of an expansion ([`ExpressionNode::template_origin`]) is inside too.
+/// root of an expansion ([`ExpressionNode::template_origin`]) is inside too,
+/// except that an array the definition computes itself, which a reference does
+/// not show, is given as not inside.
 /// A name a reduction binds as a loop symbol is not a read. An `index` base
 /// and every operand an op consumes whole are array positions, not visited.
-/// Each node is visited once per `(bound, inside)`.
+/// Each node is visited once per `(bound, at)`.
 fn walk(
     ctx: &mut EwContext<'_>,
     expr: &Expr,
     bound: &BTreeSet<String>,
-    inside: bool,
+    at: Position,
     seen: &mut WalkSeen,
     f: &mut dyn FnMut(ValueOperand, bool),
 ) {
     let node = match expr {
         Expr::Variable(n) => {
             if !bound.contains(n) {
-                f(ValueOperand::Variable(n.clone()), inside);
+                f(ValueOperand::Variable(n.clone()), at.inside);
             }
             return;
         }
         Expr::Operator(node) => node,
         _ => return,
     };
-    if !seen.insert((node_key(node), inside, bound.iter().cloned().collect())) {
+    if !seen.insert((node_key(node), at, bound.iter().cloned().collect())) {
         return;
     }
-    let inside = inside || node.template_origin.is_some();
+    let at = at.at(node);
     if let Some(axes) = ctx.faq_axes(node) {
-        f(ValueOperand::NamedAxes(axes), inside);
+        f(ValueOperand::NamedAxes(axes), at.inside && at.own == 0);
         return;
     }
+    let at = at.within(node);
+    let inside = at.inside;
     if node.op == APPLY_OP {
         let Some(r) = ctx.roles(node.name.as_deref()) else {
             return;
@@ -932,7 +986,7 @@ fn walk(
             keys.sort();
             for k in keys {
                 if matches!(r.of(k), Role::Value | Role::Mixed) {
-                    walk(ctx, &b[k], bound, true, seen, f);
+                    walk(ctx, &b[k], bound, at.applied(), seen, f);
                 }
             }
         }
@@ -946,23 +1000,23 @@ fn walk(
     match node.op.as_str() {
         "index" if inside => {
             for a in node.args.iter().skip(1) {
-                walk(ctx, a, bound, true, seen, f);
+                walk(ctx, a, bound, at.applied(), seen, f);
             }
         }
         "index" | "const" | "reshape" => {}
         _ if is_array_producer_op(node) && inside && is_reduction(node) => {
             let inner = reduction_bound(node, bound);
             if let Some(b) = &node.expr {
-                walk(ctx, b, &inner, true, seen, f);
+                walk(ctx, b, &inner, at, seen, f);
             }
             if let Some(b) = &node.filter {
-                walk(ctx, b, &inner, true, seen, f);
+                walk(ctx, b, &inner, at, seen, f);
             }
         }
         _ if is_array_producer_op(node) => {}
         _ if crate::op_registry::is_elementwise_node(node) => {
             for a in &node.args {
-                walk(ctx, a, bound, inside, seen, f);
+                walk(ctx, a, bound, at, seen, f);
             }
         }
         _ => {}
@@ -989,7 +1043,7 @@ fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(ValueOperand, bool)> {
         ctx,
         expr,
         &BTreeSet::new(),
-        false,
+        Position::default(),
         &mut HashSet::new(),
         &mut |operand, inside| out.push((operand, inside)),
     );
@@ -1010,6 +1064,10 @@ fn anonymous_argument(
     seen: &mut HashSet<(usize, bool, bool)>,
 ) -> Option<String> {
     let Expr::Operator(node) = e else { return None };
+    // A written-out call reads its definition's text and its arguments where
+    // they stand.
+    let argument = argument || node.template_argument.is_some();
+    let applied = applied || node.template_origin.is_some();
     if !seen.insert((node_key(node), applied, argument)) || ctx.faq_axes(node).is_some() {
         return None;
     }
@@ -1453,7 +1511,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             self.ctx,
             v,
             bound,
-            true,
+            Position::INSIDE,
             &mut HashSet::new(),
             &mut |operand, _| {
                 found |= operand.axes(shapes).is_some_and(|axes| !axes.is_empty());

@@ -1,0 +1,349 @@
+{
+  "fixture": "written_out_application",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 1,
+      "variable": "whole",
+      "actual": 8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 2,
+      "variable": "whole",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 3,
+      "variable": "whole",
+      "actual": 13.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 4,
+      "variable": "unshaped_out",
+      "actual": 8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 5,
+      "variable": "unshaped_out",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 6,
+      "variable": "unshaped_out",
+      "actual": 13.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 7,
+      "variable": "scaled_whole",
+      "actual": 24.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 8,
+      "variable": "scaled_whole",
+      "actual": 30.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 9,
+      "variable": "scaled_whole",
+      "actual": 39.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 10,
+      "variable": "negated_whole",
+      "actual": -8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 11,
+      "variable": "negated_whole",
+      "actual": -10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 12,
+      "variable": "negated_whole",
+      "actual": -13.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 13,
+      "variable": "nested",
+      "actual": 8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 14,
+      "variable": "nested",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 15,
+      "variable": "nested",
+      "actual": 13.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 16,
+      "variable": "nested_operand",
+      "actual": 9.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 17,
+      "variable": "nested_operand",
+      "actual": 11.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 18,
+      "variable": "nested_operand",
+      "actual": 14.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 19,
+      "variable": "beside_scalar",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 20,
+      "variable": "beside_scalar",
+      "actual": 12.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 21,
+      "variable": "beside_scalar",
+      "actual": 15.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 22,
+      "variable": "beside_array",
+      "actual": 9.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 23,
+      "variable": "beside_array",
+      "actual": 12.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 24,
+      "variable": "beside_array",
+      "actual": 16.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 25,
+      "variable": "over_two",
+      "actual": 40.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 26,
+      "variable": "over_two",
+      "actual": 50.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 27,
+      "variable": "over_two",
+      "actual": 65.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 28,
+      "variable": "over_two",
+      "actual": 80.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 29,
+      "variable": "over_two",
+      "actual": 100.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 30,
+      "variable": "over_two",
+      "actual": 130.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 31,
+      "variable": "scalar_argument",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 32,
+      "variable": "scalar_argument",
+      "actual": 12.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 33,
+      "variable": "scalar_argument",
+      "actual": 15.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 34,
+      "variable": "loop_symbol",
+      "actual": 9.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 35,
+      "variable": "loop_symbol",
+      "actual": 11.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 36,
+      "variable": "loop_symbol",
+      "actual": 13.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 37,
+      "variable": "in_a_loop",
+      "actual": 8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 38,
+      "variable": "in_a_loop",
+      "actual": 20.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 39,
+      "variable": "in_a_loop",
+      "actual": 39.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 40,
+      "variable": "own_array",
+      "actual": 12.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 41,
+      "variable": "own_array",
+      "actual": 15.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 42,
+      "variable": "own_array",
+      "actual": 19.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 43,
+      "variable": "total",
+      "actual": 19.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 44,
+      "variable": "total",
+      "actual": 20.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 45,
+      "variable": "total",
+      "actual": 22.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 46,
+      "variable": "nested_total",
+      "actual": 39.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 47,
+      "variable": "nested_total",
+      "actual": 41.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 48,
+      "variable": "nested_total",
+      "actual": 44.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 49,
+      "variable": "array_argument",
+      "actual": 9.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 50,
+      "variable": "array_argument",
+      "actual": 12.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 51,
+      "variable": "array_argument",
+      "actual": 16.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 52,
+      "variable": "beside_application",
+      "actual": 9.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 53,
+      "variable": "beside_application",
+      "actual": 12.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 54,
+      "variable": "beside_application",
+      "actual": 16.5
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 55,
+      "variable": "u",
+      "actual": 8.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 56,
+      "variable": "u",
+      "actual": 10.0
+    },
+    {
+      "test_id": "written_out_application_t0",
+      "assertion_idx": 57,
+      "variable": "u",
+      "actual": 13.0
+    }
+  ]
+}

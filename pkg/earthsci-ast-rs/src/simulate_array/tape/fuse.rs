@@ -799,11 +799,12 @@ fn is_identity_fold(shape: &[usize], geom: &ShiftedGeom) -> bool {
 /// such gathers stay materialized). What is counted is the runs the executor
 /// dispatches, a repetition's body once per repetition, read off the built
 /// schedule: a regular row pattern is one node of it however many rows it
-/// covers, but each row is still one dispatch.
+/// covers, but each row is still one dispatch. A few short runs are refused
+/// like many: read through its plan, a box of a few lanes is one run.
 fn fold_runs_acceptable(shape: &[usize], geom: &ShiftedGeom) -> bool {
     let n_elems: usize = shape.iter().product::<usize>();
     let runs = build_schedule(shape, std::slice::from_ref(geom)).n_runs;
-    runs <= 8 || n_elems / runs >= 64
+    runs <= 1 || n_elems / runs >= 64
 }
 
 /// Detect the globally-linear fold: `flat_src = a * flat_out + b` over the
@@ -2688,6 +2689,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         n_fused_instrs: n_members as u32,
         n_folded_gathers: (folded.len() + folded_index.len()) as u32,
         skips,
+        short: Default::default(),
     });
     fx.sink.instrs.push((Instr::Fused { spec: spec_ix }, first));
     for ix in deferred {
@@ -3397,7 +3399,7 @@ mod run_schedule_tests {
                 let n_elems: usize = shape.iter().product::<usize>();
                 assert_eq!(
                     fold_runs_acceptable(&shape, g),
-                    runs <= 8 || n_elems / runs >= 64,
+                    runs <= 1 || n_elems / runs >= 64,
                     "case {case}: fold test, shape {shape:?}"
                 );
             }
