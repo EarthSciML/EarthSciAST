@@ -118,10 +118,12 @@ Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), set
         )
         vcat(whole.u, whole.aux)[k]
     end
-    u = _CellCopy[_CellCopy(find(b.name), b.offset, S, "state") for b in lay.u]
+    all_u = _CellCopy[_CellCopy(find(b.name), b.offset, S, "state") for b in lay.u]
+    # A call gathers no state the program does not read (`state_reads`).
+    u = _CellCopy[c for (b, c) in zip(lay.u, all_u) if b.name in op.reads]
     aux = _CellCopy[_CellCopy(find(b.name), b.offset, S, "auxiliary") for b in lay.aux]
     writes = Set{String}(op.writes)
-    du = _CellCopy[c for (b, c) in zip(lay.u, u) if b.name in writes]
+    du = _CellCopy[c for (b, c) in zip(lay.u, all_u) if b.name in writes]
     return CellProgram(lp, S, copy(lp.exts), u, aux, du, whole.n_u, whole.n_aux)
 end
 

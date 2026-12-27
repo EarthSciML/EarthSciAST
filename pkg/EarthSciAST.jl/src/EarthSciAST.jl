@@ -290,7 +290,7 @@ export
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
     default_forcing_set, replace_forcing, forcing_epoch, parameter_vector, n_states,
-    state_layout, forcing_from_sample,
+    state_layout, state_reads, forcing_from_sample,
     StrippedConstructs, stripped, is_stripped, compile_kernels, Kernel, KernelSet,
     KernelBlock, KernelWorkspace, kernel!, kernel_layout, kernel_workspace, z_layout,
     operator_ir, OperatorIR, RhsSelection, Whole, Tile, Lanes, KernelOutputs,

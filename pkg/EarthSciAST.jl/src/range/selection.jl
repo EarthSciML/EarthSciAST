@@ -290,6 +290,30 @@ function _select_flat(
     return flat2, W, R
 end
 
+# The states the equations of a program's flattened system read. Every equation
+# counts, also one that defines an observed: a system keeps the observeds a rule
+# reaches, and any other it keeps is computed too. So nothing a program computes
+# reads a state left out here.
+function _program_reads(flat::FlattenedSystem)
+    names = Set{String}()
+    sets = Set{String}()
+    tt = isempty(flat.template_registry) ? nothing : _TplTable(flat.template_registry)
+    defs = Dict{String, Vector{ASTExpr}}()
+    # Through every surviving template reference, as `_select_flat` reads.
+    for eq in _tpl_augmented_equations(flat.equations, flat.template_registry)
+        _selection_reads!(names, sets, eq.rhs, tt)
+        if _d_target(eq.lhs) !== nothing
+            _selection_ranges!(sets, eq.lhs, tt)
+        elseif eq.lhs isa VarExpr
+            push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
+        else
+            _selection_reads!(names, sets, eq.lhs, tt)
+        end
+    end
+    foreach(d -> union!(names, d), values(first(_index_set_dependencies(flat, defs))))
+    return Set{String}(n for n in names if haskey(flat.state_variables, n))
+end
+
 # The faq initialization equations whose target the selection kept.
 function _select_init(init::Vector{Equation}, live_states)
     out = Equation[]

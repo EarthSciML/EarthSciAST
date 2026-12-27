@@ -951,6 +951,7 @@ struct RhsProgram{F}
     compiler::Symbol
     writes::Vector{String}          # W, flat-layout order
     aux_names::Vector{String}       # R \ W, flat-layout order
+    reads::Set{String}              # the states its equations read (`_program_reads`)
     flat::FlattenedSystem           # the selected flattened system
     front::Any                      # (file, model_name, BuildOptions) the front door produced
     f!::F
@@ -966,10 +967,10 @@ struct RhsProgram{F}
 
     # Compiled once, not once per type of `f!`.
     Base.@nospecializeinfer RhsProgram(
-        seed, compiler, writes, aux_names, flat, front, @nospecialize(f!), internal,
+        seed, compiler, writes, aux_names, reads, flat, front, @nospecialize(f!), internal,
         shapes, layout, maps, shared, memo, passes
     ) = new{typeof(f!)}(
-        seed, compiler, writes, aux_names, flat, front, f!, internal, shapes, layout,
+        seed, compiler, writes, aux_names, reads, flat, front, f!, internal, shapes, layout,
         maps, shared, memo, passes
     )
 end
@@ -1320,7 +1321,7 @@ function _whole_program_built(
     layout = TileLayout(ublocks, ablocks, nu, na)
     maps = _copy_maps(layout, internal, (n, d, x) -> x; whole_domain = true)
     prog = RhsProgram(
-        seed, seed.compiler, unames, anames, flat, front, f!,
+        seed, seed.compiler, unames, anames, _program_reads(flat), flat, front, f!,
         internal, shapes, layout, maps,
         parent === nothing ?
             _program_shared(seed, p, pa, f!, length(internal), cap) :
@@ -1410,7 +1411,7 @@ function _current_program(b::_ProblemBuild, live::AbstractDict)
                 for (k, s) in enumerate(sh.slots)
         ]
         cur = RhsProgram(
-            prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.flat,
+            prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.reads, prog.flat,
             prog.front, prog.f!, prog.internal, prog.shapes, prog.layout, prog.maps,
             _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory),
             prog.memo, prog.passes
@@ -1492,6 +1493,30 @@ parameters(x::Union{RhsProgram, TileProgram}) = x.shared.params
 The length of `u` (API_SPEC §5.8, "States and parameters").
 """
 n_states(x::Union{RhsProgram, TileProgram}) = x.layout.n_u
+
+"""
+    state_reads(prog::RhsProgram) -> Union{Nothing, Vector{UnitRange{Int}}}
+
+The ranges of `u` the program reads, ascending, or `nothing` when it may read
+all of it (a program of the interpreter) (API_SPEC §5.8, "States and
+parameters"). They are whole blocks of [`state_layout`](@ref), found when the
+program is built. The values of `u` outside them change nothing that
+[`rhs!`](@ref) writes, so a caller may leave them stale.
+"""
+function state_reads(prog::RhsProgram)
+    prog.compiler === :native || return nothing
+    out = UnitRange{Int}[]
+    for b in state_layout(prog)
+        r = b.offset:(b.offset + prod(b.shape; init = 1) - 1)
+        (isempty(r) || !(b.name in prog.reads)) && continue
+        if !isempty(out) && last(out[end]) + 1 == first(r)
+            out[end] = first(out[end]):last(r)
+        else
+            push!(out, r)
+        end
+    end
+    return out
+end
 
 """
     state_layout(prog) -> Vector{StateBlock}
