@@ -1,1 +1,0 @@
-{"equations":[{"lhs":"M.y","rhs":{"args":[0.5,{"args":[],"expr":{"args":[2,{"args":["M.x","i"],"op":"index"}],"op":"*"},"op":"faq","output_idx":["i"],"ranges":{"i":[1,3]}}],"op":"*"}}],"field_ics":[],"shapes":{"M.c":["row"],"M.x":["lev"],"M.y":["lev"]}}

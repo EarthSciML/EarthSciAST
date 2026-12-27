@@ -159,6 +159,13 @@
           "shape": [
             "lev"
           ]
+        },
+        "s": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
         }
       },
       "equations": [
@@ -260,6 +267,34 @@
             "name": "listed",
             "bindings": {
               "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "next_to",
+                "l"
+              ]
             }
           }
         }

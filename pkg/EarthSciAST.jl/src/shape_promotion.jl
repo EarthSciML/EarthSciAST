@@ -286,9 +286,12 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # declared, or inferred above; a derivative's declared — with each array its applications read in a value position read
     # at the cell. It replaces the leaf-indexing lift below, which does not
     # reach into template applications. An application that reads an anonymous
-    # array there, in any equation, is refused first.
+    # array there, in any equation or field initial condition, is refused first.
     for eq in flat.equations
         _refuse_anonymous_arrays(eq.rhs, eq.lhs, ew)
+    end
+    for (target, rhs) in flat.field_ics
+        _refuse_anonymous_arrays(rhs, VarExpr(target), ew)
     end
     ew_lifted = Dict{String, OpExpr}()
     tendencies = Pair{String, ASTExpr}[

@@ -46,11 +46,10 @@ does not read.
 | `array_call_spread_over_grid` | `fixtures/array_call_spread_over_grid.esm` | Scalar states that the pointwise lift spreads over a grid because their right-hand sides are arrays. A reference whose value is an array is read there as `index(<reference>, _p0)` (esm-libraries-spec §4.7.5), and so are an array a definition computes and an array-valued `faq` written by hand. |
 | `array_faq_argument` | `fixtures/array_faq_argument.esm` | An array-valued `faq` over declared index sets as an argument: elementwise, as if the array had been given a name first (`a`, `named`). Alone, inside a larger argument, computed by a nested call or by a definition's own body, two on different index sets, read by a reduction, by a subscript and whole, and a scalar parameter that a coupling feeds with an array (`Fed.y`). |
 | `union_axis_order` | `fixtures/union_axis_order.esm` | The order of the axes of a result that declares no shape: the union of its operands' index sets in order of first appearance (esm-spec §4.3.4), so `less(a = x, b = c)` with the body `b - a` is over `[row, lev]`. Through a nested call, a free name, an array the definition computes, a reduction and array-valued arguments, and for a state the pointwise lift spreads. Each over index sets of 2 and 3 elements, and again (`_square`) over two of 3, where a wrong order gives a transposed array and no refusal. |
-| `interval_faq_argument` | `../template_array_args/refused/interval_faq_whole.esm` | An array-valued `faq` over an inline interval as an argument read in a value position. It names no index set, so flattening leaves the equation as written and the build refuses it (esm-spec §9.6.11, "Anonymous arrays"). |
 
 The inline tests of the cases from `written_out_application` to
 `union_axis_order` give every element, and also run in the
-`template_array_args` tier, where the refusal of `interval_faq_argument` runs too.
+`template_array_args` tier.
 
 ## The golden form
 

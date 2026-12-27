@@ -849,13 +849,11 @@ UNSCORED_CASES = {
         "`lift_over` at a mount is not modelled",
     ),
 }
-INTERVAL_ARGUMENT = "the golden leaves an argument that names no index sets for the build to refuse; Lean refuses it"
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (
         "unlowered_operator",
         "the golden leaves the unanswered derivative for the build to refuse; Lean refuses it",
     ),
-    "interval_faq_argument": ("unsupported_construct", INTERVAL_ARGUMENT),
 }
 # The refusal code Lean gives for each error of the flatten corpus's refusals.
 REFUSAL_CODES = {

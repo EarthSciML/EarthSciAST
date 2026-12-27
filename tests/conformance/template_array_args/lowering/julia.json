@@ -311,10 +311,16 @@
       {
         "lowering": {
           "counts": {
-            "cg_call_fn": 1,
+            "affine": 2,
+            "cg_call_fn": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
             "geo_kernel": 1
           },
-          "kernels": {},
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
           "parameters": {
             "const_folded": [
               "M.c",
@@ -325,13 +331,21 @@
             "interning": 6
           },
           "rules": [
+            "equation D(M.next_to)[_mo0=3]: affine",
+            "equation D(M.s)[_lp0=3]: affine",
             "observed M.alone: output_compiled",
             "observed M.next_to: output_compiled",
             "observed M.own: output_compiled",
             "observed M.unread: output_compiled_once"
           ],
           "structure": {
-            "n_obs_inlined": 3
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2
           }
         },
         "tests": [
