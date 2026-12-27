@@ -94,7 +94,8 @@ end
 
 # Without `dense_bounds`, the bounds of a dense `ranges` entry are operands too,
 # which leaves the scalar fields.
-function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool;
+function _structural_walk!(
+        out::Set{String}, x, P::Set{String}, operand::Bool;
         dense_bounds::Bool = true, as_written = nothing
     )
     if x isa AbstractString
