@@ -164,6 +164,40 @@ the call.
 `expected.json` lists the documents refused at load, refused at flatten, and
 valid.
 
+### `captured_argument/` (expected.json, `operator_argument_captured`)
+
+A call may not pass a variable for a parameter that the called body reads inside
+a loop of the variable's name (esm-spec §9.6.3 constraint 5, "Captured
+arguments"): the expansion would read the loop index. In these documents a
+variable `k` is declared where the call stands, and `f(p)` is the sum of `p k`
+over the loop index `k`.
+
+- `by_name`, `by_operator`, `rule_fires`, `reaction_rate`: the ways a call is
+  written, and one in a reaction rate.
+- `output_index`, `integral_variable`, `loop_named_by_parameter`,
+  `loop_named_by_the_call`, `loop_named_as_parameter`: the loops that can bind
+  the name.
+- `in_an_expression`, `through_a_call`: the variable is one name of the argument,
+  or is read by the body of a call in it.
+- `in_filter`, `in_key`, `in_join_column`, `in_range_bound`: where the body reads
+  its parameter.
+- `nested`, `nested_in_outer_loop`, `call_in_a_body`: the argument is passed on by
+  the body of another definition, or that body names the variable itself.
+- `in_unread_argument`: the call stands in an argument that is never read.
+- `subsystem`, `mounted_component` (mounts `mounted_caller.esm`): the variable is
+  that of the component where the call stands.
+- `transform`, `transform_mounted` (mounts `receiver.esm`), `transform_library`
+  (uses `library.esm`): coupling transforms, read where the entry's `to` is. A
+  library's is refused at flatten.
+- `legal_arguments` and `loop_index_parameter` are valid: a parameter read beside
+  the loop or not at all, a name the argument binds, the index of a loop around
+  the call (also of one on the left-hand side), a dotted name, the name of an
+  index set, an index of the body's loop that the component does not declare, and
+  a parameter that names its loop. A flatten golden pins the first, and the
+  `static_array_semantics` tier its values.
+
+`expected.json` has the form of that of `captured_free_name/`.
+
 ### `call_in_scalar_field/` (expected.json, `operator_field_bound_to_call`)
 
 A call may not be passed for a parameter that fills a scalar field of the called

@@ -596,6 +596,7 @@ def main():
         "coupling transform using mounted receiver operators": check_mounted_transform,
         "`where` on a name its node binds": check_bound_name_constraint,
         "variables a loop captures": partial(check_called_bodies, "captured_free_name"),
+        "arguments a loop captures": partial(check_called_bodies, "captured_argument"),
         "calls in scalar fields": partial(check_called_bodies, "call_in_scalar_field"),
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,

@@ -1,0 +1,90 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "in_unread_argument",
+    "description": "`first` does not read its parameter `r`, but the call `f(k)` passed for it is refused like any other call in an expression of the component (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "first",
+            "args": [
+              "s",
+              {
+                "op": "f",
+                "args": [
+                  "k"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        },
+        "first": {
+          "params": [
+            "p",
+            "r"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "p"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
