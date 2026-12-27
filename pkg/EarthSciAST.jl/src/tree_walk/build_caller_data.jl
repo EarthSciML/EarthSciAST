@@ -916,3 +916,26 @@ function _undeclared_sizes(
     end
     return out
 end
+
+# The extents of the fields refreshed during the run: the live buffers other
+# than one that holds a parameter fixed for the run (a run-time input kept by
+# `runtime_array_parameters`, or fixed data a program keeps in a buffer), which
+# is a const array (esm-spec §4.3.3).
+function _refreshed_fields(
+        model::Model, const_arrays, param_arrays, parameter_overrides, runtime::Union{Bool, Set{String}}
+    )
+    out = Dict{String, Vector{Any}}()
+    isempty(param_arrays) && return out
+    fixed = union(
+        Set{String}(keys(_normalize_const_array_keys(model, const_arrays))),
+        keys(_normalize_param_override_keys(model, parameter_overrides))
+    )
+    for (k, a) in param_arrays
+        n = String(k)
+        (a isa AbstractArray && !(n in fixed) && !startswith(n, "__lane_")) || continue
+        v = get(model.variables, n, nothing)
+        v !== nothing && _keeps_runtime_array(runtime, n) && !_externally_fed(v) && continue
+        out[n] = collect(Any, size(a))
+    end
+    return out
+end

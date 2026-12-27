@@ -219,17 +219,15 @@ const ESM = EarthSciAST
         )
         ics = Dict("M.u[$k]" => 0.0 for k in 1:N)
 
-        # Out-of-range index → E_TREEWALK_PGATHER_OOB.
-        err = try
-            EarthSciAST.Internal.build(
-                mk(_idx("forcing", _i(9)));
-                initial_conditions = ics, param_arrays = Dict("forcing" => fill(0.0, N))
-            )
-            nothing
-        catch e
-            e
-        end
-        @test err isa ESM.TreeWalkError && err.code == "E_TREEWALK_PGATHER_OOB"
+        # Out-of-range index → 0 (esm-spec §4.3.3: a refreshed field takes the
+        # ordinary gather rule).
+        f!, u0, p, _t, _vm = EarthSciAST.Internal.build(
+            mk(_idx("forcing", _i(9)));
+            initial_conditions = ics, param_arrays = Dict("forcing" => fill(5.0, N))
+        )
+        du = fill(NaN, N)
+        f!(du, u0, p, 0.0)
+        @test du == zeros(N)
 
         # ndim mismatch (2 indices into a 1-D buffer) → E_TREEWALK_PGATHER_NDIM.
         err = try

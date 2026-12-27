@@ -69,6 +69,7 @@ mutable struct _CallTarget
     passed::Vector{Int}         # per array slot: its position in a site's `arrays`, 0 for a block
     baseidx::Vector{Int}        # per array slot: the scalar slot of its base, 0 unless a block
     blocks::Vector{Any}         # per array slot: a block's layout (`_StateGather`), else nothing
+    refreshed::Vector{Bool}     # per array slot: 0 outside its extent (`_arrarg_refreshed`; part of `key`)
 end
 
 # An array argument a body passes on to a call in it: array slot `j` of the
@@ -92,6 +93,14 @@ end
 function _arrarg_dims(a::_ArrArg)
     a.data isa _FwdArr && return (a.data::_FwdArr).target.arrdims[(a.data::_FwdArr).j]
     return (a.data::_ConstGatherArray).dims
+end
+# Whether a live buffer holds what the run refreshes, a field or a cached
+# observed, which reads 0 outside its extent (computed_reads.jl), rather than a
+# parameter fixed for the run.
+function _arrarg_refreshed(tt::_TplTable, a::_ArrArg)
+    a.data isa _FwdArr && return (a.data::_FwdArr).target.refreshed[(a.data::_FwdArr).j]
+    names = get(tt.root_memos, :refreshed, nothing)
+    return names !== nothing && a.name in names
 end
 function _arrarg_block(a::_ArrArg)
     a.data isa _FwdArr && return (a.data::_FwdArr).target.blocks[(a.data::_FwdArr).j]::_StateGather
@@ -350,6 +359,7 @@ function _call_target(ct::_CallTable, call::OpExpr)
     arrkind = Dict{String, Symbol}()
     arrdims = Dict{String, Vector{Int}}()
     blocks = Dict{String, _StateGather}()
+    refreshed = Dict{String, Vector{Any}}()
     io = IOBuffer()
     print(io, name)
     if info !== nothing
@@ -396,6 +406,10 @@ function _call_target(ct::_CallTable, call::OpExpr)
                 d = _arrarg_dims(v.value::_ArrArg)
                 arrdims[s] = copy(d)
                 print(io, '/', join(d, 'x'))
+                if k === :live && _arrarg_refreshed(ct.tt, v.value::_ArrArg)
+                    refreshed[s] = collect(Any, d)
+                    print(io, "/0")
+                end
             elseif k === :block
                 # A block's layout is part of the instance; its base is an argument.
                 sg = _arrarg_block(v.value::_ArrArg)
@@ -443,12 +457,14 @@ function _call_target(ct::_CallTable, call::OpExpr)
         cap = _call_captured_reads(ct.tt, def.name, inl)
         isempty(cap) || (ibody = _call_capture_subscripts(ct.tt, ibody, cap, IdDict{OpExpr, ASTExpr}()))
     end
+    # A read of an array expression or of a refreshed field past its extent is 0
+    # (esm-spec §4.3.3).
+    named = copy(refreshed)
+    for (sn, v) in ainl
+        named[sn] = _output_ranges(_ranges_dict(v::OpExpr), v.output_idx)
+    end
+    isempty(named) || (ibody = _guard_computed_reads(_ReadGuards(ct.tt; named), ibody))
     if !isempty(ainl)
-        # A read of an array expression past its extent is 0 (esm-spec §4.3.3).
-        named = Dict{String, Vector{Any}}(
-            sn => _output_ranges(_ranges_dict(v::OpExpr), v.output_idx) for (sn, v) in ainl
-        )
-        ibody = _guard_computed_reads(_ReadGuards(ct.tt; named), ibody)
         ibody = _call_subst_arrays(ibody, _call_array_skels(ainl), IdDict{OpExpr, ASTExpr}())
     end
     arrslots = sort!(collect(keys(arrkind)))
@@ -484,7 +500,8 @@ function _call_target(ct::_CallTable, call::OpExpr)
         Vector{Int}[get(arrdims, s, Int[]) for s in arrslots],
         _mknode(kind = _NK_LITERAL), ct.stack, 0, 0, _ArrArg[],
         passed, Int[haskey(blocks, s) ? findfirst(==(_TPL_BASE * s), slots) : 0 for s in arrslots],
-        Any[get(blocks, s, nothing) for s in arrslots]
+        Any[get(blocks, s, nothing) for s in arrslots],
+        Bool[haskey(refreshed, s) for s in arrslots]
     )
     am = _ArgMap(
         tg, Dict{String, Int}(s => i for (i, s) in enumerate(slots)),

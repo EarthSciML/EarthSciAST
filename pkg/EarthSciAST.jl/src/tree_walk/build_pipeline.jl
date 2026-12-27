@@ -406,6 +406,9 @@ function _build_partition_and_materialize(
             end
         end
         equations = kept
+        # An observed gather reads 0 outside the extent (CONFORMANCE_SPEC
+        # §5.5.5), from its buffer too.
+        equations, discrete_defs = _guard_cache_reads(equations, discrete_defs, _build_templates(), index_sets, derived_extents)
     end
 
     # ---- Fold `ic(var) = <initial value>` equations into u0 (esm-spec §11.4) ----
@@ -1486,8 +1489,11 @@ function _build_evaluator_impl_inner(
     # ---- esm-spec §4.3.3: a gather of a computed array past its extent ----
     # Reads 0. Decided before any pass pushes a gather onto the operands of its
     # base (computed_reads.jl).
+    refreshed = _refreshed_fields(
+        model, const_arrays, param_arrays, parameter_overrides, _runtime_array_parameters
+    )
     guard_computed_reads(m, tt) = _guard_model_reads(
-        m, index_sets, _vi_extents; tt,
+        m, index_sets, _vi_extents; tt, named = refreshed,
         sizes = m -> _undeclared_sizes(m, index_sets, _vi_extents, initial_conditions, const_arrays, param_arrays),
         table = _known_integer_tables(
             m, const_arrays, param_arrays, parameter_overrides, _runtime_array_parameters, _live_fed_parameters
@@ -1508,6 +1514,7 @@ function _build_evaluator_impl_inner(
         model, calls = _tpl_prepare_model!(
             model, _template_reg, index_sets, _vi_extents; guard = guard_computed_reads
         )
+        calls.tt.root_memos[:refreshed] = Set{String}(keys(refreshed))
         # A computed array bound to an array parameter becomes the build's own
         # array observed, passed by name (call.jl `_hoist_array_arguments`).
         model, index_sets = _hoist_array_arguments(model, index_sets, calls.tt)

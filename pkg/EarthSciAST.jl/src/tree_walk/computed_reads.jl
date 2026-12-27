@@ -15,9 +15,13 @@
 # (a subscript rounds to the nearest integer, §4.3.3), whose untaken branch
 # never reads. It is the form the Rust and Python tapes evaluate.
 #
+# A field refreshed during the run, and an observed kept in a buffer the run
+# refreshes, read 0 outside their extent as well (§4.3.3, CONFORMANCE_SPEC
+# §5.5.5), and take the same form.
+#
 # Left alone: a `makearray`, whose region selection already reads 0 where no
-# region holds the position; a constant array, a parameter, a state or an
-# observed read by its name, which have rules of their own.
+# region holds the position; a constant array, a parameter fixed for the run, a
+# state or any other observed read by its name, which have rules of their own.
 # Of these only an observed read where every position is outside it is decided
 # here, as 0: a tile makes the elements of an observed it does not own from the
 # observed's definition (range/tile.jl).
@@ -45,7 +49,8 @@ _sub_scope(s::_ReadScope) = _ReadScope(copy(s.cells), copy(s.ranges), copy(s.bou
 # names have no declarations in reach (a template body). `table(name)` gives
 # the values of an integer table known at build, or `nothing`. `named` holds
 # the axes of the names read by this rule: a template's parameters that stand
-# for array expressions. `observed` holds the extents of the array observeds.
+# for array expressions, and fields refreshed during the run. `observed` holds
+# the extents of the array observeds.
 struct _ReadGuards
     tt::Union{Nothing, _TplTable}
     index_sets::AbstractDict
@@ -433,12 +438,13 @@ end
 [`_guard_computed_reads`](@ref) over the right-hand side of every equation of
 `model`, each in the scope of the loops its left-hand side binds. `model`
 itself when nothing needs it. `sizes(model)` gives the extents of the arrays
-that declare no shape, and `table(name)` the values of a parameter the
-build knows.
+that declare no shape, `table(name)` the values of a parameter the build
+knows, and `named` the axes of the fields the run refreshes.
 """
 function _guard_model_reads(
         model::Model, index_sets, vi_extents; tt = nothing,
-        sizes = _ -> Dict{String, Vector{Int}}(), table = _ -> nothing
+        sizes = _ -> Dict{String, Vector{Int}}(), table = _ -> nothing,
+        named = Dict{String, Vector{Any}}()
     )
     scope = Ref{Union{Nothing, _AxisScope}}(nothing)
     function axes()
@@ -462,7 +468,7 @@ function _guard_model_reads(
         # (A recurrence's read of itself below its base is an error, §4.3.1.1.)
         dims === nothing || eq.lhs.name in _referenced_var_names(eq.rhs) || (observed[eq.lhs.name] = collect(Int, dims))
     end
-    g = _ReadGuards(tt, index_sets, vi_extents; axes, table, observed)
+    g = _ReadGuards(tt, index_sets, vi_extents; axes, table, named, observed)
     function guarded(eqs)
         out = eqs
         for (i, eq) in enumerate(eqs)
@@ -477,6 +483,19 @@ function _guard_model_reads(
     ini = guarded(model.initialization_equations)
     eqs === model.equations && ini === model.initialization_equations && return model
     return reconstruct(model; equations = eqs, initialization_equations = ini)
+end
+
+# The same for the observeds the run keeps in buffers (`defs`, their resolved
+# `faq`s), in the `equations` that read them and in `defs`.
+function _guard_cache_reads(equations, defs::Dict{String, ASTExpr}, tt, index_sets, extents)
+    named = Dict{String, Vector{Any}}(
+        n => _output_ranges(_ranges_dict(d), something(d.output_idx, ()))
+            for (n, d) in defs if d isa OpExpr && _is_faq_op(d.op)
+    )
+    tt === nothing || union!(get!(() -> Set{String}(), tt.root_memos, :refreshed), keys(named))
+    g = _ReadGuards(tt, index_sets, extents; named)
+    eqs = Equation[_guard_equation(g, eq) for eq in equations]
+    return eqs, Dict{String, ASTExpr}(n => _guard_computed_reads(g, d) for (n, d) in defs)
 end
 
 # The same over one expression evaluated against arrays given by name

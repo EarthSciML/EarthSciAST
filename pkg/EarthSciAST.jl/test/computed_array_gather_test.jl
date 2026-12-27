@@ -176,6 +176,89 @@ end
     @test [du[at(L, "M.y", k)] for k in 1:_CG_N] == want
 end
 
+# A field refreshed during the run takes the ordinary gather rule (esm-spec
+# §4.3.3, CONFORMANCE_SPEC §5.5.5), and so does an observed the run keeps in a
+# buffer because only refreshed fields decide it. A parameter fixed for the run
+# is a const array wherever its values are kept.
+@testset "a field refreshed during the run is 0 outside its extent" begin
+    F = [10.0k for k in 1:_CG_N]
+    ahead(v, s = 1) = [k < _CG_N ? s * v[k + 1] : 0.0 for k in 1:_CG_N]
+    function doc(rhs; g = nothing, ic = nothing)
+        d = _cg_file(
+            rhs; operators = Dict{String, Any}(
+                "ahead" => Dict("params" => ["a", "at"], "body" => _cg_ix("a", _cg("+", "at", 1)))
+            )
+        )
+        d["data_sources"] = Dict(
+            "met" => Dict("kind" => "grid", "source" => Dict("url_template" => "file:///met.nc"))
+        )
+        m = d["models"]["M"]
+        var = Dict{String, Any}("units" => "1", "shape" => ["lev"])
+        m["variables"]["F"] = merge(
+            var, Dict(
+                "type" => "parameter", "default" => 0.5,
+                "update" => Dict("kind" => "data", "source" => "met", "from" => Dict("file_variable" => "F"))
+            )
+        )
+        if g !== nothing
+            m["variables"]["g"] = merge(var, Dict("type" => "unknown"))
+            push!(m["equations"], Dict("lhs" => "g", "rhs" => g))
+        end
+        if ic !== nothing
+            delete!(m["variables"]["y"], "default")
+            push!(m["equations"], Dict("lhs" => _cg("ic", "y"), "rhs" => ic))
+        end
+        return d
+    end
+    problem(d, c, buf; kw...) = esm_problem(
+        d, (0.0, 1.0); compiler = c, param_arrays = Dict{String, Any}("M.F" => buf), kw...
+    )
+    function rate(prob)
+        du = zero(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        return [du[prob.var_map["M.y[$k]"]] for k in 1:_CG_N]
+    end
+    next = _cg("+", "i", 1)
+    double = _cg_over("k", _cg("*", 2, _cg_ix("F", "k")))
+    call(a) = _cg("apply_operator"; name = "ahead", bindings = Dict("a" => a, "at" => "i"))
+
+    @testset "$c, program_build = $pb" for c in (:interpreter, :native), pb in (false, true)
+        reads = [
+            ("by name", _cg_ix("F", next), nothing, 1),
+            ("at a subscript of a state", _cg_ix("F", _cg("+", "i", "s")), nothing, 1),
+            ("in an expression", _cg_ix(_cg("*", 2, "F"), next), nothing, 2),
+            ("in a template", call("F"), nothing, 1),
+            ("under a guard", _cg("ifelse", _cg("<", "i", _CG_N), _cg_ix("F", next), 0.0), nothing, 1),
+            ("an observed of it", _cg_ix("g", next), double, 2),
+            ("an observed of it in a template", call("g"), double, 2),
+            ("in an observed", _cg_ix("g", "i"), _cg_over("k", _cg_ix("F", _cg("+", "k", 1))), 1),
+        ]
+        for (name, expr, g, s) in reads
+            @testset "$name" begin
+                prob = problem(doc(_cg_over("i", expr); g), c, copy(F); program_build = pb)
+                @test rate(prob) == ahead(F, s)
+            end
+        end
+        buf = copy(F)
+        prob = problem(doc(_cg_over("i", _cg_ix("F", next))), c, buf; program_build = pb)
+        buf .= 7 .* F
+        @test rate(prob) == ahead(F, 7)
+
+        # A run's initial state reads the field at its start.
+        for (e, s) in ((_cg_ix("F", next), 1), (_cg_ix(_cg("*", 2, "F"), next), 2))
+            prob = problem(doc(0.0; ic = _cg_over("i", e)), c, copy(F); program_build = pb)
+            @test [prob.u0[prob.var_map["M.y[$k]"]] for k in 1:_CG_N] == ahead(F, s)
+        end
+    end
+
+    @testset "a parameter fixed for the run is not one ($c)" for c in (:interpreter, :native)
+        d = _cg_file(_cg_over("i", _cg_ix("x", next)))
+        @test_throws EarthSciAST.EarthSciASTError rate(
+            esm_problem(d, (0.0, 1.0); compiler = c, runtime_array_parameters = true)
+        )
+    end
+end
+
 @testset "initial conditions, observeds and event kernels" begin
     next = _cg("+", "i", 1)
     want = [k < _CG_N ? 2 * _CG_X[k + 1] : 0.0 for k in 1:_CG_N]
