@@ -854,13 +854,10 @@ fn a_term_for_one_state_is_its_equation() {
         },
         "equations": [{"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": "e"}]
     });
-    doc["coupling"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "type": "operator_compose", "systems": ["Chem", "Source"],
-            "translate": {"Chem.a": "Source.a"}
-        }));
+    doc["coupling"].as_array_mut().unwrap().push(json!({
+        "type": "operator_compose", "systems": ["Chem", "Source"],
+        "translate": {"Chem.a": "Source.a"}
+    }));
     let flat = flatten_transported(&doc, &transported_column()).unwrap();
     assert_eq!(flat.applied[0].operators, ["Wind"]);
     let text = serde_json::to_string(tendency(&flat, "Chem.a")).unwrap();
