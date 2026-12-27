@@ -1018,7 +1018,7 @@ def _gather_operand_shape(expr: Expr, ctx: EvalContext) -> Shape | None:
         if shape is None:
             return None
         if expr.perm is None:
-            return (1, *shape) if len(shape) == 1 else shape[::-1]
+            return shape[::-1]
         if sorted(expr.perm) == list(range(len(shape))):
             return tuple(shape[i] for i in expr.perm)
         return None
@@ -5859,8 +5859,6 @@ def _eval_transpose(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
     arr = _as_array(v)
     if expr.perm is not None:
         return np.transpose(arr, axes=list(expr.perm))
-    if arr.ndim <= 1:
-        return arr.reshape(1, -1) if arr.ndim == 1 else arr
     return np.transpose(arr)
 
 

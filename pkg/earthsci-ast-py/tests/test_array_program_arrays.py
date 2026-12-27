@@ -241,7 +241,7 @@ CASES = {
     "run-time subscript": (["x"], faq(u(op("+", op("*", u("i"), 1.2), 1.0)), ["i"], X)),
     "partial read": ([], index(op("+", index("w", 2), 1.0), 3)),
     "transpose": (["y", "x"], op("transpose", "w")),
-    "transposed vector": ([], index(op("transpose", "u"), 1, 3)),
+    "transposed vector": ([], index(op("transpose", "u"), 3)),
     "reshape": (["y", "x"], op("reshape", "w", shape=[3, 4])),
     "concat": ([], index(op("concat", "w", PRODUCT, axis=1), 2, 5)),
     "broadcast from the first axis": (["x", "y"], op("broadcast", "w", "u", fn="*")),
