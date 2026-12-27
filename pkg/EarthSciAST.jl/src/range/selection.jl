@@ -39,11 +39,13 @@ function _normalize_terms(terms)
     return out
 end
 
+_program_read_names!(names, e) = _join_read_names!(_referenced_var_names(e, names), e)
+
 # The names a definition of `e` depends on: the variables it reads, the names
 # its `join` clauses hold as strings (`_join_read_names!`), and the index sets
 # its ranges draw from (`_index_set_dependencies`).
 function _selection_reads!(names::Set{String}, sets::Set{String}, e, tt)
-    _join_read_names!(_referenced_var_names(e, names), e)
+    _program_read_names!(names, e)
     return _selection_ranges!(sets, e, tt)
 end
 
@@ -296,21 +298,18 @@ end
 # reads a state left out here.
 function _program_reads(flat::FlattenedSystem)
     names = Set{String}()
-    sets = Set{String}()
-    tt = isempty(flat.template_registry) ? nothing : _TplTable(flat.template_registry)
-    defs = Dict{String, Vector{ASTExpr}}()
-    # Through every surviving template reference, as `_select_flat` reads.
     for eq in _tpl_augmented_equations(flat.equations, flat.template_registry)
-        _selection_reads!(names, sets, eq.rhs, tt)
-        if _d_target(eq.lhs) !== nothing
-            _selection_ranges!(sets, eq.lhs, tt)
-        elseif eq.lhs isa VarExpr
-            push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
-        else
-            _selection_reads!(names, sets, eq.lhs, tt)
+        _program_read_names!(names, eq.rhs)
+        if !(eq.lhs isa VarExpr) && _d_target(eq.lhs) === nothing
+            _program_read_names!(names, eq.lhs)
         end
     end
-    foreach(d -> union!(names, d), values(first(_index_set_dependencies(flat, defs))))
+    # Only ragged factors add reads outside the equations. Derived sets'
+    # producers have already been visited, so there are no definitions to search.
+    if any(s -> s.kind == "ragged", values(flat.index_sets))
+        deps, _ = _index_set_dependencies(flat, ())
+        foreach(d -> union!(names, d), values(deps))
+    end
     return Set{String}(n for n in names if haskey(flat.state_variables, n))
 end
 

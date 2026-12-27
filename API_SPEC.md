@@ -1651,9 +1651,10 @@ when every entry of it is, else binary64.
   is derived from `tile_layout(prog)` / `RhsProgram::layout()` and agrees with
   it by construction.
 - `state_reads(prog)` lists the ranges of `u` the program reads, ascending:
-  whole blocks of `state_layout(prog)`, adjacent ones joined (Julia index
-  ranges from 1, Rust `(offset, length)` from 0), or `nothing` / `None` when
-  the program may read all of `u`. It is fixed when the program is built. A
+  whole blocks of `state_layout(prog)` (Julia index ranges from 1, Rust
+  `(offset, length)` from 0), or `nothing` / `None` when the program may read
+  all of `u`. Adjacent blocks are joined except on Rust’s XLA backend, which
+  reports each input separately. It is fixed when the program is built. A
   program built for one part of a model carries states it only writes, such as
   the entries of a Jacobian. The values of `u` outside the ranges change no
   result, bit for bit, so a caller may leave them stale, also in a call at

@@ -1205,6 +1205,12 @@ end
 @testset "state_reads (API_SPEC §5.8): what no equation reads may be stale" begin
     prob = esm_problem(_sr_doc(), (0.0, 1.0))
     prog = rhs_program(prob)
+    # Ragged factors are implicit reads even when no RHS names them.
+    sets = copy(prog.flat.index_sets)
+    sets["edges"] = EarthSciAST.IndexSet("ragged"; of = ["x"], offsets = "u", values = "M.w")
+    flat = EarthSciAST.FlattenedSystem(prog.flat; index_sets = sets)
+    @test EarthSciAST._program_reads(flat) == Set(["M.u", "M.v", "M.w"])
+
     v = only(b for b in state_layout(prog) if b.name == "M.v")
     @test state_reads(prog) == [v.offset:(v.offset + prod(v.shape) - 1)]
     @test state_reads(rhs_program(esm_problem(_sr_doc(), (0.0, 1.0); compiler = :interpreter))) === nothing
