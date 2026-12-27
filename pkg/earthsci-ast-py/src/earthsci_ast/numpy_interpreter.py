@@ -1404,7 +1404,7 @@ def _compile_expr(expr: Expr) -> Callable[[EvalContext], Any]:
     if expr.share_operands:
         fn = _with_shared_operands(fn)
     if expr.shared_operand:
-        fn = _shared_operand(id(expr), fn)
+        fn = _shared_operand(expr, fn)
     expr._compiled_fn = fn
     return fn
 
@@ -1421,13 +1421,24 @@ def _with_shared_operands(fn: Callable[[EvalContext], Any]) -> Callable[[EvalCon
     return evaluate
 
 
-def _shared_operand(key: int, fn: Callable[[EvalContext], Any]) -> Callable[[EvalContext], Any]:
+def _shared_operand(
+    expr: ExprNode, fn: Callable[[EvalContext], Any]
+) -> Callable[[EvalContext], Any]:
+    key = id(expr)
+
     def evaluate(ctx: EvalContext) -> Any:
         values = ctx.shared_values
         if values is None:
             return fn(ctx)
         if key not in values:
-            values[key] = fn(ctx)
+            # Only what reads the array a sweep defines needs the sweep's order.
+            sweep = ctx.recur
+            if sweep is not None and not recurrence.mentions(expr, sweep.name):
+                ctx.recur = None
+            try:
+                values[key] = fn(ctx)
+            finally:
+                ctx.recur = sweep
         return values[key]
 
     return evaluate
