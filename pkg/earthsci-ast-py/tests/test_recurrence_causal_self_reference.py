@@ -29,6 +29,7 @@ import numpy as np
 import pytest
 from conftest import FIXTURES_ROOT, VALID_DIR
 
+from earthsci_ast import esm_problem, solve
 from earthsci_ast.error_handling import (
     RECURRENCE_NOT_WELLFOUNDED,
     RECURRENCE_UNSUPPORTED_FORM,
@@ -907,15 +908,26 @@ def _group_doc() -> dict:
     return json.loads((_RECURRENCE_DIR / "13_recurrence_group_two_variables.esm").read_text())
 
 
-def test_a_float32_recurrence_group_carries_binary32_state_at_every_cell(tmp_path) -> None:
+@pytest.mark.parametrize("by_document", [False, True], ids=["by_variable", "by_document"])
+@pytest.mark.parametrize("compiler", ["interpreter", "native", "jax"])
+def test_a_float32_recurrence_group_carries_binary32_state_at_every_cell(
+    tmp_path, request, compiler: str, by_document: bool
+) -> None:
     """The stacked array sweeps at its members' declared precision
     (CONFORMANCE_SPEC §5.19.3a). Starting from 0.1 and 0.2 the binary32 fold and
     the binary64 one differ at every later cell, so a stacked array that lost
-    the members' ``element_type`` is caught by value."""
+    the members' ``element_type`` is caught by value. A member that declares none
+    has the document's (esm-spec §11.3.1), at every cell too."""
+    if compiler == "jax":
+        request.getfixturevalue("jax")
     doc = _group_doc()
     m = doc["models"]["RecurrenceGroupTwoVariables"]
-    for v in ("a", "b"):
-        m["variables"][v]["element_type"] = "Float32"
+    if by_document:
+        assert not any("element_type" in v for v in m["variables"].values())
+        doc["domain"] = {"element_type": "Float32"}
+    else:
+        for v in ("a", "b"):
+            m["variables"][v]["element_type"] = "Float32"
     m["equations"][0]["rhs"]["expr"]["args"][1] = 0.1
     m["equations"][1]["rhs"]["expr"]["args"][1] = 0.2
     a, b = [np.float32(0.1)], [np.float32(0.2)]
@@ -932,10 +944,54 @@ def test_a_float32_recurrence_group_carries_binary32_state_at_every_cell(tmp_pat
     ]
     path = tmp_path / "float32_group.esm"
     path.write_text(json.dumps(doc))
-    results = run_inline_tests(str(path), compiler="interpreter")
+    results = run_inline_tests(str(path), compiler=compiler)
     assert len(results) == 8
+    # Zero tolerance: every cell is one correctly rounded operation.
     for r in results:
         assert r.actual == r.expected, f"{r.variable}[{r.assertion_idx}]: {r.actual!r}"
+
+
+@pytest.mark.parametrize("by_document", [False, True], ids=["by_variable", "by_document"])
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+def test_a_derived_set_is_found_from_the_rounded_cells(compiler: str, by_document: bool) -> None:
+    """A set with a member for each distinct ``floor(s[k])``. The binary32 fold of
+    tenths passes 1 at its last cell and the binary64 one stays below it, so the
+    set has two members, or one if the producer reads unrounded cells."""
+    doc = json.loads((_RECURRENCE_DIR / "06_recurrence_float32_state.esm").read_text())
+    doc["esm"] = "2.6.0"
+    m = doc["models"]["RecurrenceFloat32State"]
+    del m["tests"]
+    if by_document:
+        del m["variables"]["s"]["element_type"]
+        doc["domain"] = {"element_type": "Float32"}
+    for name, shape in {"left": ["steps"], "right": ["one"], "mem": ["ms"], "count": []}.items():
+        m["variables"][name] = {"type": "unknown", "element_type": "Float64"}
+        if shape:
+            m["variables"][name]["shape"] = shape
+    doc["index_sets"]["one"] = {"kind": "interval", "size": 1}
+    doc["index_sets"]["ms"] = {"kind": "derived", "from_faq": "mem"}
+    key = {"op": "floor", "args": [{"op": "index", "args": ["s", "k"]}]}
+    # Every pair overlaps: the join is what has the producer read ``s`` early.
+    producer = {
+        "op": "faq",
+        "id": "mem",
+        "args": [],
+        "output_idx": [],
+        "ranges": {"k": {"from": "steps"}, "q": {"from": "one"}},
+        "join": [{"overlap": {"src_env": ["left"] * 4, "tgt_env": ["right"] * 4}}],
+        "distinct": True,
+        "key": key,
+        "expr": key,
+    }
+    count = {"op": "faq", "args": [], "output_idx": [], "ranges": {"q": {"from": "ms"}}, "expr": 1}
+    m["equations"] += [
+        {"lhs": "left", "rhs": {"op": "const", "args": [], "value": [1] * 10}},
+        {"lhs": "right", "rhs": {"op": "const", "args": [], "value": [1]}},
+        {"lhs": "mem", "rhs": producer},
+        {"lhs": "count", "rhs": count},
+    ]
+    solution = solve(esm_problem(doc, (0.0, 1.0), compiler=compiler))
+    assert solution["RecurrenceFloat32State.count"].ravel()[-1] == 2.0
 
 
 def test_the_cadence_classifier_does_not_call_a_recurrence_group_a_cycle() -> None:

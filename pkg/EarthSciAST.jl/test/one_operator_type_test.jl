@@ -83,9 +83,9 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
         @test load_path(_oot("operator_defines_core_op", "compound_rule_exempt.esm")) isa EsmFile
     end
 
-    # esm-spec §9.6.3 constraint 5, "Captured names".
-    @testset "a loop may not capture a variable a called body reads" begin
-        at(name) = _oot("captured_free_name", name)
+    # esm-spec §9.6.3 constraint 5, "Captured names" and "Calls in scalar fields".
+    @testset "calls refused for what the called body does: $dir" for dir in ("captured_free_name", "call_in_scalar_field")
+        at(name) = _oot(dir, name)
         want = JSON3.read(read(at("expected.json"), String))
         for name in want.load_refuses
             @test _oot_code(_oot_err(() -> load_path(at(name)))) == want.code

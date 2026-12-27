@@ -216,6 +216,75 @@
         ]
       }
     ],
+    "exact_quotient": [
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "ExactQuotient.first_hour",
+              "ExactQuotient.scale"
+            ]
+          },
+          "passes": {
+            "interning": 13
+          },
+          "rules": [
+            "equation ExactQuotient.s: scalar_codegen",
+            "observed ExactQuotient.ceil_misses: output_compiled",
+            "observed ExactQuotient.equal_misses: output_compiled",
+            "observed ExactQuotient.floor_misses: output_compiled",
+            "observed ExactQuotient.hours_reached: output_compiled",
+            "observed ExactQuotient.log10_misses: output_compiled",
+            "observed ExactQuotient.subscript_misses: output_compiled",
+            "observed ExactQuotient.whole_hours: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "recent_hours"
+        ]
+      },
+      {
+        "lowering": {
+          "counts": {
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "ExactQuotient.first_hour",
+              "ExactQuotient.scale"
+            ]
+          },
+          "passes": {
+            "interning": 13
+          },
+          "rules": [
+            "equation ExactQuotient.s: scalar_codegen",
+            "observed ExactQuotient.ceil_misses: output_compiled",
+            "observed ExactQuotient.equal_misses: output_compiled",
+            "observed ExactQuotient.floor_misses: output_compiled",
+            "observed ExactQuotient.hours_reached: output_compiled",
+            "observed ExactQuotient.subscript_misses: output_compiled",
+            "observed ExactQuotient.whole_hours: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "hours_after_the_epoch"
+        ]
+      }
+    ],
     "gamma_loggamma": [
       {
         "lowering": {
