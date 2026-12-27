@@ -337,9 +337,7 @@ class _Extents:
 
     def _over(self, sets: Sequence[str] | None) -> _Known | None:
         extents = tuple(self.sizes[s] for s in sets or () if s in self.sizes)
-        if sets is None or len(extents) != len(sets):
-            return None
-        return _Known(extents, tuple(sets))
+        return _Known(extents, tuple(sets)) if sets and len(extents) == len(sets) else None
 
     def _of_node(self, e: Any, op: str) -> _Known | None:
         if op in ("transpose", "concat") or op in ELEMENTWISE_OPS:
