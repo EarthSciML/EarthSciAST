@@ -915,7 +915,9 @@ impl Position {
     /// belongs to the text around the written-out calls it was passed to.
     fn at(self, node: &ExpressionNode) -> Position {
         Position {
-            own: self.own.saturating_sub(node.template_argument),
+            own: self
+                .own
+                .saturating_sub(node.template_argument.unwrap_or_default()),
             ..self
         }
     }
@@ -1064,7 +1066,7 @@ fn anonymous_argument(
     let Expr::Operator(node) = e else { return None };
     // A written-out call reads its definition's text and its arguments where
     // they stand.
-    let argument = argument || node.template_argument > 0;
+    let argument = argument || node.template_argument.is_some();
     let applied = applied || node.template_origin.is_some();
     if !seen.insert((node_key(node), applied, argument)) || ctx.faq_axes(node).is_some() {
         return None;

@@ -1039,9 +1039,10 @@ pub struct ExpressionNode {
     /// innermost first; more than one where a definition passes its own
     /// argument on. The elementwise lift reads an array a call was given and
     /// one its definition computes differently, and the expansion alone does
-    /// not tell them apart.
+    /// not tell them apart. Some(0) marks an argument supplied by a
+    /// definition to another call in the same root expansion.
     #[serde(skip)]
-    pub template_argument: usize,
+    pub template_argument: Option<usize>,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

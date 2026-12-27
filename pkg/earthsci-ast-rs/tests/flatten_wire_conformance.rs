@@ -468,6 +468,10 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
             op("*", json!([two, pass(op("*", json!([faq("v"), "w"])))])),
         ),
         ("is_a_call", pass(faq("v"))),
+        (
+            "root_literal",
+            pass(json!({"op": "reshape", "args": ["x"], "shape": [3]})),
+        ),
         ("is_a_call_of_w", pass(json!("w"))),
         (
             "twice",
