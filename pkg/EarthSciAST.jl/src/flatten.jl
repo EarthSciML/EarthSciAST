@@ -1479,9 +1479,10 @@ function _apply_coupling!(st::FlattenState)
     solved_for = collect(keys(st.states))
     species = _species_names(file)
     unmatched = _unmatched_intermediates(st)
+    expanded = Set{String}()
     for entry in file.coupling
         (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
-        _expand_placeholders!(st, entry, species)
+        _expand_placeholders!(st, entry, species, expanded)
         foreach(names -> union!(unmatched, names), values(st.placeholder_instances))
         merged = _apply_operator_compose!(
             st.equations, entry, st.states, st.observeds;
@@ -1496,7 +1497,7 @@ function _apply_coupling!(st::FlattenState)
     # entry may still find it a state.
     for entry in file.coupling
         (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
-        _expand_onto_states!(st, entry, String[])
+        _expand_onto_states!(st, entry, String[], expanded)
     end
     _name_single_instances!(st)
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge

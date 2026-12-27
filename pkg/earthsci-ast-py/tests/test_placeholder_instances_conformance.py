@@ -432,3 +432,14 @@ def test_ambiguity_reports_first_declared_matching_intermediate():
     with pytest.raises(PlaceholderInstanceAmbiguousError) as caught:
         _flat(document)
     assert caught.value.name == "Adv.flux"
+
+
+def test_successful_expansion_skips_zero_state_cleanup():
+    from importlib import import_module
+    from unittest.mock import patch
+
+    module = import_module("earthsci_ast.flatten")
+    file = load_path(str(CATEGORY_DIR / "fixtures" / "several_states.esm"))
+    with patch.object(module, "_expand_onto_states", wraps=module._expand_onto_states) as expand:
+        flatten(file)
+    expand.assert_called_once()

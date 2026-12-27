@@ -199,10 +199,11 @@ type intermediates struct {
 	components map[string]*componentSystem
 	// dependent is the unknowns that depend on `_var`, by operator model.
 	dependent map[string][]string
+	absent    map[string]bool
 }
 
 func intermediatesOf(file *ESMFile, components map[string]*componentSystem, composes []OperatorComposeCoupling) intermediates {
-	im := intermediates{file, components, map[string][]string{}}
+	im := intermediates{file: file, components: components, dependent: map[string][]string{}}
 	for _, entry := range composes {
 		if b, ok := components[entry.Systems[1]]; ok {
 			if names := placeholderUnknowns(b); len(names) > 0 {
@@ -273,7 +274,7 @@ func instanceName(name, operator, state string) string {
 // An observed unknown of B that depends on `_var` is expanded with it, into one
 // instance per state that stands where the authored one stood (esm-spec §6.4,
 // "Intermediate equations"). It returns those instances.
-func (im intermediates) expandOperatorComposePlaceholders(entry OperatorComposeCoupling) ([]PlaceholderInstances, error) {
+func (im intermediates) expandOperatorComposePlaceholders(entry OperatorComposeCoupling, expanded map[string]bool) ([]PlaceholderInstances, error) {
 	a, aok := im.components[entry.Systems[0]]
 	b, bok := im.components[entry.Systems[1]]
 	if !aok || !bok {
@@ -283,6 +284,7 @@ func (im intermediates) expandOperatorComposePlaceholders(entry OperatorComposeC
 	if len(states) == 0 {
 		return nil, nil
 	}
+	expanded[b.name] = true
 	return im.expandOntoStates(a, b, states)
 }
 
@@ -293,8 +295,10 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 	instances := map[string][]string{}
 	var single []string
 	for _, name := range placeholderUnknowns(b) {
-		if err := im.refuseTakenScopeName(b.name, a.name, name); err != nil {
-			return nil, err
+		if len(states) > 0 {
+			if err := im.refuseTakenScopeName(b.name, a.name, name); err != nil {
+				return nil, err
+			}
 		}
 		if !b.observed.has(name) {
 			single = append(single, name)
@@ -463,9 +467,10 @@ func (im intermediates) apply(composes []OperatorComposeCoupling, sizes map[stri
 		}
 	}
 	renames := map[string]string{}
+	expanded := map[string]bool{}
 	var all []PlaceholderInstances
 	for _, entry := range composes {
-		made, err := im.expandOperatorComposePlaceholders(entry)
+		made, err := im.expandOperatorComposePlaceholders(entry, expanded)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -495,9 +500,10 @@ func (im intermediates) apply(composes []OperatorComposeCoupling, sizes map[stri
 	for _, entry := range composes {
 		a, aok := im.components[entry.Systems[0]]
 		b, bok := im.components[entry.Systems[1]]
-		if !aok || !bok {
+		if !aok || !bok || expanded[b.name] {
 			continue
 		}
+		expanded[b.name] = true
 		made, err := im.expandOntoStates(a, b, nil)
 		if err != nil {
 			return nil, nil, err
@@ -547,17 +553,6 @@ func (m *FlattenMetadata) refuseNotRepeated(names map[string]bool, owner, reader
 	return m.refuseAmbiguous(names, reader)
 }
 
-// withoutInstance lists the intermediates no state was found for.
-func (m *FlattenMetadata) withoutInstance() []string {
-	var names []string
-	for _, intermediate := range m.PlaceholderInstances {
-		if len(intermediate.Instances) == 0 {
-			names = append(names, intermediate.Name)
-		}
-	}
-	return names
-}
-
 // refuseUnknownInstance refuses reader when names holds a name in an instance
 // scope that is no instance, or the authored name of an intermediate without
 // one (esm-spec §6.4, point 5).
@@ -566,7 +561,7 @@ func (m *FlattenMetadata) refuseUnknownInstance(names map[string]bool, im interm
 		if _, renamed := m.MergedVariableRenames[name]; renamed {
 			continue
 		}
-		if !im.inInstanceScope(name) && !slices.Contains(m.withoutInstance(), name) {
+		if !im.inInstanceScope(name) && !im.absent[name] {
 			continue
 		}
 		if !slices.ContainsFunc(m.PlaceholderInstances, func(p PlaceholderInstances) bool {

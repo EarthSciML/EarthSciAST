@@ -2038,11 +2038,14 @@ function expandOperatorComposePlaceholders(
   file: EsmFile,
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
+  expanded: Set<string>,
 ): Record<string, string[]> {
   const [a, b] = composedPair(components, entry) ?? []
   if (a === undefined || b === undefined) return {}
   const states = placeholderTargets(components, a)
-  return states.length === 0 ? {} : expandOntoStates(file, a, b, states)
+  if (states.length === 0) return {}
+  expanded.add(b.name)
+  return expandOntoStates(file, a, b, states)
 }
 
 /**
@@ -3514,8 +3517,9 @@ function applyCouplings(
     ),
   )
   for (const oc of composes) refuseTranslatedUnknown(oc, intermediates)
+  const expanded = new Set<string>()
   for (const oc of composes) {
-    const made = expandOperatorComposePlaceholders(file, components, oc)
+    const made = expandOperatorComposePlaceholders(file, components, oc, expanded)
     Object.assign(instances, made)
     Object.values(made).forEach((names) => names.forEach((name) => unmatched.add(name)))
     const merged = applyOperatorCompose(components, oc, mergedRenames, indexSets, unmatched)
@@ -3529,7 +3533,8 @@ function applyCouplings(
   // entry may still find it a state.
   for (const oc of composes) {
     const [a, b] = composedPair(components, oc) ?? []
-    if (a !== undefined && b !== undefined) {
+    if (a !== undefined && b !== undefined && !expanded.has(b.name)) {
+      expanded.add(b.name)
       Object.assign(instances, expandOntoStates(file, a, b, []))
     }
   }

@@ -174,6 +174,16 @@ func TestInstanceCouplingEndpointThatNamesNoneIsRefused(t *testing.T) {
 	}
 }
 
+func TestPlaceholderZeroStatesWithMatchingSubsystem(t *testing.T) {
+	document := placeholderFixture(t, "no_state_left")
+	object(document, "models", "Adv")["subsystems"] = map[string]any{
+		"Chem": object(placeholderFixture(t, "scope_name_taken"), "models", "Adv", "subsystems", "Chem"),
+	}
+	if _, err := flattenDocument(t, document); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInstanceScopeRenamedOntoSubsystemIsRefused(t *testing.T) {
 	document := placeholderFixture(t, "state_merged_away_after")
 	delete(object(document, "models"), "Diag") // it reads a name below `Adv.Other`
@@ -321,4 +331,21 @@ func TestInstancesDoNotDependOnTheOrderOfTheEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustEqualJSON(t, first.Equations, second.Equations)
+}
+
+func TestPlaceholderOrdinaryReadsDoNotAllocateForAbsentNames(t *testing.T) {
+	names := map[string]bool{"Chem.a": true, "Adv.u": true}
+	allocations := func(m FlattenMetadata, im intermediates) float64 {
+		return testing.AllocsPerRun(10, func() {
+			if err := m.refuseUnknownInstance(names, im, "equation"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	baseline := allocations(FlattenMetadata{}, intermediates{})
+	m := FlattenMetadata{PlaceholderInstances: []PlaceholderInstances{{Name: "Adv.flux"}}}
+	im := intermediates{absent: map[string]bool{"Adv.flux": true}}
+	if got := allocations(m, im); got > baseline {
+		t.Fatalf("ordinary reads allocated %v times with an absent name, %v without", got, baseline)
+	}
 }

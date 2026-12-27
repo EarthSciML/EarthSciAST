@@ -3870,8 +3870,9 @@ def _apply_couplings(
     unmatched = {n for names in dependent.values() for n in names if not _is_single(components, n)}
     for oc in operator_compose_entries:
         _refuse_translated_unknown(oc, chain.from_iterable(dependent.values()))
+    expanded: set[str] = set()
     for oc in operator_compose_entries:
-        made = _expand_operator_compose_placeholders(esm_file, components, oc, dependent)
+        made = _expand_operator_compose_placeholders(esm_file, components, oc, dependent, expanded)
         instances.update(made)
         unmatched.update(chain.from_iterable(made.values()))
         merged = _apply_operator_compose(
@@ -3885,7 +3886,8 @@ def _apply_couplings(
     # here it takes part in the matching, whose report names `_var`, and a later
     # entry may still find it a state.
     for oc in operator_compose_entries:
-        if (pair := _composed_pair(components, oc)) is not None:
+        if (pair := _composed_pair(components, oc)) is not None and pair[1].name not in expanded:
+            expanded.add(pair[1].name)
             instances.update(_expand_onto_states(esm_file, *pair, [], dependent))
     # The authored name names the instance when there is exactly one.
     only = {name: names[0] for name, names in instances.items() if len(names) == 1}
@@ -5329,6 +5331,7 @@ def _expand_operator_compose_placeholders(
     components: OrderedDict[str, _ComponentSystem],
     entry: OperatorComposeCoupling,
     dependencies: Mapping[str, list[str]],
+    expanded: set[str],
 ) -> dict[str, list[str]]:
     """Expand ``_var`` placeholders in B's equations against A's ODE states.
 
@@ -5344,7 +5347,10 @@ def _expand_operator_compose_placeholders(
     if pair is None:
         return {}
     states = _placeholder_targets(components, pair[0])
-    return _expand_onto_states(esm_file, *pair, states, dependencies) if states else {}
+    if not states:
+        return {}
+    expanded.add(pair[1].name)
+    return _expand_onto_states(esm_file, *pair, states, dependencies)
 
 
 def _expand_onto_states(

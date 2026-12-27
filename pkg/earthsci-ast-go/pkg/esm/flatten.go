@@ -4000,6 +4000,14 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 		metadata.MergedVariableRenames = mergedRenames
 	}
 	metadata.PlaceholderInstances = instances
+	for _, intermediate := range instances {
+		if len(intermediate.Instances) == 0 {
+			if im.absent == nil {
+				im.absent = map[string]bool{}
+			}
+			im.absent[intermediate.Name] = true
+		}
+	}
 	if err := im.checkReferences(order, coupling, metadata); err != nil {
 		return im, err
 	}
@@ -4144,7 +4152,7 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem, im intermediates) err
 			}
 		}
 		// An intermediate without an instance stays in scope, to be refused by name.
-		for _, name := range flat.Metadata.withoutInstance() {
+		for name := range im.absent {
 			if local, ok := strings.CutPrefix(name, prefix); ok {
 				scope[local] = name
 			}

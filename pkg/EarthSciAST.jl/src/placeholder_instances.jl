@@ -194,7 +194,7 @@ end
 # ----------------------------------------------------------------------------
 
 """
-    _expand_placeholders!(st, entry, species)
+    _expand_placeholders!(st, entry, species, expanded)
 
 Expand `_var` in the equations of the operator models of an `operator_compose`
 entry against the ODE states of its target ([`_placeholder_targets`](@ref)).
@@ -207,16 +207,18 @@ and are recorded in `st.placeholder_instances`. Only the equations of this
 entry's operator models are expanded: another `operator_compose` naming a
 different operator has its own.
 """
-function _expand_placeholders!(st, entry::CouplingOperatorCompose, species)
+function _expand_placeholders!(st, entry::CouplingOperatorCompose, species, expanded)
     states = _placeholder_targets(st.equations, st.states, species, entry.systems[1])
-    return isempty(states) ? st : _expand_onto_states!(st, entry, states)
+    return isempty(states) ? st : _expand_onto_states!(st, entry, states, expanded)
 end
 
 # `_expand_placeholders!` onto `states`. With none, the operator models'
 # equations on `_var` and their intermediates are removed.
-function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector{String})
+function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector{String}, expanded)
     a = entry.systems[1]
     for b in _operator_names((entry,))
+        isempty(states) && b in expanded && continue
+        push!(expanded, b)
         dependent = _placeholder_unknowns(st, b)
         if !isempty(dependent)
             isempty(states) || _refuse_taken_scope_name(st, b, a, first(dependent))
