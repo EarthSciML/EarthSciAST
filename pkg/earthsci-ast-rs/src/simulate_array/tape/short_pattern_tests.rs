@@ -229,10 +229,12 @@ fn table_positions_become_runs() {
 
 #[test]
 fn table_and_runtime_subscripts_read_the_original_source_once() {
-    for n in [32, 64] {
+    // At ROWS the fixed copy fits, but c-1 needs a ghost cell and forces
+    // the general gather. At larger n the copy itself would be quadratic.
+    for (source, n) in [("u", 32), ("u", 64), ("S", ROWS), ("S", 32), ("S", 64)] {
         let neighbor = json!({"op": "+", "args": [2, {"op": "sign", "args": [idx(json!("u"), &[json!("c"),json!(1),json!(1)])]}]});
         let read = idx(
-            json!("u"),
+            json!(source),
             &[json!({"op":"-", "args":["c",1]}), neighbor, json!("i")],
         );
         let body = fold(
@@ -251,6 +253,18 @@ fn table_and_runtime_subscripts_read_the_original_source_once() {
             json!(0),
         );
         m["equations"][3] = d_eq_over("v", &["c", "e"], json!({"c":[1,CELLS],"e":[1,n]}), body);
+        if source == "S" {
+            m["variables"]["p"] = json!({"type":"parameter","default":1.5});
+            m["variables"]["S"] = json!({"type":"unknown","shape":["c","j","i"]});
+            m["equations"].as_array_mut().unwrap().insert(
+                2,
+                json!({
+                    "lhs":"S", "rhs":{"op":"faq","args":[],"output_idx":["c","j","i"],
+                        "ranges":{"c":[1,CELLS],"j":[1,n],"i":[1,TERMS]},
+                        "expr":{"op":"+", "args":["p","c","j","i"]}}
+                }),
+            );
+        }
         assert_eq!(fired(&d), 1);
         let (prog, _) = oracle_ab(d);
         for slot in &prog.tables.slots {
@@ -281,7 +295,7 @@ fn table_beside_a_runtime_subscript_copies_a_small_source() {
 }
 
 /// A source fixed between calls is copied once with the table's positions,
-/// however much larger than the box it is.
+/// even when the copy exceeds the box but fits within the source.
 #[test]
 fn table_beside_a_runtime_subscript_copies_a_fixed_source_once() {
     const LONG: usize = 40;

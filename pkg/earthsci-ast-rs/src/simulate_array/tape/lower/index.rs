@@ -255,7 +255,7 @@ impl<'m> TapeBuilder<'m> {
         // gather reads it (the payload's own array): one CONST-section literal. It
         // is lowered here and nowhere else in a box, where an array value in
         // an elementwise position would mean something else per cell.
-        let mut arg0 = match &node.args[0] {
+        let arg0 = match &node.args[0] {
             // A makearray [`Self::lower_index_of_makearray`] left here is the
             // same array at every cell.
             Expr::Operator(ma)
@@ -397,10 +397,10 @@ impl<'m> TapeBuilder<'m> {
         // Beside a data subscript, the source is first copied with the table's
         // positions alone, at the source's own cadence, and the read of the
         // copy follows the box: two segment-wise reads in place of one that
-        // computes every position. A source that is fixed between calls is
-        // copied once. One that changes at each call would be copied each
-        // time, whole, however little the box reads of it: where that copy
-        // is larger than the box, both subscripts are read directly.
+        // computes every position.
+        // Bound even a one-time copy by the larger of source and output.
+        // A continuous copy must fit the output alone on every call.
+        let mut reordered = None;
         if data_axis.is_some() && tables.iter().any(Option::is_some) {
             if self.tile_source(&arg0).is_some() {
                 bail_tape!("index: a position table beside a data subscript of a tile");
@@ -411,8 +411,10 @@ impl<'m> TapeBuilder<'m> {
                     copy[*d] = at.len();
                 }
             }
-            if self.lv_cadence(&arg0) == Cadence::Continuous
-                && copy.iter().product::<usize>() > bx.shape.iter().product::<usize>()
+            let size = copy.iter().product::<usize>();
+            if size > bx.shape.iter().product::<usize>()
+                && (self.lv_cadence(&arg0) == Cadence::Continuous
+                    || size > src_shape.iter().product::<usize>())
             {
                 return self.lower_data_gather(node, bx, &arg0);
             }
@@ -430,7 +432,7 @@ impl<'m> TapeBuilder<'m> {
             src_shape = copy;
             let dims: SmallVec<[usize; 4]> = (0..src_shape.len()).collect();
             let flags = SmallVec::from_elem(true, src_shape.len());
-            arg0 = self.emit_gather(
+            reordered = Some(self.emit_gather(
                 &arg0,
                 SmallVec::new(),
                 &dims,
@@ -438,7 +440,7 @@ impl<'m> TapeBuilder<'m> {
                 segs,
                 &src_shape,
                 &src_origin,
-            );
+            ));
         }
         let read = IndexRead {
             src_shape: &src_shape,
@@ -459,7 +461,10 @@ impl<'m> TapeBuilder<'m> {
         }
         let (fixed, any_fixed_oob) = read.fixed_positions();
         if data_axis.is_some() {
-            if let Some(v) = self.lower_index_gather(node, bx, &arg0, &read)? {
+            // Only the affine read consumes the reordered source. The general
+            // gather evaluates the original subscripts, including the table.
+            let base = reordered.as_ref().unwrap_or(&arg0);
+            if let Some(v) = self.lower_index_gather(node, bx, base, &read)? {
                 return Ok(v);
             }
             return self.lower_data_gather(node, bx, &arg0);
