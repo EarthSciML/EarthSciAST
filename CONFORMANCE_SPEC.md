@@ -8548,6 +8548,13 @@ several give the same names; `require_match_satisfied` and
 `state_merged_away_*` and `bare_name_other_entry_*` differ in the order of their
 entries only.
 
+`no_state_left`, `no_state_left_reader` and `no_state_left_no_merge` give the
+operator model a target whose only state was merged away: nothing written on
+`_var` is left, a reader of an intermediate is refused, and the entry is reported
+as one that merged nothing unless it says `require_match: false`.
+`operator_onto_operator` keeps a binding from removing such equations too early:
+there they are still to be matched.
+
 `species_without_an_equation` has a species in no reaction, which is matched, and
 one held fixed, which is not. It follows from §6.4 that a species a constraint
 equation defines is not matched either, but no case pins it: where the flattened

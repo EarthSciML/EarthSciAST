@@ -1160,8 +1160,12 @@ func expressionBoundNames(node ExprNode, bound map[string]bool) map[string]bool 
 // VARIABLE rather than in `equations`, so no equation walk reaches them. Mirrors
 // Julia `namespacing.jl::_namespace_variable_update`.
 func namespaceVariableUpdate(update any, prefix string, leaveAlone, subsystemKeys, locals map[string]bool) any {
-	return rewriteUpdateExprs(update, func(expr Expression) Expression {
-		return namespaceExprTree(expr, prefix, leaveAlone, subsystemKeys, locals)
+	return rewriteUpdateExprs(update, func(expr Expression, fileVariable string) Expression {
+		keep := leaveAlone
+		if fileVariable != "" {
+			keep = withNames(leaveAlone, []string{fileVariable})
+		}
+		return namespaceExprTree(expr, prefix, keep, subsystemKeys, locals)
 	})
 }
 
@@ -2866,7 +2870,9 @@ func retargetMergedNames(components map[string]*componentSystem, renames map[str
 				if v.Update == nil {
 					continue
 				}
-				v.Update = rewriteUpdateExprs(v.Update, walk.apply)
+				v.Update = rewriteUpdateExprs(v.Update, func(expr Expression, _ string) Expression {
+					return walk.apply(expr)
+				})
 				table.m[name] = v
 			}
 		}
@@ -2877,12 +2883,14 @@ func retargetMergedNames(components map[string]*componentSystem, renames map[str
 // rewriteUpdateExprs applies `rewrite` to the expression-bearing slots of a
 // variable's `update` rules, preserving declaration order.
 //
-// Only `when` (the `condition` / `crossing` trigger) and `expression` (the value
-// form) name variables. `source`, `hook`, `from` and `handler` name a data
-// source, a remesh hook, a source binding or a registered function — different
-// namespaces, left alone. Returns the spec unchanged when no rule carries an
-// expression at all, so the common path allocates nothing.
-func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
+// These are `when` (the `condition` / `crossing` trigger), `expression` (the
+// value form) and the `unit_conversion` of a `from` binding. `rewrite` is given
+// the binding's file variable with the last, where that name is the incoming
+// data, and "" with the others. `source`, `hook` and `handler` name a data
+// source, a remesh hook or a registered function — different namespaces, left
+// alone. Returns the spec unchanged when no rule carries an expression at all,
+// so the common path allocates nothing.
+func rewriteUpdateExprs(update any, rewrite func(expr Expression, fileVariable string) Expression) any {
 	rules := updateSpecRules(update)
 	if len(rules) == 0 {
 		return update
@@ -2891,11 +2899,17 @@ func rewriteUpdateExprs(update any, rewrite func(Expression) Expression) any {
 	touched := false
 	for i, rule := range rules {
 		if rule.When != nil {
-			rule.When = rewrite(rule.When)
+			rule.When = rewrite(rule.When, "")
 			touched = true
 		}
 		if rule.Expression != nil {
-			rule.Expression = rewrite(rule.Expression)
+			rule.Expression = rewrite(rule.Expression, "")
+			touched = true
+		}
+		if rule.From != nil && rule.From.UnitConversion != nil {
+			from := *rule.From
+			from.UnitConversion = rewrite(from.UnitConversion, from.FileVariable)
+			rule.From = &from
 			touched = true
 		}
 		out[i] = rule
@@ -4127,6 +4141,12 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem, im intermediates) err
 				if local, ok := strings.CutPrefix(variable.Name, prefix); ok {
 					scope[local] = variable.Name
 				}
+			}
+		}
+		// An intermediate without an instance stays in scope, to be refused by name.
+		for _, name := range flat.Metadata.withoutInstance() {
+			if local, ok := strings.CutPrefix(name, prefix); ok {
+				scope[local] = name
 			}
 		}
 		check := func(name string, names map[string]bool, affects ...AffectEquation) {

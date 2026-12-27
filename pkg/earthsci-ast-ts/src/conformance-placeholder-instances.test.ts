@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url'
 import { canonicalizeDocument, flatten, loadString, validate } from './index'
 import {
   FlattenError,
+  OperatorComposeNoMergeError,
   PlaceholderInstanceAmbiguousError,
   PlaceholderScopeNameTakenError,
   PlaceholderUnknownNotRepeatedError,
@@ -47,6 +48,7 @@ const ERROR_FOR_CODE: Record<string, new (message: string) => FlattenError> = {
   placeholder_scope_name_taken: PlaceholderScopeNameTakenError,
   placeholder_unknown_not_repeated: PlaceholderUnknownNotRepeatedError,
   unresolved_scoped_ref: FlattenError,
+  operator_compose_no_merge: OperatorComposeNoMergeError,
 }
 
 let warnings: string[] = []

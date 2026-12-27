@@ -208,8 +208,14 @@ entry's operator models are expanded: another `operator_compose` naming a
 different operator has its own.
 """
 function _expand_placeholders!(st, entry::CouplingOperatorCompose, species)
+    states = _placeholder_targets(st.equations, st.states, species, entry.systems[1])
+    return isempty(states) ? st : _expand_onto_states!(st, entry, states)
+end
+
+# `_expand_placeholders!` onto `states`. With none, the operator models'
+# equations on `_var` and their intermediates are removed.
+function _expand_onto_states!(st, entry::CouplingOperatorCompose, states::Vector{String})
     a = entry.systems[1]
-    states = _placeholder_targets(st.equations, st.states, species, a)
     for b in _operator_names((entry,))
         dependent = _placeholder_unknowns(st, b)
         if !isempty(dependent)
@@ -397,6 +403,7 @@ itself that gives the authored name is refused as not repeated (point 7).
 function _check_instance_references(st)
     isempty(st.placeholder_instances) && return
     several = filter(((_, names),) -> length(names) > 1, st.placeholder_instances)
+    absent = Set{String}(name for (name, names) in st.placeholder_instances if isempty(names))
     known = union(Set{String}(Iterators.flatten(values(st.placeholder_instances))), keys(st.merged_renames))
     operators = Set{String}(_component_root(name) for name in keys(st.placeholder_instances))
     # A path from an operator model on to the name of a component, which is no
@@ -407,7 +414,7 @@ function _check_instance_references(st)
         for (name, instances) in several
             name in names && throw(PlaceholderInstanceAmbiguousError(name, instances, reader))
         end
-        for name in sort!(filter(n -> !(n in known) && in_scope(n), collect(names)))
+        for name in sort!(filter(n -> !(n in known) && (n in absent || in_scope(n)), collect(names)))
             throw(
                 FlattenRefusal(
                     ERROR_CODES.UNRESOLVED_SCOPED_REF,

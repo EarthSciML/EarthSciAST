@@ -13,7 +13,7 @@
 use super::{
     CouplingEntry, EsmFile, Expr, FlatEq, FlattenError, IndexMap, ModelVariable, SystemBlock,
     VAR_PLACEHOLDER, apply_coupling_entries, collect_component_systems, compose_dependent,
-    extract_ic_target, rename_names, retarget_connector, retarget_merged_names,
+    composed_pair, extract_ic_target, rename_names, retarget_connector, retarget_merged_names,
     without_coupling_warnings,
 };
 use crate::classification::{LhsFormRef, lhs_form_ref};
@@ -68,7 +68,7 @@ impl Expansion {
 pub(crate) struct Names {
     /// Every authored name whose intermediate has one instance, onto it.
     pub(super) renames: IndexMap<String, String>,
-    /// Every authored name whose intermediate has several, with them.
+    /// Every authored name whose intermediate has several, or none, with them.
     ambiguous: IndexMap<String, Vec<String>>,
     /// Every instance, onto its authored name.
     pub(super) authored: IndexMap<String, String>,
@@ -135,6 +135,15 @@ impl Names {
         let Some((name, instances)) = self.ambiguous.iter().find(|(n, _)| read.contains(n)) else {
             return Ok(());
         };
+        if instances.is_empty() {
+            return Err(FlattenError::Placeholder(err(
+                codes::UNRESOLVED_SCOPED_REF,
+                format!(
+                    "{place} gives the name '{name}', an intermediate that depends on `_var` and \
+                     has no instance: no state was matched (esm-spec §6.4)"
+                ),
+            )));
+        }
         Err(FlattenError::Placeholder(err(
             codes::PLACEHOLDER_INSTANCE_AMBIGUOUS,
             format!(
@@ -431,6 +440,36 @@ pub(super) fn expand_entry(
     }
     expand_block(&expansion, &mut blocks[b]);
     Ok(Some(expansion))
+}
+
+/// Remove what no `operator_compose` entry found a state for: the equations on
+/// `_var` of the operator models, and their intermediates, which exist zero
+/// times. Until every entry has run they take part in the matching, whose report
+/// names `_var`, and a later entry may still find them a state.
+pub(super) fn drop_unmatched(
+    entries: &[CouplingEntry],
+    blocks: &mut [SystemBlock],
+) -> Vec<Expansion> {
+    let mut expansions = Vec::new();
+    for entry in entries {
+        let CouplingEntry::OperatorCompose { systems, .. } = entry else {
+            continue;
+        };
+        let Some((_, b)) = composed_pair(systems, blocks) else {
+            continue;
+        };
+        if !reads_placeholder(&blocks[b]) {
+            continue;
+        }
+        let expansion = Expansion {
+            operator: blocks[b].name.clone(),
+            states: Vec::new(),
+            unknowns: dependent_unknowns(&blocks[b], &differentiated(blocks)),
+        };
+        expand_block(&expansion, &mut blocks[b]);
+        expansions.push(expansion);
+    }
+    expansions
 }
 
 /// Rename the instances of every state the last entry merged away (`made`)

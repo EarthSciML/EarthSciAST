@@ -3879,6 +3879,12 @@ def _apply_couplings(
         moved = _rename_instance_scopes(esm_file, components, instances, merged)
         unmatched.update(moved.values())
         _compose_renames(merged_renames, moved)
+    # What no entry found a state for exists zero times. It goes only now: until
+    # here it takes part in the matching, whose report names `_var`, and a later
+    # entry may still find it a state.
+    for oc in operator_compose_entries:
+        if (pair := _composed_pair(components, oc)) is not None:
+            instances.update(_expand_onto_states(esm_file, *pair, [], dependent))
     # The authored name names the instance when there is exactly one.
     only = {name: names[0] for name, names in instances.items() if len(names) == 1}
     _rename_instances(components, only)
@@ -5332,10 +5338,21 @@ def _expand_operator_compose_placeholders(
     pair = _composed_pair(components, entry)
     if pair is None:
         return {}
-    a, b = pair
+    states = _placeholder_targets(components, pair[0])
+    return _expand_onto_states(esm_file, *pair, states, dependencies) if states else {}
+
+
+def _expand_onto_states(
+    esm_file: EsmFile,
+    a: _ComponentSystem,
+    b: _ComponentSystem,
+    states: list[str],
+    dependencies: Mapping[str, list[str]],
+) -> dict[str, list[str]]:
+    """:func:`_expand_operator_compose_placeholders` onto ``states`` of A. With
+    none, B's equations on ``_var`` and its intermediates are removed."""
     # An earlier expansion may already have replaced the authored names.
     dependent = [n for n in dependencies.get(b.name, ()) if n in b.observed or n in b.state_vars]
-    states = _placeholder_targets(components, a)
 
     repeated = {name for name in dependent if name in b.observed}
     if dependent:

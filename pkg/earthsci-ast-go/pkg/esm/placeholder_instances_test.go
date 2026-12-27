@@ -253,11 +253,17 @@ func TestUpdateReadsTheOneInstance(t *testing.T) {
 		"expression": {"kind": "schedule", "times": []any{1}, "expression": "flux"},
 		"read_vars": {"kind": "schedule", "times": []any{1}, "handler": map[string]any{
 			"handler_id": "h", "read_vars": []any{"flux"}, "read_params": []any{}}},
+		// In a conversion the file variable is the incoming data, here one with
+		// the name of the parameter.
+		"unit_conversion": {"kind": "data", "source": "load", "from": map[string]any{
+			"file_variable": "held", "unit_conversion": jsonOp("*", "held", "flux")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			updating := func(fixture string) (*FlattenedSystem, error) {
 				document := placeholderFixture(t, fixture)
 				document["index_sets"] = map[string]any{"cell": map[string]any{"kind": "interval", "size": 2}}
+				document["data_sources"] = map[string]any{"load": map[string]any{
+					"kind": "static", "source": map[string]any{"url_template": "file:///unused.nc"}}}
 				object(document, "models", "Adv", "variables")["held"] = map[string]any{
 					"type": "parameter", "units": "1/s", "shape": []any{"cell"}, "default": 0.0, "update": update,
 				}
@@ -265,6 +271,8 @@ func TestUpdateReadsTheOneInstance(t *testing.T) {
 			}
 			_, err := updating("several_states")
 			checkRefusal(t, err, CodePlaceholderUnknownNotRepeated)
+			_, err = updating("no_state_left")
+			checkRefusal(t, err, ErrorUnresolvedScopedRef)
 			flat, err := updating("one_state")
 			if err != nil {
 				t.Fatal(err)
@@ -274,7 +282,12 @@ func TestUpdateReadsTheOneInstance(t *testing.T) {
 					continue
 				}
 				rule := v.UpdateRules()[0]
-				if !namesRead(rule.When, rule.Expression)["Adv.Chem.a.flux"] {
+				if name == "unit_conversion" {
+					read := namesRead(rule.From.UnitConversion)
+					if !maps.Equal(read, map[string]bool{"held": true, "Adv.Chem.a.flux": true}) {
+						t.Errorf("the conversion reads %v", read)
+					}
+				} else if !namesRead(rule.When, rule.Expression)["Adv.Chem.a.flux"] {
 					t.Errorf("the update reads %v, %v", rule.When, rule.Expression)
 				}
 			}

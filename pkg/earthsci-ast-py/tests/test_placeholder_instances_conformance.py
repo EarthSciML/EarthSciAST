@@ -21,6 +21,7 @@ from conftest import CONFORMANCE_DIR
 
 from earthsci_ast import canonicalize_document, flatten, load_path, load_string, validate
 from earthsci_ast.flatten import (
+    OperatorComposeNoMergeError,
     OperatorComposeUnresolvedTranslateError,
     PlaceholderInstanceAmbiguousError,
     PlaceholderScopeNameTakenError,
@@ -40,6 +41,7 @@ ERROR_FOR_CODE = {
         PlaceholderInstanceAmbiguousError,
         PlaceholderScopeNameTakenError,
         PlaceholderUnknownNotRepeatedError,
+        OperatorComposeNoMergeError,
     )
 }
 # Two sites give one code: a `translate` endpoint, and any other reference.

@@ -1491,6 +1491,13 @@ function _apply_coupling!(st::FlattenState)
         _compose_renames!(st.merged_renames, merged)
         _rename_instance_scopes!(st, merged)
     end
+    # What no entry found a state for exists zero times. It goes only now: until
+    # here it takes part in the matching, whose report names `_var`, and a later
+    # entry may still find it a state.
+    for entry in file.coupling
+        (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
+        _expand_onto_states!(st, entry, String[])
+    end
     _name_single_instances!(st)
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge
     # made a state takes its declared place.

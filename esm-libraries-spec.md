@@ -1487,6 +1487,11 @@ order; the application sequence and the reporting sequence are separate.
      `Advection.flux` becomes `Advection.Chemistry.O3.flux`. Instances are not matched, and
      step 5 neither counts nor reports them. Pinned by
      `tests/conformance/placeholder_instances/`.
+
+     While A has no state to match, an equation of B for `_var` stays as authored and takes part
+     in the matching under the name `_var`: it merges into an equation of A for `_var`, where A is
+     an operator model itself, and is unmatched otherwise, which step 5 counts and reports. What
+     still reads `_var` after the last `operator_compose` entry is removed (esm-spec §6.4, point 1).
    - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
    - **Translation match:** The translate map maps A's variable to B's variable. When the
      `translate` map names B's dependent variable, the translation decides: if the A-side endpoint

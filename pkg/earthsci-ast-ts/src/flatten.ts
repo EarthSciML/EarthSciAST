@@ -52,6 +52,7 @@ import type {
   ContinuousEvent,
   CouplingEntry,
   DataSource,
+  DataSourceBinding,
   DiscreteEvent,
   DiscreteEventTrigger,
   Domain,
@@ -1436,11 +1437,11 @@ function dataSourceFields(
 }
 
 /**
- * The two slots of an `update` rule that hold an EXPRESSION, and so name
+ * The slots of an `update` rule itself that hold an EXPRESSION, and so name
  * variables: `when` (the `condition` / `crossing` trigger) and `expression`
- * (the value form). `source`, `hook`, `from` and `handler` name a data source,
- * a remesh hook, a source binding or a registered function — different
- * namespaces, left alone.
+ * (the value form). The `unit_conversion` of a `from` binding is one more.
+ * `source`, `hook` and `handler` name a data source, a remesh hook or a
+ * registered function — different namespaces, left alone.
  */
 const UPDATE_EXPRESSION_KEYS = ['when', 'expression'] as const
 
@@ -1449,10 +1450,13 @@ const UPDATE_EXPRESSION_KEYS = ['when', 'expression'] as const
  * `rewrite`, preserving the single-rule / array form (a one-element array is
  * invalid, §6.3.2). Returns `spec` itself when nothing changed, so a document
  * with no update rules allocates nothing.
+ *
+ * `rewrite` is given, with a `unit_conversion`, the binding's file variable: in
+ * it that name is the incoming data, not a variable of the component.
  */
 function mapUpdateExpressions(
   spec: ParameterUpdateSpec,
-  rewrite: (expr: Expression) => Expression,
+  rewrite: (expr: Expression, fileVariable?: string) => Expression,
 ): ParameterUpdateSpec {
   let changed = false
   const out = updateRules(spec).map((rule) => {
@@ -1464,6 +1468,15 @@ function mapUpdateExpressions(
       const rewritten = rewrite(value as Expression)
       if (rewritten !== value) {
         next[key] = rewritten
+        changed = true
+      }
+    }
+    const from = src.from as DataSourceBinding | undefined
+    const conversion = from?.unit_conversion as Expression | undefined
+    if (from !== undefined && conversion !== undefined) {
+      const rewritten = rewrite(conversion, from.file_variable)
+      if (rewritten !== conversion) {
+        next.from = { ...from, unit_conversion: rewritten }
         changed = true
       }
     }
@@ -1488,9 +1501,10 @@ function namespaceVariableUpdate(
   subsystemKeys: ReadonlySet<string> | undefined,
   locals: ReadonlySet<string> | undefined,
 ): ParameterUpdateSpec {
-  return mapUpdateExpressions(spec, (expr) =>
-    namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals),
-  )
+  return mapUpdateExpressions(spec, (expr, fileVariable) => {
+    const bound = fileVariable === undefined ? NO_BOUND : new Set([fileVariable])
+    return namespaceExpr(expr, prefix, LEAVE_ALONE, subsystemKeys, locals, bound)
+  })
 }
 
 function flattenedVariableOf(
@@ -2028,8 +2042,19 @@ function expandOperatorComposePlaceholders(
   const [a, b] = composedPair(components, entry) ?? []
   if (a === undefined || b === undefined) return {}
   const states = placeholderTargets(components, a)
-  if (states.length === 0) return {}
+  return states.length === 0 ? {} : expandOntoStates(file, a, b, states)
+}
 
+/**
+ * {@link expandOperatorComposePlaceholders} onto `states` of A. With none, B's
+ * equations on `_var` and its intermediates are removed.
+ */
+function expandOntoStates(
+  file: EsmFile,
+  a: ComponentSystem,
+  b: ComponentSystem,
+  states: readonly string[],
+): Record<string, string[]> {
   const dependent = placeholderUnknowns(b)
   if (dependent.length > 0) {
     for (const x of states) refuseTakenScopeName(file, b.name, x.split('.', 1)[0]!, dependent[0]!)
@@ -2189,7 +2214,10 @@ function refuseNotRepeated(
   refuseAmbiguous(names, several, reader)
 }
 
-/** Refuse a name in an instance scope that is no instance (esm-spec §6.4, point 5). */
+/**
+ * Refuse a name in an instance scope that is no instance, and the authored name
+ * of an intermediate without one (esm-spec §6.4, point 5).
+ */
 function refuseUnknownInstance(
   names: ReadonlySet<string>,
   metadata: FlattenMetadata,
@@ -2201,7 +2229,7 @@ function refuseUnknownInstance(
     (name) =>
       !known.has(name) &&
       !Object.hasOwn(metadata.mergedVariableRenames, name) &&
-      inInstanceScope(name),
+      (metadata.placeholderInstances[name]?.length === 0 || inInstanceScope(name)),
   )
   if (unknown === undefined) return
   throw new FlattenError(
@@ -2242,15 +2270,16 @@ function checkInstanceReferences(
         check(namesRead(v.lb, v.ub), `a bound of '${name}'`)
         for (const rule of updateRules(v.update)) {
           const names = new Set<string>()
-          mapUpdateExpressions(rule as ParameterUpdateSpec, (expr) => {
-            namesRead(expr).forEach((read) => names.add(read))
+          mapUpdateExpressions(rule as ParameterUpdateSpec, (expr, fileVariable) => {
+            namesRead(expr).forEach((read) => read !== fileVariable && names.add(read))
             return expr
           })
           // A handler's names stay as authored, local to the component.
           const { handler } = rule as { handler?: { read_vars?: string[] } }
-          handler?.read_vars?.forEach((read) => names.add(read))
+          const owner = v.sourceSystem ?? comp.name
+          handler?.read_vars?.forEach((read) => names.add(read).add(`${owner}.${read}`))
           const reader = `the update of '${name}'`
-          refuseNotRepeated(names, several, v.sourceSystem ?? comp.name, reader)
+          refuseNotRepeated(names, several, owner, reader)
           refuseUnknownInstance(names, metadata, intermediates, reader)
         }
       }
@@ -3495,6 +3524,15 @@ function applyCouplings(
     Object.values(moved).forEach((name) => unmatched.add(name))
     composeRenames(mergedRenames, moved)
   }
+  // What no entry found a state for exists zero times. It goes only now: until
+  // here it takes part in the matching, whose report names `_var`, and a later
+  // entry may still find it a state.
+  for (const oc of composes) {
+    const [a, b] = composedPair(components, oc) ?? []
+    if (a !== undefined && b !== undefined) {
+      Object.assign(instances, expandOntoStates(file, a, b, []))
+    }
+  }
   // The authored name names the instance when there is exactly one.
   const only = Object.fromEntries(
     Object.entries(instances)
@@ -3731,7 +3769,7 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem, intermediates: In
     owner: string,
     scope: Record<string, string>,
   ): void => {
-    if (instances.size === 0) return
+    if (Object.keys(flat.metadata.placeholderInstances).length === 0) return
     const {
       conditions = [],
       trigger,
@@ -3778,7 +3816,10 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem, intermediates: In
     if (!instances.has(survivor)) bind(gone.slice(gone.lastIndexOf('.') + 1), survivor)
   }
 
+  const { placeholderInstances } = flat.metadata
   const allNames = [
+    // An intermediate without an instance stays in scope, to be refused by name.
+    ...Object.keys(placeholderInstances).filter((n) => placeholderInstances[n]!.length === 0),
     ...Object.keys(flat.stateVariables),
     ...Object.keys(flat.parameters),
     ...Object.keys(flat.observedVariables),

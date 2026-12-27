@@ -283,6 +283,12 @@ func (im intermediates) expandOperatorComposePlaceholders(entry OperatorComposeC
 	if len(states) == 0 {
 		return nil, nil
 	}
+	return im.expandOntoStates(a, b, states)
+}
+
+// expandOntoStates is expandOperatorComposePlaceholders onto states of A. With
+// none, B's equations on `_var` and its intermediates are removed.
+func (im intermediates) expandOntoStates(a, b *componentSystem, states []string) ([]PlaceholderInstances, error) {
 	var made []PlaceholderInstances
 	instances := map[string][]string{}
 	var single []string
@@ -483,6 +489,21 @@ func (im intermediates) apply(composes []OperatorComposeCoupling, sizes map[stri
 		}
 		composeRenames(renames, moved)
 	}
+	// What no entry found a state for exists zero times. It goes only now: until
+	// here it takes part in the matching, whose report names `_var`, and a later
+	// entry may still find it a state.
+	for _, entry := range composes {
+		a, aok := im.components[entry.Systems[0]]
+		b, bok := im.components[entry.Systems[1]]
+		if !aok || !bok {
+			continue
+		}
+		made, err := im.expandOntoStates(a, b, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, made...)
+	}
 	// The authored name names the instance when there is exactly one.
 	only := map[string]string{}
 	for _, intermediate := range all {
@@ -526,11 +547,26 @@ func (m *FlattenMetadata) refuseNotRepeated(names map[string]bool, owner, reader
 	return m.refuseAmbiguous(names, reader)
 }
 
+// withoutInstance lists the intermediates no state was found for.
+func (m *FlattenMetadata) withoutInstance() []string {
+	var names []string
+	for _, intermediate := range m.PlaceholderInstances {
+		if len(intermediate.Instances) == 0 {
+			names = append(names, intermediate.Name)
+		}
+	}
+	return names
+}
+
 // refuseUnknownInstance refuses reader when names holds a name in an instance
-// scope that is no instance (esm-spec §6.4, point 5).
+// scope that is no instance, or the authored name of an intermediate without
+// one (esm-spec §6.4, point 5).
 func (m *FlattenMetadata) refuseUnknownInstance(names map[string]bool, im intermediates, reader string) error {
 	for _, name := range sortedKeys(names) {
-		if _, renamed := m.MergedVariableRenames[name]; renamed || !im.inInstanceScope(name) {
+		if _, renamed := m.MergedVariableRenames[name]; renamed {
+			continue
+		}
+		if !im.inInstanceScope(name) && !slices.Contains(m.withoutInstance(), name) {
 			continue
 		}
 		if !slices.ContainsFunc(m.PlaceholderInstances, func(p PlaceholderInstances) bool {
@@ -575,10 +611,16 @@ func (im intermediates) checkReferences(order []string, coupling []CouplingEntry
 				}
 				for _, rule := range v.UpdateRules() {
 					names := namesRead(rule.When, rule.Expression)
+					if rule.From != nil {
+						converted := namesRead(rule.From.UnitConversion)
+						delete(converted, rule.From.FileVariable)
+						maps.Copy(names, converted)
+					}
 					if rule.Handler != nil {
 						// A handler's names stay as authored, local to the component.
 						for _, name := range rule.Handler.ReadVars {
 							names[name] = true
+							names[v.SourceSystem+"."+name] = true
 						}
 					}
 					reader := fmt.Sprintf("the update of '%s'", v.Name)

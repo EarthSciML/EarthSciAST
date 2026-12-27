@@ -3046,6 +3046,8 @@ fn apply_coupling_entries(
             // Every operator_compose entry has run, so each intermediate has
             // the instances it will have. While it has one, a consumer that
             // holds the authored name reads that one (esm-spec §6.4).
+            let unmatched = placeholder::drop_unmatched(entries, per_system);
+            outcome.expansions.extend(unmatched);
             let names =
                 placeholder::Names::of(&outcome.expansions, &outcome.merged_variable_renames);
             names.resolve_blocks(per_system)?;

@@ -538,7 +538,8 @@ function _merge_matches(
         fe = pool[j]
         contribs = Contribution[fe.contribs; cs]
         dep = lhs_dependent_variable(fe.eq.lhs)
-        owner = dep === nothing ? fe.owner : _component_root(get(inverted, dep, dep))
+        # `_var` belongs to no component: a merge of two operator models stays A's.
+        owner = dep in (nothing, PLACEHOLDER_VAR) ? fe.owner : _component_root(get(inverted, dep, dep))
         out[j] = _FlatEq(_equation_from(fe.eq, contribs; lhs = lhs[j]), contribs, owner)
         moving[j] = owner != a_name && owner in components
     end

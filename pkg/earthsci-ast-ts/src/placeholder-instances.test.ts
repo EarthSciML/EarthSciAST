@@ -169,10 +169,20 @@ describe('where an instance can be read (esm-spec §6.4, points 5 and 7)', () =>
       times: [1],
       handler: { handler_id: 'h', read_vars: ['flux'], read_params: [] },
     },
+    // In a conversion the file variable is the incoming data, here one with the
+    // name of the parameter.
+    {
+      kind: 'data',
+      source: 'load',
+      from: { file_variable: 'held', unit_conversion: { op: '*', args: ['held', 'flux'] } },
+    },
   ])('refuses an update of the operator that reads a repeated unknown: %o', (update) => {
     const updating = (name: string): Json => {
       const doc = document(name)
       doc.index_sets = { cell: { kind: 'interval', size: 2 } }
+      doc.data_sources = {
+        load: { kind: 'static', source: { url_template: 'file:///unused.nc' } },
+      }
       doc.models.Adv.variables.held = {
         type: 'parameter',
         units: '1/s',
@@ -185,8 +195,13 @@ describe('where an instance can be read (esm-spec §6.4, points 5 and 7)', () =>
     expect(() => flat(updating('several_states'))).toThrow(
       refusal('placeholder_unknown_not_repeated', 'Adv.flux'),
     )
+    expect(() => flat(updating('no_state_left'))).toThrow(
+      refusal('unresolved_scoped_ref', 'Adv.flux'),
+    )
     const rule = flat(updating('one_state')).parameters['Adv.held']!.update as Json
-    if (update.when) expect(rule.when.args[0]).toBe('Adv.Chem.a.flux')
+    if (update.from) {
+      expect(rule.from.unit_conversion.args).toEqual(['held', 'Adv.Chem.a.flux'])
+    } else if (update.when) expect(rule.when.args[0]).toBe('Adv.Chem.a.flux')
     else if (update.expression) expect(rule.expression).toBe('Adv.Chem.a.flux')
   })
 

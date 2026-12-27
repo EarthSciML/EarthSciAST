@@ -28,6 +28,7 @@ const _PI_ERRORS = Dict(
     "placeholder_scope_name_taken" => PlaceholderScopeNameTakenError,
     "placeholder_unknown_not_repeated" => PlaceholderUnknownNotRepeatedError,
     "unresolved_scoped_ref" => EarthSciAST.FlattenRefusal,
+    "operator_compose_no_merge" => OperatorComposeNoMergeError,
 )
 
 # `file` flattened, with the text of every warning flatten reports.
