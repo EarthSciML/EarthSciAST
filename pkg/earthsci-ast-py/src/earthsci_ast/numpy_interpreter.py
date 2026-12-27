@@ -6186,6 +6186,8 @@ def sweep_recurrence(
 
     prev_locals = dict(ctx.locals)
     prev_recur = ctx.recur
+    previous_shared = ctx.shared_values
+    ctx.shared_values = {}
     ctx.recur = scope
     try:
         cell = [lo for lo, _ in ranges]
@@ -6202,6 +6204,7 @@ def sweep_recurrence(
                 scope.publish(cell, float(value))
     finally:
         ctx.recur = prev_recur
+        ctx.shared_values = previous_shared
         ctx.locals.clear()
         ctx.locals.update(prev_locals)
     return scope.finish()

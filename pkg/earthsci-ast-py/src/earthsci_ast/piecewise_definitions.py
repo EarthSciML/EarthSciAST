@@ -355,6 +355,33 @@ class _CellReader:
 
     def _extents(self, array: ExprNode, named: list[str] | None) -> list[int | None] | None:
         sizes = self.system.sizes
+        if array.op in ("concat", "transpose") and array.args:
+            operands: list[list[int]] = []
+            for arg in array.args:
+                shape: list[int | None] | None
+                if isinstance(arg, str):
+                    shape = [sizes.get(s) for s in self.system.shapes.get(arg, [])]
+                elif isinstance(arg, ExprNode):
+                    shape = self._extents(arg, _named_axes(arg))
+                else:
+                    return None
+                if not shape or None in shape:
+                    return None
+                operands.append([n for n in shape if n is not None])
+            first = operands[0]
+            if array.op == "transpose":
+                if array.perm is None:
+                    return [1, *first] if len(first) == 1 else first[::-1]
+                if sorted(array.perm) != list(range(len(first))):
+                    return None
+                return [first[d] for d in array.perm]
+            axis = array.axis or 0
+            if not 0 <= axis < len(first):
+                return None
+            for shape in operands[1:]:
+                if shape[:axis] + shape[axis + 1 :] != first[:axis] + first[axis + 1 :]:
+                    raise self.mismatch("concatenates arrays with incompatible extents")
+            return [*first[:axis], sum(a[axis] for a in operands), *first[axis + 1 :]]
         found = [sizes.get(s) for s in named] if named else positional_extents(array, sizes)
         return found if found and None not in found else None
 
@@ -453,6 +480,8 @@ class _CellReader:
         for array in _arrays(rhs):
             reads = _reads(array, self.name)
             if array is not rhs and not reads and not self.varies_with_cell(array):
+                # The subscript changes at each sweep cell, but its base does not.
+                done[id(array)] = self.element(replace(array, shared_operand=True), cell)
                 continue
             element = self.inlined(array, cell)
             if element is not None:
@@ -648,6 +677,24 @@ def _selected(part: _Part, pieces: list[_Piece], values: dict[int, Expr], cell: 
         axis, last = part.cut
         halves = (_selected(half, pieces, values, cell) for half in part.halves)
         return _node("ifelse", _node("<=", cell[axis], last), *halves)
+    # One piece per residue of a common stride. Exact coverage guarantees
+    # that each residue occurs once when the first period is fully populated.
+    stride = len(part.pieces)
+    for d, z in enumerate(cell):
+        if stride <= 2 or not all(abs(pieces[i].loops[d].step) == stride for i in part.pieces):
+            continue
+        ordered = {pieces[i].loops[d].first % stride: i for i in part.pieces}
+        if len(ordered) != stride:
+            continue
+        residue = _node("-", z, _node("*", stride, _node("floor", _node("/", z, stride))))
+
+        def select(lo: int, hi: int) -> Expr:
+            if hi == lo + 1:
+                return values[ordered[lo]]
+            mid = (lo + hi) // 2
+            return _node("ifelse", _node("<", residue, mid), select(lo, mid), select(mid, hi))
+
+        return select(0, stride)
     *others, final = part.pieces
     body = values[final]  # the pieces cover the part, so the last needs no test
     for i in reversed(others):
@@ -682,7 +729,11 @@ def _combined(name: str, pieces: list[_Piece], system: _System) -> Expr:
             expr=_selected(part, pieces, values, cell),
         )
 
-    whole = _partition(space, tuple(range(len(pieces))), pieces)
+    members = tuple(range(len(pieces)))
+    if not as_one_loop and all(a.dense for p in pieces for a in p.loops):
+        whole = _Part(space, members)
+    else:
+        whole = _partition(space, members, pieces)
     if as_one_loop:
         sources = shape or [a.source for a in pieces[0].loops]
         return loop(whole, [{"from": s} if s else [1, n] for s, n in zip(sources, extents)])

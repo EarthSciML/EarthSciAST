@@ -739,6 +739,26 @@ impl Part {
                 op("ifelse", std::iter::once(below).chain(arms).collect())
             }
             Self::Leaf { cells, pieces } => {
+                // One piece per residue of a common stride.
+                let stride = pieces.len() as i64;
+                for d in 0..cells.len() {
+                    if stride <= 2 || !pieces.iter().all(|(_, own)| own[d].step == stride) {
+                        continue;
+                    }
+                    let mut ordered = vec![None; pieces.len()];
+                    for (i, own) in pieces {
+                        ordered[own[d].lo.rem_euclid(stride) as usize] = Some(*i);
+                    }
+                    if let Some(ids) = ordered.into_iter().collect::<Option<Vec<_>>>() {
+                        let z = loops.cell(d);
+                        let quotient = op("/", vec![z.clone(), Expr::Integer(stride)]);
+                        let base = op(
+                            "*",
+                            vec![Expr::Integer(stride), op("floor", vec![quotient])],
+                        );
+                        return by_residue(&op("-", vec![z, base]), &ids, 0, values);
+                    }
+                }
                 // A cell of the box that is no other piece's is the last one's.
                 let (last, others) = pieces.split_last().expect("a box of cells has a piece");
                 others
@@ -810,6 +830,24 @@ fn cut_through(cells: &[Axis], pieces: &[Clipped]) -> Option<Cut> {
         }
     }
     best.map(|(cut, _)| cut)
+}
+
+/// Select by bisecting the residues starting at `start`.
+fn by_residue(residue: &Expr, ids: &[usize], start: usize, values: &HashMap<usize, Expr>) -> Expr {
+    if let [i] = ids {
+        return values[i].clone();
+    }
+    let (low, high) = ids.split_at(ids.len() / 2);
+    let mid = start + low.len();
+    let test = op("<", vec![residue.clone(), Expr::Integer(mid as i64)]);
+    op(
+        "ifelse",
+        vec![
+            test,
+            by_residue(residue, low, start, values),
+            by_residue(residue, high, mid, values),
+        ],
+    )
 }
 
 /// Whether the cell `loops` names, one of `cells`, is one of `own`.
