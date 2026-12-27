@@ -415,8 +415,9 @@ impl Emitter<'_> {
                 | Instr::Count { .. }
                 | Instr::ScalarRead { .. }
                 | Instr::Fault { .. }
+                | Instr::CheckForcing { .. }
                 | Instr::JmpIfZero { .. } => {}
-                Instr::LoadForcing { forcing, out } => {
+                Instr::LoadForcing { forcing, out, .. } => {
                     forcings.push((*forcing, *out));
                     continue;
                 }
@@ -1511,7 +1512,8 @@ impl Emitter<'_> {
         }
         match ins {
             Instr::ScalarRead { .. } => self.lane_read(pc)?,
-            Instr::LoadForcing { .. } => {} // Already captured from the packed input.
+            // Already captured from the packed input, and checked as it was packed.
+            Instr::LoadForcing { .. } | Instr::CheckForcing { .. } => {}
             Instr::Call { call, out } => {
                 let (call, out) = (*call, *out);
                 let v = self.lane_call(pc, call)?;

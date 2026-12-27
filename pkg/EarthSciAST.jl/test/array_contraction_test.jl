@@ -323,6 +323,181 @@ _ac_fired(t) = _ac_tally(t, :array_contraction_codegen)
         )
     end
 
+    # `out[c] = Σ_k W[k]·(Q[c,2] + Q[c,k]) + W[k]·Q[c,fix]`: a subscript that is
+    # the same integer in every cell. On its axis it is read without a range
+    # test (`:state_gather_in_range`); off it, the read keeps the test and gives
+    # the zero ghost.
+    @testset "a fixed subscript at $fix of an axis of 12" for fix in (4, 15)
+        NC, NK = 16, 12
+        ax(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        W = Dict("op" => "const", "args" => Any[], "value" => [0.1 * k + 1 / 3 for k in 1:NK])
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        ddt(x) = Dict("op" => "D", "args" => Any[x], "wrt" => "t")
+        term = op(
+            "+", op("*", ix(W, "k"), op("+", ix("Q", "c", 2), ix("Q", "c", "k"))),
+            op("*", ix(W, "k"), ix("Q", "c", fix))
+        )
+        agg = ax(["c"], ["c" => Any[1, NC], "k" => Any[NK, -1, 1]], term)
+        agg["semiring"] = "sum_product"
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_fixed"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => ax(["c", "k"], qr, ddt(ix("Q", "c", "k"))), "rhs" => ax(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => _ac_lhs("conc", "c", NC), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        q(c, k) = sin(c + 10k)
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c]" => 0.0 for c in 1:NC)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        do_, vo, to = _ac_du(doc, ics; compiler = :interpreter)
+        @test _ac_fired(tn) == 1
+        @test _ac_fired(to) == 0
+        # `Q[c,2]`'s fixed subscript, and `Q[c,4]`'s; `Q[c,15]` is not in range.
+        # Each is emitted twice: folded by rows, and cell by cell for a short row.
+        @test _ac_tally(tn, :row_fold) == 1
+        @test _ac_tally(tn, :state_gather_in_range) == 2 * (fix <= NK ? 2 : 1)
+        @test _ac_outs(dn, vn, NC) == _ac_outs(do_, vo, NC)
+        w(k) = 0.1 * k + 1 / 3
+        ghost(c) = fix <= NK ? q(c, fix) : 0.0
+        @test _ac_outs(dn, vn, NC) ==
+            [foldl(+, [w(k) * (q(c, 2) + q(c, k)) + w(k) * ghost(c) for k in NK:-1:1]; init = 0.0) for c in 1:NC]
+    end
+
+    @testset "row eligibility caches noncontiguous state slots" begin
+        E = _AC_ESS
+        ctx = E._CGFunction(100)
+        slots = [2, 4]
+        sg = E._StateGather(slots, 0, [1], [1], [2], 2)
+        term = E._mknode(kind = E._NK_STATE_GATHER, payload = sg)
+        @test E._ac_row_term(ctx, term, [5, 6], :d) !== nothing
+        @test ctx.space.sidememo[slots] == (2, 4)
+    end
+
+    # `out[c] = Σ_k D[m[c],k]·Q[c,k]`, k ascending or descending, folded by rows:
+    # the row of `D` a cell reads is worked out once per cell, ahead of the fold,
+    # and only for a read every cell makes. Rows of 3 cells keep the
+    # cell-by-cell fold, and 300 cells take more than one block.
+    @testset "a fold by rows over $NC cells with a $mode read" for
+        NC in (3, 16, 300), mode in (:plain, :guarded, :shared)
+        guarded, shared = mode === :guarded, mode === :shared
+        NK, NR = 9, 4
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        ax(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        d(r, k) = r == 2 ? -0.0 : sin(r + 10k)
+        # A guarded read is off `D` at every third cell, where the guard skips it.
+        m(c) = guarded && c % 3 == 0 ? 7 : 1 + c % NR
+        q(c, k) = c == 2 ? 0.0 : cos(c - 3k) / k
+        read = ix(cst([[d(r, k) for k in 1:NK] for r in 1:NR]), ix(cst([Float64(m(c)) for c in 1:NC]), "c"), "k")
+        guarded && (read = op("ifelse", op("<", ix(cst([Float64(m(c)) for c in 1:NC]), "c"), 5.0), read, 0.5))
+        shared && (read = op("+", read, ix(cst([Float64(m(c)) for c in 1:NC]), "c")))
+        dv(r, k) = r > NR ? 0.5 : shared ? d(r, k) + r : d(r, k)
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        agg = ax(["c"], ["c" => Any[1, NC], "k" => Any[NK, -1, 1]], op("*", read, ix("Q", "c", "k")))
+        agg["semiring"] = "sum_product"
+        ddt = Dict("op" => "D", "args" => Any[ix("Q", "c", "k")], "wrt" => "t")
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_rows"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => ax(["c", "k"], qr, ddt), "rhs" => ax(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => _ac_lhs("conc", "c", NC), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c]" => 0.0 for c in 1:NC)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        @test _ac_fired(tn) == 1
+        @test _ac_tally(tn, :row_fold) == 1
+        shared && @test _ac_tally(tn, :share_subtrees) > 0
+        want = [foldl(+, [dv(m(c), k) * q(c, k) for k in NK:-1:1]; init = 0.0) for c in 1:NC]
+        @test reinterpret(UInt64, _ac_outs(dn, vn, NC)) == reinterpret(UInt64, want)
+    end
+
+    # A sum inside a term that no cell of the row changes is worked out once per
+    # term, ahead of the row's cells; one that reads the cell stays inside.
+    @testset "a fold by rows with a sum the $(same ? "row shares" : "cells do not share")" for same in (true, false)
+        NC, NG, NK, NJ = 16, 2, 12, 9
+        ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+        op(o, a...) = Dict("op" => o, "args" => Any[a...])
+        cst(v) = Dict("op" => "const", "args" => Any[], "value" => v)
+        faq(idxs, rngs, ex) = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[idxs...],
+            "ranges" => Dict(rngs), "expr" => ex
+        )
+        q(c, k) = cos(c - 3k) / k
+        a(k, j) = sin(k + 10j)
+        b(j, i) = cos(2j + 5i)
+        # `k` runs down, a fold the affine tier leaves to the nest.
+        d(r, k) = sin(r + 10k)
+        m(c) = 1 + c % 4
+        via = ix(cst([[d(r, k) for k in 1:NK] for r in 1:4]), ix(cst([Float64(m(c)) for c in 1:NC]), "c"), "k")
+        # The sum over `j` reads the group `g`, or the cell `c`.
+        B = cst([[b(j, i) for i in 1:NC] for j in 1:NJ])
+        inner = faq([], ["j" => Any[1, NJ]], op("*", ix(cst([[a(k, j) for j in 1:NJ] for k in 1:NK]), "k", "j"), ix(B, "j", same ? "g" : "c")))
+        qr = ["c" => Any[1, NC], "k" => Any[1, NK]]
+        cg = ["c" => Any[1, NC], "g" => Any[1, NG]]
+        agg = faq(["c", "g"], [cg; "k" => Any[NK, -1, 1]], op("*", op("*", ix("Q", "c", "k"), via), inner))
+        agg["semiring"] = "sum_product"
+        ddt(v, i...) = Dict("op" => "D", "args" => Any[ix(v, i...)], "wrt" => "t")
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "ac_row_sums"),
+            "models" => Dict(
+                "R" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "Q" => Dict("type" => "unknown", "shape" => Any["c", "k"]),
+                        "conc" => Dict("type" => "unknown", "shape" => Any["c", "g"])
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => faq(["c", "k"], qr, ddt("Q", "c", "k")), "rhs" => faq(["c", "k"], qr, 0.0)),
+                        Dict("lhs" => faq(["c", "g"], cg, ddt("conc", "c", "g")), "rhs" => agg),
+                    ]
+                )
+            )
+        )
+        ics = merge(
+            Dict{String, Any}("R.Q[$c,$k]" => q(c, k) for c in 1:NC, k in 1:NK),
+            Dict{String, Any}("R.conc[$c,$g]" => 0.0 for c in 1:NC, g in 1:NG)
+        )
+        dn, vn, tn = _ac_du(doc, ics)
+        @test _ac_fired(tn) == 1
+        @test _ac_tally(tn, :row_fold) == 1
+        @test _ac_tally(tn, :row_fold_sum) == (same ? 1 : 0)
+        s(k, i) = foldl(+, [a(k, j) * b(j, i) for j in 1:NJ]; init = 0.0)
+        want = [foldl(+, [q(c, k) * d(m(c), k) * s(k, same ? g : c) for k in NK:-1:1]; init = 0.0) for c in 1:NC, g in 1:NG]
+        got = [dn[vn["R.conc[$c,$g]"]] for c in 1:NC, g in 1:NG]
+        @test reinterpret(UInt64, got) == reinterpret(UInt64, want)
+    end
+
     @testset "zero-allocation steady-state f!" begin
         NS, NR = 64, 64
         (f!, u0, p, _, _), tally = _ac_build(_ac_doc(NS, NR), _ac_ics(NS, NR))

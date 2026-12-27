@@ -612,6 +612,7 @@ struct ProgramInner {
     document_precision_source: PrecisionSource,
     inputs: InputPrecisions,
     params: Vec<ParamSlot>,
+    param_rule: ParamRule,
     slots: Arc<[ForcingSlot]>,
     /// The Problem's forcing when the program was built.
     default_set: ForcingSet,
@@ -1080,6 +1081,14 @@ impl RhsProgram {
         if let Some(xla) = compiled.xla_passes.get() {
             pass_records.extend(xla.iter().copied());
         }
+        let param_rule = ParamRule::new(
+            &compiled,
+            tape.as_deref(),
+            match &forcing {
+                ForcingSource::Parent(p) => Some(&p.param_rule),
+                ForcingSource::Problem(_) => None,
+            },
+        );
         let model = ProgramModel::from_compiled(compiled);
         let array_params: HashSet<String> = if runtime_array_parameters.any() {
             model
@@ -1204,6 +1213,7 @@ impl RhsProgram {
                 document_precision_source,
                 inputs,
                 params,
+                param_rule,
                 slots,
                 default_set,
                 scatter,
@@ -1304,6 +1314,17 @@ impl RhsProgram {
             }
         }
         Some(r)
+    }
+
+    /// The positions in [`Self::parameters`] of the scalar parameters
+    /// [`Self::eval_into`] may read, in order: what it writes does not depend
+    /// on the others, so a caller that compares two parameter vectors may
+    /// leave them out. `None` where that is not known (a program without a
+    /// native tape), and then it may read all of them.
+    pub fn parameter_reads(&self) -> Option<Vec<usize>> {
+        let tape = self.inner.tape.as_ref()?;
+        let read = tape.params_read.iter().enumerate();
+        Some(read.filter_map(|(k, &r)| r.then_some(k)).collect())
     }
 
     /// The program as an XLA emission fragment ([`crate::XlaFragment`]),
@@ -1526,7 +1547,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], &[])
+        lanes::build(self, &kind, capacity, false, &[], &[], &[])
     }
 
     /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
@@ -1542,7 +1563,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays, &[])
+        lanes::build(self, &kind, capacity, false, arrays, &[], &[])
     }
 
     /// [`Self::lanes`] whose lanes may belong to columns that differ in the
@@ -1563,7 +1584,27 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], inputs)
+        lanes::build(self, &kind, capacity, false, &[], inputs, &[])
+    }
+
+    /// [`Self::lanes_with_inputs`] whose lanes may also differ in the scalar
+    /// parameters `scalars`, each of which a lane holds as it holds a state: a
+    /// 0-d block of [`LaneProgram::layout`]'s `aux`, after the program's own
+    /// and in the order named, that a call is given with the lane's state. What
+    /// depends on one is computed per lane in the call and never gathered, so a
+    /// lane's new value (its own step length) costs no gather. The value in the
+    /// parameter vector is not read.
+    pub fn lanes_with_scalars(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        inputs: &[String],
+        scalars: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, &[], inputs, scalars)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).
@@ -1672,7 +1713,7 @@ impl RhsProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
-        check_lengths(&inner.blocks, u, aux, du, p, inner.params.len())?;
+        check_lengths(&inner.blocks, u, aux, du, p, &inner.param_rule)?;
         check_owner(ws, inner.id)?;
         check_forcing(forcing, inner.default_set.signature())?;
         let _precision = inner.model.precision.enter();
@@ -1784,6 +1825,7 @@ impl RhsProgram {
                 document_precision_source: PrecisionSource::Declared(c.precision.document),
                 inputs: InputPrecisions::default(),
                 params: Vec::new(),
+                param_rule: ParamRule::default(),
                 slots: Arc::from(Vec::new()),
                 default_set: ForcingSet::for_slots(Arc::from([]), Arc::from([]), Vec::new())
                     .expect("an empty set"),
@@ -2107,7 +2149,7 @@ fn check_lengths<T>(
     aux: &[f64],
     du: &[T],
     p: &[f64],
-    n_params: usize,
+    params: &ParamRule,
 ) -> Result<(), RhsError> {
     if u.len() != layout.u_len {
         return Err(forcing::shape("u", layout.u_len, u.len()));
@@ -2118,10 +2160,70 @@ fn check_lengths<T>(
     if aux.len() != layout.aux_len {
         return Err(forcing::shape("aux", layout.aux_len, aux.len()));
     }
-    if p.len() != n_params {
-        return Err(forcing::shape("p", n_params, p.len()));
+    params.check(p)
+}
+
+/// What a parameter vector must be to serve a program: its length, and the
+/// values the build used up.
+#[derive(Clone, Default)]
+struct ParamRule {
+    n: usize,
+    /// The parameters a join's match set or a derived index set was computed
+    /// from ([`RhsError::FixedParameter`]): position in `p`, name, and the
+    /// value of the build. Empty for most programs.
+    fixed: Arc<[(usize, String, f64)]>,
+}
+
+impl ParamRule {
+    /// The rule of the program built from `compiled`; a selection also keeps
+    /// what its `parent` holds fixed, since it may drop the rule that read it.
+    fn new(
+        compiled: &ArrayCompiled,
+        tape: Option<&TapeProgram>,
+        parent: Option<&ParamRule>,
+    ) -> ParamRule {
+        let analyzed;
+        let joined = match tape {
+            Some(tape) => &tape.baked_params,
+            None => {
+                analyzed = super::tape::baked_join_key_params(compiled);
+                &analyzed
+            }
+        };
+        let inherited: HashSet<&str> = parent
+            .into_iter()
+            .flat_map(|p| p.fixed.iter().map(|(_, name, _)| name.as_str()))
+            .collect();
+        let fixed = (compiled.param_names.iter().zip(&compiled.param_defaults))
+            .enumerate()
+            .filter(|(_, (name, _))| {
+                joined.contains_key(*name)
+                    || compiled.invention_params.binary_search(name).is_ok()
+                    || inherited.contains(name.as_str())
+            })
+            .filter_map(|(i, (name, value))| value.map(|v| (i, name.clone(), v)))
+            .collect();
+        ParamRule {
+            n: compiled.param_names.len(),
+            fixed,
+        }
     }
-    Ok(())
+
+    fn check(&self, p: &[f64]) -> Result<(), RhsError> {
+        if p.len() != self.n {
+            return Err(forcing::shape("p", self.n, p.len()));
+        }
+        for (i, parameter, built) in self.fixed.iter() {
+            let got = p[*i];
+            if got != *built && !(got.is_nan() && built.is_nan()) {
+                return Err(RhsError::FixedParameter {
+                    parameter: parameter.clone(),
+                    detail: format!("the program was built with {built}, `p` holds {got}"),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The index-set name of each axis of each compiled state ([`axis_set_names`]

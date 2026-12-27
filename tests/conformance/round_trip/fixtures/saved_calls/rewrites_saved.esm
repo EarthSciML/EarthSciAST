@@ -1,0 +1,61 @@
+{
+  "enums": {"season": {"summer": 7, "winter": 3}},
+  "esm": "2.7.0",
+  "metadata": {
+    "description": "What a load must rewrite in calls: imported definitions (only those used are kept), a call spelled as an operator, a match rule that fired and one that did not, and enums bound by a call.",
+    "name": "saved_calls_rewrites"
+  },
+  "models": {
+    "M": {
+      "equations": [
+        {
+          "lhs": {"args": ["x"], "op": "D", "wrt": "t"},
+          "rhs": {"args": [], "bindings": {"f": "k"}, "name": "rule", "op": "apply_operator"}
+        },
+        {
+          "lhs": "y",
+          "rhs": {
+            "args": [{"args": [], "bindings": {"a": "x"}, "name": "half", "op": "apply_operator"}, 1],
+            "op": "+"
+          }
+        },
+        {
+          "lhs": "z",
+          "rhs": {
+            "args": [
+              {
+                "args": [],
+                "bindings": {"a": {"args": [], "op": "const", "value": 7}},
+                "name": "ident",
+                "op": "apply_operator"
+              },
+              {
+                "args": [],
+                "bindings": {"a": {"args": [], "op": "const", "value": 3}},
+                "name": "half",
+                "op": "apply_operator"
+              }
+            ],
+            "op": "+"
+          }
+        }
+      ],
+      "operators": {
+        "rule": {
+          "body": {"args": [], "bindings": {"a": "f"}, "name": "half", "op": "apply_operator"},
+          "defines": "grad2",
+          "params": ["f"],
+          "reference_only": true
+        },
+        "ident": {"body": "a", "defines": "ident", "params": ["a"]},
+        "half": {"body": {"args": [0.5, "a"], "op": "*"}, "defines": "half", "params": ["a"]}
+      },
+      "variables": {
+        "k": {"default": 2, "type": "parameter"},
+        "x": {"default": 1, "type": "unknown"},
+        "y": {"type": "unknown"},
+        "z": {"type": "unknown"}
+      }
+    }
+  }
+}
