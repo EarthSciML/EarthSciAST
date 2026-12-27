@@ -544,7 +544,8 @@ mod tests {
             let crosses = matches!(gate.code, c if c == codes::FAQ_VERSION_TOO_OLD
                 || c == codes::CONST_UNITS_VERSION_TOO_OLD
                 || c == codes::VARIABLE_BOUNDS_VERSION_TOO_OLD
-                || c == codes::SPECIAL_FUNCTION_VERSION_TOO_OLD);
+                || c == codes::SPECIAL_FUNCTION_VERSION_TOO_OLD
+                || c == codes::PLACEHOLDER_VERSION_TOO_OLD);
             assert_eq!(gate.floor, crosses, "{}", gate.construct);
         }
     }
