@@ -128,8 +128,10 @@ end
 # there: those of the parameters that name one, and those the call gives a loop.
 # `around` holds the loops that are around it in the expansion: those same loops,
 # and those of the definitions it is passed to.
-function _land!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS)
+function _land!(
+        w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
+        always = _NO_LOOPS, mixed = _NO_LOOPS
+    )
     if x isa AbstractString
         name = String(x)
         name in indices && return
@@ -175,8 +177,10 @@ function _land_name!(w::_LandingWalk, name::String, bound::Set{String}, around::
     return
 end
 
-function _land_call!(w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS)
+function _land_call!(
+        w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
+        always = _NO_LOOPS, mixed = _NO_LOOPS
+    )
     callee = _callee_landing(w.arguments, x, w.params)
     foreach(name -> _land_name!(w, name, bound, around), callee.names)
     mergewith!((first, _) -> first, w.out.captured, callee.captured)
