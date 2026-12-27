@@ -189,7 +189,9 @@ end
             "op" => "sum", "expr" => "axis",
             "ranges" => Dict("join" => Dict("from" => "axis"))
         )
-        @test ESS._structural_params(body, ["axis"]; joins = false) == Set(["axis"])
+        written = Set{String}()
+        @test ESS._structural_params(body, ["axis"]; as_written = written) == Set(["axis"])
+        @test written == Set(["axis"])
     end
 
     @testset "a call whose argument a join names stays a reference" begin

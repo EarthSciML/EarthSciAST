@@ -827,7 +827,6 @@ fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Exp
 pub struct OperatorRegistry {
     entries: Arc<IndexMap<String, Arc<Definition>>>,
     instance: Arc<OnceLock<InstanceParams>>,
-    as_written: Arc<OnceLock<InstanceParams>>,
     captured: Arc<OnceLock<HashMap<String, HashSet<String>>>>,
     instances: Arc<std::sync::Mutex<InstanceCache>>,
 }
@@ -862,7 +861,6 @@ impl OperatorRegistry {
                     .collect(),
             ),
             instance: Arc::default(),
-            as_written: Arc::default(),
             captured: Arc::default(),
             instances: Default::default(),
         }
@@ -1249,7 +1247,22 @@ impl<K: Hash + Eq + Clone, T> InstanceMemo<K, T> {
 /// The parameters whose bound value is part of an instance of each
 /// definition (esm-spec §9.6.4 rule 3), computed once per registry
 /// ([`OperatorRegistry::instance_params`]).
-type InstanceParams = HashMap<String, Vec<String>>;
+#[derive(Debug, Default)]
+struct InstanceParams {
+    all: HashMap<String, Vec<String>>,
+    // Only definitions where excluding join names changes the result.
+    as_written: HashMap<String, Vec<String>>,
+}
+
+impl InstanceParams {
+    fn written(&self, name: &str) -> &[String] {
+        self.as_written
+            .get(name)
+            .or_else(|| self.all.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
 
 /// Where the parameters of one definition sit in its body ON THE WIRE: a
 /// literal position is any string that is not an Expression leaf (a scalar
@@ -1259,6 +1272,7 @@ type InstanceParams = HashMap<String, Vec<String>>;
 /// Expression until that bound is a literal.
 #[derive(Default)]
 struct WireRoles {
+    join: HashSet<String>,
     literal: HashSet<String>,
     /// `(callee, callee parameter, the parameters its binding reads)`.
     forwards: Vec<(String, String, HashSet<String>)>,
@@ -1268,15 +1282,6 @@ struct WireRoles {
 type WireRolesOf = fn(&Value, &HashSet<&str>) -> WireRoles;
 
 fn wire_roles(body: &Value, params: &HashSet<&str>) -> WireRoles {
-    literal_positions(body, params, true)
-}
-
-/// [`wire_roles`] without the names a `join` spells.
-fn wire_roles_beside_joins(body: &Value, params: &HashSet<&str>) -> WireRoles {
-    literal_positions(body, params, false)
-}
-
-fn literal_positions(body: &Value, params: &HashSet<&str>, joins: bool) -> WireRoles {
     fn names(v: &Value, params: &HashSet<&str>, out: &mut HashSet<String>) {
         match v {
             Value::String(s) if params.contains(s.as_str()) => {
@@ -1294,33 +1299,37 @@ fn literal_positions(body: &Value, params: &HashSet<&str>, joins: bool) -> WireR
             _ => {}
         }
     }
-    fn walk(v: &Value, expr_pos: bool, joins: bool, params: &HashSet<&str>, r: &mut WireRoles) {
+    fn walk(v: &Value, expr_pos: bool, in_join: bool, params: &HashSet<&str>, r: &mut WireRoles) {
         match v {
             Value::String(s) if !expr_pos && params.contains(s.as_str()) => {
-                r.literal.insert(s.clone());
+                if in_join {
+                    r.join.insert(s.clone());
+                } else {
+                    r.literal.insert(s.clone());
+                }
             }
-            Value::Array(a) => a.iter().for_each(|x| walk(x, expr_pos, joins, params, r)),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, expr_pos, in_join, params, r)),
             Value::Object(m) => {
                 let op = m.get("op").and_then(Value::as_str);
                 if op.is_none() {
-                    m.values().for_each(|x| walk(x, false, joins, params, r));
+                    m.values().for_each(|x| walk(x, false, in_join, params, r));
                     return;
                 }
                 for (k, x) in m {
                     match k.as_str() {
                         "op" => {}
                         "value" => {}
-                        "join" if !joins => {}
+                        "join" => walk(x, false, true, params, r),
                         "name" if op == Some(APPLY_OP) => {}
-                        "args" => walk(x, op != Some("enum"), joins, params, r),
+                        "args" => walk(x, op != Some("enum"), in_join, params, r),
                         "values" | "lower" | "upper" | "expr" | "filter" | "key" => {
-                            walk(x, true, joins, params, r)
+                            walk(x, true, in_join, params, r)
                         }
                         "bindings" => {
                             let callee = m.get("name").and_then(Value::as_str);
                             if let Value::Object(b) = x {
                                 for (bp, bv) in b {
-                                    walk(bv, true, joins, params, r);
+                                    walk(bv, true, in_join, params, r);
                                     if let Some(c) = callee {
                                         let mut read = HashSet::new();
                                         names(bv, params, &mut read);
@@ -1331,7 +1340,7 @@ fn literal_positions(body: &Value, params: &HashSet<&str>, joins: bool) -> WireR
                                 }
                             }
                         }
-                        _ => walk(x, false, joins, params, r),
+                        _ => walk(x, false, in_join, params, r),
                     }
                 }
             }
@@ -1339,7 +1348,7 @@ fn literal_positions(body: &Value, params: &HashSet<&str>, joins: bool) -> WireR
         }
     }
     let mut r = WireRoles::default();
-    walk(body, true, joins, params, &mut r);
+    walk(body, true, false, params, &mut r);
     r
 }
 
@@ -1436,10 +1445,16 @@ impl OperatorRegistry {
     /// An instance is a definition plus the values bound to these
     /// parameters; [`Instances`] specializes the body once per instance.
     pub fn instance_params(&self, name: &str) -> &[String] {
-        let all = self
-            .instance
-            .get_or_init(|| self.literal_params_by_definition(wire_roles));
-        all.get(name).map(Vec::as_slice).unwrap_or(&[])
+        self.parameter_roles()
+            .all
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn parameter_roles(&self) -> &InstanceParams {
+        self.instance
+            .get_or_init(|| self.literal_params_by_definition(wire_roles))
     }
 
     /// The [`Self::instance_params`] of definition `name` that its body
@@ -1447,19 +1462,16 @@ impl OperatorRegistry {
     /// `join`, whose names are variable references that take a component's
     /// prefix as an operand does.
     pub(crate) fn as_written_params(&self, name: &str) -> &[String] {
-        let all = self
-            .as_written
-            .get_or_init(|| self.literal_params_by_definition(wire_roles_beside_joins));
-        all.get(name).map(Vec::as_slice).unwrap_or(&[])
+        self.parameter_roles().written(name)
     }
 
     /// The parameters that shape inference needs by name as well as shape.
     pub(crate) fn shape_name_params(&self) -> HashMap<String, Vec<String>> {
-        self.literal_params_by_definition(shape_wire_roles)
+        self.literal_params_by_definition(shape_wire_roles).all
     }
 
     fn literal_params_by_definition(&self, roles: WireRolesOf) -> InstanceParams {
-        let mut out = InstanceParams::new();
+        let mut out = InstanceParams::default();
         let mut visiting = HashSet::new();
         for n in self.entries.keys() {
             self.instance_params_of(n, &mut out, &mut visiting, roles);
@@ -1474,7 +1486,7 @@ impl OperatorRegistry {
         visiting: &mut HashSet<String>,
         roles_of: WireRolesOf,
     ) {
-        if out.contains_key(name) || !visiting.insert(name.to_string()) {
+        if out.all.contains_key(name) || !visiting.insert(name.to_string()) {
             return;
         }
         let Some(d) = self.get(name) else {
@@ -1486,19 +1498,27 @@ impl OperatorRegistry {
             .map(|b| roles_of(b, &params))
             .unwrap_or_default();
         let mut lit = roles.literal;
+        let mut join = roles.join;
         for (callee, cp, read) in &roles.forwards {
             self.instance_params_of(callee, out, visiting, roles_of);
-            if out.get(callee).is_some_and(|ps| ps.contains(cp)) {
+            if out.written(callee).contains(cp) {
                 lit.extend(read.iter().cloned());
+            } else if out.all.get(callee).is_some_and(|ps| ps.contains(cp)) {
+                join.extend(read.iter().cloned());
             }
         }
-        let ordered = d
-            .params
-            .iter()
-            .filter(|p| lit.contains(*p))
-            .cloned()
-            .collect();
-        out.insert(name.to_string(), ordered);
+        let ordered = |names: &HashSet<String>| {
+            d.params
+                .iter()
+                .filter(|p| names.contains(*p))
+                .cloned()
+                .collect()
+        };
+        if !join.is_subset(&lit) {
+            out.as_written.insert(name.to_string(), ordered(&lit));
+            lit.extend(join);
+        }
+        out.all.insert(name.to_string(), ordered(&lit));
     }
 }
 
@@ -2423,6 +2443,19 @@ mod tests {
         }
         assert_eq!(calls, 1);
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn forwarded_join_names_can_also_be_literal() {
+        let r = reg(json!({
+            "inner": {"params": ["x", "y"], "body": {"op": "faq", "args": [],
+                "ranges": {"i": {"from": "x"}}, "expr": "y", "output_idx": [],
+                "join": [{"on": [["x", "y"]]}]}},
+            "outer": {"params": ["a", "b"], "body": {"op": "apply_operator", "args": [],
+                "name": "inner", "bindings": {"x": "a", "y": "b"}}}
+        }));
+        assert_eq!(r.instance_params("outer"), ["a", "b"]);
+        assert_eq!(r.as_written_params("outer"), ["a"]);
     }
 
     #[test]

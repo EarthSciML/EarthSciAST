@@ -267,8 +267,10 @@ function _apart_from_reference(e::OpExpr, local_names::Set{String}, shadowed::Se
     decl === nothing && return e
     renamed(n) = n in local_names && !(n in shadowed)
     captured = filter(renamed, get(refs.captures, e.name, _NO_SHADOW))
-    structural = _template_structural!(refs.structural, refs.block, String(e.name), decl)
-    as_written = _template_structural!(refs.as_written, refs.block, String(e.name), decl; joins = false)
+    structural = _template_structural!(
+        refs.structural, refs.block, String(e.name), decl; as_written = refs.as_written
+    )
+    as_written = refs.as_written[String(e.name)]
     in_field = any(something(e.bindings, Dict{String, ASTExpr}())) do (p, v)
         v isa VarExpr && renamed(v.name) &&
             p in (v.name in captured ? structural : as_written)
