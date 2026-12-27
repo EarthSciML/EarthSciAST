@@ -104,7 +104,7 @@ function _possible_instances(file::EsmFile)
     (file.models === nothing || isempty(file.coupling)) && return possible
     candidates = String[name for (name, m) in file.models if _has_placeholder_intermediate(file, name, m)]
     isempty(candidates) && return possible
-    entries = filter(e -> e isa CouplingOperatorCompose, _known_coupling(file))
+    entries = CouplingOperatorCompose[e for e in _known_coupling(file) if e isa CouplingOperatorCompose]
     operators, targets = _operator_targets(entries)
     # One without an intermediate on `_var` may have one on another model's.
     isdisjoint(operators, candidates) && return possible
@@ -120,7 +120,9 @@ function _possible_instances(file::EsmFile)
         end
     end
     # A parameter that a `variable_map` feeds stands for what it reads.
-    maps = filter(e -> e isa CouplingVariableMap && _component_root(e.to) in operators, _known_coupling(file))
+    maps = CouplingVariableMap[
+        e for e in _known_coupling(file) if e isa CouplingVariableMap && _component_root(e.to) in operators
+    ]
     fed = Dict{String, Set{String}}(e.to => delete!(_coupling_entry_names(e), e.to) for e in maps)
     unknowns(b, others) = haskey(collected, b) ? _placeholder_unknowns(collected[b], b, others; fed) : String[]
     dependent = _dependent_unknowns(unknowns, operators, targets)
