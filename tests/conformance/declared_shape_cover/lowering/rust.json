@@ -41,35 +41,74 @@
     "definition_operand_chosen": [
       {
         "lowering": {
-          "fusion": {
-            "groups": 8,
-            "instructions": 22
-          },
+          "fusion": {},
           "passes": {
-            "call_batching": 4,
-            "const_dedup": 7,
-            "fuse": 12,
-            "kept_reach": 40,
-            "shared_constants": 9,
+            "const_dedup": 6,
+            "kept_reach": 26,
+            "shared_constants": 3,
             "value_numbering": 7
           },
           "rules": [
             "observed DefinitionOperandChosen.h_full_off: const, taped",
-            "observed DefinitionOperandChosen.h_full_off_defined: const, taped",
             "observed DefinitionOperandChosen.h_full_on: const, taped",
-            "observed DefinitionOperandChosen.h_full_on_defined: const, taped",
             "observed DefinitionOperandChosen.h_one_off: const, taped",
-            "observed DefinitionOperandChosen.h_one_off_defined: const, taped",
             "observed DefinitionOperandChosen.h_one_on: const, taped",
-            "observed DefinitionOperandChosen.h_one_on_defined: const, taped",
             "observed DefinitionOperandChosen.h_profile_off: const, taped",
-            "observed DefinitionOperandChosen.h_profile_off_defined: const, taped",
             "observed DefinitionOperandChosen.h_profile_on: const, taped",
-            "observed DefinitionOperandChosen.h_profile_on_defined: const, taped",
             "observed DefinitionOperandChosen.h_two_off: const, taped",
-            "observed DefinitionOperandChosen.h_two_off_defined: const, taped",
-            "observed DefinitionOperandChosen.h_two_on: const, taped",
-            "observed DefinitionOperandChosen.h_two_on_defined: const, taped"
+            "observed DefinitionOperandChosen.h_two_on: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_chosen_in_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 14
+          },
+          "passes": {
+            "call_batching": 4,
+            "const_dedup": 1,
+            "fuse": 5,
+            "kept_reach": 15,
+            "shared_constants": 6
+          },
+          "rules": [
+            "observed DefinitionOperandChosenInDefinition.h_full_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_full_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_one_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_one_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_profile_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_profile_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_two_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_two_on_defined: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_of_computed_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed DefinitionOperandOfComputedDefinition.h_scaled: const, taped",
+            "observed DefinitionOperandOfComputedDefinition.h_sum: const, taped"
           ]
         },
         "tests": [
@@ -82,22 +121,20 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 11
+            "instructions": 9
           },
           "passes": {
             "const_dedup": 2,
-            "fuse": 2,
-            "kept_reach": 14,
-            "shared_constants": 5,
+            "fuse": 1,
+            "kept_reach": 9,
+            "shared_constants": 2,
             "value_numbering": 1
           },
           "rules": [
             "observed DefinitionOperandOfDefinition.h_beside: const, taped",
             "observed DefinitionOperandOfDefinition.h_interval: const, taped",
             "observed DefinitionOperandOfDefinition.h_one: const, taped",
-            "observed DefinitionOperandOfDefinition.h_profile: const, taped",
-            "observed DefinitionOperandOfDefinition.h_scaled: const, taped",
-            "observed DefinitionOperandOfDefinition.h_sum: const, taped"
+            "observed DefinitionOperandOfDefinition.h_profile: const, taped"
           ]
         },
         "tests": [
