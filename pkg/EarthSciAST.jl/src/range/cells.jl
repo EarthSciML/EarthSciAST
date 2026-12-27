@@ -157,8 +157,8 @@ end
 
 The buffers of one [`CellProgram`](@ref) call: the lane program's workspace.
 """
-struct CellWorkspace{W}
-    ws::W
+mutable struct CellWorkspace{W}
+    const ws::W
     seen::Dict{Int, Int}
 end
 CellWorkspace(ws) = CellWorkspace(ws, Dict{Int, Int}())
@@ -254,8 +254,15 @@ function rhs!(
 end
 
 # One block carrying all cell sets gives a unique offset per cell and buffer.
-function _check_cell_repeats!(seen, b::_CellBuffer, t, inputs, n)
-    empty!(seen)
+function _check_cell_repeats!(cw::CellWorkspace, b::_CellBuffer, t, inputs, n)
+    # empty! scans every slot, even after a batch with few distinct cells.
+    # Keep room for normal Dict growth but discard oversized tables untouched.
+    if length(cw.seen.slots) > 16n
+        cw.seen = Dict{Int, Int}()
+    else
+        empty!(cw.seen)
+    end
+    seen = cw.seen
     mv = first(b.moves)
     for l in 1:n
         prev = get!(seen, _cell_offset(b, mv, l), l)
@@ -310,7 +317,7 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
     buf(x, moves, len) = _CellBuffer(x, moves, cells, buffers, len)
     dest = buf(du, cp.du, cp.n_u)
     if !isempty(cp.du) && (t isa AbstractVector || inputs !== nothing)
-        _check_cell_repeats!(cw.seen, dest, t, inputs, n)
+        _check_cell_repeats!(cw, dest, t, inputs, n)
     end
     overlap = Base.mightalias(du, u) || Base.mightalias(du, aux)
     out = overlap ? Vector{Float64}(undef, lp.layout.n_u * n) : dest

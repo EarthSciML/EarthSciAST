@@ -1403,6 +1403,18 @@ end
         @test_throws ArgumentError two([1, 3])
     end
 
+    @testset "singleton calls do not clear a previous large table" begin
+        cp = cell_program(prog, ["lev"]; chunk = 8, inputs = own)
+        ws, u, a, du = rhs_workspace(cp), state(1), zeros(L.n_aux), zeros(L.n_u)
+        rhs!(du, cp, ws, u, a, p0, zeros(nlev), fs, reshape(1:nlev, 1, :))
+        large = ws.seen
+        for c in 1:nlev
+            rhs!(du, cp, ws, u, a, p0, [0.0], fs, fill(c, 1, 1))
+        end
+        @test length(large) == nlev
+        @test length(ws.seen) == 1
+    end
+
     @testset "a call allocates nothing per cell" begin
         cp = cell_program(prog, ["lev"]; chunk = 8, inputs = own)
         ws, u, a, du = rhs_workspace(cp), state(1), zeros(L.n_aux), zeros(L.n_u)
