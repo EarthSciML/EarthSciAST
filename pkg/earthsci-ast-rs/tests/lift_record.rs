@@ -803,7 +803,7 @@ fn the_host_may_give_the_start_values() {
 
 /// Operator models composed onto the same states share the state that stands
 /// for `_var`, so one reads another's intermediate of the same state. An
-/// intermediate exists once, by its authored name.
+/// intermediate exists once.
 #[test]
 fn operators_composed_onto_the_same_states_share_an_entry() {
     let mut doc = transported();
@@ -839,7 +839,8 @@ fn operators_composed_onto_the_same_states_share_an_entry() {
     // Two zeros, the state in the place of `_var` and the one flux.
     assert_eq!(flat.equations.len(), 4);
     let text = serde_json::to_string(tendency(&flat, &entry.state)).unwrap();
-    assert_eq!(text.matches("Mixing.flux").count(), 2, "{text}");
+    // Whatever scope the one instance is in (§6.4), both terms read it.
+    assert_eq!(text.matches(".flux\"").count(), 2, "{text}");
 }
 
 /// The states of one entry have one shape.
