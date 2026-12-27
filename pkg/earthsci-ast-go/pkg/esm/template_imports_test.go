@@ -1043,16 +1043,16 @@ func TestTemplateImports_LoaderAPIBindingsAndDefaults(t *testing.T) {
 	}
 }
 
-// A CONSUMER file round-trips to its expanded, folded form (esm-spec §9.7.6):
-// `operator_imports` IS an import edge and is consumed, along with
-// the `apply_operator` call sites it lowers.
+// A CONSUMER file is saved without its imports, folded (esm-spec §9.7.6):
+// `operator_imports` IS an import edge and is consumed. The imported rule that
+// fired is saved with the component, as `reference_only` (§9.6.4 rule 5).
 //
 // import_smoke/fixture.esm declares NO top-level `operators` registry
 // and NO top-level `metaparameters` block, so there is no DECLARATION here to
 // preserve — contrast TestTemplateImports_LibraryRoundTripsToItself. NLON / NLAT
 // are declared by the IMPORTED grid and closed at the edge (`bindings`), so they
 // are folded away and must not reappear in the consumer's scope.
-func TestTemplateImports_RoundTripEmitsExpandedFoldedForm(t *testing.T) {
+func TestTemplateImports_RoundTripConsumesImportsAndFolds(t *testing.T) {
 	f, err := LoadPath(tiConfDir(t, "import_smoke", "fixture.esm"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -1062,11 +1062,14 @@ func TestTemplateImports_RoundTripEmitsExpandedFoldedForm(t *testing.T) {
 		t.Fatalf("ToJSON: %v", err)
 	}
 	text := string(out)
-	for _, construct := range []string{"operator_imports", "metaparameters",
-		"operators", "apply_operator"} {
+	for _, construct := range []string{"operator_imports", "metaparameters"} {
 		if strings.Contains(text, construct) {
 			t.Errorf("round-trip output still contains %s", construct)
 		}
+	}
+	rule := siDecodeDoc(t, text)["models"].(map[string]any)["Advection"].(map[string]any)["operators"].(map[string]any)["central_D_lon_zero_grad_bc"].(map[string]any)
+	if rule["reference_only"] != true {
+		t.Errorf("the rule that fired is saved as %v", rule)
 	}
 }
 

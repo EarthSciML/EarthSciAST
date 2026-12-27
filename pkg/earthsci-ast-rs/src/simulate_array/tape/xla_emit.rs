@@ -262,6 +262,7 @@ impl ForcingFeed {
                 &buffer,
                 &self.declared,
                 self.col_major,
+                false,
                 &mut f[*off..*off + n],
             );
         }
@@ -755,6 +756,18 @@ impl XlaFragment {
         let precision = compiled.precision.clone();
         let _guard = precision.enter();
         let model = ModelLayout::of(compiled)?;
+        // Packing validates the feed unconditionally. Neither emitter can
+        // guard that host fault with a branch evaluated on the device.
+        if prog
+            .instrs
+            .iter()
+            .any(|ins| matches!(ins, Instr::CheckForcing { .. }))
+        {
+            return Err(XlaEmitError::new(
+                "<program>",
+                "conditional forcing checks are unsupported by XLA",
+            ));
+        }
         let hoisted = hoist(&prog, &model)?;
         let (_, forcing_layout, forcing_len) = forcing_layout_of(&prog);
         let du_at = model
@@ -1764,7 +1777,7 @@ fn forcing_layout_of(prog: &TapeProgram) -> (Vec<Option<usize>>, Vec<(ForcingRef
     let mut forcing_layout: Vec<(ForcingRef, usize)> = Vec::new();
     let mut forcing_len = 0usize;
     for ins in &prog.instrs {
-        if let Instr::LoadForcing { forcing, .. } = ins {
+        if let Instr::LoadForcing { forcing, .. } | Instr::CheckForcing { forcing } = ins {
             let ix = *forcing as usize;
             if forcing_offsets[ix].is_none() {
                 let fr = prog.forcings[ix].clone();
@@ -1812,7 +1825,7 @@ impl StandaloneParams {
         let loads_forcing = prog
             .instrs
             .iter()
-            .any(|i| matches!(i, Instr::LoadForcing { .. }));
+            .any(|i| matches!(i, Instr::LoadForcing { .. } | Instr::CheckForcing { .. }));
         let f = if loads_forcing {
             Some(
                 b.parameter(base + 2, f64::TY, &[forcing_len.max(1) as i64], "f")
@@ -2867,7 +2880,9 @@ impl<'a> Emitter<'a> {
                 };
                 self.define(*out, v);
             }
-            Instr::LoadForcing { forcing, out } => {
+            // Packing `f` checks every entry the program reads.
+            Instr::CheckForcing { .. } => {}
+            Instr::LoadForcing { forcing, out, .. } => {
                 let v = self.forcing_at(*forcing, *out)?;
                 self.define(*out, v);
             }
@@ -3274,7 +3289,10 @@ impl<'a> Emitter<'a> {
         if f.instrs.iter().any(|i| {
             matches!(
                 i,
-                Instr::LoadForcing { .. } | Instr::DyWrite { .. } | Instr::Sweep { .. }
+                Instr::LoadForcing { .. }
+                    | Instr::CheckForcing { .. }
+                    | Instr::DyWrite { .. }
+                    | Instr::Sweep { .. }
             )
         }) {
             return Err(self.err(

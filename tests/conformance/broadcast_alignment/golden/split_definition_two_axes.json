@@ -1,0 +1,193 @@
+{
+  "fixture": "split_definition_two_axes",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "corner[1,1]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "corner[1,2]",
+      "actual": 8.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "corner[2,1]",
+      "actual": 21.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "corner[2,2]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "corner[3,1]",
+      "actual": 31.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "corner[3,2]",
+      "actual": 32.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "columns[1,1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "columns[1,2]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "columns[2,1]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "columns[2,2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "columns[3,1]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "columns[3,2]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "columns[4,1]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "columns[4,2]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "columns[5,1]",
+      "actual": 50.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "columns[5,2]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "blocks[1,1]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "blocks[1,2]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "blocks[1,3]",
+      "actual": 13.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "blocks[2,1]",
+      "actual": 21.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "blocks[2,2]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "blocks[2,3]",
+      "actual": 23.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "blocks[3,1]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "blocks[3,2]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "blocks[3,3]",
+      "actual": 8.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "blocks[4,1]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "blocks[4,2]",
+      "actual": 19.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "blocks[4,3]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "blocks[5,1]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "blocks[5,2]",
+      "actual": 29.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "blocks[5,3]",
+      "actual": 28.0
+    }
+  ]
+}

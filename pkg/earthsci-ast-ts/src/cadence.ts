@@ -38,7 +38,7 @@
 import type { EsmFile, Expression, Model } from './types.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { boundLoopSymbols, forEachChild, isExprNode } from './expression.js'
-import { isRecurrenceCandidate, recurrenceGroups } from './recurrence.js'
+import { recurrenceCandidateNames, recurrenceGroups } from './recurrence.js'
 import {
   odeStates,
   observedUnknowns,
@@ -96,7 +96,7 @@ export class CadenceSeeder {
    * — and each read reaches `leaf` as a separate self-edge, so without this the
    * whole well-foundedness analysis would re-run per lag.
    */
-  private readonly recurrenceMemo = new Map<string, boolean>()
+  private recurrences: Set<string> | undefined
   /**
    * The model's §4.3.1.2 recurrence groups, computed on first use. Inside a
    * group the edges between members are orderings along the shared axis, not a
@@ -131,15 +131,11 @@ export class CadenceSeeder {
    * Candidacy, not well-foundedness: see `isRecurrenceCandidate` for why the
    * stricter predicate would mask the very codes §5.19.5 requires. Delegated
    * wholesale to `recurrence.js` so the seeder and the validator cannot disagree
-   * about which equations the construct covers. Memoized because a recurrence
-   * body reads itself once per lag.
+   * about which equations the construct covers.
    */
   private isRecurrence(name: string): boolean {
-    const memoized = this.recurrenceMemo.get(name)
-    if (memoized !== undefined) return memoized
-    const verdict = isRecurrenceCandidate(this.model, name, this.esmFile)
-    this.recurrenceMemo.set(name, verdict)
-    return verdict
+    this.recurrences ??= recurrenceCandidateNames(this.model, this.esmFile)
+    return this.recurrences.has(name)
   }
 
   /** The set of observed unknowns, for callers that want to enumerate them. */

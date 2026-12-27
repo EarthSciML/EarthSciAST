@@ -1,0 +1,67 @@
+{
+  "fixture": "split_definition_recurrence_reads_cell",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "dense[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "dense[2]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "dense[3]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "dense[4]",
+      "actual": 26.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "dense[5]",
+      "actual": 57.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "shifted[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "shifted[2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "shifted[3]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "shifted[4]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "shifted[5]",
+      "actual": 11.0
+    }
+  ]
+}

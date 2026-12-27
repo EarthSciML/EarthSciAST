@@ -446,6 +446,15 @@
       "note": "Every causal self-read is either admitted by the lag rules or the document is rejected with a recurrence_* code; no self-read is silently reinterpreted."
     },
     {
+      "id": "spec.4.3.1.1.lag-from-the-cell-written",
+      "section": "4.3.1.1",
+      "quote": "Under an indexed left-hand side `lag` MUST be measured from the cell the left-hand side names",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Under an indexed left-hand side a self-read's lag is measured from the cell the left-hand side names, whatever symbol or offset either side uses. Pinned by split_definition_recurrence_* in tests/conformance/broadcast_alignment and the indexed_lhs_* cases of tests/conformance/recurrence/rejections.json."
+    },
+    {
       "id": "spec.4.3.1.1.recurrence-coefficient-one",
       "section": "4.3.1.1",
       "quote": "The proof obligation is therefore split, and the split is normative. The **coefficient** of the frame symbol MUST be provably 1",
@@ -624,6 +633,24 @@
       "phase": 3,
       "area": "arrays",
       "note": "validate rejects with array_shape_mismatch any elementwise operand whose declared index sets are not a subset of the result's."
+    },
+    {
+      "id": "spec.4.3.4.whole-rhs-broadcasts-by-position",
+      "section": "4.3.4",
+      "quote": "an axis beyond theirs, MUST be refused with `array_shape_mismatch`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-170 ruling 2026-12-23: an array without index sets that is a whole right-hand side broadcasts by position onto the cells the left-hand side writes, as an operand does: one-element axes repeat, missing trailing axes are padded, any other misfit is array_shape_mismatch. Modelled by Esm.Expr.broadcastToDims (broadcastToDims_cell, broadcastToDims_misfit); tests/conformance/broadcast_alignment whole_rhs_* and indexed_rhs_*."
+    },
+    {
+      "id": "spec.4.3.4.indexed-side-foreign-set-refused",
+      "section": "4.3.4",
+      "quote": "a right-hand `faq` over an index set that is not among them MUST be refused with `array_shape_mismatch`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Rule 1 under an indexed left-hand side, for definitions and derivatives, the faq whole or an operand. Pinned by indexed_rhs_foreign_* in tests/conformance/broadcast_alignment; the Lean static adapter refuses the definitions (Adapter/Pieces.lean, atCell; Adapter/Static.lean, alignNamed)."
     },
     {
       "id": "spec.4.3.4.named-broadcast-equals-faq",
@@ -1440,6 +1467,15 @@
       "phase": 5,
       "area": "flatten",
       "note": "Q-149 ruling 2026-12-21: a left-hand side outside the analysable forms (ragged ranges, other subscripts; stepped ranges are analysed since 2026-12-23) leaves the unknown's cover unchecked."
+    },
+    {
+      "id": "spec.4.9.4.build-checks-piece-cover",
+      "section": "4.9.4",
+      "quote": "It MUST refuse a gap, an overlap or an element outside the index space with `equation_count_mismatch`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-171 ruling 2026-12-23: a build that evaluates an observed array defined in pieces checks their cover exactly, stepped ranges included. The Lean static adapter decides it with Esm.Flatten.Regions.cover, as flatten does (Adapter/Pieces.lean); split_definition_gap, _overlap and _stepped_overlap in tests/conformance/broadcast_alignment."
     },
     {
       "id": "spec.4.6.local-head-no-top-level-fallback",

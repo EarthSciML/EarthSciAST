@@ -131,6 +131,7 @@ pub(crate) mod op_registry;
 pub mod operator_refs;
 pub(crate) mod param_names;
 pub(crate) mod parse;
+pub(crate) mod piecewise_definitions;
 /// The evaluator's working precision — `domain.element_type` (esm-spec
 /// §11.3). Public because the contract it implements (`"Float32"` means
 /// per-operation binary32 rounding) is observable, and a host embedding the

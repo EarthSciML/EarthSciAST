@@ -189,6 +189,7 @@ func TestScopeInjection_FormA_RefResolvesAgainstTheMountingDirectory(t *testing.
 			if err := json.Unmarshal([]byte(text), &doc); err != nil {
 				t.Fatal(err)
 			}
+			doc = Expand(doc)
 			comp := doc["models"].(map[string]any)
 			for _, seg := range tc.path {
 				comp = comp[seg].(map[string]any)

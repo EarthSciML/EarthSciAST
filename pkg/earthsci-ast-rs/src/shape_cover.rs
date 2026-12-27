@@ -5,7 +5,7 @@
 //! [`crate::region_cover`] reads the left-hand sides of the equations writing
 //! an unknown and counts a whole-variable one (`u`, `D(u)`) as covering
 //! everything. This module reads the right-hand side of such an equation: an
-//! array it builds has extents of its own, and they must be the declared ones.
+//! array it builds has extents of its own, and they must fit the declared ones.
 //! Called at flatten, which every evaluator goes through, and by `validate`.
 
 use crate::Expr;
@@ -46,7 +46,8 @@ impl Mismatch {
         let (what, rule) = match target {
             Target::Whole => (
                 "the right-hand side defining it",
-                "a right-hand side covers its declared shape exactly (esm-spec §6.3)",
+                "each axis of a right-hand side has the declared extent or one element \
+                 (esm-spec §4.3.4, §6.3)",
             ),
             Target::Initial => (
                 "its initial condition",
@@ -61,7 +62,7 @@ impl Mismatch {
     }
 }
 
-/// The first array on the value path of `rhs` whose extents are not those of
+/// The first array on the value path of `rhs` whose extents do not fit those of
 /// the declared `shape`, `None` when there is none or an extent is unknown.
 ///
 /// The value path is `rhs` itself, the operands of its elementwise operators,
@@ -72,10 +73,9 @@ impl Mismatch {
 ///   axes it leaves out, and one the shape lacks is refused where it is placed
 ///   ([`place_in_frame`]);
 /// * any other aggregation, a `makearray` and a literal array are placed by
-///   position. As the whole right-hand side one has the declared extents, or
-///   for an initial condition lies within them, a singleton output index
-///   repeating along its axis; as an operand it may also have one element on an
-///   axis or leave out trailing axes (§4.3.4 rule 2).
+///   position: on each axis one has the declared extent or one element, and it
+///   may leave out trailing axes (§4.3.4 rule 2). As the whole of an initial
+///   condition it lies within the declared extents instead (§11.4.3).
 pub(crate) fn mismatch(
     rhs: &Expr,
     shape: &[String],
@@ -400,19 +400,20 @@ impl Search<'_> {
 
     /// Compare an array placed by position with the declared extents.
     fn compare(&self, spans: &[Span], operand: bool) -> Option<Mismatch> {
+        let sets_cells = !operand && matches!(self.target, Target::Initial);
         let differs = |(span, want): (&Span, &Option<i64>)| {
             let (Span::Known(lo, hi), Some(n)) = (span, want) else {
                 return false;
             };
             let extent = (hi - lo + 1).max(0);
-            match self.target {
-                _ if operand => extent != *n && extent != 1,
-                Target::Whole => extent != *n,
-                Target::Initial => extent > 0 && (*lo < 1 || hi > n),
+            if sets_cells {
+                extent > 0 && (*lo < 1 || hi > n)
+            } else {
+                extent != *n && extent != 1
             }
         };
         let rank_fits =
-            spans.len() == self.shape.len() || (operand && spans.len() < self.shape.len());
+            spans.len() == self.shape.len() || (!sets_cells && spans.len() < self.shape.len());
         if rank_fits && !spans.iter().zip(self.declared).any(differs) {
             return None;
         }
@@ -481,7 +482,8 @@ pub(crate) struct ForeignSet {
 }
 
 /// `rhs` with each aggregation on its value path put in the frame of a target
-/// over `axes`, or `None` when each already is.
+/// over `axes`, or `None` when each already is. `shapes` gives the index sets of
+/// the variables, for [`unnamed_extents`].
 ///
 /// * One that ranges over named index sets gets one output index per target
 ///   axis, in the target's order: its own where it ranges over that index set,
@@ -498,6 +500,7 @@ pub(crate) fn place_in_frame(
     rhs: &Expr,
     axes: &[String],
     set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
     literals: Literals,
 ) -> Result<Option<Expr>, ForeignSet> {
     let Expr::Operator(node) = rhs else {
@@ -511,9 +514,9 @@ pub(crate) fn place_in_frame(
     }
     let mut args: Option<Vec<Expr>> = None;
     for (k, arg) in node.args.iter().enumerate() {
-        let placed = match repeated_operand(arg, axes, set_size, literals) {
+        let placed = match repeated_operand(arg, axes, set_size, shapes, literals) {
             Some(repeated) => Some(repeated),
-            None => place_in_frame(arg, axes, set_size, literals)?,
+            None => place_in_frame(arg, axes, set_size, shapes, literals)?,
         };
         if let Some(placed) = placed {
             args.get_or_insert_with(|| node.args.clone())[k] = placed;
@@ -527,8 +530,40 @@ pub(crate) fn place_in_frame(
     Ok(Some(Expr::operator(out)))
 }
 
+/// `rhs`, the whole right-hand side of a definition or a derivative over `axes`,
+/// with the arrays on its value path put in that frame ([`place_in_frame`]). It
+/// broadcasts as an operand does: `w ~ X` and `w ~ 1 * X` give the same values
+/// (esm-spec §4.3.4 rule 2).
+pub(crate) fn place_right_hand_side(
+    rhs: &Expr,
+    axes: &[String],
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
+    literals: Literals,
+) -> Result<Option<Expr>, ForeignSet> {
+    let placed = place_in_frame(rhs, axes, set_size, shapes, literals)?;
+    let whole = placed.as_ref().unwrap_or(rhs);
+    let Expr::Operator(node) = whole else {
+        return Ok(placed);
+    };
+    // A literal that is all of a right-hand side is read as it stands.
+    let literals = match node.op.as_str() {
+        "const" => Literals::AsWritten,
+        _ => literals,
+    };
+    let sizes = axes.iter().map(|axis| set_size(axis));
+    if !literals.through_index(node)
+        && unnamed_extents(node, axes, set_size, shapes).is_some_and(|n| n.into_iter().eq(sizes))
+    {
+        return Ok(placed);
+    }
+    let repeated = repeated_operand(whole, axes, set_size, shapes, literals);
+    Ok(repeated.or(placed))
+}
+
 /// How the position a right-hand side stands in evaluates a literal array of
-/// the full extents that is an operand of an elementwise operator.
+/// the full extents that is an operand of an elementwise operator, and a
+/// `reshape`, `transpose` or `concat` of them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Literals {
     /// As it stands: a definition, which may be build-time data because of it,
@@ -539,48 +574,223 @@ pub(crate) enum Literals {
     ThroughIndex,
 }
 
-/// `operand`, an operand of an elementwise operator that names no axes, as an
-/// aggregation over `axes` that reads it by position and repeats it along each
-/// axis it has one element on or leaves out (esm-spec §4.3.4 rule 2). `None`
-/// for an operand of the full extents, except a literal array where `literals`
-/// says so.
+impl Literals {
+    /// Whether the array `node` computes is read through an `index`.
+    fn through_index(self, node: &ExpressionNode) -> bool {
+        matches!(self, Self::ThroughIndex)
+            && matches!(
+                node.op.as_str(),
+                "const" | "reshape" | "transpose" | "concat"
+            )
+    }
+}
+
+/// `operand`, a right-hand side or an operand of an elementwise operator that
+/// names no axes, as an aggregation over `axes` that reads it by position and
+/// repeats it along each axis it has one element on or leaves out (esm-spec
+/// §4.3.4 rule 2). `None` for an operand of the full extents, unless `literals`
+/// has it read through an `index`.
 fn repeated_operand(
     operand: &Expr,
     axes: &[String],
     set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
     literals: Literals,
 ) -> Option<Expr> {
     let Expr::Operator(node) = operand else {
         return None;
     };
-    let extents = unnamed_extents(node, axes, set_size)?;
+    let extents = unnamed_extents(node, axes, set_size, shapes)?;
     let fits = |(n, axis): (&Option<i64>, &String)| {
         n.is_none_or(|n| n == 1 || set_size(axis).is_none_or(|m| m == n))
     };
     if extents.len() > axes.len() || !extents.iter().zip(axes).all(fits) {
         return None;
     }
-    let through_index = node.op == "const" && matches!(literals, Literals::ThroughIndex);
     let full = extents.len() == axes.len() && !extents.contains(&Some(1));
-    (through_index || !full).then(|| repeated(operand, &extents, axes))
+    (literals.through_index(node) || !full).then(|| repeated(operand, &extents, axes))
 }
 
 /// The extents of an array that names no axes and is computed by `node` itself:
-/// a literal, a `reshape` or `makearray` result, or an aggregation placed by
-/// position ([`interval_extents`]). `None` for anything else.
+/// a literal, a `reshape` or `makearray` result, an aggregation placed by
+/// position ([`interval_extents`]), or a `transpose` or `concat` of arrays of
+/// known extents, a variable's from the index sets `shapes` gives it. `None` for
+/// anything else.
 pub(crate) fn unnamed_extents(
     node: &ExpressionNode,
     axes: &[String],
     set_size: &dyn Fn(&str) -> Option<i64>,
+    shapes: &HashMap<String, Vec<String>>,
 ) -> Option<Vec<Option<i64>>> {
     if crate::faq::is_faq_op(&node.op) {
         return interval_extents(node, axes, set_size);
     }
-    if node.op == "reshape" {
-        let shape = node.shape.as_ref().filter(|s| !s.is_empty())?;
-        return Some(shape.iter().copied().map(Some).collect());
+    let extents = match node.op.as_str() {
+        "reshape" => node.shape.clone().filter(|s| !s.is_empty())?,
+        "transpose" | "concat" => {
+            let mut operands = Operands {
+                set_size,
+                shapes,
+                read: HashMap::new(),
+            };
+            operands.of_node(node)?.extents
+        }
+        _ => assembled_extents(node)?,
+    };
+    Some(extents.into_iter().map(Some).collect())
+}
+
+/// The extents of an operand, and the index sets its axes name, if any.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    extents: Vec<i64>,
+    sets: Vec<String>,
+}
+
+impl From<Vec<i64>> for Known {
+    fn from(extents: Vec<i64>) -> Self {
+        Self {
+            extents,
+            sets: Vec::new(),
+        }
     }
-    Some(assembled_extents(node)?.into_iter().map(Some).collect())
+}
+
+/// Reads the extents of the operands of a `transpose` or `concat` (esm-spec
+/// §4.3.5), `None` where they are not known here or do not fit together.
+struct Operands<'a> {
+    set_size: &'a dyn Fn(&str) -> Option<i64>,
+    shapes: &'a HashMap<String, Vec<String>>,
+    /// By node, so that a shared one is read once.
+    read: HashMap<*const ExpressionNode, Option<Known>>,
+}
+
+impl Operands<'_> {
+    fn of(&mut self, e: &Expr) -> Option<Known> {
+        let node = match e {
+            Expr::Operator(node) => node,
+            Expr::Variable(name) => return self.over(self.shapes.get(name)?),
+            _ => return Some(Known::default()),
+        };
+        let key = Arc::as_ptr(node);
+        if let Some(read) = self.read.get(&key) {
+            return read.clone();
+        }
+        let known = self.of_node(node);
+        self.read.insert(key, known.clone());
+        known
+    }
+
+    fn over(&self, sets: &[String]) -> Option<Known> {
+        let extents = sets.iter().map(|s| (self.set_size)(s));
+        let extents: Vec<i64> = extents.collect::<Option<_>>()?;
+        (!extents.is_empty()).then(|| Known {
+            extents,
+            sets: sets.to_vec(),
+        })
+    }
+
+    fn of_node(&mut self, node: &ExpressionNode) -> Option<Known> {
+        if crate::faq::is_faq_op(&node.op) {
+            if node.output_idx.as_ref().is_none_or(Vec::is_empty) {
+                return Some(Known::default());
+            }
+            if let Some(sets) = crate::structural::producer_index_sets(node) {
+                return self.over(&sets);
+            }
+            let extents = interval_extents(node, &[], self.set_size)?;
+            return Some(Known::from(
+                extents.into_iter().collect::<Option<Vec<_>>>()?,
+            ));
+        }
+        match node.op.as_str() {
+            "index" => {
+                let base = self.of(node.args.first()?)?.extents;
+                let read = (node.args.len() - 1).min(base.len());
+                return Some(Known::from(base[read..].to_vec()));
+            }
+            "const" if !node.value.as_ref().is_some_and(crate::ConstValue::is_array) => {
+                return Some(Known::default());
+            }
+            "transpose" | "concat" => {}
+            _ if crate::op_registry::is_elementwise_node(node) => {}
+            _ => {
+                let extents = unnamed_extents(node, &[], self.set_size, self.shapes)?;
+                return Some(Known::from(
+                    extents.into_iter().collect::<Option<Vec<_>>>()?,
+                ));
+            }
+        }
+        let args: Vec<Known> = (node.args.iter())
+            .map(|arg| self.of(arg))
+            .collect::<Option<_>>()?;
+        match node.op.as_str() {
+            "transpose" => transposed(&args, node.perm.as_deref()),
+            "concat" => concatenated(args, node.axis.unwrap_or(0)),
+            _ => broadcast(args),
+        }
+    }
+}
+
+fn transposed(args: &[Known], perm: Option<&[i64]>) -> Option<Known> {
+    let [Known { extents, .. }] = args else {
+        return None;
+    };
+    let order = match perm {
+        Some(perm) => perm.iter().map(|d| usize::try_from(*d).ok()).collect(),
+        None => Some((0..extents.len()).rev().collect::<Vec<_>>()),
+    }?;
+    let mut axes = order.clone();
+    axes.sort_unstable();
+    if !axes.into_iter().eq(0..extents.len()) {
+        return None;
+    }
+    Some(Known::from(
+        order.iter().map(|&d| extents[d]).collect::<Vec<_>>(),
+    ))
+}
+
+/// Joined along `axis`; a scalar is one element long.
+fn concatenated(args: Vec<Known>, axis: i64) -> Option<Known> {
+    let axis = usize::try_from(axis).ok()?;
+    let mut parts = (args.into_iter()).map(|a| match a.extents.is_empty() {
+        true => vec![1],
+        false => a.extents,
+    });
+    let mut joined = parts.next()?;
+    joined.get(axis)?;
+    for mut part in parts {
+        let along = *part.get(axis)?;
+        part[axis] = joined[axis];
+        if part != joined {
+            return None;
+        }
+        joined[axis] += along;
+    }
+    Some(Known::from(joined))
+}
+
+/// Aligned by position (esm-spec §4.3.4 rule 2); operands over different index
+/// sets align by name, which is not read here.
+fn broadcast(args: Vec<Known>) -> Option<Known> {
+    let mut out = Known::default();
+    for Known { extents, sets } in args {
+        if !sets.is_empty() {
+            if !out.sets.is_empty() && out.sets != sets {
+                return None;
+            }
+            out.sets = sets;
+        }
+        for (d, n) in extents.into_iter().enumerate() {
+            match out.extents.get(d) {
+                None => out.extents.push(n),
+                Some(1) => out.extents[d] = n,
+                Some(&m) if n != 1 && n != m => return None,
+                Some(_) => {}
+            }
+        }
+    }
+    Some(out)
 }
 
 /// `array`, of the extents `extents`, read by position at `at`, the positions
