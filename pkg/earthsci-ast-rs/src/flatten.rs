@@ -5003,12 +5003,20 @@ impl<'a> Namespacer<'a> {
                 })
         };
         (in_field || (!captures.is_empty() && in_part())).then(|| {
-            let mut root = ops
-                .expanded_root(&Expr::operator(node.clone()))
-                .into_owned();
-            // Still an application to the elementwise lift (esm-spec §9.6.11).
+            // Still an application to the elementwise lift, which tells the
+            // arrays the call was given from those its definition computes
+            // (esm-spec §9.6.11).
+            let mut call = node.clone();
+            for value in call.bindings.iter_mut().flat_map(|b| b.values_mut()) {
+                if let Expr::Operator(n) = value {
+                    std::sync::Arc::make_mut(n).template_argument += 1;
+                }
+            }
+            let mut root = ops.expanded_root(&Expr::operator(call)).into_owned();
             if let Expr::Operator(n) = &mut root {
-                std::sync::Arc::make_mut(n).template_origin = Some(r.name.to_string());
+                let n = std::sync::Arc::make_mut(n);
+                n.template_origin = Some(r.name.to_string());
+                n.template_argument = node.template_argument;
             }
             root
         })

@@ -446,6 +446,7 @@ fn node_eq_by(
         expect_cadence,
         attrs,
         template_origin,
+        template_argument,
     } = a;
     // `internable` refused these; assert the contract rather than compare.
     debug_assert!(join.is_none());
@@ -491,8 +492,10 @@ fn node_eq_by(
         && expect_cadence == &b.expect_cadence
         && attrs == &b.attrs
         // Load provenance the elementwise lift reads (esm-spec §9.6.11): an
-        // expansion root and an identical hand-written node are not one node.
+        // expansion root, an argument in one and an identical hand-written
+        // node are not one node.
         && template_origin == &b.template_origin
+        && template_argument == &b.template_argument
 }
 
 /// Structural hash consistent with [`node_eq`].
@@ -528,6 +531,7 @@ fn node_hash<H: Hasher>(n: &ExpressionNode, h: &mut H) {
         expect_cadence,
         attrs,
         template_origin: _,
+        template_argument: _,
     } = n;
     op.hash(h);
     match value {

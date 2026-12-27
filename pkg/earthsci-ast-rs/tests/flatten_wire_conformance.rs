@@ -358,7 +358,7 @@ fn case_entries() -> serde_json::Map<String, Value> {
     let cases: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("cases.json")).unwrap()).unwrap();
     let cases = cases["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 15);
+    assert_eq!(cases.len(), 16);
     cases
         .iter()
         .map(|c| (c["name"].as_str().unwrap().to_string(), c.clone()))
@@ -406,6 +406,145 @@ fn the_written_out_system_builds_as_the_original() {
             }
         }
     }
+}
+
+/// Whether a call flattening writes out as its expansion is elementwise is
+/// decided as on the reference (esm-spec §9.6.11). Each body is called twice:
+/// with `s` for `p`, where the call stays a reference, and with `q`, a loop
+/// symbol of the body too, where it is written out. The two lift alike,
+/// whatever is passed for `w` and however deep the arrays stand.
+#[test]
+fn a_written_out_call_is_lifted_as_its_reference_is() {
+    let faq = |array: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "lev"}},
+            "expr": {"op": "index", "args": [array, "i"]}})
+    };
+    let op = |op: &str, args: Value| json!({"op": op, "args": args});
+    let call = |name: &str, bindings: Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings});
+    // `p` as a value and as the loop index: two roles where `p` is `q`.
+    let two = op(
+        "*",
+        json!(["p", {"op": "faq", "args": [], "output_idx": [],
+        "ranges": {"q": {"from": "lev"}}, "expr": "p"}]),
+    );
+    let pass = |w: Value| call("sum", json!({"p": "p", "w": w}));
+    let bodies = [
+        ("own", op("*", json!([two, faq("v")]))),
+        ("sum", op("+", json!([two, "w"]))),
+        ("own_and_sum", op("+", json!([two, faq("v"), "w"]))),
+        (
+            "reduced",
+            op(
+                "+",
+                json!([two, {"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"m": {"from": "lev"}}, "expr": op("*", json!(["w", "m"]))}]),
+            ),
+        ),
+        (
+            "whole",
+            op(
+                "*",
+                json!([two, {"op": "faq", "args": [], "output_idx": ["m"],
+            "ranges": {"m": {"from": "lev"}}, "expr": {"op": "index", "args": ["w", "m"]}}]),
+            ),
+        ),
+        ("passes_own", op("*", json!([two, pass(faq("v"))]))),
+        (
+            "passes_literal",
+            op(
+                "*",
+                json!([
+                    two,
+                    pass(json!({"op": "reshape", "args": [faq("v")], "shape": [3]}))
+                ]),
+            ),
+        ),
+        (
+            "passes_on",
+            op("*", json!([two, pass(op("*", json!([2, "w"])))])),
+        ),
+        (
+            "passes_both",
+            op("*", json!([two, pass(op("*", json!([faq("v"), "w"])))])),
+        ),
+        ("is_a_call", pass(faq("v"))),
+        ("is_a_call_of_w", pass(json!("w"))),
+        (
+            "twice",
+            op(
+                "+",
+                json!([two, pass(pass(json!("w"))), pass(pass(faq("v")))]),
+            ),
+        ),
+    ];
+    let reshaped = json!({"op": "reshape", "args": [faq("x")], "shape": [3]});
+    let arguments = [
+        json!("s"),
+        json!("x"),
+        op("*", json!([2, "x"])),
+        faq("x"),
+        op("*", json!([2, faq("x")])),
+        call("double", json!({"a": "x"})),
+        op("*", json!([2, call("double", json!({"a": "x"}))])),
+        call("own", json!({"p": "q", "w": "s"})),
+        call("sum", json!({"p": "q", "w": "x"})),
+        call("sum", json!({"p": "q", "w": faq("x")})),
+        reshaped,
+    ];
+    let mut operators = serde_json::Map::new();
+    for (name, body) in &bodies {
+        operators.insert(
+            name.to_string(),
+            json!({"params": ["p", "w"], "body": body}),
+        );
+    }
+    operators.insert(
+        "double".into(),
+        json!({"params": ["a"], "body": {
+        "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "lev"}},
+        "expr": {"op": "*", "args": [2, {"op": "index", "args": ["a", "i"]}]}}}),
+    );
+    let array = json!({"type": "parameter", "shape": ["lev"], "default": [1.5, 2.5, 3.5]});
+    let scalar = json!({"type": "parameter", "default": 2.0});
+    let flat = |rhs: Value| {
+        let doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "both"},
+            "index_sets": {"lev": {"kind": "interval", "size": 3}},
+            "models": {"M": {
+                "operators": operators,
+                "variables": {"q": scalar, "s": scalar, "x": array, "v": array,
+                    "y": {"type": "unknown", "shape": ["lev"]}},
+                "equations": [{"lhs": "y", "rhs": rhs}]
+            }}
+        });
+        let file = load_string(&doc.to_string()).unwrap_or_else(|e| panic!("{e}\n{rhs}"));
+        let refused = esm_problem(&file, (0.0, 1.0), ProblemOptions::default())
+            .is_err_and(|e| e.to_string().contains("array_shape_mismatch"));
+        let flat = flatten(&file).unwrap_or_else(|e| panic!("{e}\n{rhs}"));
+        let rhs = serde_json::to_value(&flat.equations[0].rhs).unwrap();
+        (rhs["output_idx"] == json!(["_p0"]), refused, rhs)
+    };
+    let mut lifted = 0;
+    for (name, _) in &bodies {
+        for w in &arguments {
+            let (kept, kept_refused, _) = flat(call(name, json!({"p": "s", "w": w})));
+            let (written, refused, rhs) = flat(call(name, json!({"p": "q", "w": w})));
+            assert!(
+                !rhs.to_string().contains(&format!("\"name\":\"{name}\"")),
+                "{name}: {rhs}"
+            );
+            assert_eq!(
+                (written, refused),
+                (kept, kept_refused),
+                "{name}, w = {w}: {rhs}"
+            );
+            lifted += usize::from(written);
+        }
+    }
+    assert!(
+        0 < lifted && lifted < bodies.len() * arguments.len(),
+        "{lifted}"
+    );
 }
 
 /// The template-origin mark is load provenance (esm-spec §9.6.11): a document
