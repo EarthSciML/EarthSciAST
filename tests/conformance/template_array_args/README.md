@@ -27,8 +27,10 @@ that element's argument as a scalar, at tolerance 0.
 | `searchsorted_array` | `searchsorted` on a `[c]` parameter |
 | `unread_param` | `double_b(a, b) = 2 b`, whose `a` the body never reads, with arrays bound to `a` and `b` over `[c]` (3 cells) and over `[one]` (1 cell). `a` is scalar-role, so the lift reads its binding at the cell as well and the per-cell `faq` holds no whole array |
 | `written_out_application` | the `flatten_wire` fixture of that name: calls flattening writes out as their expansion, some elementwise and some not |
+| `parameter_named_as_loop` | the `flatten_wire` fixture of that name: parameters that have the name of a loop symbol, of a definition the body references, of the body itself and of the loop around the call. Each is the argument (§9.6.3 constraint 5) |
 
-Each fixture but `unread_param` and `written_out_application` is the template form of a document whose 1.x `fn` form
+Each fixture but `unread_param`, `written_out_application` and
+`parameter_named_as_loop` is the template form of a document whose 1.x `fn` form
 (`interp.linear`, …) gave the expected values. Every element of every
 application is asserted at `t = 0`. An observed declared without a shape is
 asserted through a shaped `<name>_out` that reads it element by element, since

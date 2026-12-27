@@ -144,7 +144,7 @@ impl TapeBuilder<'_> {
                 };
                 fixed.insert(name.clone(), e);
             }
-            let term = crate::operator_refs::substitute_params(body, &fixed);
+            let term = crate::operator_refs::substitute_free(body, &fixed);
             // Fresh nodes: their addresses key this scope's value numbering.
             self.held_exprs.push(term.clone());
             self.push_scope();
@@ -205,7 +205,7 @@ impl TapeBuilder<'_> {
             let e = self.position_table(col, last, 1)?;
             fixed.insert(window.names[d].clone(), e);
         }
-        Ok(crate::operator_refs::substitute_params(body, &fixed))
+        Ok(crate::operator_refs::substitute_free(body, &fixed))
     }
 
     /// The sum of `guards`, each over the window positions beside it, per

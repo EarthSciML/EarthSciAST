@@ -832,6 +832,7 @@ impl ArrayCompiled {
         // A coupling can mix precisions the per-model inference never saw
         // (esm-spec §4.7 "Working precision crosses a mount", §11.3.1).
         crate::precision_infer::check_flattened(flat)?;
+        let flat = &*crate::param_names::distinct_parameters(flat);
         // Reject hybrid dimensionality and model events. The data-loader
         // refresh path that drives
         // this seam is event-free by design (a driver-level segmented solve,

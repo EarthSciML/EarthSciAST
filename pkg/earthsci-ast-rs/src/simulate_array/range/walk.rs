@@ -395,6 +395,24 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The subscript `e` over `sc`, with each parameter bound to a binding read
+    /// at its use, as `k + 1` is in a call inside the loop `k`, spelled as that
+    /// binding: the loop symbols say which cells it reads.
+    fn subscript(&self, e: &Expr, frame: &Frame, sc: &Scope) -> Expr {
+        match e {
+            Expr::Variable(v) if !sc.syms.contains(v) && !sc.contracted.contains(v) => {
+                match frame.params.get(v) {
+                    Some(Bound::Inline(b, fr)) => self.subscript(b, fr, sc),
+                    _ => e.clone(),
+                }
+            }
+            Expr::Operator(node) => {
+                Expr::operator(node.map_children(&mut |c| self.subscript(c, frame, sc)))
+            }
+            _ => e.clone(),
+        }
+    }
+
     /// Walk `e` over `sc` with `frame` in force (a binding read at its use).
     /// The walk records its reads; the rewritten binding is not kept, so a
     /// binding the box would rewrite is refused.
@@ -517,6 +535,7 @@ impl<'a> Walker<'a> {
         let mut bx = Vec::with_capacity(subs.len());
         let mut sets = Vec::with_capacity(subs.len());
         for s in subs {
+            let s = &self.subscript(s, &self.frame, sc);
             if mentions_any(s, &sc.contracted) {
                 return self.refuse(format_args!("subscripts {what} with a reduction index"));
             }
@@ -601,6 +620,7 @@ impl<'a> Walker<'a> {
             let runs = match &info.axes[d] {
                 AxisSpec::Whole { .. } => vec![info.extent[d]],
                 AxisSpec::Cut { cell, set, .. } => {
+                    let s = &self.subscript(s, &self.frame, sc);
                     if mentions_any(s, &sc.contracted) {
                         return self.global(format_args!("contracts `{v}`"), set);
                     }

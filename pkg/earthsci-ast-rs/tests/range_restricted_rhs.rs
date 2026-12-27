@@ -2828,6 +2828,60 @@ fn an_inferred_observed_over_shared_sizes_tiles_along_its_set() {
     );
 }
 
+/// A definition's parameter `i` that shadows a loop symbol `i`, of its own body
+/// (`held`) or around the call (`at`, called at `i - 1`), is the argument
+/// (esm-spec §9.6.3 constraint 5): the whole-domain program, its tiles and its
+/// lanes all read the array at it.
+#[test]
+fn a_parameter_that_shadows_a_loop_symbol_is_read_at_its_argument() {
+    let n = 8;
+    let call = |name: &str, i: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"v": "u", "i": i}});
+    let built = |rhs: serde_json::Value| {
+        let mut doc = model(
+            json!({"x": {"kind": "interval", "size": n}}),
+            json!({
+                "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+                "k": {"type": "parameter", "units": "1", "default": 0.5}
+            }),
+            json!([faq_eq(
+                d_of(ix("u", vec![json!("i")])),
+                rhs,
+                json!({"i": {"from": "x"}}),
+                &["i"]
+            )]),
+        );
+        doc["esm"] = json!("2.4.0");
+        doc["models"]["M"]["operators"] = json!({
+            "at": {"params": ["v", "i"], "body": ix("v", vec![json!("i")])},
+            "held": {"params": ["v", "i"], "body": {"op": "+", "args": [
+                ix("v", vec![json!("i")]),
+                {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]}, "expr": 3.0}
+            ]}}
+        });
+        program(&doc, Compiler::Native)
+    };
+    let prog = built(json!({"op": "-", "args": [
+        call("held", json!("i")),
+        {"op": "*", "args": ["k", call("at", json!({"op": "-", "args": ["i", 1]}))]}
+    ]}));
+    let u = varied(n);
+    let want: Vec<f64> = (0..n)
+        .map(|c| u[c] + 6.0 - 0.5 * if c == 0 { 0.0 } else { u[c - 1] })
+        .collect();
+    assert_eq!(whole_du(&prog, &u, &[]), want);
+    tiles_match_whole(
+        &prog,
+        &cut("x"),
+        "x",
+        &[((1, 3), (0, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
+        0.0,
+    );
+    // A cell lane reads its own cell alone.
+    let prog = built(call("held", json!("i")));
+    let lanes = prog.lanes(cells_x(), 3).expect("lanes");
+    assert_lanes_match(&prog, &lanes, &[n as i64], 0.0);
+}
+
 /// An array over one lane set read where another lane set carries the lane
 /// (`wy[j]` with the lane on `i`, as reseact's latitude coordinates in its
 /// solar zenith angle): every lane reads its own cell's value, with the lane

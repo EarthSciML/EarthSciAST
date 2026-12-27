@@ -842,6 +842,58 @@ pub struct FlattenedSystem {
 }
 
 impl FlattenedSystem {
+    /// Replace every expression of the system by what `f` gives for it, but
+    /// for its equations' contributions, which repeat the right-hand sides,
+    /// and the bodies of its operator registry, which are held as JSON.
+    pub(crate) fn map_expressions(&mut self, f: &mut dyn FnMut(&Expr) -> Expr) {
+        for eq in self
+            .equations
+            .iter_mut()
+            .chain(&mut self.initialization_equations)
+        {
+            eq.lhs = f(&eq.lhs);
+            eq.rhs = f(&eq.rhs);
+        }
+        for (_, e) in self.field_ics.iter_mut() {
+            *e = f(e);
+        }
+        for e in self.guesses.values_mut() {
+            *e = f(e);
+        }
+        for ev in &mut self.continuous_events {
+            for c in ev.conditions.iter_mut() {
+                *c = f(c);
+            }
+            for a in ev
+                .affects
+                .iter_mut()
+                .chain(ev.affect_neg.iter_mut().flatten())
+            {
+                a.rhs = f(&a.rhs);
+            }
+        }
+        for ev in &mut self.discrete_events {
+            if let crate::types::DiscreteEventTrigger::Condition { expression } = &mut ev.trigger {
+                *expression = f(expression);
+            }
+            for a in ev.affects.iter_mut().flatten() {
+                a.rhs = f(&a.rhs);
+            }
+        }
+        for var in self
+            .state_variables
+            .values_mut()
+            .chain(self.parameters.values_mut())
+            .chain(self.observed_variables.values_mut())
+            .chain(self.algebraic_variables.values_mut())
+            .chain(self.brownian_parameters.values_mut())
+            .chain(self.discrete_parameters.values_mut())
+        {
+            var.for_each_expression_mut(&mut |e| *e = f(e));
+            var.map_bound_references(&mut |e| f(e));
+        }
+    }
+
     /// Statically resolvable named axes of flattened observed variables, in
     /// declaration order. Observeds over anonymous or runtime-only axes are
     /// omitted, as are scalars.

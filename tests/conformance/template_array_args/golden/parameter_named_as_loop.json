@@ -1,0 +1,247 @@
+{
+  "fixture": "parameter_named_as_loop",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 1,
+      "variable": "started",
+      "actual": 57.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 2,
+      "variable": "started",
+      "actual": 114.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 3,
+      "variable": "started",
+      "actual": 171.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 4,
+      "variable": "started",
+      "actual": 228.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 5,
+      "variable": "scalar_argument",
+      "actual": 51.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 6,
+      "variable": "scalar_argument",
+      "actual": 102.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 7,
+      "variable": "scalar_argument",
+      "actual": 153.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 8,
+      "variable": "scalar_argument",
+      "actual": 204.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 9,
+      "variable": "computed_argument",
+      "actual": 81.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 10,
+      "variable": "computed_argument",
+      "actual": 162.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 11,
+      "variable": "computed_argument",
+      "actual": 243.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 12,
+      "variable": "computed_argument",
+      "actual": 324.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 13,
+      "variable": "in_filter",
+      "actual": 27.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 14,
+      "variable": "in_filter",
+      "actual": 54.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 15,
+      "variable": "in_filter",
+      "actual": 81.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 16,
+      "variable": "in_filter",
+      "actual": 108.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 17,
+      "variable": "nested",
+      "actual": 102.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 18,
+      "variable": "nested",
+      "actual": 204.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 19,
+      "variable": "nested",
+      "actual": 306.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 20,
+      "variable": "nested",
+      "actual": 408.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 21,
+      "variable": "array_argument",
+      "actual": 121.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 22,
+      "variable": "array_argument",
+      "actual": 242.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 23,
+      "variable": "array_argument",
+      "actual": 363.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 24,
+      "variable": "array_argument",
+      "actual": 484.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 25,
+      "variable": "offset_reads",
+      "actual": 2000.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 26,
+      "variable": "offset_reads",
+      "actual": 4000.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 27,
+      "variable": "offset_reads",
+      "actual": 6000.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 28,
+      "variable": "offset_reads",
+      "actual": 8000.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 29,
+      "variable": "own_loop_symbol",
+      "actual": 10.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 30,
+      "variable": "own_loop_symbol",
+      "actual": 20.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 31,
+      "variable": "own_loop_symbol",
+      "actual": 30.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 32,
+      "variable": "own_loop_symbol",
+      "actual": 40.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 33,
+      "variable": "loop_around",
+      "actual": 14.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 34,
+      "variable": "loop_around",
+      "actual": 28.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 35,
+      "variable": "loop_around",
+      "actual": 42.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 36,
+      "variable": "loop_around",
+      "actual": 56.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 37,
+      "variable": "array_in_loop_around",
+      "actual": 100.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 38,
+      "variable": "array_in_loop_around",
+      "actual": 200.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 39,
+      "variable": "array_in_loop_around",
+      "actual": 300.0
+    },
+    {
+      "test_id": "values_by_hand",
+      "assertion_idx": 40,
+      "variable": "array_in_loop_around",
+      "actual": 400.0
+    }
+  ]
+}
