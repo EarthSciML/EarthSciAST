@@ -490,7 +490,7 @@ def test_an_observed_repeats_a_value_with_fewer_elements() -> None:
     [
         (faq(index("s", "i"), ["i"], X), "0 axes and is read at 1 subscripts"),
         (faq(index("w", "i"), ["i"], X), "2 axes and is read at 1 subscripts"),
-        (op("reshape", "w", shape=[5, 2]), "cannot be reshaped"),
+        (op("index", op("reshape", "w", shape=[5, 2]), 1, 1), "cannot be reshaped"),
     ],
 )
 def test_what_cannot_be_lowered_is_refused(body: dict, reason: str) -> None:

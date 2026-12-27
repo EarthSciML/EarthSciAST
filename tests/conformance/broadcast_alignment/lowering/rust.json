@@ -399,6 +399,33 @@
         ]
       }
     ],
+    "indexed_rhs_operands_broadcast_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 1,
+            "kept_reach": 6,
+            "value_numbering": 4
+          },
+          "rules": [
+            "initial condition IndexedRhsOperandsBroadcastDerivative.both: const, vectorized",
+            "initial condition IndexedRhsOperandsBroadcastDerivative.one: const, vectorized",
+            "initial condition IndexedRhsOperandsBroadcastDerivative.three: const, vectorized",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.both): continuous, taped",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.one): continuous, taped",
+            "state derivative D(IndexedRhsOperandsBroadcastDerivative.three): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "indexed_rhs_reads_cell": [
       {
         "lowering": {

@@ -491,6 +491,42 @@
         ]
       }
     ],
+    "indexed_rhs_operands_broadcast_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "listed cells: const box x2": 1
+          },
+          "parameters": {},
+          "passes": {
+            "class_merge": 2,
+            "interning": 13
+          },
+          "rules": [
+            "equation D(IndexedRhsOperandsBroadcastDerivative.both)[k=3]: affine",
+            "equation D(IndexedRhsOperandsBroadcastDerivative.one)[k=3]: affine",
+            "equation D(IndexedRhsOperandsBroadcastDerivative.three)[k=3]: affine",
+            "equation ic(IndexedRhsOperandsBroadcastDerivative.both): setup_constant",
+            "equation ic(IndexedRhsOperandsBroadcastDerivative.one): setup_constant",
+            "equation ic(IndexedRhsOperandsBroadcastDerivative.three): setup_constant"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 3
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "indexed_rhs_reads_cell": [
       {
         "lowering": {

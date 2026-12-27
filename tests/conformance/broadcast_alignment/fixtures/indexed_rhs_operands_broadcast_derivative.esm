@@ -1,0 +1,351 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "IndexedRhsOperandsBroadcastDerivative",
+    "description": "Derivatives with an indexed left-hand side over three cells whose right-hand side is a sum of two `faq`s over inline ranges (esm-spec §4.3.4 rule 2): of three elements each, of one each, which the sum repeats, and of one and three. Each tendency is constant, so the state at t = 1 is the right-hand side.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "IndexedRhsOperandsBroadcastDerivative": {
+      "variables": {
+        "three": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "one": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "both": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "three",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "three"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "one",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    1
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    1
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "one"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "both",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    1
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    "m"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "both"
+            ]
+          },
+          "rhs": 0
+        }
+      ],
+      "tolerance": {
+        "rel": 1e-06,
+        "abs": 1e-06
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "three[1]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "three[2]",
+              "time": 1,
+              "expected": 8
+            },
+            {
+              "variable": "three[3]",
+              "time": 1,
+              "expected": 12
+            },
+            {
+              "variable": "one[1]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "one[2]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "one[3]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "both[1]",
+              "time": 1,
+              "expected": 4
+            },
+            {
+              "variable": "both[2]",
+              "time": 1,
+              "expected": 6
+            },
+            {
+              "variable": "both[3]",
+              "time": 1,
+              "expected": 8
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
