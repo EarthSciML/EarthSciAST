@@ -16,6 +16,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { expandDocument } from './lower-expression-templates.js'
 import { toJson } from './serialize.js'
 import { ephemeralInjectedFile, resolveSubsystemRefs } from './ref-loading.js'
 import { errCode, fixturesDir, loadFixtureFile } from './test-helpers.js'
@@ -46,9 +47,11 @@ describe('scope-directed template injection (esm-spec §9.7.10)', () => {
     // Injected library brought its grid into the importing registry.
     expect(f.index_sets.lon.size).toBe(288)
     expect(f.index_sets.lat.size).toBe(181)
-    // Round-trip golden: the resolved+lowered assembly; the injection field
-    // is gone (form A does not survive parse → emit).
-    expect(JSON.parse(toJson(f))).toEqual(golden(conf('inject_subsystem_ref', 'expanded.esm')))
+    // The resolved and lowered assembly; the injection field is gone (form A
+    // does not survive parse → emit).
+    expect(expandDocument(JSON.parse(toJson(f)))).toEqual(
+      golden(conf('inject_subsystem_ref', 'expanded.esm')),
+    )
 
     // The leaf loads standalone with its D intact (agnostic; unlowered).
     const leaf = loadPath(conf('inject_subsystem_ref', 'leaf.esm'))
@@ -90,7 +93,7 @@ describe('scope-directed template injection (esm-spec §9.7.10)', () => {
     // The injection map is consumed — form B does not survive parse → emit.
     const ser = JSON.parse(toJson(f)) as any
     expect('operator_imports' in ser.coupling[0]).toBe(false)
-    expect(ser).toEqual(golden(conf('inject_coupling_entry', 'expanded.esm')))
+    expect(expandDocument(ser)).toEqual(golden(conf('inject_coupling_entry', 'expanded.esm')))
 
     // Diagnostics.
     expect(errCode(() => loadPath(conf('inject_coupling_entry', 'neg_target_unknown.esm')))).toBe(

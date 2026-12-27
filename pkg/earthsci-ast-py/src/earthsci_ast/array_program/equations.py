@@ -192,13 +192,13 @@ def _cell_values(lowering: Lowering, name: str, eq: FlattenedEquation, scope: Sc
 
 def _fit_derivative(lowering: Lowering, name: str, value: ValueId, shape: Shape) -> ValueId:
     """``value`` over the cells ``shape`` of the derivative of ``name``. Extents
-    that do not align with the cells are ``array_shape_mismatch``, as many elements
-    as there are cells included (esm-spec §4.3.4)."""
+    that do not align with the cells are ``array_shape_mismatch``, even with as many
+    elements as there are cells (esm-spec §4.3.4)."""
     found = lowering.builder.shape_of(value)
     if len(found) == len(shape):
         fits = all(n in (1, m) for n, m in zip(found, shape))
     else:
-        fits = prod(found) == prod(shape)
+        fits = found == shape[: len(found)] and prod(found) == prod(shape)
     if not fits and prod(found) != 1:
         _refuse_extents(lowering, name, value, shape)
     return lowering.fit(value, shape)

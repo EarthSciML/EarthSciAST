@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "SplitDefinitionInterleaved",
-    "description": "The stepped ranges [1, 2, 5] and [2, 2, 4] cover every cell of w exactly once (esm-spec §4.9.4). Flattening succeeds, but the evaluator cannot assemble the split definition and reports unsupported_construct.",
+    "description": "Two equations with indexed left-hand sides define `w` between them, over the stepped ranges [1, 2, 5] and [2, 2, 4]. Together they cover it once, so they are one array (esm-spec §6.3.1).",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]

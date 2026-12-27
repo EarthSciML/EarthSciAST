@@ -43,10 +43,9 @@ import "fmt"
 //     names a scalar operator, because that node MEANS the bare spelling. Not
 //     doing so was the live bug: the bare form aligned by name while the
 //     `broadcast` form silently kept the positional flatten.
-//   - Checked positions are the whole-array equation LHSs (`D(var)` and bare
-//     `var`) and array-shaped observed expressions. An INDEXED LHS
-//     (`D(var[i]) ~ …`) is a per-cell equation whose RHS axes are the author's
-//     to spell, so it is left alone.
+//   - The result's axes are those of the cells the LHS writes (equationFrame):
+//     the whole of `var` under `var` and `D(var)`, and one per output index under
+//     an indexed-`faq` LHS. One element (`var[1] ~ …`) has none to align with.
 
 // CodeArrayShapeMismatch: an operand of a bare array-level expression carries a
 // declared index set that the expression's result is not shaped over, so there
@@ -67,14 +66,12 @@ func (s *structuralScan) validateArrayBroadcastShapes(modelName string, model *M
 		return
 	}
 
-	// Equations whose LHS names a WHOLE array: `D(var) ~ rhs` and `var ~ rhs`.
+	shapeOf := func(name string) []string { return declaredAxes[name] }
 	for i, eq := range model.Equations {
-		target, ok := wholeArrayLHSTarget(eq.LHS)
-		if !ok {
-			continue
+		if frame, ok := equationFrame(eq.LHS, eq.RHS, shapeOf, nil); ok && frame.named() {
+			s.checkOperandAxes(modelName, eq.RHS, frame, declaredAxes,
+				fmt.Sprintf("%s/equations/%d/rhs", basePath, i))
 		}
-		s.checkOperandAxes(modelName, eq.RHS, target, declaredAxes,
-			fmt.Sprintf("%s/equations/%d/rhs", basePath, i))
 	}
 
 	// An array-shaped OBSERVED unknown's defining expression is the same bare
@@ -100,13 +97,10 @@ func wholeArrayLHSTarget(lhs Expression) (string, bool) {
 }
 
 // checkOperandAxes reports every operand of the bare array-level expression
-// `expr` whose declared index sets are not a subset of `target`'s, at `path` —
+// `expr` whose declared index sets are not a subset of `frame`'s, at `path` —
 // the containing expression FIELD.
-func (s *structuralScan) checkOperandAxes(modelName string, expr Expression, target string, declaredAxes map[string][]string, path string) {
-	targetAxes, ok := declaredAxes[target]
-	if !ok {
-		return
-	}
+func (s *structuralScan) checkOperandAxes(modelName string, expr Expression, frame valueFrame, declaredAxes map[string][]string, path string) {
+	target, targetAxes := frame.name, frame.sets
 	// A REPEATED axis name gives no unambiguous position to align to, so the
 	// positional lowering stands there and this rule says nothing.
 	if hasRepeatedName(targetAxes) {
@@ -152,6 +146,7 @@ func (s *structuralScan) checkOperandAxes(modelName string, expr Expression, tar
 func collectBareArrayOperands(expr Expression, declaredAxes map[string][]string) []string {
 	var out []string
 	seen := map[string]bool{}
+	visited := map[*any]bool{}
 	var walk func(Expression)
 	walk = func(e Expression) {
 		if name, ok := e.(string); ok {
@@ -168,9 +163,10 @@ func collectBareArrayOperands(expr Expression, declaredAxes map[string][]string)
 			return
 		}
 		node, ok := asExprNode(e)
-		if !ok || !isElementwiseNode(node) {
+		if !ok || !isElementwiseNode(node) || len(node.Args) == 0 || visited[&node.Args[0]] {
 			return
 		}
+		visited[&node.Args[0]] = true
 		_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
 			walk(child)
 			return child, nil

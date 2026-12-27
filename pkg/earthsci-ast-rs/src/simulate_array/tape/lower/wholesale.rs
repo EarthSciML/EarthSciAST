@@ -70,7 +70,7 @@ impl<'m> TapeBuilder<'m> {
                 }
             };
         }
-        if let Some(&i) = self.param_ix.get(name) {
+        if let Some(i) = self.param_read_ix(name) {
             return Ok(LV::Param(tape_index(i, "parameters")?));
         }
         if let Some(lv) = self.forcing_read(name)? {

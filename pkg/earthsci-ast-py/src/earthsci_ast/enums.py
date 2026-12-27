@@ -430,7 +430,8 @@ def _lower_expr(
                 UNKNOWN_ENUM_SYMBOL,
                 f"symbol `{symbol_name}` is not declared under enum `{enum_name}`",
             )
-        lowered = ExprNode(op="const", args=[], value=mapping[symbol_name])
+        # In place of `node`, so with what a load marked it with.
+        lowered = replace(node, op="const", args=[], value=mapping[symbol_name])
         if memo is not None:
             memo[id(node)] = (node, lowered)
         return lowered

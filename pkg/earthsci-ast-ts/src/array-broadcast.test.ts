@@ -302,7 +302,7 @@ describe('array_shape_mismatch (esm-spec §4.3.4 "Broadcast compatibility")', ()
     },
   )
 
-  it('leaves an INDEXED equation LHS alone (a per-cell equation spells its own axes)', () => {
+  it('aligns with the axes an INDEXED equation LHS writes', () => {
     const file = arrayModel('bad' as Expression, { bad: ['spc'] })
     const model = (file.models as Record<string, { equations: { lhs: unknown }[] }>).M
     // The per-cell LHS binds its own axes with a `faq` (a free subscript is
@@ -314,7 +314,7 @@ describe('array_shape_mismatch (esm-spec §4.3.4 "Broadcast compatibility")', ()
       ranges: { i: { from: 'lon' }, j: { from: 'lat' }, k: { from: 'lev' } },
       expr: { op: 'D', args: [{ op: 'index', args: ['dp', 'i', 'j', 'k'] }], wrt: 't' },
     }
-    expect(findings(file)).toEqual([])
+    expect(findings(file)).toHaveLength(1)
   })
 
   it('leaves an ANONYMOUS operand alone — no declared shape names no axes', () => {

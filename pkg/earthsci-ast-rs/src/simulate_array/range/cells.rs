@@ -215,7 +215,7 @@ impl RhsProgram {
             if self.compiler() != crate::problem::Compiler::Native {
                 return Err(super::native_only(self.compiler(), "lanes"));
             }
-            super::lanes::build(self, &kind, capacity, true, &[], &[])?
+            super::lanes::build(self, &kind, capacity, true, &[], &[], &[])?
         } else {
             self.lanes(kind, capacity)?
         };

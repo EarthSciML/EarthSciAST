@@ -28,6 +28,8 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
+# Match the released esm binary so Cargo can reuse its optimized solver and AST.
+esio = ["earthsci-ast/esio"]
 cli = ["markdown", "dep:clap"]
 markdown = ["dep:serde_yaml_ng"]
 

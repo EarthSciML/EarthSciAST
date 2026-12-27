@@ -158,7 +158,9 @@ impl KeptReach {
                 ins.for_each_param(&tables, |p| add_reader(input_of(p)));
                 // A CONST forcing load is loaded once per context, as
                 // without the pass.
-                if pc >= prog.n_const && matches!(ins, Instr::LoadForcing { .. }) {
+                if pc >= prog.n_const
+                    && matches!(ins, Instr::LoadForcing { .. } | Instr::CheckForcing { .. })
+                {
                     add_reader(params.len());
                 }
                 ins.for_each_read(&tables, |s| {

@@ -2316,13 +2316,13 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
     (raw, in_bounds)
 }
 
-/// Mark the gathers of `expr` whose array, a `faq`
-/// a reshape, or an operator reference, does not depend on the loop axes, so one evaluation of
-/// the array serves the whole loop.
+/// Mark the gathers of `expr` whose array, a `faq`, a rearranged array or an
+/// operator reference, does not depend on the loop axes, or on the array a
+/// recurrence sweep defines, so one evaluation of the array serves the whole loop.
 ///
 /// Only descend through elementwise operators, which introduce no bindings.
 /// Keep the gather AST intact for the tape's scatter and scan lowering.
-fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
+pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
     let Expr::Operator(node) = expr else { return };
     if crate::op_registry::is_elementwise_node(node) {
         for arg in &node.args {
@@ -2333,7 +2333,7 @@ fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
         // Positional broadcasts traverse the leading axes, fixing singleton
         // dimensions at one. Keep arbitrary reference probes lazy.
         && (crate::faq::is_faq_op(&producer.op)
-            || producer.op == "reshape"
+            || matches!(producer.op.as_str(), "reshape" | "transpose" | "concat")
             || (producer.op == crate::operator_refs::APPLY_OP
                 && node.args.len() > 1
                 && node.args.len() <= axes.len() + 1
@@ -2360,7 +2360,8 @@ fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
             }
         }
         let reads = super::compile::initializer_reads(base, ctx.ops);
-        if axes.iter().all(|axis| !reads.contains(axis)) {
+        let swept = ctx.recur.is_some_and(|scope| reads.contains(scope.name));
+        if !swept && axes.iter().all(|axis| !reads.contains(axis)) {
             ctx.invariant_gathers
                 .insert(std::sync::Arc::as_ptr(node) as usize, None);
         }
@@ -5863,17 +5864,26 @@ fn makearray_parts(base: &ExpressionNode, ctx: &mut EvalCtx) -> Option<RegionPar
     Some(parts)
 }
 
-/// Reuse loop-independent region values within this evaluation. Keep the
-/// regions separate so gaps never require allocating the dense extent.
+/// Reuse region values that depend neither on a loop nor on the array a
+/// recurrence sweep defines within this evaluation. Keep the regions separate
+/// so gaps never require allocating the dense extent.
 fn eval_makearray_cell(base: &ExpressionNode, index: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     let key = std::ptr::from_ref(base) as usize;
-    let cacheable = if !ctx.loop_binds.is_empty() && ctx.recur.is_none() && ctx.frames.is_empty() {
-        let entry = ctx.assemblies.entry(key).or_insert_with(|| Assembly {
-            _base: index.args[0].clone(),
-            names: super::compile::free_names(&index.args[0]),
-            parts: None,
+    let cacheable = if !ctx.loop_binds.is_empty() && ctx.frames.is_empty() {
+        let array = &index.args[0];
+        let ops = ctx.ops;
+        let entry = ctx.assemblies.entry(key).or_insert_with(|| {
+            let mut names = super::compile::free_names(array);
+            names.extend(super::compile::initializer_reads(array, ops));
+            Assembly {
+                _base: array.clone(),
+                names,
+                parts: None,
+            }
         });
-        ctx.loop_binds.keys().all(|n| !entry.names.contains(n))
+        ctx.recur
+            .is_none_or(|scope| !entry.names.contains(scope.name))
+            && ctx.loop_binds.keys().all(|n| !entry.names.contains(n))
     } else {
         false
     };

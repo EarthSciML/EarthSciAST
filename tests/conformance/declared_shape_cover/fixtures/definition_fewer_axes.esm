@@ -2,7 +2,7 @@
   "esm": "2.6.0",
   "metadata": {
     "name": "DefinitionFewerAxes",
-    "description": "The right-hand side of a definition with one axis over an inline interval, which has no index set to align by, in a result with two. Refused with `array_shape_mismatch`.",
+    "description": "The right-hand side of a definition with one axis of 3 elements over an inline interval, in a result with two axes of 4 and 3. It has no index set to align by, so it lies along the first axis (esm-spec §4.3.4 rule 2), which it does not fit; aligned from the last axis it would. Refused with `array_shape_mismatch`.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]
@@ -41,7 +41,7 @@
             "ranges": {
               "i": [
                 1,
-                4
+                3
               ]
             },
             "expr": {

@@ -264,9 +264,93 @@ def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affin
     return _checked(coef * scale, konst)
 
 
+@dataclass(frozen=True)
+class _CellAxis:
+    """One axis of the array a recurrence defines, in the terms of the right-hand
+    side: the cell being written is ``symbol + shift`` along it. ``shift`` is
+    ``None`` where it is not known, and ``even`` is False where the cell is no
+    constant shift of the symbol. ``loop`` is the output index of the equation's
+    frame that writes the axis."""
+
+    symbol: str
+    loop: str
+    shift: int | None = 0
+    even: bool = True
+
+
+def _range_steps(spec: Any) -> tuple[int, int] | None:
+    """The first index a ``ranges`` entry takes and its step, 0 for a range of one
+    index, or ``None`` when they are not literal."""
+    if isinstance(spec, (list, tuple)) and len(spec) in (2, 3):
+        first, last = _int_literal(spec[0]), _int_literal(spec[-1])
+        step = _int_literal(spec[1]) if len(spec) == 3 else 1
+        if first is None or step is None:
+            return None
+        return (first, 0 if last is not None and abs(last - first) < abs(step) else step)
+    return (1, 1) if _range_set(spec) is not None else None
+
+
+def _range_set(spec: Any) -> str | None:
+    """The index set a ``{"from": X}`` range names, or ``None``."""
+    name = _field(spec, "from") if isinstance(spec, dict) and not spec.get("of") else None
+    return name if isinstance(name, str) else None
+
+
+def _cell_axes(
+    lhs: Any, rhs: Any, idx_names: list[str], shape: list[str] | None
+) -> list[_CellAxis]:
+    """The axes of the array an equation defines, in the array's own order.
+
+    ``faq{k}(w[k + 1]) ~ faq{i}(…)`` writes cell ``k + 1`` from the element of the
+    right-hand side that aligns with it (esm-spec §4.3.4), and a self-read names a
+    cell of ``w``: it is measured from the cell written, not from ``k`` or ``i``. A
+    left-hand side that is a bare name, or whose subscripts are anything but its
+    output indices shifted by integers, has its own output indices for axes."""
+    from .region_cover import _shifted_index
+
+    own = [_CellAxis(n, n) for n in idx_names]
+    gather = _field(lhs, "expr") if _op(lhs) == "faq" else None
+    subs = [_shifted_index(a) for a in _args(gather)[1:]] if _op(gather) == "index" else []
+    if None in subs or sorted(s for s, _ in subs) != sorted(idx_names):  # type: ignore[misc]
+        return own
+    ranges = _field(lhs, "ranges") or {}
+    axes = [_CellAxis(s, s, offset) for s, offset in subs]  # type: ignore[misc]
+    rhs_idx = _field(rhs, "output_idx") if _op(rhs) == "faq" else None
+    if not rhs_idx or len(rhs_idx) > len(idx_names):
+        return axes
+    # The index set each axis is over: its range's, else the declared one.
+    declared = shape if shape and len(shape) == len(axes) else [None] * len(axes)
+    sets = [_range_set(ranges.get(a.loop)) or declared[d] for d, a in enumerate(axes)]
+    rhs_ranges = _field(rhs, "ranges") or {}
+    named = [_range_set(rhs_ranges.get(s)) for s in rhs_idx]
+    by_name = len(set(named)) == len(named) and all(
+        n is not None and sets.count(n) == 1 for n in named
+    )
+    for p, symbol in enumerate(rhs_idx):
+        if not isinstance(symbol, str):
+            continue
+        d = (
+            sets.index(named[p])
+            if by_name
+            else next(d for d, a in enumerate(axes) if a.loop == idx_names[p])
+        )
+        loop, offset = axes[d].loop, axes[d].shift
+        written, read = ranges.get(loop), rhs_ranges.get(symbol)
+        if by_name and _range_set(written) is None:
+            axes[d] = _CellAxis(symbol, loop)  # both are the index set's own coordinate
+        elif written == read:
+            axes[d] = _CellAxis(symbol, loop, offset)
+        elif (w := _range_steps(written)) is None or (r := _range_steps(read)) is None:
+            axes[d] = _CellAxis(symbol, loop, None)
+        else:
+            even = w[1] in (0, r[1])
+            axes[d] = _CellAxis(symbol, loop, w[0] + offset - r[0], even)  # type: ignore[operator]
+    return axes
+
+
 # How one index argument of a causal self-read relates to its frame symbol,
-# stated in terms of the LAG ``sym - <index expression>`` so a POSITIVE lag is an
-# earlier position (esm-spec §4.3.1.1 "Admitted lag").
+# stated in terms of the LAG, the cell being written less the index, so a POSITIVE
+# lag is an earlier position (esm-spec §4.3.1.1 "Admitted lag").
 _IDENTITY = "identity"  # lag == [0, 0]: the read stays on this axis's own cell
 _OFFSET = "offset"  # not provably zero-or-forward: this IS the recurrence axis
 _FORWARD = "forward"  # provably <= 0: same-cell or later, which no order satisfies
@@ -275,10 +359,11 @@ _BAD = "bad"  # not affine in the frame symbol with coefficient 1
 
 def _classify_self_index(
     arg: Any,
-    sym: str,
+    cell: _CellAxis,
     env: dict[str, tuple[int, int]],
 ) -> tuple[str, bool, int]:
-    """``(kind, lag_proven, max_lag)`` for one index argument of a self-read.
+    """``(kind, lag_proven, max_lag)`` for one index argument of a self-read along
+    the axis ``cell``.
 
     ``lag_proven`` is False for a lag that STRADDLES zero — earlier for some
     values of an index symbol in scope and not for others — and for one that is
@@ -290,13 +375,13 @@ def _classify_self_index(
     bounded-lag fold — one aggregate whose contracted index runs from 0 — force
     one hand-written term per lag, and reject a parameter-valued lag outright.
     """
-    affine = _affine_in_sym(arg, sym, env)
+    affine = _affine_in_sym(arg, cell.symbol, env) if cell.even else None
     if affine is None:
         return (_BAD, False, 0)
     coef, konst = affine
     if coef != 1:
         return (_BAD, False, 0)
-    if konst is None:
+    if konst is None or cell.shift is None:
         # A lag whose SIGN could not be proved at all (a parameter-valued
         # offset, a symbol with no resolvable range). Admitted as the recurrence
         # axis — it is not the identity and it is not provably wrong — and the
@@ -305,7 +390,7 @@ def _classify_self_index(
         # evaluation rule depends on it.
         return (_OFFSET, False, 0)
     clo, chi = konst
-    lag_lo, lag_hi = -chi, -clo
+    lag_lo, lag_hi = cell.shift - chi, cell.shift - clo
     if lag_lo == 0 and lag_hi == 0:
         return (_IDENTITY, True, 0)
     if lag_hi <= 0:
@@ -542,7 +627,7 @@ class Recurrence:
     var: str
     #: The cell frame's index symbols, in ``output_idx`` order.
     idx_names: list[str]
-    #: Position within ``idx_names`` of the axis the sweep folds along.
+    #: Position, in the array's own order, of the axis the sweep folds along.
     axis: int
     #: The aggregate node that carries the cell frame (the RHS aggregate, or the
     #: §4.3 indexed-`faq` LHS). ``None`` when the frame came from an LHS the
@@ -581,14 +666,19 @@ def _axis_range_defect(
     spec: Any,
     symbol_bounds: Callable[[Any], tuple[int, int] | None],
     index_sets: dict[str, Any],
+    piece: bool,
 ) -> str | None:
     """Why ``spec`` cannot be the range of a recurrence axis, or ``None``.
 
     The axis is a unit-step ascending interval that starts at 1 (esm-spec
     §4.3.1.1). What the document leaves open — a name no index set declares, a
-    bound or step that is not an integer yet — is not judged.
+    bound or step that is not an integer yet — is not judged. With ``piece``,
+    ``spec`` is the range of an indexed left-hand side, which may write some of
+    the array's cells (§6.3.1), so its start and step are not the axis's.
     """
     if isinstance(spec, (list, tuple)):
+        if piece:
+            return None
         step = _int_literal(spec[1]) if len(spec) == 3 else None
         if step is not None and step != 1:
             return f"has step {step}, not 1"
@@ -600,7 +690,7 @@ def _axis_range_defect(
         if kind == "derived":
             return "has a derived range, whose members come from data"
     bounds = symbol_bounds(spec)
-    if bounds is not None and bounds[0] != 1:
+    if not piece and bounds is not None and bounds[0] != 1:
         return f"starts at {bounds[0]}, not 1"
     return None
 
@@ -613,6 +703,7 @@ def analyze_recurrence(
     symbol_bounds: Callable[[Any], tuple[int, int] | None],
     require_static_axis: bool = False,
     index_sets: dict[str, Any] | None = None,
+    shape: list[str] | None = None,
     peers: Iterable[str] = (),
     qualify: Callable[[str], str] = str,
 ) -> Recurrence | None:
@@ -629,7 +720,9 @@ def analyze_recurrence(
     static unit-step ascending interval — what an executor needs to sweep, and
     what a ragged / derived / strided axis cannot supply. Without it only the
     recurrence axis is judged, by :func:`_axis_range_defect`, whose ``index_sets``
-    is the document's registry.
+    is the document's registry. ``shape`` is ``var``'s declared one, by which a
+    right-hand ``faq`` over index sets aligns with an indexed left-hand side
+    (:func:`_cell_axes`).
 
     ``peers`` names the other members of ``var``'s recurrence group (esm-spec
     §4.3.1.2): their ``index`` reads count as causal reads too, under one extra
@@ -695,6 +788,7 @@ def analyze_recurrence(
                 f"carries no total order to fold along (esm-spec §4.3.1.1)."
             )
 
+    cell = _cell_axes(lhs, rhs, idx_names, shape)
     axis: int | None = None
     max_lag = 0
     lag_proven = True
@@ -711,7 +805,7 @@ def analyze_recurrence(
         lagged: int | None = None
         read_proven = True
         for d, arg in enumerate(read.args):
-            sym = idx_names[d]
+            sym = cell[d].symbol
             if sym == MEMBER_SYM:
                 # The member axis of a stacked group: a read SELECTS a member with
                 # a constant, the one non-identity index admitted off the
@@ -722,7 +816,7 @@ def analyze_recurrence(
                     f"a read of the stacked recurrence group '{named}' does not select a member "
                     f"with a constant (esm-spec §4.3.1.2)."
                 )
-            kind, proven, hi = _classify_self_index(arg, sym, env)
+            kind, proven, hi = _classify_self_index(arg, cell[d], env)
             if kind == _IDENTITY:
                 continue
             if kind == _FORWARD:
@@ -780,7 +874,7 @@ def analyze_recurrence(
             raise _not_wellfounded(
                 f"the read of '{qualify(read.target)}' in the definition of '{named}' — a peer in its "
                 f"recurrence group — is not provably strictly earlier on axis "
-                f"'{idx_names[lagged]}'. A read of a PEER must be strictly earlier for every "
+                f"'{cell[lagged].symbol}'. A read of a PEER must be strictly earlier for every "
                 f"value of its lag (esm-spec §4.3.1.2): unlike a self-read, whose same-cell "
                 f"values simply have not been published, a same-position read of another "
                 f"variable would make the result depend on which member is evaluated first."
@@ -790,7 +884,7 @@ def analyze_recurrence(
         elif axis != lagged:
             raise _not_wellfounded(
                 f"the causal self-reads of '{named}' disagree on the recurrence axis: one folds "
-                f"along '{idx_names[axis]}' and another along '{idx_names[lagged]}'. A "
+                f"along '{cell[axis].symbol}' and another along '{cell[lagged].symbol}'. A "
                 f"definition folds along exactly one axis (esm-spec §4.3.1.1)."
             )
 
@@ -806,11 +900,11 @@ def analyze_recurrence(
             )
     if axis is not None:
         defect = _axis_range_defect(
-            frame_ranges.get(idx_names[axis]), symbol_bounds, index_sets or {}
+            frame_ranges.get(cell[axis].loop), symbol_bounds, index_sets or {}, frame is lhs
         )
         if defect is not None:
             raise _not_wellfounded(
-                f"the recurrence axis '{idx_names[axis]}' of the definition of '{named}' "
+                f"the recurrence axis '{cell[axis].loop}' of the definition of '{named}' "
                 f"{defect}. A self-read `index({named}, …)` names a position of the array, "
                 f"counted from 1, so a recurrence folds along a range that takes 1, 2, 3, … "
                 f"in order (esm-spec §4.3.1.1)."
@@ -843,7 +937,8 @@ def peers_read_at_cell(
         for read in reads
         if len(read.args) == len(idx_names)
         and all(
-            _classify_self_index(arg, sym, {**frame_env, **read.env})[0] == _IDENTITY
+            _classify_self_index(arg, _CellAxis(sym, sym), {**frame_env, **read.env})[0]
+            == _IDENTITY
             for arg, sym in zip(read.args, idx_names)
         )
     }
