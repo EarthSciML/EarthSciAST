@@ -71,7 +71,9 @@
 //! * [`Instr::LoadForcing`] is `lookup_variable`'s forcing arm: the entry the
 //!   forcing buffer holds for the name, copied in row-major order (a 0-d entry
 //!   read as a scalar, rounded to the active precision), and the same
-//!   fail-closed fault when the buffer holds none.
+//!   fail-closed fault when the buffer holds none. For a read inside a
+//!   conditional branch the entry is loaded ahead of the branch and
+//!   [`Instr::CheckForcing`] raises the fault inside it.
 //! * [`Instr::Reshape`] is a row-major reinterpretation: the source's
 //!   elements, in row-major order, under the output slot's box.
 //! * [`Instr::Sweep`] is `sweep_recurrence`: its body runs once per cell of
@@ -391,7 +393,19 @@ pub(crate) enum Instr {
     /// the fault the interpreter's lookup raises and fills `out` with `NaN`;
     /// an entry whose shape is not the one the program was built against
     /// latches a fault naming both.
-    LoadForcing { forcing: u32, out: SlotId },
+    ///
+    /// A `quiet` load latches neither: it is made ahead of a conditional read,
+    /// which holds an [`Instr::CheckForcing`] of its own.
+    LoadForcing {
+        forcing: u32,
+        quiet: bool,
+        out: SlotId,
+    },
+    /// Latch the fault a [`Instr::LoadForcing`] of `forcings[forcing]` would
+    /// latch now, if any: what a read inside a conditional branch keeps in the
+    /// branch, where it runs only when the read does. The values come from a
+    /// `quiet` load ahead of it.
+    CheckForcing { forcing: u32 },
     /// Reduce `src` over `axes` with `op`'s kernel, from `init`:
     ///
     /// ```text
@@ -647,6 +661,7 @@ impl Instr {
             | Instr::Sweep { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. }
             | Instr::Fused { .. }
@@ -804,7 +819,7 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond),
             Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
@@ -915,6 +930,7 @@ impl Instr {
             | Instr::ConstArray { .. }
             | Instr::LoadForcing { .. }
             | Instr::Fault { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. } => {}
         }
@@ -1036,7 +1052,7 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
             Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
                     let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
@@ -1172,7 +1188,7 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
             Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
                     let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
@@ -1239,6 +1255,7 @@ impl Instr {
             Instr::Assemble { .. } => "Assemble",
             Instr::ConstArray { .. } => "ConstArray",
             Instr::LoadForcing { .. } => "LoadForcing",
+            Instr::CheckForcing { .. } => "CheckForcing",
             Instr::Count { .. } => "Count",
             Instr::Reduce { .. } => "Reduce",
             Instr::Scan { .. } => "Scan",
@@ -1284,8 +1301,10 @@ impl Instr {
             | Instr::SegReduce { .. }
             | Instr::Reshape { .. }
             | Instr::Fused { .. }
+            | Instr::LoadForcing { quiet: true, .. }
             | Instr::Call { .. } => Effect::Pure,
-            Instr::LoadForcing { .. }
+            Instr::LoadForcing { quiet: false, .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
@@ -1330,6 +1349,7 @@ impl Instr {
             | Instr::Reshape { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
+            | Instr::CheckForcing { .. }
             | Instr::ScalarRead { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. }
@@ -1357,6 +1377,7 @@ impl Instr {
             | Instr::Copy { .. }
             | Instr::ConstArray { .. }
             | Instr::LoadForcing { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::JmpIfZero { .. }
@@ -1412,6 +1433,7 @@ impl Instr {
             | Instr::Fused { .. } => true,
             // Latches a fault, which the calling thread orders.
             Instr::LoadForcing { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
@@ -1434,7 +1456,8 @@ impl Instr {
     /// call table).
     pub(crate) fn can_fault(&self, calls: &[CallSpec], funcs_fault: &[bool]) -> bool {
         match self {
-            Instr::LoadForcing { .. }
+            Instr::LoadForcing { quiet: false, .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }

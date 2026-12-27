@@ -1024,7 +1024,8 @@ struct Env<'a> {
 /// precision as the lookup's scalar arm rounds it; an array entry is not,
 /// because it was rounded where it entered the problem. A missing entry
 /// latches the lookup's own fault, and an entry of another shape the
-/// mismatch fault; both leave `dst` `NaN`.
+/// mismatch fault ([`check_forcing`]); both leave `dst` `NaN`. A `quiet` load
+/// latches neither.
 ///
 /// `reversed` is a column-major program's load ([`TapeProgram::col_major`]):
 /// `dst` is the entry's box axis-reversed, so the entry is copied in the
@@ -1034,18 +1035,16 @@ pub(in crate::simulate_array::tape) fn load_forcing(
     buffer: &HashMap<String, ArrayD<f64>>,
     declared: &HashSet<String>,
     reversed: bool,
+    quiet: bool,
     dst: &mut [f64],
 ) {
-    let Some(a) = buffer.get(&fr.name) else {
-        latch_unbound_read(&fr.name, declared);
+    let Some(a) = buffer.get(&fr.name).filter(|a| a.shape() == &fr.shape[..]) else {
+        if !quiet {
+            check_forcing(fr, buffer, declared);
+        }
         dst.fill(f64::NAN);
         return;
     };
-    if a.shape() != &fr.shape[..] {
-        latch_forcing_shape_mismatch(&fr.name, &fr.shape, a.shape());
-        dst.fill(f64::NAN);
-        return;
-    }
     if fr.shape.is_empty() {
         dst[0] = crate::precision::active().round(a[IxDyn(&[])]);
     } else if reversed && !super::layout::order_free(&fr.shape) {
@@ -1061,6 +1060,22 @@ pub(in crate::simulate_array::tape) fn load_forcing(
     }
 }
 
+/// [`Instr::CheckForcing`]: latch the fault for an entry the buffer does not
+/// hold, or holds in another shape than the program was built against.
+pub(in crate::simulate_array::tape) fn check_forcing(
+    fr: &ForcingRef,
+    buffer: &HashMap<String, ArrayD<f64>>,
+    declared: &HashSet<String>,
+) {
+    match buffer.get(&fr.name) {
+        None => latch_unbound_read(&fr.name, declared),
+        Some(a) if a.shape() != &fr.shape[..] => {
+            latch_forcing_shape_mismatch(&fr.name, &fr.shape, a.shape());
+        }
+        Some(_) => {}
+    }
+}
+
 /// Where a call's forcing loads read from.
 #[derive(Clone, Copy)]
 pub(in crate::simulate_array) enum ForcingView<'a> {
@@ -1073,6 +1088,19 @@ pub(in crate::simulate_array) enum ForcingView<'a> {
         bufs: &'a [Arc<[f64]>],
         slot_of: &'a [u32],
     },
+}
+
+impl ForcingView<'_> {
+    /// Whether an [`Instr::CheckForcing`] of `fr` latches nothing.
+    fn holds(&self, fr: &ForcingRef) -> bool {
+        match self {
+            ForcingView::Map(buffer) => buffer
+                .get(&fr.name)
+                .is_some_and(|a| a.shape() == &fr.shape[..]),
+            // A set's slots were checked when the set was made.
+            ForcingView::Slots { .. } => true,
+        }
+    }
 }
 
 /// [`Instr::LoadForcing`] from a forcing set's buffer `src`, column-major over

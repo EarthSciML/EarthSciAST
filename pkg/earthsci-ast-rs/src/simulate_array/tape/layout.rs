@@ -226,6 +226,7 @@ fn each_reversible(prog: &TapeProgram) -> bool {
         | Instr::Ramp { .. }
         | Instr::ConstArray { .. }
         | Instr::LoadForcing { .. }
+        | Instr::CheckForcing { .. }
         | Instr::Fault { .. }
         | Instr::FaultScan { .. }
         | Instr::JmpIfZero { .. }
@@ -363,6 +364,7 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             // No axes.
             Instr::Fault { .. }
             | Instr::FaultScan { .. }
+            | Instr::CheckForcing { .. }
             | Instr::JmpIfZero { .. }
             | Instr::Export { .. } => {}
             // Sources, operands and a slot.

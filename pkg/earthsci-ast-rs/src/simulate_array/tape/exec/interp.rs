@@ -300,13 +300,17 @@ pub(super) fn run_range(
             .filter(|&&p| p != crate::precision::active())
             .map(|&p| crate::precision::enter(p));
         match &prog.instrs[pc] {
-            Instr::LoadForcing { forcing, out } => {
+            Instr::LoadForcing {
+                forcing,
+                quiet,
+                out,
+            } => {
                 let fr = &prog.forcings[*forcing as usize];
                 let off = slab.off(*out);
                 let dst = unsafe { std::slice::from_raw_parts_mut(slab.at(off), forcing_len(fr)) };
                 match env.forcing {
                     super::ForcingView::Map(buffer) => {
-                        load_forcing(fr, buffer, env.declared, prog.col_major, dst)
+                        load_forcing(fr, buffer, env.declared, prog.col_major, *quiet, dst)
                     }
                     super::ForcingView::Slots { bufs, slot_of } => {
                         let src = &bufs[slot_of[*forcing as usize] as usize];
@@ -314,6 +318,13 @@ pub(super) fn run_range(
                     }
                 }
             }
+            Instr::CheckForcing { forcing } => match env.forcing {
+                super::ForcingView::Map(buffer) => {
+                    super::check_forcing(&prog.forcings[*forcing as usize], buffer, env.declared)
+                }
+                // A set's slots were checked when the set was made.
+                super::ForcingView::Slots { .. } => {}
+            },
             Instr::Fault { fault } => {
                 let (rule, key) = &prog.tables.fault_order[*fault as usize];
                 latch_ordered_fault(*rule, key, || prog.tables.faults[*fault as usize].clone());

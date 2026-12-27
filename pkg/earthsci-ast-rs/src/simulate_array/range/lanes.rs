@@ -4870,7 +4870,7 @@ pub(super) fn build(
             // Forcing loads have a checked slot on this API path.
             if matches!(rule.kind, RuleKind::Observed(_))
                 && !kept.contains(rule.name.as_str())
-                && !matches!(ins, Instr::LoadForcing { .. })
+                && !matches!(ins, Instr::LoadForcing { .. } | Instr::CheckForcing { .. })
                 && ins.can_fault(&whole.tables.calls, &funcs_fault)
             {
                 return Err(refused(format!(
