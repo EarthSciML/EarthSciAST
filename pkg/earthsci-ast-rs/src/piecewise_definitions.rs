@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -63,7 +64,7 @@ impl<'m> Piece<'m> {
         let Expr::Operator(node) = lhs.as_ref() else {
             return None;
         };
-        let rhs = Cow::Borrowed(&eq.rhs);
+        let rhs = Cow::Borrowed(cell_expression(&eq.lhs, &eq.rhs).unwrap_or(&eq.rhs));
         if node.op == "index" {
             let literal = |e: &Expr| match e {
                 Expr::Integer(k) => Some(WrittenAxis::literal(*k)),
@@ -180,6 +181,51 @@ fn array_faq(expr: &Expr) -> Option<&ExpressionNode> {
     }
 }
 
+/// The array nodes `e` is, or combines elementwise.
+fn arrays(e: &Expr) -> Vec<&Arc<ExpressionNode>> {
+    let mut found = Vec::new();
+    let mut seen: HashSet<*const ExpressionNode> = HashSet::new();
+    let mut stack = vec![e];
+    while let Some(e) = stack.pop() {
+        let Expr::Operator(node) = e else {
+            continue;
+        };
+        if !seen.insert(Arc::as_ptr(node)) {
+            continue;
+        }
+        if array_faq(e).is_some() || is_anonymous_array(node) {
+            found.push(node);
+        } else if crate::op_registry::is_elementwise_node(node) {
+            stack.extend(&node.args);
+        }
+    }
+    found
+}
+
+/// Whether `node` is an array that is not a `faq`: a `makearray`, a literal one,
+/// or one arranged from others.
+fn is_anonymous_array(node: &ExpressionNode) -> bool {
+    match node.op.as_str() {
+        "const" => node.value.as_ref().is_some_and(|v| v.is_array()),
+        op => matches!(op, "makearray" | "reshape" | "transpose" | "concat"),
+    }
+}
+
+/// The right-hand side `e` of `faq{k}(w[k]) ~ e` that flattening put in the
+/// left-hand side's frame, `faq{k}(e)`, because it reads `k`
+/// ([`crate::binders::in_left_hand_frame`]), when `e` is or combines an array,
+/// whose element at the cell is meant. `None` for every other right-hand side.
+fn cell_expression<'e>(lhs: &Expr, rhs: &'e Expr) -> Option<&'e Expr> {
+    let Expr::Operator(lhs) = lhs else {
+        return None;
+    };
+    let node = array_faq(rhs).filter(|n| !is_gated(n) && n.filter.is_none())?;
+    let framed =
+        is_faq_op(&lhs.op) && node.output_idx == lhs.output_idx && node.ranges == lhs.ranges;
+    let body = node.expr.as_deref().filter(|_| framed)?;
+    (!arrays(body).is_empty()).then_some(body)
+}
+
 fn op(name: &str, args: Vec<Expr>) -> Expr {
     Expr::operator(ExpressionNode {
         op: name.to_string(),
@@ -203,6 +249,12 @@ fn reads(rhs: &Expr, name: &str) -> bool {
         found |= matches!(e, Expr::Variable(v) if v == name);
     });
     found
+}
+
+/// Whether `array` reads a symbol of the left-hand side of `piece`.
+fn reads_symbol_in(array: &Arc<ExpressionNode>, piece: &Piece<'_>) -> bool {
+    let free = crate::binders::free_names(&Expr::Operator(array.clone()), Binders::SCOPE);
+    piece.symbols().any(|(s, _)| free.contains(s))
 }
 
 fn mismatch(name: &str, detail: &str) -> CompileError {
@@ -261,6 +313,9 @@ impl Reader<'_, '_, '_> {
     /// that combines no arrays, or arrays that have one element per cell the
     /// left-hand side writes, in its order.
     fn is_filled(&mut self, piece: &Piece<'_>) -> bool {
+        if self.varies_with_cell(piece) {
+            return false;
+        }
         let stepped = piece.axes.iter().any(|a| a.step != 1);
         if let Some(node) = array_faq(&piece.rhs) {
             let ranges = node.ranges.as_ref();
@@ -315,7 +370,7 @@ impl Reader<'_, '_, '_> {
         let Expr::Operator(node) = e else {
             return true;
         };
-        if !seen.insert(std::sync::Arc::as_ptr(node)) {
+        if !seen.insert(Arc::as_ptr(node)) {
             return true;
         }
         if is_faq_op(&node.op) && producer_index_sets(node).is_none() {
@@ -335,6 +390,14 @@ impl Reader<'_, '_, '_> {
             return (node.args.iter()).all(|arg| self.over_own_box(piece, arg, bound, seen));
         }
         !self.ctx.arrays_combined(e, bound, self.shapes).1
+    }
+
+    /// Whether an array the right-hand side combines reads a symbol of the
+    /// left-hand side, which names the cell written there too (esm-spec §6.3.1),
+    /// so that no one array holds the elements of every cell.
+    fn varies_with_cell(&self, piece: &Piece<'_>) -> bool {
+        piece.symbols().next().is_some()
+            && (arrays(&piece.rhs).into_iter()).any(|array| reads_symbol_in(array, piece))
     }
 
     fn reads_symbol(&self, piece: &Piece<'_>) -> bool {
@@ -360,64 +423,77 @@ impl Reader<'_, '_, '_> {
         piece: &Piece<'_>,
         loops: &Loops,
     ) -> Result<Expr, CompileError> {
-        let mut by: HashMap<String, Expr> = HashMap::new();
-        for (d, a) in piece.axes.iter().enumerate() {
-            if let Some((s, offset)) = &a.symbol {
-                by.insert(s.clone(), plus(&loops.cell(d), -offset));
-            }
+        if let Some(node) = array_faq(&piece.rhs)
+            && let Some(element) = self.inlined(name, node, piece, loops)?
+        {
+            return Ok(element);
         }
-        let body = match self.inlined(name, piece, loops, &mut by)? {
-            Some(body) => body,
-            None if array_faq(&piece.rhs).is_some() && reads(&piece.rhs, name) => {
-                return Err(unsupported(format!(
-                    "of '{name}' that reads '{name}' inside a `faq` that is not over plain ranges"
-                )));
+        let mut elements: HashMap<*const ExpressionNode, Expr> = HashMap::new();
+        for array in arrays(&piece.rhs) {
+            let own = reads(&Expr::Operator(array.clone()), name);
+            if !own && !reads_symbol_in(array, piece) {
+                continue;
             }
-            None => {
-                let bound: BTreeSet<String> = piece.symbols().map(|(s, _)| s.clone()).collect();
-                let sets: Vec<String> = (piece.sets.iter())
-                    .map(|s| s.clone().unwrap_or_default())
-                    .collect();
-                let positions: Vec<Position> = (piece.frame.iter().zip(&loops.position))
-                    .map(|(&d, symbol)| Position {
-                        symbol: symbol.clone(),
-                        extent: Some(piece.count(d)),
-                    })
-                    .collect();
-                let body = Lift::new(self.ctx, &sets, &loops.index, self.shapes, name)
-                    .over_cells(&positions)
-                    .at_cell(&piece.rhs, &bound, false)
-                    .map_err(|e| CompileError::coded_build_err(codes::ARRAY_SHAPE_MISMATCH, e))?;
-                for (d, s) in loops.index.iter().enumerate() {
-                    by.insert(s.clone(), piece.index_of(d, &loops.cell(d)));
-                }
-                for (&d, s) in piece.frame.iter().zip(&loops.position) {
-                    by.insert(s.clone(), piece.position(d, &loops.cell(d), 1));
-                }
-                body
-            }
-        };
-        substitute_shared(&body, &by).ok_or_else(|| {
-            unsupported(format!(
-                "of '{name}' whose right-hand side has a range that depends on a cell it does not \
-                 name by a symbol"
-            ))
-        })
+            let element = match array_faq(&Expr::Operator(array.clone())) {
+                Some(node) => self.inlined(name, node, piece, loops)?,
+                None => None,
+            };
+            let element = element.ok_or_else(|| {
+                let what = if own {
+                    format!("'{name}'")
+                } else {
+                    "a symbol of the left-hand side".to_string()
+                };
+                unsupported(format!(
+                    "of '{name}' that reads {what} inside a `{}` that is not a `faq` over plain \
+                     ranges",
+                    array.op
+                ))
+            })?;
+            elements.insert(Arc::as_ptr(array), element);
+        }
+        let rhs = with_elements(&piece.rhs, &mut elements);
+        let mut bound: BTreeSet<String> = piece.symbols().map(|(s, _)| s.clone()).collect();
+        bound.extend(loops.cell.iter().cloned());
+        let sets: Vec<String> = (piece.sets.iter())
+            .map(|s| s.clone().unwrap_or_default())
+            .collect();
+        let positions: Vec<Position> = (piece.frame.iter().zip(&loops.position))
+            .map(|(&d, symbol)| Position {
+                symbol: symbol.clone(),
+                extent: Some(piece.count(d)),
+            })
+            .collect();
+        let body = Lift::new(self.ctx, &sets, &loops.index, self.shapes, name)
+            .over_cells(&positions)
+            .at_cell(&rhs, &bound, false)
+            .map_err(|e| CompileError::coded_build_err(codes::ARRAY_SHAPE_MISMATCH, e))?;
+        let mut by = piece.symbols_at(loops);
+        for (d, s) in loops.index.iter().enumerate() {
+            by.insert(s.clone(), piece.index_of(d, &loops.cell(d)));
+        }
+        for (&d, s) in piece.frame.iter().zip(&loops.position) {
+            by.insert(s.clone(), piece.position(d, &loops.cell(d), 1));
+        }
+        at_cell(name, &body, &by)
     }
 
-    /// The body of a right-hand `faq`, its output indices added to `by` as what
-    /// they are at the cell, so that a self-read names a cell of the array.
-    /// `None` for any other right-hand side, and for a `faq` with a join.
+    /// The element at the cell of `node`, an array-valued `faq` the right-hand
+    /// side is or combines: its body, with what its output indices are at the cell
+    /// for them, so that a self-read names a cell of the array, and what the
+    /// left-hand side's symbols are where `node` does not bind them. `None` for a
+    /// `faq` with a join or without static extents.
     fn inlined(
         &self,
         name: &str,
+        node: &ExpressionNode,
         piece: &Piece<'_>,
         loops: &Loops,
-        by: &mut HashMap<String, Expr>,
     ) -> Result<Option<Expr>, CompileError> {
-        let Some(node) = array_faq(&piece.rhs).filter(|n| !is_gated(n)) else {
+        if is_gated(node) {
             return Ok(None);
-        };
+        }
+        let mut by = piece.symbols_at(loops);
         let outputs = node.output_idx.as_deref().unwrap_or_default();
         let named = producer_index_sets(node);
         let along: Option<Vec<usize>> = named.as_ref().and_then(|sets| {
@@ -476,9 +552,8 @@ impl Reader<'_, '_, '_> {
                 by.insert(s.clone(), value);
             }
         }
-        Ok(Some(crate::simulate_array::cell_restrict_aggregate(
-            node, outputs,
-        )))
+        let element = crate::simulate_array::cell_restrict_aggregate(node, outputs);
+        at_cell(name, &element, &by).map(Some)
     }
 
     /// The right-hand side of `piece` as the value of a `makearray` region over
@@ -490,7 +565,9 @@ impl Reader<'_, '_, '_> {
         region: &[Axis],
         loops: &Loops,
     ) -> Result<Expr, CompileError> {
-        let whole = region == piece.region();
+        // A region holds its value's elements in ascending order.
+        let ascending = (0..piece.axes.len()).all(|d| piece.axes[d].step > 0 || piece.count(d) < 2);
+        let whole = ascending && region == piece.region();
         if whole && let Some(node) = array_faq(&piece.rhs) {
             // One element per cell: the array is the region's, with an output
             // index on each axis of the unknown.
@@ -518,6 +595,15 @@ impl Reader<'_, '_, '_> {
 }
 
 impl Piece<'_> {
+    /// What each symbol of the left-hand side is at the cell `loops` names.
+    fn symbols_at(&self, loops: &Loops) -> HashMap<String, Expr> {
+        let named = self.axes.iter().enumerate();
+        let named = named.filter_map(|(d, a)| Some((d, a.symbol.as_ref()?)));
+        named
+            .map(|(d, (s, offset))| (s.clone(), plus(&loops.cell(d), -offset)))
+            .collect()
+    }
+
     /// Whether an array of `extents` has one element per cell, by position.
     fn has_extents(&self, extents: &[i64]) -> bool {
         extents.len() == self.frame.len() && self.takes_with(extents, |n, cells| n == cells)
@@ -534,6 +620,43 @@ impl Piece<'_> {
         let mut axes = extents.iter().zip(&self.frame);
         axes.all(|(&n, &d)| fits(n, self.count(d)))
     }
+}
+
+/// `body`, part of an equation for `name`, with the names in `by` replaced.
+fn at_cell(name: &str, body: &Expr, by: &HashMap<String, Expr>) -> Result<Expr, CompileError> {
+    substitute_shared(body, by).ok_or_else(|| {
+        unsupported(format!(
+            "of '{name}' whose right-hand side has a range that depends on a cell it does not \
+             name by a symbol"
+        ))
+    })
+}
+
+/// `e` with each array node that has an entry in `elements`, reached through
+/// elementwise operators, replaced by it. What `e` shares stays shared.
+fn with_elements(e: &Expr, elements: &mut HashMap<*const ExpressionNode, Expr>) -> Expr {
+    let Expr::Operator(node) = e else {
+        return e.clone();
+    };
+    if elements.is_empty() {
+        return e.clone();
+    }
+    let key = Arc::as_ptr(node);
+    if let Some(element) = elements.get(&key) {
+        return element.clone();
+    }
+    if array_faq(e).is_some() || !crate::op_registry::is_elementwise_node(node) {
+        return e.clone();
+    }
+    let args = (node.args.iter())
+        .map(|arg| with_elements(arg, elements))
+        .collect();
+    let out = Expr::operator(ExpressionNode {
+        args,
+        ..ExpressionNode::clone(node)
+    });
+    elements.insert(key, out.clone());
+    out
 }
 
 /// `body` over the cells `loops` name, each loop over its range.
