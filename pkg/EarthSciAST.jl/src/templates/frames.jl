@@ -1665,6 +1665,8 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         return true
     end
     e isa OpExpr || return true
+    # A whole array literal cannot be evaluated by a scalar call frame.
+    e.op == "const" && e.value isa AbstractVector && return false
     if _tpl_is_call(e)
         inner = _tpl_call_info(tt, e.name)
         inner === nothing && return false
