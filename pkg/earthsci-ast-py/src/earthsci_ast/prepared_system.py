@@ -210,11 +210,13 @@ def resolve_driver_equations(
     equations: list[FlattenedEquation],
     var_axes: dict[str, tuple[str, ...]],
     flat: FlattenedSystem,
+    operands: Mapping[str, Sequence[str]] | None = None,
 ) -> list[FlattenedEquation]:
     """``equations`` with their named operands aligned, and the variables that a
     simple ``v[i] = <body>`` among them defines replaced by that body."""
     sizes = axis_sizes(flat.index_sets)
-    operands = operand_shapes(flat, sizes, var_axes)
+    if operands is None:
+        operands = operand_shapes(flat, sizes, var_axes)
     aligned, _ = _align_named_operands(equations, [], var_axes, sizes, operands)
     remaining, eliminated = _collect_algebraic_substitutions(aligned)
     if not eliminated:
@@ -435,7 +437,7 @@ def prepare_system(
     _, ordered_observed = _align_named_operands(
         [], ordered_observed, var_axes, axis_sizes(flat.index_sets), operands
     )
-    working_equations = resolve_driver_equations(source_equations, var_axes, flat)
+    working_equations = resolve_driver_equations(source_equations, var_axes, flat, operands)
 
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
