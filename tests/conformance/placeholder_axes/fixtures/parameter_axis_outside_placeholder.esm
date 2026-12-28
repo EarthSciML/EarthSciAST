@@ -101,6 +101,15 @@
                 "x": 2,
                 "bin": 1
               }
+            },
+            {
+              "variable": "Fall.Chem.n.sample",
+              "time": 0.0,
+              "expected": 40.0,
+              "coords": {
+                "x": 1,
+                "bin": 2
+              }
             }
           ]
         }
@@ -122,6 +131,14 @@
         "loss": {
           "type": "unknown",
           "units": "1/s",
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "sample": {
+          "type": "unknown",
+          "units": "1",
           "shape": [
             "x",
             "bin"
@@ -152,6 +169,38 @@
               "v",
               "_var"
             ]
+          }
+        },
+        {
+          "lhs": "sample",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "_var",
+                {
+                  "op": "-",
+                  "args": [
+                    4,
+                    "i"
+                  ]
+                }
+              ]
+            }
           }
         }
       ],

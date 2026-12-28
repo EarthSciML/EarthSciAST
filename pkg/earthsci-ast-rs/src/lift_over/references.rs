@@ -567,6 +567,7 @@ fn in_body<T>(
         axes: axes_of(table),
         stored: &stored,
         foreign: &foreign,
+        placeholder_rank: None,
     };
     f(&Table {
         vars: declared_vars(&shapes),

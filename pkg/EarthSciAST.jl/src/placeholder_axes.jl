@@ -337,7 +337,7 @@ function _state_frame(ops::_OperatorModels, st, a, b, x)
     end
 
     shapes, stored = Dict{String, Vector{String}}(), Dict{String, Vector{String}}()
-    placement = _LiftPlacement(Dict{String, Vector{Int}}(), Set{String}())
+    placement = _LiftPlacement(Dict{String, Vector{Int}}(), Set{String}(), nothing)
     for (name, all_axes) in full
         own = shapes[name] = filter(!in(added), all_axes)
         haskey(gained, name) && (stored[name] = all_axes)
@@ -411,10 +411,11 @@ function _lift_for_state(f::_StateFrame, st, fe)
     shapes, placement = f.shapes, f.placement
     if declared !== nothing
         # Keep axes used outside the declaration, after the declared gather axes.
+        rank = length(declared)
         declared = vcat(declared, filter(!in(declared), shapes[PLACEHOLDER_VAR]))
         shapes = merge(shapes, Dict(PLACEHOLDER_VAR => declared))
         axes = merge(placement.axes, Dict(PLACEHOLDER_VAR => _axis_placement(f.state, declared, f.added)))
-        placement = _LiftPlacement(axes, placement.foreign)
+        placement = _LiftPlacement(axes, placement.foreign, rank)
     end
     refs = _lifted_references(f.ops, st, f.added, f.where)
     lhs = fe.eq.lhs

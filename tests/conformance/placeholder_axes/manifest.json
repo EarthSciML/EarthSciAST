@@ -455,15 +455,39 @@
         "Chem.n"
       ],
       "observed_variables": [
-        "Fall.Chem.n.loss"
+        "Fall.Chem.n.loss",
+        "Fall.Chem.n.sample"
       ],
       "shapes": {
         "Fall.Chem.n.loss": [
           "x",
           "bin"
+        ],
+        "Fall.Chem.n.sample": [
+          "x",
+          "bin"
         ]
       },
-      "warning": null
+      "warning": null,
+      "reads": {
+        "Fall.Chem.n.sample": [
+          [
+            "i",
+            "j"
+          ],
+          [
+            "Chem.n",
+            {
+              "op": "-",
+              "args": [
+                4,
+                "i"
+              ]
+            },
+            "j"
+          ]
+        ]
+      }
     }
   ],
   "refusals": [

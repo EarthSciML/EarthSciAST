@@ -284,6 +284,8 @@ class _Variables:
     #: axes. ``shapes`` leaves these out, so a gather, which has a subscript for
     #: every axis, stands as authored.
     foreign: frozenset[str] = frozenset()
+    # Only this prefix of the output axes has authored gather subscripts.
+    placeholder_rank: int | None = None
 
     def place(self, key: str | None, lifted: list[Any], own: list[Any]) -> list[Any]:
         """One item for each axis of ``key``'s lifted array, in its order, from one
@@ -616,6 +618,13 @@ class _Cell:
                 return {**expr, "args": [read.name, *rewritten]}
             if isinstance(read, _Variable):
                 key = self.variables.resolve(self.path, read.name)
+                if key == "_var" and len(rewritten) == self.variables.placeholder_rank:
+                    for axis in self.variables.shapes[key][len(rewritten) :]:
+                        if axis not in self.at_axis:
+                            raise self.fail(
+                                f"cannot read '_var' without a result loop over {axis!r}"
+                            )
+                        rewritten.append(self.at_axis[axis])
                 return {**expr, "args": [read.name, *self.at_cell(key, rewritten)]}
             return {**expr, "args": [read, *rewritten]}
         if op == "faq":

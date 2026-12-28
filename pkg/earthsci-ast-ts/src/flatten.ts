@@ -2121,7 +2121,10 @@ class OperatorModels {
       throw new PlaceholderAxisMissingError(b.name, state, shape, missing)
     }
     const added = this.added(b.name, shape)
-    if (added.length === 0 && declared.every((p) => p.every((axis, i) => axis === shape[i]))) {
+    if (
+      added.length === 0 &&
+      declared.every((p) => p.length === shape.length && p.every((axis, i) => axis === shape[i]))
+    ) {
       return undefined
     }
 

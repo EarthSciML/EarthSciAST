@@ -200,7 +200,13 @@ class StateFrame:
             here[PLACEHOLDER_VAR] = [*placeholder, *(a for a in own if a not in placeholder)]
         shapes = {**self.shapes, **here}
         variables = _Variables(
-            set(shapes), shapes, self.index_sets, self.stored, tuple(self.added), self.foreign
+            set(shapes),
+            shapes,
+            self.index_sets,
+            self.stored,
+            tuple(self.added),
+            self.foreign,
+            placeholder_rank=len(placeholder) if placeholder else None,
         )
         cell = _derivative_at_cell(lhs)
         equation = {"lhs": lhs, "rhs": rhs}

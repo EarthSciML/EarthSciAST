@@ -233,6 +233,7 @@ interface Placement {
   lift: string[]
   /** Those another component declares, whose gathers stand as authored. */
   foreign: ReadonlySet<string>
+  placeholderRank: number | undefined
 }
 
 export class ComponentShapes {
@@ -664,6 +665,13 @@ class Cell {
         return { ...value, args: [read.name, ...rewritten] }
       }
       const key = this.componentVariable(read.name, bound)!
+      if (key === '_var' && rewritten.length === this.table.placement?.placeholderRank) {
+        for (const axis of this.table.shapes.get(key)!.slice(rewritten.length)) {
+          rewritten.push(
+            this.at.get(axis) ?? this.fail(`'_var' requires a result loop over '${axis}'`),
+          )
+        }
+      }
       return {
         ...value,
         args: [read.name, ...this.table.place(key, this.lift, rewritten, this.fail)],

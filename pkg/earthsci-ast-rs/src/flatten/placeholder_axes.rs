@@ -465,6 +465,7 @@ impl OperatorModels {
             axes: &added,
             stored: &stored,
             foreign: &foreign,
+            placeholder_rank: None,
         };
         let own = shapes[VAR_PLACEHOLDER].clone();
         let written = self.written_sides(b, blocks, operators.registry())?;
@@ -482,6 +483,10 @@ impl OperatorModels {
                 let mut order = here.clone();
                 order.extend(own.iter().filter(|axis| !here.contains(axis)).cloned());
                 shapes.insert(VAR_PLACEHOLDER.to_string(), order);
+                let placement = Placement {
+                    placeholder_rank: Some(here.len()),
+                    ..placement
+                };
                 state_table(shapes, &self.index_sets, placement, &self.lifted)
             });
             let mut left = Expr::Integer(0);

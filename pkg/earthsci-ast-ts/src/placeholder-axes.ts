@@ -210,7 +210,8 @@ export class StateFrame {
     const state = own(this.stored.get(PLACEHOLDER_VAR)!)
     if (
       this.added.length === 0 &&
-      (placeholder === undefined || placeholder.every((axis, i) => axis === state[i]))
+      (placeholder === undefined ||
+        (placeholder.length === state.length && placeholder.every((axis, i) => axis === state[i])))
     ) {
       return { lhs, rhs }
     }
@@ -226,6 +227,7 @@ export class StateFrame {
       stored: this.placement,
       lift: this.added,
       foreign: this.foreign,
+      placeholderRank: placeholder?.length,
     })
 
     const derivative = isObject(lhs) && lhs.op === 'D' ? lhs : undefined

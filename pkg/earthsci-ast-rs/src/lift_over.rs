@@ -127,6 +127,7 @@ pub(crate) struct Placement<'a> {
     /// leaves these axes out, so a gather, which has a subscript for every axis,
     /// stands as authored.
     pub foreign: &'a HashSet<String>,
+    pub placeholder_rank: Option<usize>,
 }
 
 impl Table<'_> {
@@ -826,6 +827,19 @@ impl Cell<'_> {
                 let subs = if self.table.is_foreign(&key) {
                     subs
                 } else {
+                    let mut subs = subs;
+                    if key == crate::flatten::VAR_PLACEHOLDER
+                        && self.table.placement.and_then(|p| p.placeholder_rank) == Some(subs.len())
+                    {
+                        for axis in &self.table.shapes[&key][subs.len()..] {
+                            let coord = self.at.get(axis).ok_or_else(|| {
+                                self.fail(format!(
+                                    "cannot read '_var' without a result loop over '{axis}'"
+                                ))
+                            })?;
+                            subs.push(Value::String(coord.clone()));
+                        }
+                    }
                     self.at_cell(&key, subs)?
                 };
                 [Value::String(n)].into_iter().chain(subs).collect()

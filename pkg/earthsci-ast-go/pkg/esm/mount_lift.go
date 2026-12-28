@@ -229,7 +229,8 @@ type mountLift struct {
 	stored map[string][]string
 	// foreign is those of stored that another component declares. A gather of
 	// one has a subscript for every axis, and stands as authored.
-	foreign map[string]bool
+	foreign         map[string]bool
+	placeholderRank int
 }
 
 // place gives one item for each axis of key's lifted array, in its order, from
@@ -1189,6 +1190,15 @@ func (c mountLiftCell) rewriteIndex(node map[string]any, bound map[string]bool) 
 		return nil, err
 	}
 	subscripts := subs.([]any)
+	if lifted == operatorPlaceholderVar && c.placeholderRank > 0 && len(subscripts) == c.placeholderRank {
+		for _, axis := range c.shapes[lifted][c.placeholderRank:] {
+			loop, ok := c.at[axis]
+			if !ok {
+				return nil, c.unsupported("cannot read _var without a result loop over %q", axis)
+			}
+			subscripts = append(subscripts, loop)
+		}
+	}
 	if lifted != "" {
 		if subscripts, err = c.place(lifted, liftJSONStrings(c.outer), subscripts); err != nil {
 			return nil, err

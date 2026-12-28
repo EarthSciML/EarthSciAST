@@ -281,6 +281,7 @@ front.
 struct _LiftPlacement
     axes::Dict{String, Vector{Int}}
     foreign::Set{String}
+    placeholder_rank::Union{Nothing, Int}
 end
 
 struct _MountLiftCell
@@ -802,6 +803,13 @@ function _lift_column_args(cell, base, own, bound)
     key = _lift_var(cell, base, bound)
     key === nothing && return Any[base, cell.lift_loops..., own...]
     _lift_is_foreign(cell, base) && return Any[base, own...]
+    if key == PLACEHOLDER_VAR && cell.placement !== nothing && length(own) == cell.placement.placeholder_rank
+        for axis in @view cell.shapes[key][(length(own) + 1):end]
+            loop = get(cell.at, axis, nothing)
+            loop === nothing && _mount_lift_fail(cell.where, "cannot read '_var' without a result loop over '$axis'")
+            push!(own, loop)
+        end
+    end
     return Any[base, _lift_place(cell, key, cell.lift_loops, own)...]
 end
 
@@ -1591,7 +1599,7 @@ function _lift_param_placement(cell, lifted, bindings, bound, computed = Dict{St
         p => get(() -> cell.placement.axes[_lift_var(cell, bindings[p], bound)], computed, p) for p in lifted
     )
     foreign = Set{String}(p for p in lifted if _lift_is_foreign(cell, bindings[p]))
-    return _LiftPlacement(axes, foreign)
+    return _LiftPlacement(axes, foreign, nothing)
 end
 
 # The computed array `v` that an operator model's equation passes to a
