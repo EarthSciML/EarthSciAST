@@ -89,7 +89,7 @@ mod short;
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
 pub(crate) use short::ShortCode;
 #[cfg(test)]
-pub(super) use short::{take_short_groups, without_short_groups};
+pub(super) use short::{take_largest_short_group, without_short_groups};
 #[cfg(test)]
 mod simd_tests;
 

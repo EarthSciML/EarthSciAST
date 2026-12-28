@@ -2932,14 +2932,19 @@ fn ab_small_boxes_run_in_their_own_executor() {
                 ]
             }}
         });
-        super::exec::take_short_groups();
+        super::exec::take_largest_short_group();
         ab_check(doc, -1.0, 1.0);
-        super::exec::take_short_groups()
+        super::exec::take_largest_short_group()
     };
     for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
-        assert!(run(ni, nj) > 0, "[{ni}, {nj}] is a small box");
+        assert_eq!(
+            run(ni, nj),
+            (ni * nj) as usize,
+            "[{ni}, {nj}] is a small box"
+        );
     }
-    assert_eq!(run(70, 80), 0, "[70, 80] is a large box");
+    // `exp(u[2, j])` is computed once per `j`, over a small box of its own.
+    assert_eq!(run(70, 80), 80, "[70, 80] is a large box");
 }
 
 /// Step 4 export demotion: with no explicit request, the

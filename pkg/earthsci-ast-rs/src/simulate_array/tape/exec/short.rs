@@ -493,7 +493,7 @@ impl ShortCode {
 #[cfg(test)]
 thread_local! {
     static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static RAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LARGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Run `f` with every group in the chunked executor.
@@ -505,10 +505,11 @@ pub(in crate::simulate_array::tape) fn without_short_groups<R>(f: impl FnOnce() 
     r
 }
 
-/// The groups this thread ran here since the last call.
+/// The elements of the largest group this thread ran here since the last call,
+/// zero when it ran none.
 #[cfg(test)]
-pub(in crate::simulate_array::tape) fn take_short_groups() -> usize {
-    RAN.replace(0)
+pub(in crate::simulate_array::tape) fn take_largest_short_group() -> usize {
+    LARGEST.replace(0)
 }
 
 /// Run group `g` over its whole box, or do nothing and return `false` when it
@@ -555,7 +556,7 @@ unsafe fn run_group_body(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) 
         return false;
     }
     #[cfg(test)]
-    RAN.set(RAN.get() + 1);
+    LARGEST.set(LARGEST.get().max(fs.n_elems()));
     let n = fs.n_elems();
     for f in g.whole_src.0 {
         // SAFETY: the box holds the group's elements, and every position lies
