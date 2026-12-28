@@ -631,7 +631,7 @@
       "interpreter"
      ],
      "code": "unsupported_construct",
-     "reason": "The Lean inline-test runner evaluates no operator applications and no integrated state. Lean scores the lifted equations in the flatten corpus."
+     "reason": "The authored assertions require an integrated state. Lean scores the lifted equations in the flatten corpus."
     }
    ]
   },
@@ -1150,6 +1150,43 @@
      ],
      "code": "unsupported_construct",
      "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
+    }
+   ]
+  },
+  {
+   "id": "index_of_cell_value",
+   "path": "fixtures/index_of_cell_value.esm",
+   "model": "IndexOfCellValue",
+   "golden": "golden/index_of_cell_value.json",
+   "tags": [
+    "index",
+    "faq",
+    "esm-spec-4.3.3"
+   ],
+   "note": "Authored here: a gather of an array expression that also reads a loop symbol takes the element from the arrays and every number from the reading cell.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
     }
    ]
   }

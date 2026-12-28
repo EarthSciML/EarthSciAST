@@ -1,0 +1,593 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "IndexedRhsReadsCellDerivative",
+    "description": "The derivative twin of `indexed_rhs_reads_cell`, with descending ranges: in `faq{k}(D(w[k])) ~ faq{i}(10*i + k)` the symbol `k` names the cell whose derivative is given, inside the array too (esm-spec §6.3.1). Every tendency is constant and every state starts at 0, so the state at t = 1 is the right-hand side.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "IndexedRhsReadsCellDerivative": {
+      "variables": {
+        "inside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "beside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "shifted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "descending": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "descending_array": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "descending_inside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inside",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "beside",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "k",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    5
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                0,
+                4
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "shifted",
+                    {
+                      "op": "+",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "descending",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              10,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "descending_array",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                -1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "descending_inside",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "inside"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "beside"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "shifted"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "descending"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "descending_array"
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "descending_inside"
+            ]
+          },
+          "rhs": 0
+        }
+      ],
+      "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "inside[1]",
+              "time": 1,
+              "expected": 11
+            },
+            {
+              "variable": "inside[2]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "inside[3]",
+              "time": 1,
+              "expected": 33
+            },
+            {
+              "variable": "inside[4]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "inside[5]",
+              "time": 1,
+              "expected": 55
+            },
+            {
+              "variable": "beside[1]",
+              "time": 1,
+              "expected": 11
+            },
+            {
+              "variable": "beside[2]",
+              "time": 1,
+              "expected": 22
+            },
+            {
+              "variable": "beside[3]",
+              "time": 1,
+              "expected": 33
+            },
+            {
+              "variable": "beside[4]",
+              "time": 1,
+              "expected": 44
+            },
+            {
+              "variable": "beside[5]",
+              "time": 1,
+              "expected": 55
+            },
+            {
+              "variable": "shifted[1]",
+              "time": 1,
+              "expected": 10
+            },
+            {
+              "variable": "shifted[2]",
+              "time": 1,
+              "expected": 21
+            },
+            {
+              "variable": "shifted[3]",
+              "time": 1,
+              "expected": 32
+            },
+            {
+              "variable": "shifted[4]",
+              "time": 1,
+              "expected": 43
+            },
+            {
+              "variable": "shifted[5]",
+              "time": 1,
+              "expected": 54
+            },
+            {
+              "variable": "descending[1]",
+              "time": 1,
+              "expected": 10
+            },
+            {
+              "variable": "descending[2]",
+              "time": 1,
+              "expected": 20
+            },
+            {
+              "variable": "descending[3]",
+              "time": 1,
+              "expected": 30
+            },
+            {
+              "variable": "descending[4]",
+              "time": 1,
+              "expected": 40
+            },
+            {
+              "variable": "descending[5]",
+              "time": 1,
+              "expected": 50
+            },
+            {
+              "variable": "descending_array[1]",
+              "time": 1,
+              "expected": 50
+            },
+            {
+              "variable": "descending_array[2]",
+              "time": 1,
+              "expected": 40
+            },
+            {
+              "variable": "descending_array[3]",
+              "time": 1,
+              "expected": 30
+            },
+            {
+              "variable": "descending_array[4]",
+              "time": 1,
+              "expected": 20
+            },
+            {
+              "variable": "descending_array[5]",
+              "time": 1,
+              "expected": 10
+            },
+            {
+              "variable": "descending_inside[1]",
+              "time": 1,
+              "expected": 51
+            },
+            {
+              "variable": "descending_inside[2]",
+              "time": 1,
+              "expected": 42
+            },
+            {
+              "variable": "descending_inside[3]",
+              "time": 1,
+              "expected": 33
+            },
+            {
+              "variable": "descending_inside[4]",
+              "time": 1,
+              "expected": 24
+            },
+            {
+              "variable": "descending_inside[5]",
+              "time": 1,
+              "expected": 15
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

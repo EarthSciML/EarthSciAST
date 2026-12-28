@@ -1,0 +1,61 @@
+{
+  "fixture": "split_definition_scalar_joined",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "piece[1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "piece[2]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "piece[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "piece[4]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "piece[5]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "whole[1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "whole[2]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "whole[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "whole[4]",
+      "actual": 4.0
+    }
+  ]
+}

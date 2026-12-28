@@ -254,6 +254,7 @@ mod portable;
 fn whole_columns_as_lanes() {
     portable::lanes::check_whole_columns();
     portable::lanes::check_lanes_of_many_columns();
+    portable::lanes::check_lanes_with_own_scalars();
 }
 
 #[wasm_bindgen_test]

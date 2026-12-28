@@ -34,13 +34,15 @@ import type { StructuralError } from './types.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { icTarget } from '../initialization.js'
 import {
+  declaredFrame,
+  equationFrame,
   mismatchDetails,
   mismatchMessage,
+  namedAxes,
   repeatedMessage,
   repeatedOutputIndices,
   shapeMismatch,
 } from '../shape-cover.js'
-import type { CoverTarget } from '../shape-cover.js'
 
 // ---------------------------------------------------------------------------
 // Rule 1 — `invalid_broadcast_fn` (esm-spec §4.3.4)
@@ -136,20 +138,6 @@ function declaredAxes(shape: string[] | undefined | null): string[] | undefined 
 }
 
 /**
- * The whole-array variable an equation LHS defines: `D(var)` or a bare `var`.
- * `undefined` for an indexed / aggregate / expression LHS — a per-cell equation
- * whose RHS axes are the author's to spell, so it is left alone.
- */
-function wholeArrayLhsTarget(lhs: Expression): string | undefined {
-  if (typeof lhs === 'string') return lhs
-  if (isExprNode(lhs) && lhs.op === 'D') {
-    const head = lhs.args?.[0]
-    if (typeof head === 'string') return head
-  }
-  return undefined
-}
-
-/**
  * Collect the declared array-shaped variables an expression references in BARE
  * (whole-array, element-wise) position, left-to-right.
  *
@@ -169,12 +157,14 @@ function wholeArrayLhsTarget(lhs: Expression): string | undefined {
  */
 function collectBareArrayOperands(expr: Expression, axesOf: Map<string, string[]>): string[] {
   const operands: string[] = []
+  const seen = new Set<ExpressionNode>()
   const visit = (node: Expr): void => {
     if (typeof node === 'string') {
       if (axesOf.has(node)) operands.push(node)
       return
     }
-    if (!isExprNode(node)) return
+    if (!isExprNode(node) || seen.has(node)) return
+    seen.add(node)
     if (!isElementwiseNode(node)) return
     forEachChild(node, visit)
   }
@@ -192,12 +182,11 @@ function collectBareArrayOperands(expr: Expression, axesOf: Map<string, string[]
 function checkOperandAxes(
   expr: Expression,
   target: string,
+  targetAxes: readonly string[],
   axesOf: Map<string, string[]>,
   path: string,
   errors: StructuralError[],
 ): void {
-  const targetAxes = axesOf.get(target)
-  if (targetAxes === undefined) return
   for (const operand of collectBareArrayOperands(expr, axesOf)) {
     const operandAxes = axesOf.get(operand)
     if (operandAxes === undefined) continue
@@ -248,9 +237,9 @@ function checkOperandAxes(
  *     declared — name no axes, so they keep the positional convention of
  *     §4.3.4 regime 2 and are not checked here.
  *
- * Checked positions are the two where an operand is combined into a
- * declared-shape result: a whole-array equation LHS (`D(var)` or bare `var`),
- * and a declared array-shaped variable's defining `expression`.
+ * The result's axes are those of the cells the LHS writes ({@link equationFrame}):
+ * the whole of `var` under `var` and `D(var)`, and one per output index under an
+ * indexed-`faq` LHS. One element (`var[1] ~ …`) has none to align with.
  */
 export function validateArrayBroadcastShapes(model: Model, modelPath: string): StructuralError[] {
   const errors: StructuralError[] = []
@@ -262,9 +251,12 @@ export function validateArrayBroadcastShapes(model: Model, modelPath: string): S
   if (axesOf.size === 0) return errors
 
   for (const [index, equation] of (model.equations ?? []).entries()) {
-    const target = wholeArrayLhsTarget(equation.lhs)
-    if (target === undefined || equation.rhs === undefined) continue
-    checkOperandAxes(equation.rhs, target, axesOf, `${modelPath}/equations/${index}/rhs`, errors)
+    const { lhs, rhs } = equation
+    if (lhs === undefined || rhs === undefined) continue
+    const frame = equationFrame(lhs, rhs, (name) => axesOf.get(name), new Map())
+    const axes = frame && declaredAxes(namedAxes(frame))
+    if (axes === undefined) continue
+    checkOperandAxes(rhs, frame!.name, axes, axesOf, `${modelPath}/equations/${index}/rhs`, errors)
   }
 
   // An observed unknown's definition is one of the equations walked above, so
@@ -276,7 +268,7 @@ export function validateArrayBroadcastShapes(model: Model, modelPath: string): S
 
 /**
  * Reject a definition, a `D(u)` right-hand side or a solved initial
- * condition that does not cover the unknown's declared shape
+ * condition that does not fit the cells it gives values to
  * ({@link shapeMismatch}). An axis without a load-time extent (`extents`) is
  * skipped here and checked at flatten.
  */
@@ -286,22 +278,27 @@ export function validateDeclaredShapeCover(
   extents: ReadonlyMap<string, number>,
 ): StructuralError[] {
   const errors: StructuralError[] = []
+  const shapeOf = (name: string): string[] => {
+    const shape = model.variables?.[name]?.shape
+    return Array.isArray(shape) ? shape : []
+  }
   for (const [index, { lhs, rhs }] of (model.equations ?? []).entries()) {
+    if (lhs === undefined || rhs === undefined) continue
     const left = icTarget(lhs)
     const initial = left ?? icTarget(rhs)
-    const name = initial ?? wholeArrayLhsTarget(lhs)
     const value = left === null && initial !== null ? lhs : rhs
-    const shape = name === undefined ? undefined : model.variables?.[name]?.shape
-    if (name === undefined || value === undefined || !Array.isArray(shape)) continue
-    const target: CoverTarget = initial === null ? 'whole' : 'initial'
-    const found = shapeMismatch(value, shape, target, extents)
+    const frame =
+      initial === null
+        ? equationFrame(lhs, rhs, shapeOf, extents)
+        : declaredFrame(initial, shapeOf(initial), 'initial', extents)
+    const found = frame && shapeMismatch(value, frame, extents)
     if (found === undefined) continue
     const path = `${modelPath}/equations/${index}/${value === rhs ? 'rhs' : 'lhs'}`
     errors.push({
       path,
       code: ERROR_CODES.ARRAY_SHAPE_MISMATCH,
-      message: mismatchMessage(found, qualifiedName(path, name), shape, target),
-      details: mismatchDetails(found, name, shape),
+      message: mismatchMessage(found, qualifiedName(path, found.frame.name)),
+      details: mismatchDetails(found),
     })
   }
   return errors

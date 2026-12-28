@@ -1,0 +1,174 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ambiguous_in_update",
+    "description": "A parameter of another component is updated to an expression that reads the authored name of an intermediate with two instances.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        },
+        "held": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0,
+          "update": {
+            "kind": "condition",
+            "when": {
+              "op": ">",
+              "args": [
+                "a",
+                0.5
+              ]
+            },
+            "expression": {
+              "op": "*",
+              "args": [
+                2,
+                "Adv.flux"
+              ]
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "b"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "slope": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "twice",
+              "slope"
+            ]
+          }
+        },
+        {
+          "lhs": "slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "_var"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

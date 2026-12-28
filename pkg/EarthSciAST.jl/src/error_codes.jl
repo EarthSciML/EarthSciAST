@@ -79,6 +79,11 @@ const ERROR_CODES = (
     OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name",
     OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge",
     OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched",
+    # An operator model's intermediates that depend on `_var`, one instance per
+    # matched state (esm-spec §6.4, "Intermediate equations").
+    PLACEHOLDER_INSTANCE_AMBIGUOUS = "placeholder_instance_ambiguous",
+    PLACEHOLDER_SCOPE_NAME_TAKEN = "placeholder_scope_name_taken",
+    PLACEHOLDER_UNKNOWN_NOT_REPEATED = "placeholder_unknown_not_repeated",
     SLICE_OUT_OF_DOMAIN = "slice_out_of_domain",
     UNMAPPED_DOMAIN = "unmapped_domain",
     UNSUPPORTED_MAPPING = "unsupported_mapping",
@@ -295,6 +300,9 @@ const ERROR_CODES = (
     # A loop around a call binds the name of a declared variable that the
     # definition's body spells (esm-spec §9.6.3 constraint 5).
     OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured",
+    # A call passes a declared variable for a parameter that the definition's
+    # body reads inside a loop of that name (esm-spec §9.6.3 constraint 5).
+    OPERATOR_ARGUMENT_CAPTURED = "operator_argument_captured",
     # A call is passed for a parameter that fills a scalar field of the
     # definition's body (esm-spec §9.6.3 constraint 5).
     OPERATOR_FIELD_BOUND_TO_CALL = "operator_field_bound_to_call",

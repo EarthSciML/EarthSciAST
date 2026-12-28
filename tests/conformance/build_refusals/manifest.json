@@ -983,6 +983,157 @@
           "reason": "The build accepts the document; reading the variable fails with `scalar state or state-free scalar observed 'ramp' not found`, which names no code."
         }
       ]
+    },
+    {
+      "id": "definition_rearranged_extents",
+      "path": "invalid/definition_rearranged_extents.esm",
+      "model": "DefinitionRearrangedExtents",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The transpose of 2 by 3 elements has extents 3 by 2, which do not align with a variable of 2 by 3 cells by position (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_flattened_array",
+      "path": "invalid/definition_flattened_array.esm",
+      "model": "DefinitionFlattenedArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A definition of 2 by 3 cells whose right-hand side is an array of six elements on one axis (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "derivative_flattened_array",
+      "path": "invalid/derivative_flattened_array.esm",
+      "model": "DerivativeFlattenedArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A derivative of 2 by 3 cells whose right-hand side is an array of six elements on one axis (esm-spec \u00a74.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "index_of_a_gathered_number",
+      "path": "invalid/index_of_a_gathered_number.esm",
+      "model": "IndexOfAGatheredNumber",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_OP",
+        "binding_codes": {
+          "python": "E_TREEWALK_INDEX_ON_SCALAR",
+          "rust": "E_TREEWALK_INDEX_ON_SCALAR"
+        },
+        "reason": "`index(index(x, i), i)` subscripts the number `x[i]`, which has no axes (esm-spec §4.3.3, §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "jax"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The compiler declines the equation because the base has no axes, under its general code."
+        }
+      ]
+    },
+    {
+      "id": "index_of_a_loop_symbol",
+      "path": "invalid/index_of_a_loop_symbol.esm",
+      "model": "IndexOfALoopSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "E_TREEWALK_UNSUPPORTED_OP",
+        "binding_codes": {
+          "python": "E_TREEWALK_INDEX_ON_SCALAR",
+          "rust": "E_TREEWALK_INDEX_ON_SCALAR"
+        },
+        "reason": "`index(i, i)` subscripts a loop symbol, a number with no axes (esm-spec §4.3.1, §4.3.4)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "python",
+          "compilers": [
+            "jax"
+          ],
+          "code": "compiler_refused_rule",
+          "reason": "The compiler declines the equation because the base has no axes, under its general code."
+        }
+      ]
     }
   ]
 }

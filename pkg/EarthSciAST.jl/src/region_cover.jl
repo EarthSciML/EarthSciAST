@@ -340,10 +340,6 @@ function _region_cover_refusal(
                 for d in 1:rank
         ]
     end
-    where_ = space === nothing ? "" : " of its index space $(_box_show(name, space))"
-    twice(el, a, b) = "the equations writing $name write element $(_element_show(name, el)) " *
-        "twice, by the regions $a and $b; their left-hand sides must cover each " *
-        "element$where_ exactly once"
     filled = filter(b -> _box_volume(b) > 0, boxes)
     # A whole-variable equation covers everything, so any other region overlaps it.
     if n_whole >= 1 && n_whole + length(filled) >= 2
@@ -351,9 +347,22 @@ function _region_cover_refusal(
         el = !isempty(filled) ? first.(filled[1]) : space === nothing ? nothing : first.(space)
         el === nothing && return "the equations writing $name write it whole $n_whole times " *
             "(esm-spec §4.9.4)"
-        return twice(el, "$name (whole)", other) * " (esm-spec §4.9.4)"
+        return _written_twice(name, space, el, "$name (whole)", other)
     end
     n_whole == 1 && return nothing
+    return _box_cover_refusal(name, filled, space)
+end
+
+_of_space(name, space) = space === nothing ? "" : " of its index space $(_box_show(name, space))"
+
+_written_twice(name, space, el, a, b) =
+    "the equations writing $name write element $(_element_show(name, el)) twice, by the " *
+    "regions $a and $b; their left-hand sides must cover each " *
+    "element$(_of_space(name, space)) exactly once (esm-spec §4.9.4)"
+
+# Whether the non-empty boxes `filled` cover the index space `space` of `name`
+# exactly once: `nothing`, or the refusal's message.
+function _box_cover_refusal(name::String, filled, space)
     # Every region inside the space.
     for b in filled
         all(((r, s),) -> first(r) >= first(s) && last(r) <= last(s), zip(b, space)) && continue
@@ -371,15 +380,16 @@ function _region_cover_refusal(
             j = _cover_first_before(index, b, k)
             j < k || continue
             a = ordered[j]
-            return twice(first.(_box_intersect(a, b)), _box_show(name, a), _box_show(name, b)) *
-                " (esm-spec §4.9.4)"
+            return _written_twice(
+                name, space, first.(_box_intersect(a, b)), _box_show(name, a), _box_show(name, b)
+            )
         end
     end
     # Disjoint and inside: they cover the space when their volumes sum to it.
     gap = _first_uncovered(space, filled)
     gap === nothing && return nothing
     return "the equations writing $name leave element $(_element_show(name, gap)) " *
-        "written by none of them; their left-hand sides must cover each element$where_ " *
+        "written by none of them; their left-hand sides must cover each element$(_of_space(name, space)) " *
         "exactly once (esm-spec §4.9.4)"
 end
 

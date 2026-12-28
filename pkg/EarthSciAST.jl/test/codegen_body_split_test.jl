@@ -507,7 +507,9 @@ end
         # Pkg.test on Julia LTS forces bounds checks, including inside @inbounds.
         # The changed bounds mode requires different package images. Load the
         # sources for this small probe to avoid rerunning the precompile workloads.
-        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --check-bounds=auto --compiled-modules=no --compile=min -e $probe`
+        # With --compile=min, Julia 1.12.5 can fail in Dates while loading
+        # StructUtils from source, before the probe reaches the generated kernel.
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --check-bounds=auto --compiled-modules=no --compile=yes -e $probe`
         @test success(pipeline(cmd; stdout, stderr))
     end
 end

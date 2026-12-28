@@ -52,6 +52,9 @@ _range_lane_inputs(::_AnySpec) = ()
 # outside a lane build.
 _range_lane_cell_inputs(::_AnySpec) = ()
 _range_lane_epoch(::_AnySpec) = nothing
+# The scalar parameters each lane has its own value of: a definition that reads
+# one moves within a call, as one that reads `t` does, and is no build-once table.
+_range_lane_parameters(::_AnySpec) = ()
 _range_is_lane_buffer(::_AnySpec, buf) = false
 
 # The document and build options (`BuildOptions`) the front door
@@ -437,6 +440,13 @@ end
 function _ws_note_pgather!(pgather)
     c = _ws_capture_now()
     c === nothing || push!(c.pgathers, pgather)
+    return nothing
+end
+
+# The build put `value`, scalar parameter `name`'s, into the program.
+function _range_note_fixed!(name, value)
+    c = _ws_capture_now()
+    c === nothing || (c.fixed[String(name)] = Float64(value))
     return nothing
 end
 

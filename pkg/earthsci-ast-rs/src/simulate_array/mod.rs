@@ -95,6 +95,7 @@ pub use compile::{
 // two routes cannot disagree about which names a document declares.
 pub(crate) use compile::InventedSets;
 pub(crate) use compile::build_instances;
+pub(crate) use compile::cell_restrict_aggregate;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::check_free_variables;
 #[cfg(not(target_arch = "wasm32"))]

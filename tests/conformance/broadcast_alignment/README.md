@@ -91,8 +91,34 @@ authored here because no shared document covered them:
 | `definition_short_array`, `derivative_short_array`, `operand_short_array` | **fault**: a `faq` over `[3, 5]` as the whole right-hand side of a definition or a derivative of five cells, or as an operand of one, is `array_shape_mismatch`: three elements do not align with five cells by position | authored here |
 | `definition_empty_array` | **fault**: the same with the empty range `[5, 1]` | authored here |
 | `derivative_sides_extents_differ` | **fault**: a derivative over the cells `[1, 5]` whose right-hand `faq` ranges over `[1, 3]` under the same symbol is `array_shape_mismatch` | authored here |
-| `split_definition_offset_first`, `split_definition_offset_last` | **fault**: two indexed definitions of one unknown over `[3, 5]` and `[1, 2]`, in both orders. They cover it once (esm-spec §4.9.4), but a definition is of the whole array, and a frame that starts at 1 must have the declared extent (`CONFORMANCE_SPEC.md` §5.36.2): `array_shape_mismatch` | authored here |
-| `split_definition_interleaved` | **fault**: the same over `[1, 2, 5]` and `[2, 2, 4]`, which cover every cell once. The evaluator reports `unsupported_construct` | authored here |
+| `whole_rhs_broadcast`, `whole_rhs_broadcast_derivative` | an array without index sets that is the whole of `w ~ X` or `D(w) ~ X` broadcasts by position as the operand of `1 * X` does: one element, a stepped range of one value, one row, one column, one axis fewer | authored here |
+| `derivative_transposed_array`, `derivative_reshaped_array` | whole-array derivatives that are or combine a `transpose` or a `reshape`, read at the cell by position | authored here |
+| `indexed_rhs_broadcast`, `indexed_rhs_broadcast_derivative` | the same under an indexed left-hand side, onto the cells it names; in the derivative form also with two equations writing one state, dense and stepped | authored here |
+| `indexed_rhs_operands_broadcast_derivative` | the derivative form with a sum of two such arrays, of the cells' extent or of one element | authored here |
+| `indexed_rhs_named`, `indexed_rhs_named_derivative` | an array variable under an indexed left-hand side is read at the cell by index-set name: transposed, of fewer axes, and beside an array without index sets | authored here |
+| `indexed_rhs_faq_by_name`, `indexed_rhs_faq_by_name_derivative` | a right-hand `faq` over index sets under an indexed left-hand side is placed by their names; one over inline ranges, on either side, names none | authored here |
+| `indexed_rhs_foreign_whole`, `…_whole_same_symbol`, `…_operand`, each also `…_derivative` | **fault**: a right-hand `faq` over an index set of the same size that the variable is not over is `array_shape_mismatch`, whatever its loop symbol | authored here |
+| `whole_rhs_extra_axis` | **fault**: a right-hand side of extents (5, 1) for five cells is `array_shape_mismatch`, one-element axis or not | authored here |
+| `inline_faq_gather_outside` | state-free: a `faq` gathered inline outside its range reads 0 there (esm-spec §4.3.3) | authored here |
+| `split_definition_offset_first`, `split_definition_offset_last`, `split_definition_interleaved` | state-free: two indexed definitions of one unknown over `[3, 5]` and `[1, 2]`, in both orders, and over `[1, 2, 5]` and `[2, 2, 4]`. They cover it once, so they are one array (esm-spec §6.3.1) | authored here |
+| `split_definition_elements`, `split_definition_two_axes`, `split_definition_stepped` | state-free: literal elements, offset subscripts, boxes and stepped ranges that cover an array between them, and its readers | authored here |
+| `split_definition_state` | pieces that read states, and derivative equations that read the assembled array | authored here |
+| `split_definition_recurrence` | pieces that read other cells of the array: a base case and a step (esm-spec §4.3.1.1) | authored here |
+| `split_definition_recurrence_shifted` | the same with a left-hand side renamed or shifted against the right-hand side: a self-read is measured from the cell written (esm-spec §4.3.1.1) | authored here |
+| `split_definition_many_interleaved` | state-free: three and four pieces of one array over interleaved steps, with literal values, values computed from the cell, and pieces that read each other's earlier cells | authored here |
+| `split_definition_recurrence_small_pieces` | the same with pieces of one cell each, and pieces over interleaved steps that read each other's cells | authored here |
+| `split_definition_descending` | state-free: left-hand sides over descending ranges. The loop symbol names the cell written, so a value in terms of it does not depend on the direction; an array aligns with the cells in the order the range runs (esm-spec §6.3.1) | authored here |
+| `indexed_rhs_reads_cell`, `indexed_rhs_reads_cell_derivative` | a right-hand side that is or combines an array and reads the left-hand side's symbol: the symbol names the cell inside the array too, unless a node there binds it (esm-spec §6.3.1) | authored here |
+| `split_definition_recurrence_reads_cell` | the same where the right-hand array also reads the array being defined | authored here |
+| `split_definition_recurrence_arrays`, `split_definition_recurrence_state` | recurrences forced by a whole array, or started from one (esm-spec §4.3.1.1), state-free, and with arrays that read `t`, a state or another definition | authored here |
+| `split_definition_transpose`, `split_definition_concat` | state-free: pieces that are or combine a `transpose` or a `concat` (esm-spec §4.3.5), whose operands may be computed | authored here |
+| `split_definition_scalar_operand`, `whole_rhs_scalar_operand`, `whole_rhs_scalar_operand_derivative` | a joined or transposed operand computed from a name without a declared `shape`: a parameter, an integrated unknown and one defined by a scalar are scalars, one defined by an array is an array (esm-spec §4.3.4), in pieces, whole definitions and derivatives | authored here |
+| `split_definition_scalar_joined` | state-free: such a scalar as a direct operand of a `concat` is one element long | authored here |
+| `split_definition_unknown_operand` | **fault**: a piece that joins a name without a declared `shape` that a literal array defines is `unsupported_construct`: its extents are not known, and it is not taken for a scalar | authored here |
+| `whole_rhs_scalar_operand_extents` | **fault**: a joined array of five elements for four cells is `array_shape_mismatch` though one operand is computed from a scalar without a declared `shape` | authored here |
+| `indexed_rhs_short_beside_symbol`, `indexed_rhs_foreign_beside_symbol` | **fault**: an array beside a read of the left-hand loop aligns as it would without that read, so too few elements, or an index set that is not the left-hand side's, is `array_shape_mismatch` (esm-spec §4.3.4), in a derivative as in a definition | authored here |
+| `indexed_rhs_bare_array`, `split_definition_bare_array` | **fault**: a right-hand side that reads the left-hand loop is read at one cell, so a declared array beside it by its bare name is `faq_bare_array_operand` (esm-spec §4.3.1), in a piece as in a whole definition | authored here |
+| `split_definition_gap`, `split_definition_overlap`, `split_definition_stepped_overlap` | **fault**: pieces that leave a cell unwritten, or write one twice, are `equation_count_mismatch` (esm-spec §4.9.4) | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
 Each authored fixture with state integrates a **constant tendency from a zero
@@ -145,11 +171,6 @@ set the result lacks, Julia's build spells the refusal
 `E_TREEWALK_ARRAY_SHAPE_MISMATCH`, the build-time twin of `validate()`'s code,
 and `expected_fault.binding_codes` records that spelling. The other fault
 fixtures are declined with the same code in every binding.
-
-In `definition_sides_by_position` the Lean model scores `shifted` only: its
-static evaluator refuses a definition whose two `faq`s name their output symbols
-differently or in another order, and `lean_assertion_exclusions` lists those
-cells.
 
 ## Running it
 

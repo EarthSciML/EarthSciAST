@@ -156,18 +156,27 @@ struct LaneProgram{F}
     geo::Vector{Vector{NTuple{3, Int}}}
     # A fixed-bound section evaluates inactive lanes and needs their inputs.
     pad_lanes::Bool
+    # The scalar parameters a lane has its own value of (`lanes`' `inputs`):
+    # their names, their positions in the parameter vector and, per name, the
+    # observeds of it evaluated once per call (no lane form), which a call
+    # whose lanes hold other values than the parameter vector refuses. Their
+    # live buffers follow the gathers in a workspace's lane buffers.
+    inputs::Vector{String}
+    islots::Vector{Int}
+    ishared::Vector{Vector{String}}
 
     # Share inference and native code across kernel types. The constructed
     # program still carries the concrete lane kernel type for evaluation.
     Base.@nospecializeinfer function LaneProgram(
             @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
             index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
-            params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes
+            params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes,
+            inputs, islots, ishared
         )
         return new{typeof(f!)}(
             op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
             ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
-            geo, pad_lanes
+            geo, pad_lanes, inputs, islots, ishared
         )
     end
 end
@@ -221,8 +230,8 @@ mutable struct _LaneSpec <: _RangeSpec
     # The observeds of `t` the state equations read that are evaluated once
     # per call, at one time (no lane set): a call at mixed times refuses them.
     tshared::Vector{String}
-    # `t` and every observed that depends on it, which the hoist pass keeps
-    # off a lane-free lift.
+    # `t`, the parameters of `inputs`, and every observed that depends on one
+    # of them, which the hoist pass keeps off a lane-free lift.
     tnames::Set{String}
     # The observeds of `t` on a lane set that have no lane form (one reads
     # another cell of an array on a lane set), with every observed of `t`
@@ -263,13 +272,20 @@ mutable struct _LaneSpec <: _RangeSpec
     whole_itself::Bool
     # The observeds of `t` computed per lane that read one of `tshared`.
     treaders::Vector{String}
+    # The scalar parameters each lane has its own value of, read in the lane
+    # scope as `t` is: from a live lane buffer each (`ibufs`). `ishared` is, per
+    # parameter, what `tshared` is for `t`.
+    inputs::Vector{String}
+    ibufs::Vector{Vector{Float64}}
+    ishared::Vector{Vector{String}}
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
-    Set{String}(), Set{String}(), false, false, String[]
+    Set{String}(), Set{String}(), false, false, String[],
+    String[], Vector{Float64}[], Vector{String}[]
 )
 
 # The lane build retries with these observeds computed over the whole domain.
@@ -301,12 +317,16 @@ end
 function _lane_buffers(spec::_LaneSpec)
     bufs = Vector{Float64}[spec.index_bufs[s] for s in spec.sets]
     append!(bufs, g.buf for g in spec.gathers)
+    append!(bufs, spec.ibufs)
     spec.tbuf === nothing || push!(bufs, spec.tbuf)
     return bufs
 end
+# The live buffer of the `k`-th parameter of `inputs`.
+_lane_input_name(k::Int) = "__lane_p_$k"
 function _range_lane_inputs(spec::_LaneSpec)
     names = String["__lane_" * s for s in spec.sets]
     append!(names, "__lane_in_$k" for k in eachindex(spec.gathers))
+    append!(names, (_lane_input_name(k) for k in eachindex(spec.inputs)))
     spec.tbuf === nothing || push!(names, "__lane_t")
     return names
 end
@@ -316,6 +336,7 @@ function _range_lane_cell_inputs(spec::_LaneSpec)
     append!(names, "__lane_in_$k" for k in eachindex(spec.gathers))
     return names
 end
+_range_lane_parameters(spec::_LaneSpec) = spec.inputs
 _range_lane_epoch(spec::_LaneSpec) = spec.fragment ? nothing : spec.lepoch
 # By address: a gather of a pre-gathered input with columns reads it through a
 # reshape, which shares its memory.
@@ -763,6 +784,11 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
         # U19: the time is the lane's own, and so is a 0-d observed of it.
         n == "t" && spec.tbuf !== nothing &&
             return OpExpr("index", ASTExpr[VarExpr("__lane_t"), VarExpr(sc.first)])
+        if !isempty(spec.inputs)
+            k = findfirst(==(n), spec.inputs)
+            k === nothing ||
+                return OpExpr("index", ASTExpr[VarExpr(_lane_input_name(k)), VarExpr(sc.first)])
+        end
         n in spec.promoted && return OpExpr("index", ASTExpr[e, VarExpr(sc.first)])
         n in spec.laned && !_lane_needs_whole!(spec, n) &&
             _lane_refuse(rule, "it reads the whole array '$n'")
@@ -2027,6 +2053,8 @@ function _range_restrict_parts(
         arrays[String(k)] = v
     end
     for (k, v) in parts.param_scope
+        # A lane's own parameter is no build-time integer.
+        String(k) in spec.inputs && continue
         # An integer value a range bound can take (not a number concentration
         # of 2e19, which is no `Int`).
         n = v isa Real ? _as_int64(v) : nothing
@@ -2331,7 +2359,7 @@ function _lane_front(front, dropped::Set{String})
 end
 
 """
-    lanes(op::RhsProgram, kind::Symbol, sets) -> LaneProgram
+    lanes(op::RhsProgram, kind::Symbol, sets; chunk = 64, inputs = String[]) -> LaneProgram
 
 The operator over a run-time list of cells (`kind = :cells`, `sets` every index
 set of the written variables' shape) or columns (`kind = :columns`, `sets` the
@@ -2339,17 +2367,25 @@ horizontal sets) (API_SPEC §5.8, "Lanes"). `sets` orders the rows of a call's
 `cells` matrix. For every lane `l ≤ n` and written variable `v`,
 `du_L[v, l]` equals the whole-domain evaluation at `cells[:, l]` bitwise.
 `:cells` lanes over no index set (`sets` empty, `cells` an `[0, L]` matrix)
-run a model of 0-d states: each lane is the whole model.
+run a model of 0-d states: each lane is the whole model. These lanes share
+`p` and reject nonempty `inputs` with an `ArgumentError`.
+
+`inputs` names scalar parameters each lane has its own value of: a call gives
+them as a matrix, a row per name and a column per lane, and lane `l` equals the
+whole-domain evaluation at a parameter vector that holds column `l`. A name that
+is no scalar parameter of the program is an `ArgumentError`.
 
 A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
 `range_box_invalid`.
 """
-Base.@nospecializeinfer lanes(@nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK) =
-    _lanes(op, kind, sets, chunk)
+Base.@nospecializeinfer lanes(
+    @nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK, inputs = String[]
+) = _lanes(op, kind, sets, chunk; inputs = String[String(n) for n in inputs])
 
 Base.@nospecializeinfer function _lanes(
-        @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}()
+        @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}(),
+        inputs::Vector{String} = String[]
     )
     _require_native(op, "lanes")
     kind in (:cells, :columns) || throw(
@@ -2363,6 +2399,7 @@ Base.@nospecializeinfer function _lanes(
     # model per lane; an out-of-place fragment has no such form.
     isempty(S) && !(kind === :cells && form === :inplace) &&
         throw(_box_invalid("", "no lane sets were given"))
+    islots = _lane_input_slots(op, S, inputs)
     shapes = _array_shapes(op)
     carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux)
     writes = String[n for n in op.writes if !(n in carried)]
@@ -2394,7 +2431,7 @@ Base.@nospecializeinfer function _lanes(
             )
         )
     end
-    inst = _lane_instance(op, kind, S, chunk; form, dropped)
+    inst = _lane_instance(op, kind, S, chunk; form, dropped, inputs)
     internal = inst.internal
     whole = op.internal
     # ---- the lane layout and its copy plans ----
@@ -2434,7 +2471,7 @@ Base.@nospecializeinfer function _lanes(
     ab, aplan, na = blocks(aux_names)
     layout = LaneLayout(ub, ab, S, nu, na)
     lane_bufs = vcat(
-        inst.index_bufs, Vector{Float64}[g.buf for g in inst.gathers],
+        inst.index_bufs, Vector{Float64}[g.buf for g in inst.gathers], inst.ibufs,
         inst.tbuf === nothing ? Vector{Float64}[] : Vector{Float64}[inst.tbuf]
     )
     # A gather of a live buffer reads the call's forcing set: the live buffers
@@ -2461,8 +2498,29 @@ Base.@nospecializeinfer function _lanes(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
         ), inst.tbuf, inst.tshared, inst.treaders, false, inst.passes,
-        Vector{NTuple{3, Int}}[e for (_, e) in inst.geos], inst.pad_lanes
+        Vector{NTuple{3, Int}}[e for (_, e) in inst.geos], inst.pad_lanes,
+        inputs, islots, inst.ishared
     )
+end
+
+# The positions in the parameter vector of the scalar parameters `inputs`.
+Base.@nospecializeinfer function _lane_input_slots(@nospecialize(op::RhsProgram), S::Vector{String}, inputs::Vector{String})
+    isempty(inputs) && return Int[]
+    isempty(S) && throw(ArgumentError("lanes: lanes over no index set take no `inputs`"))
+    allunique(inputs) || throw(ArgumentError("lanes: `inputs` names a parameter twice"))
+    return map(inputs) do n
+        k = findfirst(s -> s.name == n, op.shared.params)
+        k === nothing && throw(
+            ArgumentError("lanes: `inputs` names '$n', which is no scalar parameter of the program")
+        )
+        any(==(k) ∘ first, op.shared.fixed) && throw(
+            ArgumentError(
+                "lanes: `inputs` names '$n', but the build read its value (it decides an index set, " *
+                    "the rows of a join or an array filled at setup), so lanes cannot have their own"
+            )
+        )
+        k
+    end
 end
 
 # `:cells` lanes over no index set (API_SPEC §5.8, "Lanes over no index
@@ -2494,7 +2552,7 @@ Base.@nospecializeinfer function _scalar_lanes(@nospecialize(op::RhsProgram), ch
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Int}[], Vector{Float64}[], Int[],
         uplan, aplan,
         Dict{String, Int}(), op.shared, nothing, String[], String[], true, op.passes,
-        Vector{NTuple{3, Int}}[], false
+        Vector{NTuple{3, Int}}[], false, String[], Int[], Vector{String}[]
     )
 end
 
@@ -2527,13 +2585,13 @@ end
 # the whole domain, with all it reads, so a build is retried once for them.
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
-        dropped = Set{String}()
+        dropped = Set{String}(), inputs::Vector{String} = String[]
     )
     whole = Set{String}()
     front = _lane_front(op.front, dropped)
     shapes = filter(kv -> !(first(kv) in dropped), _array_shapes(op))
     while true
-        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form)
+        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form, inputs)
         r isa _LaneWholeFallback || return r
         issubset(r.names, whole) && error("internal error: lanes: retry found no new whole-domain observeds")
         union!(whole, r.names)
@@ -2543,7 +2601,7 @@ end
 
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
-        front, shapes; form = :inplace
+        front, shapes; form = :inplace, inputs::Vector{String} = String[]
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
@@ -2557,6 +2615,9 @@ Base.@nospecializeinfer function _lane_instance(
         _program_sets(op), form === :oop, tbuf, Set{String}(), String[], Set{String}(),
         copy(whole), nothing, unshaped
     )
+    spec.inputs = inputs
+    spec.ibufs = Vector{Float64}[zeros(chunk) for _ in inputs]
+    spec.ishared = Vector{String}[String[] for _ in inputs]
     # The lane-index buffers are live forcing buffers of the build.
     file, model_name, recorded = front
     opts = _relower_options(recorded, _problem_plan(op))
@@ -2568,6 +2629,9 @@ Base.@nospecializeinfer function _lane_instance(
         pa["__lane_" * s] = b
     end
     tbuf === nothing || (pa["__lane_t"] = tbuf)
+    for (k, b) in enumerate(spec.ibufs)
+        pa[_lane_input_name(k)] = b
+    end
     opts.param_arrays = pa
     cap = _WsCapture()
     built, passes = try
@@ -2586,7 +2650,7 @@ Base.@nospecializeinfer function _lane_instance(
     return (;
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
-        treaders = spec.treaders,
+        treaders = spec.treaders, ibufs = spec.ibufs, ishared = spec.ishared,
         passes = vcat(_document_records(op.passes), passes),
         geos = spec.geos, lepoch = spec.lepoch, pad_lanes = spec.pad_lanes,
     )
@@ -2832,25 +2896,35 @@ function _lane_chunk!(
         du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, t, L::Int,
         s0::Int, m::Int, w::Int
     )
-    U = ws.u
-    for (plans, buf) in ((lp.ucopy, u), (lp.acopy, aux))
-        for pl in plans
-            @inbounds for e in eachindex(pl.slot1)
-                base = (pl.offset + e - 1) * L + s0
-                s1 = pl.slot1[e]
-                for c in 1:w
-                    U[s1 + (c - 1) * pl.lstride] = buf[base + (c <= m ? c : 1)]
-                end
+    _lane_load!(ws.u, lp.ucopy, u, L, s0, m, w)
+    _lane_load!(ws.u, lp.acopy, aux, L, s0, m, w)
+    # The lane buffers are per-call inputs: no memoized value reads one
+    # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.
+    _lane_geometry!(lp, ws, w)
+    _ws_eval!(ws, p, t)
+    _lane_store!(du, lp.ucopy, ws.du, L, s0, m)
+    return nothing
+end
+
+# Lanes `s0+1 … s0+m` of the batch buffer `buf` into the workspace's state `U`,
+# whose first `w` lanes are filled: a padding lane copies the chunk's first.
+function _lane_load!(U, plans::Vector{_LaneCopy}, buf, L::Int, s0::Int, m::Int, w::Int)
+    for pl in plans
+        @inbounds for e in eachindex(pl.slot1)
+            base = (pl.offset + e - 1) * L + s0
+            s1 = pl.slot1[e]
+            for c in 1:w
+                U[s1 + (c - 1) * pl.lstride] = buf[base + (c <= m ? c : 1)]
             end
         end
     end
-    # The lane buffers are per-call inputs: no memoized value reads one
-    # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.
-    D = ws.du
-    _lane_geometry!(lp, ws, w)
-    _ws_eval!(ws, p, t)
-    @inbounds for pl in lp.ucopy
-        for e in eachindex(pl.slot1)
+    return nothing
+end
+
+# The workspace's output `D` into lanes `s0+1 … s0+m` of the batch buffer `du`.
+function _lane_store!(du, plans::Vector{_LaneCopy}, D, L::Int, s0::Int, m::Int)
+    for pl in plans
+        @inbounds for e in eachindex(pl.slot1)
             base = (pl.offset + e - 1) * L + s0
             s1 = pl.slot1[e]
             for c in 1:m
@@ -2871,25 +2945,74 @@ indices (rows in the lane-set order). The second form takes every pre-gathered
 input from `li` ([`gather_lane_inputs!`](@ref)) instead of gathering it here,
 and evaluates against the forcing set `li` was gathered from. Every per-call
 buffer is the workspace's: reentrant across distinct workspaces.
+
+A program built with `inputs` ([`lanes`](@ref)) reads each lane's values of
+those parameters from column `l` of the keyword `inputs`, a matrix with a row
+per name and at least `n` columns; without it every lane has the values of `p`.
+With it the entries of `p` for those parameters are not read, so a caller may
+put NaN there.
+The exception is an observed of such a parameter that has no per-lane form,
+evaluated once per call at `p`: every lane's value must then be the one in `p`, or the call throws
+an `ArgumentError` naming the observed.
 """
 function rhs!(
         du::AbstractVector, lp::LaneProgram, ws::RhsWorkspace, u::AbstractVector,
-        aux::AbstractVector, p, t::Real, fs::ForcingSet, cells::AbstractMatrix, n::Integer
+        aux::AbstractVector, p, t::Real, fs::ForcingSet, cells::AbstractMatrix, n::Integer; inputs = nothing
     )
     L = _lane_check(lp, ws, du, u, aux, p, cells, n)
-    return _lane_rhs!(du, lp, ws, u, aux, p, _ -> Float64(t), fs, cells, n, L)
+    _lane_check_inputs(lp, p, inputs, n)
+    return _lane_rhs!(du, lp, ws, u, aux, p, _ -> Float64(t), fs, cells, n, L, _LaneValues(lp, p, inputs))
+end
+
+# Each lane's values of the program's `inputs`: column `l` of `values`, or those
+# of the parameter vector when a call gives none.
+struct _LaneValues{P, M <: Union{Nothing, AbstractMatrix}}
+    p::P
+    slots::Vector{Int}
+    values::M
+end
+_LaneValues(lp::LaneProgram, p, values) = _LaneValues(p, lp.islots, values)
+@inline _lane_value_of(v::_LaneValues, k::Int, l::Int) =
+    Float64(v.values === nothing ? v.p[v.slots[k]] : v.values[k, l])
+
+# `inputs` for lanes `1..n`: a row per name of the program's `inputs`, and the
+# values of `p` where an observed of the parameter is evaluated once per call.
+function _lane_check_inputs(lp::LaneProgram, p, inputs, n)
+    inputs === nothing && return nothing
+    K = length(lp.inputs)
+    (size(inputs, 1) == K && size(inputs, 2) >= n) || throw(
+        DimensionMismatch(
+            "rhs!: `inputs` is $(size(inputs, 1)) by $(size(inputs, 2)); the program has $K " *
+                "inputs of a lane" * (K == 0 ? "" : " ($(join(lp.inputs, ", ")))") * " and the call $n lanes"
+        )
+    )
+    for k in 1:K
+        names = lp.ishared[k]
+        isempty(names) && continue
+        whole = Float64(p[lp.islots[k]])
+        all(l -> Float64(inputs[k, l]) === whole, 1:n) || throw(
+            ArgumentError(
+                "rhs!: a lane's '$(lp.inputs[k])' differs from the parameter vector's, but the " *
+                    "observed(s) $(join(("'$x'" for x in names), ", ")) depend on it and have no " *
+                    "per-lane form, so the lane program evaluates them once per call; give every " *
+                    "lane the parameter vector's value"
+            )
+        )
+    end
+    return nothing
 end
 
 # The lanes `1..n` in chunks of the program's `C` lanes, lane `l` at time
 # `tof(l)`; a padding lane copies the chunk's first active lane, including
 # its time.
-function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs::ForcingSet, cells, n, L) where {F}
+function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs::ForcingSet, cells, n, L, vals::V) where {F, V <: _LaneValues}
     lp.scalar && return _scalar_lane_rhs!(du, lp, ws, u, aux, p, tof, fs, n, L)
     _prime!(ws, fs)
     C = lp.C
     ni = length(lp.index_bufs)
     lb = ws.lbufs
     tb = lp.tbuf === nothing ? nothing : lb[end]
+    ng, np = ni + length(lp.gathers), length(lp.inputs)
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
         w = _lane_width(lp, ws, m)
@@ -2902,6 +3025,9 @@ function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs
                 lb[k][c] = v
             end
             tb === nothing || (tb[c] = tof(l))
+            for k in 1:np
+                lb[ng + k][c] = _lane_value_of(vals, k, l)
+            end
         end
         _lane_cells_moved!(ws, moved)
         _lane_gather_chunk!(lb, ni, lp, fs, cells, s0, m, w)
@@ -2912,17 +3038,19 @@ end
 
 function rhs!(
         du::AbstractVector, lp::LaneProgram, ws::RhsWorkspace, u::AbstractVector,
-        aux::AbstractVector, p, t::Real, li::LaneInputs, cells::AbstractMatrix, n::Integer
+        aux::AbstractVector, p, t::Real, li::LaneInputs, cells::AbstractMatrix, n::Integer; inputs = nothing
     )
     L = _lane_check(lp, ws, du, u, aux, p, cells, n)
-    return _lane_gathered_rhs!(du, lp, ws, u, aux, p, _ -> Float64(t), li, n, L)
+    _lane_check_inputs(lp, p, inputs, n)
+    return _lane_gathered_rhs!(du, lp, ws, u, aux, p, _ -> Float64(t), li, n, L, _LaneValues(lp, p, inputs))
 end
 
 # The pre-gathered form of `_lane_rhs!`: every lane input from `li`, lane `l`
 # at time `tof(l)` and a padding lane copying the chunk's first lane.
 function _lane_gathered_rhs!(
-        du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, li::LaneInputs, n, L
-    ) where {F}
+        du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, li::LaneInputs, n, L,
+        vals::V
+    ) where {F, V <: _LaneValues}
     li.owner === lp.shared || throw(
         ArgumentError(
             "rhs!: the lane inputs were made by lane_inputs of another program"
@@ -2942,6 +3070,7 @@ function _lane_gathered_rhs!(
     ni = length(lp.index_bufs)
     lb = ws.lbufs
     tb = lp.tbuf === nothing ? nothing : lb[end]
+    ng, np = ni + length(lp.gathers), length(lp.inputs)
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
         w = _lane_width(lp, ws, m)
@@ -2957,6 +3086,9 @@ function _lane_gathered_rhs!(
                 lb[ni + k][c] = li.gathered[k][l]
             end
             tb === nothing || (tb[c] = tof(l))
+            for k in 1:np
+                lb[ng + k][c] = _lane_value_of(vals, k, l)
+            end
         end
         _lane_cells_moved!(ws, moved)
         _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
@@ -2982,11 +3114,12 @@ lanes `1..n` must be equal, or the call throws an `ArgumentError` naming it.
 function rhs!(
         du::AbstractVector, lp::LaneProgram, ws::RhsWorkspace, u::AbstractVector,
         aux::AbstractVector, p, ts::AbstractVector{<:Real}, fs::ForcingSet,
-        cells::AbstractMatrix, n::Integer
+        cells::AbstractMatrix, n::Integer; inputs = nothing
     )
     L = _lane_check(lp, ws, du, u, aux, p, cells, n)
+    _lane_check_inputs(lp, p, inputs, n)
     _lane_check_times(lp, ts, n, L)
-    return _lane_rhs!(du, lp, ws, u, aux, p, l -> Float64(ts[l]), fs, cells, n, L)
+    return _lane_rhs!(du, lp, ws, u, aux, p, l -> Float64(ts[l]), fs, cells, n, L, _LaneValues(lp, p, inputs))
 end
 
 """
@@ -2999,11 +3132,12 @@ non-state input taken from `li`.
 function rhs!(
         du::AbstractVector, lp::LaneProgram, ws::RhsWorkspace, u::AbstractVector,
         aux::AbstractVector, p, ts::AbstractVector{<:Real}, li::LaneInputs,
-        cells::AbstractMatrix, n::Integer
+        cells::AbstractMatrix, n::Integer; inputs = nothing
     )
     L = _lane_check(lp, ws, du, u, aux, p, cells, n)
+    _lane_check_inputs(lp, p, inputs, n)
     _lane_check_times(lp, ts, n, L)
-    return _lane_gathered_rhs!(du, lp, ws, u, aux, p, l -> Float64(ts[l]), li, n, L)
+    return _lane_gathered_rhs!(du, lp, ws, u, aux, p, l -> Float64(ts[l]), li, n, L, _LaneValues(lp, p, inputs))
 end
 
 # `ts` for lanes `1..n` of an `L`-lane batch: at least `n` and at most `L`
@@ -3327,6 +3461,7 @@ over the first lane set whose definition is an array `faq` over it with the
 The lane rewrite reads it at the lane index wherever the 0-d name is read
 ([`_lane_rewrite`](@ref)), so every position a 0-d observed can be read in is
 read per lane, and each lane equals the whole-domain program bit for bit.
+A parameter of the program's `inputs` is treated as `t` is throughout.
 
 A 0-d observed read by a retained definition the lane rewrite does not reach
 (an array observed with no lane set, or another 0-d observed that stays 0-d)
@@ -3343,7 +3478,8 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets)
     for eq in model.equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
     end
-    tdep = _range_time_dependent(defs)
+    deps = [_range_dependent(defs, n) for n in vcat("t", spec.inputs)]
+    tdep = reduce(union, deps)
     shape(n) = (v = get(model.variables, n, nothing); v === nothing ? nothing : v.shape)
     laned(n) = !(n in spec.whole) &&
         (s = shape(n); _is_array_shape(s) && any(x -> String(x) in spec.sets, s))
@@ -3391,14 +3527,16 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets)
             end
         end
     end
-    spec.tshared = sort!([n for n in tdep if n in reach && !(n in P) && !laned(n)])
+    once(dep) = sort!([n for n in dep if n in reach && !(n in P) && !laned(n)])
+    spec.tshared = once(deps[1])
+    spec.ishared = Vector{String}[once(dep) for dep in @view deps[2:end]]
     spec.treaders = sort!(
         [
-            n for n in tdep if n in reach && !(n in spec.tshared) &&
+            n for n in deps[1] if n in reach && !(n in spec.tshared) &&
                 any(in(spec.tshared), _referenced_var_names(defs[n]))
         ]
     )
-    spec.tnames = union!(Set{String}(["t"]), tdep)
+    spec.tnames = union!(Set{String}(["t"]), spec.inputs, tdep)
     isempty(P) && isempty(init_only) && return model, index_sets
     spec.promoted = P
     L1 = spec.sets[1]
@@ -3442,16 +3580,16 @@ end
 # The loop variable of a promoted observed's definition.
 const _LANE_PROMOTED_IDX = "__lane_i"
 
-# The observeds (any shape) whose definitions depend on `t`, directly or
-# through other observeds.
-function _range_time_dependent(defs::Dict{String, ASTExpr})
+# The observeds (any shape) whose definitions depend on `name` (`t` or a
+# parameter), directly or through other observeds.
+function _range_dependent(defs::Dict{String, ASTExpr}, name::String)
     memo = Dict{String, Bool}()
     function tdep(n, seen)
         haskey(memo, n) && return memo[n]
         n in seen && return false
         push!(seen, n)
         r = _anyof(
-            x -> x == "t" || (haskey(defs, x) && tdep(x, seen)),
+            x -> x == name || (haskey(defs, x) && tdep(x, seen)),
             _referenced_var_names(defs[n])
         )
         memo[n] = r

@@ -42,6 +42,7 @@ from .flatten import (
     UnsupportedDimensionalityError,
     _expand_range,
     flatten,
+    normalize_indexed_definitions,
 )
 from .index_alignment import (
     align_expression,
@@ -54,6 +55,7 @@ from .numpy_interpreter import (
     _resolve_range_spec,
     eval_expr,
 )
+from .piecewise_definitions import combine_piecewise_definitions, read_arrays_at_cells
 from .precision import effective_element_types
 from .prepared_system import prepare_system, refuse_unset_states
 from .simulation_common import (
@@ -512,12 +514,13 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n and arr.ndim != len(shape):
+                elif arr.size == n and arr.shape == shape[: arr.ndim]:
+                    # It leaves out trailing axes of one cell (esm-spec §4.3.4 rule 2).
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
-                        f"state of shape {shape} ({n} cells)"
+                        f"array_shape_mismatch: D({inner}): the right-hand side has the shape "
+                        f"{arr.shape} and the state has the shape {shape}"
                     )
                 return
             val = float(eval_expr(rhs, ctx))
@@ -1883,7 +1886,8 @@ def _evaluate_rhs_under(
             "(pre-discretized) systems; got independent variables "
             f"{sorted(flat.independent_variables)} — an unlowered spatial operator"
         )
-    build = build_rhs(flat, dict(parameters or {}), dict(state))
+    flat = combine_piecewise_definitions(normalize_indexed_definitions(flat))
+    build = build_rhs(read_arrays_at_cells(flat), dict(parameters or {}), dict(state))
     dy = build.rhs_function(float(t), build.y0)
     return {name: float(val) for name, val in zip(build.elem_names, dy)}
 

@@ -50,6 +50,36 @@ class RustWorkflows(unittest.TestCase):
                 self.assertIn("id", build)
                 self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
 
+    def test_rust_compiler_cache_preservation_and_scaling_isolation(self):
+        job = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())["jobs"][
+            "rust-tests"
+        ]
+        matrix = job["strategy"]["matrix"]
+        self.assertEqual(
+            [row["rust"] for row in matrix["include"] if row.get("scaling")], ["1.89.0"]
+        )
+        steps = job["steps"]
+        restore = self.step(steps, "Restore Rust compiler cache")
+        preserve = self.step(steps, "Preserve restored Rust compiler entries")
+        check = self.step(steps, "Check default Rust library and CLI features")
+        self.assertEqual(restore["if"], "matrix.rust == 'stable' || matrix.scaling")
+        self.assertLess(steps.index(restore), steps.index(preserve))
+        self.assertLess(steps.index(preserve), steps.index(check))
+
+        # Only a miss on a push to main can publish a new snapshot.
+        cache = f"steps.{restore['id']}"
+        self.assertEqual(
+            preserve["if"],
+            f"{cache}.outcome == 'success' && ({cache}.outputs.hit == 'true' || "
+            "github.event_name != 'push' || github.ref != 'refs/heads/main')",
+        )
+        self.assertEqual(preserve["run"], 'echo "SCCACHE_LOCAL_RW_MODE=READ_ONLY" >> "$GITHUB_ENV"')
+
+        scaling = self.step(steps, "Build Rust scaling adapter")["env"]
+        self.assertEqual(scaling["SCCACHE_SERVER_PORT"], "4227")
+        self.assertEqual(scaling["SCCACHE_LOCAL_RW_MODE"], "READ_WRITE")
+        self.assertEqual(scaling["SCCACHE_DIR"], "${{ runner.temp }}/earthsci-scaling-sccache")
+
     def test_xla_producers_reuse_test_binaries(self):
         workflow = yaml.safe_load((WORKFLOWS / "xla-backends.yml").read_text())
         job = workflow["jobs"]["rust-xla"]

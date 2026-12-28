@@ -27,7 +27,7 @@
 import { ERROR_CODES } from '../errors.js'
 import { observedDefinitions } from '../classification.js'
 import { qualifiedName } from '../json-pointer.js'
-import { isRecurrenceCandidate, recurrenceGroups } from '../recurrence.js'
+import { recurrenceCandidateNames, recurrenceGroups } from '../recurrence.js'
 import type { EsmFile, Model } from '../types.js'
 import type { StructuralError } from './types.js'
 import { unboundReferences } from './expr-utils.js'
@@ -59,7 +59,7 @@ import { unboundReferences } from './expr-utils.js'
  * instead on "is this a self-edge at all" is the mirror-image mistake: a
  * scalar `x ~ x + 1`, or a bare `s ~ s + 1` over an array, has no axis to
  * fold along, can never be a recurrence, and IS a cycle of length one that
- * this check must keep reporting. `isRecurrenceCandidate` is the same
+ * this check must keep reporting. `recurrenceCandidateNames` is the same
  * predicate the cadence seeder drops its self-edge on, so the two cannot
  * disagree about which equations the construct covers.
  */
@@ -68,9 +68,10 @@ export function observedDefinitionReads(
   esmFile: EsmFile | undefined,
 ): Map<string, Set<string>> {
   const reads = new Map<string, Set<string>>()
+  const candidates = recurrenceCandidateNames(model, esmFile)
   for (const [name, rhs] of observedDefinitions(model)) {
     const refs = new Set(unboundReferences(rhs))
-    if (refs.has(name) && isRecurrenceCandidate(model, name, esmFile)) refs.delete(name)
+    if (candidates.has(name)) refs.delete(name)
     reads.set(name, refs)
   }
   return reads

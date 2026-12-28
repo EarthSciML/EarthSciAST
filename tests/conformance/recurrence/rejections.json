@@ -3109,6 +3109,493 @@
           }
         }
       }
+    },
+    {
+      "id": "indexed_lhs_forward",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/1/rhs",
+      "why": "`faq{k in 1..4}(s[k]) ~ 2 s[k+1]`, beside `s[5] ~ 1`: a piece of an array that reads the next cell.",
+      "document": {
+        "esm": "2.4.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 5
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    5
+                  ]
+                },
+                "rhs": 1
+              },
+              {
+                "lhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "s",
+                      "k"
+                    ]
+                  }
+                },
+                "rhs": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "indexed_lhs_forward_renamed",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/1/rhs",
+      "why": "The same with the right-hand side a `faq` over a symbol of its own: `faq{i in 1..4}(2 s[i+1])`.",
+      "document": {
+        "esm": "2.4.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 5
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    5
+                  ]
+                },
+                "rhs": 1
+              },
+              {
+                "lhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "s",
+                      "k"
+                    ]
+                  }
+                },
+                "rhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i"
+                  ],
+                  "ranges": {
+                    "i": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2,
+                      {
+                        "op": "index",
+                        "args": [
+                          "s",
+                          {
+                            "op": "+",
+                            "args": [
+                              "i",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "indexed_lhs_shifted_same_cell",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/1/rhs",
+      "why": "`faq{k in 1..4}(s[k+1]) ~ 2 s[k+1]`: the read is offset from the symbol `k` but names the very cell the left-hand side writes.",
+      "document": {
+        "esm": "2.4.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 5
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    1
+                  ]
+                },
+                "rhs": 1
+              },
+              {
+                "lhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "s",
+                      {
+                        "op": "+",
+                        "args": [
+                          "k",
+                          1
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "rhs": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "indexed_lhs_shifted_forward",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/1/rhs",
+      "why": "`faq{k in 2..5}(s[k-1]) ~ 2 s[k]`: the read is the bare symbol, and the cell after the one the left-hand side writes.",
+      "document": {
+        "esm": "2.4.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 5
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    5
+                  ]
+                },
+                "rhs": 1
+              },
+              {
+                "lhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": [
+                      2,
+                      5
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "s",
+                      {
+                        "op": "-",
+                        "args": [
+                          "k",
+                          1
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "rhs": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "s",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "indexed_lhs_aligned_same_cell",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/1/rhs",
+      "why": "`faq{k in 2..5}(s[k]) ~ faq{i in 1..4}(2 s[i+1])`: the first element of the right-hand side goes to cell 2 (esm-spec \u00a74.3.4), so `s[i+1]` is the cell being written.",
+      "document": {
+        "esm": "2.4.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 5
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": {
+                  "op": "index",
+                  "args": [
+                    "s",
+                    1
+                  ]
+                },
+                "rhs": 1
+              },
+              {
+                "lhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": [
+                      2,
+                      5
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "s",
+                      "k"
+                    ]
+                  }
+                },
+                "rhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i"
+                  ],
+                  "ranges": {
+                    "i": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2,
+                      {
+                        "op": "index",
+                        "args": [
+                          "s",
+                          {
+                            "op": "+",
+                            "args": [
+                              "i",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
     }
   ],
   "accepted_note": "Neighbours of the rejected cases that are NOT rejections: validation reports no `recurrence_*` finding for them. They pin validation alone and state no values.",

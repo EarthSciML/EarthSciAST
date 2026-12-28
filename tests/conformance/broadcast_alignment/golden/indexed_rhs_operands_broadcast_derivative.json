@@ -1,0 +1,61 @@
+{
+  "fixture": "indexed_rhs_operands_broadcast_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "three[1]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "three[2]",
+      "actual": 7.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "three[3]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "one[1]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "one[2]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "one[3]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "both[1]",
+      "actual": 3.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "both[2]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "both[3]",
+      "actual": 7.999999999999999
+    }
+  ]
+}

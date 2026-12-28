@@ -58,6 +58,9 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use thiserror::Error;
 
+mod placeholder;
+pub(crate) use placeholder::document_intermediates;
+
 // ============================================================================
 // Error taxonomy — spec §4.7.6 conflict-detection errors
 // ============================================================================
@@ -477,6 +480,13 @@ pub enum FlattenError {
     #[error("{0}")]
     Migration(crate::diagnostic::DiagnosticError),
 
+    /// An intermediate of an operator model that depends on `_var` cannot have
+    /// one instance per matched state, or is read by its authored name while
+    /// it has several (esm-spec §6.4: `placeholder_scope_name_taken`,
+    /// `placeholder_unknown_not_repeated`, `placeholder_instance_ambiguous`).
+    #[error("{0}")]
+    Placeholder(crate::diagnostic::DiagnosticError),
+
     /// A model and a reaction system share a top-level key.
     #[error("[duplicate_component_key] {path}: {message}")]
     DuplicateComponentKey { path: String, message: String },
@@ -520,7 +530,8 @@ impl FlattenError {
             FlattenError::DomainUnitMismatch { .. } => codes::DOMAIN_UNIT_MISMATCH,
             FlattenError::CouplingImport(d)
             | FlattenError::RecordsPerSample(d)
-            | FlattenError::Migration(d) => d.code,
+            | FlattenError::Migration(d)
+            | FlattenError::Placeholder(d) => d.code,
             FlattenError::CoupleMultiplicativeNoTendency { .. } => {
                 "couple_multiplicative_no_tendency"
             }
@@ -638,6 +649,13 @@ pub struct FlattenMetadata {
     /// is what this crate's build reads, not part of the interchange form.
     #[serde(skip)]
     pub reserved_liftings: Vec<(String, String, String)>,
+    /// Every intermediate of an operator model that depends on `_var`, by its
+    /// authored name, with its instances in the order of the matched states
+    /// (esm-spec §6.4). One with a single instance is also in
+    /// [`FlattenMetadata::merged_variable_renames`]: there the authored name
+    /// names the instance.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub placeholder_instances: IndexMap<String, Vec<String>>,
 }
 
 /// Who authored one [`Contribution`] to a flattened equation
@@ -1476,7 +1494,7 @@ fn check_region_cover<'e>(
     name: &str,
     equations: impl Iterator<Item = &'e Equation>,
 ) -> Result<(), FlattenError> {
-    use crate::region_cover::{CoverDefect, check_cover, element_label, lhs_region, region_label};
+    use crate::region_cover::{check_cover, lhs_region};
     let interval_size = |set: &str| interval_size(&flat.index_sets, set);
     let regions: Vec<_> = equations
         .map(|eq| lhs_region(&eq.lhs, &interval_size))
@@ -1491,47 +1509,12 @@ fn check_region_cover<'e>(
     let Some(defect) = check_cover(&regions, declared.as_deref()) else {
         return Ok(());
     };
-    let (kind, element, message) = match &defect {
-        CoverDefect::Gap { element } => (
-            "gap",
-            element,
-            format!(
-                "no equation writes {} (esm-spec §4.9.4)",
-                element_label(name, element)
-            ),
-        ),
-        CoverDefect::Overlap {
-            element,
-            first,
-            second,
-        } => (
-            "overlap",
-            element,
-            format!(
-                "{} is written twice, by the regions {} and {} (esm-spec §4.9.4)",
-                element_label(name, element),
-                region_label(&regions[*first]),
-                region_label(&regions[*second])
-            ),
-        ),
-        CoverDefect::Outside { element, equation } => (
-            "outside",
-            element,
-            format!(
-                "the region {} writes {}, outside its index space (esm-spec §4.9.4)",
-                region_label(&regions[*equation]),
-                element_label(name, element)
-            ),
-        ),
-    };
     Err(balance_refusal(
-        format!(
-            "the equations writing the arrayed unknown {name} do not cover it exactly once: {message}"
-        ),
+        defect.message(name, &regions),
         serde_json::json!({
             "unknown": name,
-            "element": element,
-            "defect": kind,
+            "element": defect.element(),
+            "defect": defect.kind(),
         }),
     ))
 }
@@ -1578,7 +1561,7 @@ pub(crate) fn flatten_with_original_maps(
     // bridge two variables carrying declared, non-empty, and differing units.
     // Mirrors Julia's `_check_variable_map_units` (coupling_apply.jl), run before
     // collection so an incoherent identity map fails fast.
-    check_variable_map_units(file)?;
+    check_variable_map_units(file, &IndexMap::new())?;
     // esm-libraries-spec §4.7.5: a species a model equation and a reaction both
     // determine.
     let species = crate::structural::conflicting_derivative_species(file);
@@ -1623,12 +1606,29 @@ pub(crate) fn flatten_with_original_maps(
     // Phase 1: collect per-system lowered equations and namespaced variables.
     let (source_systems, mut per_system) = collect_component_systems(file, &flat_reg)?;
 
+    let operators = crate::operator_refs::Instances::new(
+        crate::operator_refs::OperatorRegistry::from_json(flat_reg.registry.iter()),
+    );
+
+    // The names the intermediates of operator models will have (esm-spec
+    // §6.4), and the coupling entries that give an authored one resolved.
+    let intermediates = placeholder::preview(file, &per_system, &operators)?.unwrap_or_default();
+    let resolved_file;
+    let file = match placeholder::resolve_coupling(file, &intermediates)? {
+        Some(f) => {
+            resolved_file = f;
+            check_variable_map_units(&resolved_file, &intermediates.authored)?;
+            &resolved_file
+        }
+        None => file,
+    };
+
     // Phase 2 preflight (esm-spec §4.6 / §10.4): every `variable_map` endpoint
     // must name something the collected system carries. Run against the
     // PRE-coupling tables so an `operator_compose` `translate` merge (§10.2,
     // which legitimately consumes one of the two spellings) cannot make a
     // well-formed endpoint look unresolvable.
-    check_variable_map_endpoints(file, &per_system)?;
+    check_variable_map_endpoints(file, &per_system, &intermediates)?;
     let parameter_sources = if let Some(entries) = &file.coupling {
         let parameters: HashSet<&str> = per_system
             .iter()
@@ -1668,14 +1668,9 @@ pub(crate) fn flatten_with_original_maps(
         merged_variable_renames,
         coupling_rewritten_names,
         bound_inputs,
-    } = apply_coupling_entries(
-        file,
-        &mut per_system,
-        &parameter_sources,
-        &crate::operator_refs::Instances::new(crate::operator_refs::OperatorRegistry::from_json(
-            flat_reg.registry.iter(),
-        )),
-    )?;
+        intermediates,
+        ..
+    } = apply_coupling_entries(file, &mut per_system, &parameter_sources, &operators)?;
 
     // Phase 4: conflict detection after coupling.
     detect_conflicts(file, &per_system)?;
@@ -1840,6 +1835,7 @@ pub(crate) fn flatten_with_original_maps(
             coupling_rewritten_names,
             bound_inputs,
             reserved_liftings: reserved_liftings(file),
+            placeholder_instances: intermediates.made,
         },
     };
     // Phase 6: the composed system balances (esm-spec §4.9.4, the flatten
@@ -2976,6 +2972,12 @@ struct CouplingOutcome {
     coupling_rewritten_names: BTreeSet<String>,
     /// See [`FlattenMetadata::bound_inputs`].
     bound_inputs: IndexMap<String, (String, Option<f64>)>,
+    /// The operator models expanded so far, one instance of each intermediate
+    /// per state (esm-spec §6.4).
+    expansions: Vec<placeholder::Expansion>,
+    /// How the names of the intermediates resolve, once every
+    /// `operator_compose` entry has run.
+    intermediates: placeholder::Names,
 }
 
 /// Phase 3 of [`flatten`]: apply `operator_compose`, `couple`, and
@@ -3012,7 +3014,23 @@ fn apply_coupling_entries(
     let independent = crate::structural::independent_variable(file);
     let no_index_sets = IndexMap::new();
     let index_sets = file.index_sets.as_ref().unwrap_or(&no_index_sets);
+    placeholder::mark_intermediates(entries, per_system);
     for rank in 0..=2 {
+        if rank == 1 {
+            // Every operator_compose entry has run, so each intermediate has
+            // the instances it will have. While it has one, a consumer that
+            // holds the authored name reads that one (esm-spec §6.4).
+            let unmatched = placeholder::drop_unmatched(entries, per_system);
+            outcome.expansions.extend(unmatched);
+            let names =
+                placeholder::Names::of(&outcome.expansions, &outcome.merged_variable_renames);
+            names.resolve_blocks(per_system)?;
+            outcome
+                .coupling_rewritten_names
+                .extend(names.gone().cloned());
+            compose_renames(&mut outcome.merged_variable_renames, names.renames.clone());
+            outcome.intermediates = names;
+        }
         for (i, entry) in entries.iter().enumerate() {
             if kind_rank(entry) != rank {
                 continue;
@@ -3431,7 +3449,7 @@ fn place_initial_value(
     let even =
         crate::shape_cover::arms_of_one_shape(value, crate::operator_refs::Instances::empty());
     let value = even.as_ref().unwrap_or(value);
-    match crate::shape_cover::place_in_frame(value, shape, &size, literals) {
+    match crate::shape_cover::place_in_frame(value, shape, &size, &HashMap::new(), literals) {
         Ok(placed) => Ok(placed.unwrap_or_else(|| value.clone())),
         Err(foreign) => Err(FlattenError::Structural(Box::new(
             crate::validate::StructuralError {
@@ -4269,6 +4287,7 @@ pub fn flatten_model(model: &Model) -> Result<FlattenedSystem, FlattenError> {
 /// namespaced variables, parameters, events, and equations for a single
 /// component so that coupling can operate on structured data rather than
 /// strings.
+#[derive(Clone)]
 struct SystemBlock {
     name: String,
     state_vars: IndexMap<String, ModelVariable>,
@@ -4289,6 +4308,13 @@ struct SystemBlock {
     guesses: IndexMap<String, Expr>,
     continuous_events: Vec<ContinuousEvent>,
     discrete_events: Vec<DiscreteEvent>,
+    /// The keys of the component's own `subsystems` map.
+    subsystem_keys: HashSet<String>,
+    /// The species of a reaction system, its subsystems' too.
+    species: HashSet<String>,
+    /// The observeds that depend on `_var`, and their instances once an entry
+    /// has made them (esm-spec §6.4): `operator_compose` never matches one.
+    intermediates: HashSet<String>,
 }
 
 impl SystemBlock {
@@ -4469,6 +4495,9 @@ fn build_model_block(
         guesses,
         continuous_events,
         discrete_events,
+        subsystem_keys: sub_keys.clone(),
+        species: HashSet::new(),
+        intermediates: HashSet::new(),
     };
 
     // NESTED SUBSYSTEMS (esm-spec §6.2). A subsystem is an ordinary model
@@ -4590,6 +4619,8 @@ fn build_reaction_block(
         &names.coordinates,
     );
 
+    let own = rs.species.keys().map(|sp| format!("{system_name}.{sp}"));
+    let species = own.filter(|sp| state_vars.contains_key(sp)).collect();
     let mut observed_vars = IndexMap::new();
     if rs
         .constraint_equations
@@ -4650,6 +4681,9 @@ fn build_reaction_block(
         guesses: IndexMap::new(),
         continuous_events,
         discrete_events,
+        subsystem_keys: sub_keys.clone(),
+        species,
+        intermediates: HashSet::new(),
     };
     for (sub_name, sub_system) in rs.inline_subsystems() {
         let sub_block = build_reaction_block(
@@ -4663,6 +4697,7 @@ fn build_reaction_block(
         block.parameters.extend(sub_block.parameters);
         block.equations.extend(sub_block.equations);
         block.continuous_events.extend(sub_block.continuous_events);
+        block.species.extend(sub_block.species);
         block.discrete_events.extend(sub_block.discrete_events);
     }
     Ok(block)
@@ -4965,7 +5000,9 @@ impl<'a> Namespacer<'a> {
     /// one spelling of a name it binds could stand for (esm-spec §9.6.4 rule
     /// 2). The body may read that name both as its own loop symbol and as the
     /// site's variable (esm-spec §4.3, "Shadowing"), or in a field that stays as
-    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand.
+    /// written (an `integral`'s `var`, a `ranges` `from`) besides an operand. A
+    /// name a `join` spells takes the prefix of a local as an operand does, so
+    /// one spelling serves both and the reference stays.
     fn apart_from_reference(&mut self, node: &ExpressionNode, scope: usize) -> Option<Expr> {
         let refs = self.refs?;
         let r = crate::operator_refs::reference_node(node)?;
@@ -4978,10 +5015,6 @@ impl<'a> Namespacer<'a> {
         };
         let renamed =
             |n: &str| !n.contains('.') && n != VAR_PLACEHOLDER && !self.scopes[scope].contains(n);
-        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
-            Some(Expr::Variable(n)) => renamed(n) && !field_only(p),
-            _ => false,
-        });
         let captures: HashSet<&str> = refs
             .captures
             .get(r.name)
@@ -4990,6 +5023,14 @@ impl<'a> Namespacer<'a> {
             .map(String::as_str)
             .filter(|n| renamed(n) && self.locals.contains(*n))
             .collect();
+        let as_written = ops.registry().as_written_params(r.name);
+        let in_field = instance.instance_params.iter().any(|p| match r.binding(p) {
+            Some(Expr::Variable(n)) => {
+                let one_spelling = self.locals.contains(n) && !captures.contains(n.as_str());
+                renamed(n) && !field_only(p) && (as_written.contains(p) || !one_spelling)
+            }
+            _ => false,
+        });
         // Without a captured name the instance's reads are not needed: they
         // take an instance of every reference below it.
         let in_part = || {
@@ -5561,6 +5602,14 @@ fn apply_coupling_entry(
             description,
             ..
         } => {
+            // Step 3's placeholder expansion runs first, so the expanded
+            // equations are ordinary direct matches.
+            if let Some((a, b)) = composed_pair(systems, per_system) {
+                match placeholder::expand_entry(a, b, per_system)? {
+                    Some(expansion) => outcome.expansions.push(expansion),
+                    None => expand_placeholder_equations(a, b, per_system),
+                }
+            }
             let made = apply_operator_compose(
                 systems,
                 translate.as_ref(),
@@ -5570,7 +5619,9 @@ fn apply_coupling_entry(
                 index_sets,
                 operators,
             )?;
+            let followed = placeholder::follow_merges(&mut outcome.expansions, &made, per_system)?;
             compose_renames(merged_renames, made);
+            compose_renames(merged_renames, followed);
             coupling_rules_applied.push(
                 description
                     .clone()
@@ -5892,11 +5943,18 @@ pub(crate) fn qualify_translate_endpoint(name: &str, system: &str) -> String {
 /// fields (`aggregate.expr`, `filter`, integral bounds) a hand-rolled `args`
 /// walk would miss.
 ///
+/// An operator model with an unknown that depends on `_var` is expanded by
+/// [`placeholder::expand_entry`] instead.
+///
 /// Runs BEFORE matching, which is what makes an expanded equation a DIRECT
 /// match in step 3 and keeps a redundant `translate: {"A.x": "B._var"}` entry
 /// harmless (§10.2's redundancy invariant).
 fn expand_placeholder_equations(a_idx: usize, b_idx: usize, per_system: &mut [SystemBlock]) {
-    let a_states: Vec<String> = per_system[a_idx].state_vars.keys().cloned().collect();
+    if !placeholder::reads_placeholder(&per_system[b_idx]) {
+        return;
+    }
+    // The ODE states alone, never an observed or algebraic unknown.
+    let a_states = placeholder::current_ode_states(per_system, a_idx);
     if a_states.is_empty() {
         return;
     }
@@ -5922,6 +5980,14 @@ fn expand_placeholder_equations(a_idx: usize, b_idx: usize, per_system: &mut [Sy
         }
     }
     per_system[b_idx].equations = expanded;
+}
+
+/// The places of the two different systems an `operator_compose` entry names;
+/// `None` when it names no such pair.
+fn composed_pair(systems: &[String], per_system: &[SystemBlock]) -> Option<(usize, usize)> {
+    let place = |name: &String| per_system.iter().position(|b| b.name == *name);
+    let (a, b) = (place(systems.first()?)?, place(systems.get(1)?)?);
+    (a != b).then_some((a, b))
 }
 
 /// Apply an `operator_compose` rule (esm-libraries-spec §4.7.1, all five
@@ -5974,22 +6040,9 @@ fn apply_operator_compose(
     index_sets: &IndexMap<String, crate::types::IndexSet>,
     operators: &crate::operator_refs::Instances,
 ) -> Result<IndexMap<String, String>, FlattenError> {
-    if systems.len() < 2 {
-        return Ok(IndexMap::new());
-    }
-    let Some(a_idx) = per_system.iter().position(|b| b.name == systems[0]) else {
+    let Some((a_idx, b_idx)) = composed_pair(systems, per_system) else {
         return Ok(IndexMap::new());
     };
-    let Some(b_idx) = per_system.iter().position(|b| b.name == systems[1]) else {
-        return Ok(IndexMap::new());
-    };
-    if a_idx == b_idx {
-        return Ok(IndexMap::new());
-    }
-
-    // Step 3's placeholder expansion, run first so the expanded equations are
-    // ordinary direct matches below.
-    expand_placeholder_equations(a_idx, b_idx, per_system);
 
     // Step 2: the INVERSE (B -> A) translation map, both endpoints put into
     // NAMESPACED form first (`qualify_translate_endpoint`) — matching runs
@@ -6013,7 +6066,9 @@ fn apply_operator_compose(
     // region by region has several.
     let mut a_index: IndexMap<String, Vec<usize>> = IndexMap::new();
     for (i, FlatEq { eq, .. }) in per_system[a_idx].equations.iter().enumerate() {
-        if let Some(dep) = compose_dependent(&eq.lhs) {
+        if let Some(dep) = compose_dependent(&eq.lhs)
+            && !per_system[a_idx].intermediates.contains(dep)
+        {
             a_index.entry(dep.to_string()).or_default().push(i);
         }
     }
@@ -6064,6 +6119,12 @@ fn apply_operator_compose(
             surviving.push(b_fe);
             continue;
         };
+        // An instance of an intermediate is not matched, counted or reported
+        // (esm-spec §6.4).
+        if per_system[b_idx].intermediates.contains(&b_dep) {
+            surviving.push(b_fe);
+            continue;
+        }
         authored += 1;
 
         // Step 3, in precedence order: direct, then translation, then the
@@ -6271,6 +6332,15 @@ pub fn capture_coupling_diagnostics<T>(f: impl FnOnce() -> T) -> (T, Vec<String>
     let collected =
         COUPLING_DIAGNOSTIC_SINK.with(|sink| sink.borrow_mut().take().unwrap_or_default());
     (out, collected)
+}
+
+/// Run `f` with its coupling warnings dropped, whatever sink is active: a trial
+/// run reports nothing the run itself will report again.
+fn without_coupling_warnings<T>(f: impl FnOnce() -> T) -> T {
+    let outer = COUPLING_DIAGNOSTIC_SINK.with(|sink| sink.replace(Some(Vec::new())));
+    let out = f();
+    COUPLING_DIAGNOSTIC_SINK.with(|sink| sink.replace(outer));
+    out
 }
 
 /// Emit one coupling warning: into the active capture sink if there is one,
@@ -6794,6 +6864,9 @@ fn apply_couple(
             guesses: IndexMap::new(),
             continuous_events: Vec::new(),
             discrete_events: Vec::new(),
+            subsystem_keys: HashSet::new(),
+            species: HashSet::new(),
+            intermediates: HashSet::new(),
         });
     }
     Ok(())
@@ -7187,11 +7260,12 @@ fn rename_join_names_in(expr: &Expr, renames: &IndexMap<String, String>) -> Expr
 fn check_variable_map_endpoints(
     file: &EsmFile,
     per_system: &[SystemBlock],
+    intermediates: &placeholder::Names,
 ) -> Result<(), FlattenError> {
     let Some(entries) = &file.coupling else {
         return Ok(());
     };
-    let mut known: HashSet<&str> = HashSet::new();
+    let mut known: HashSet<&str> = intermediates.instances().map(String::as_str).collect();
     for block in per_system {
         known.extend(block.state_vars.keys().map(String::as_str));
         known.extend(block.parameters.keys().map(String::as_str));
@@ -7260,7 +7334,15 @@ fn check_translate_endpoints(file: &EsmFile) -> Result<(), FlattenError> {
     Ok(())
 }
 
-fn check_variable_map_units(file: &EsmFile) -> Result<(), FlattenError> {
+/// The `identity` units check (esm-spec §10.4). `authored` maps each instance of
+/// an operator model's intermediate onto the declared name, which carries the
+/// units.
+fn check_variable_map_units(
+    file: &EsmFile,
+    authored: &IndexMap<String, String>,
+) -> Result<(), FlattenError> {
+    let units =
+        |name: &String| lookup_variable_units(file, authored.get(name).unwrap_or(name).as_str());
     let Some(entries) = &file.coupling else {
         return Ok(());
     };
@@ -7277,10 +7359,7 @@ fn check_variable_map_units(file: &EsmFile) -> Result<(), FlattenError> {
         if transform.as_named() != Some("identity") {
             continue;
         }
-        let (Some(source_units), Some(target_units)) = (
-            lookup_variable_units(file, from),
-            lookup_variable_units(file, to),
-        ) else {
+        let (Some(source_units), Some(target_units)) = (units(from), units(to)) else {
             continue;
         };
         if source_units.is_empty() || target_units.is_empty() {

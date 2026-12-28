@@ -93,6 +93,7 @@ from .numpy_interpreter import (
 )
 from .parse import load_document, load_path, wire_old_spellings
 from .passes import document_pass_records, pass_switches, resolve_pushdown_switch
+from .piecewise_definitions import combine_piecewise_definitions, read_arrays_at_cells
 from .power_lowering import lower_flattened
 from .precision import (
     Float32UnsupportedError,
@@ -1135,6 +1136,14 @@ def _esm_problem_under(
     # esm-spec §4.9.4 layer 2.
     if balance_error is not None:
         raise _unbalanced(balance_error.detail) from balance_error
+
+    # esm-spec §6.3.1: an array defined in pieces becomes the one definition
+    # they make up, and the array of an indexed derivative's right-hand side is
+    # read at the cell, so no engine below meets either.
+    try:
+        flat = read_arrays_at_cells(combine_piecewise_definitions(flat))
+    except EquationCountMismatchError as e:
+        raise _unbalanced(e.detail) from e
 
     # ---- data-fed parameters: refuse one with nothing bound (§9.6.6) -------
     # Before the engine is chosen and before anything is compiled, so the answer

@@ -34,6 +34,48 @@
         ]
       }
     ],
+    "captured_argument_legal_arguments": [
+      {
+        "lowering": {
+          "counts": {
+            "cg_call_fn": 1,
+            "geo_kernel": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "M.S.k",
+              "M.cells",
+              "M.k",
+              "M.s"
+            ]
+          },
+          "passes": {
+            "interning": 1
+          },
+          "rules": [
+            "observed M.beside_the_loop: output_compiled",
+            "observed M.body_index: output_compiled",
+            "observed M.body_symbol: output_compiled",
+            "observed M.caller_index: output_compiled",
+            "observed M.dotted: output_compiled",
+            "observed M.dropped_call: output_compiled",
+            "observed M.left_loop: output_compiled_once",
+            "observed M.not_read: output_compiled",
+            "observed M.not_read_in_loop: output_compiled",
+            "observed M.renamed: output_compiled",
+            "observed M.set_name: output_compiled",
+            "observed M.shadowed: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 12
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "conditional_gather_control": [
       {
         "lowering": {

@@ -358,18 +358,7 @@
           "native"
         ]
       },
-      "named_exclusions": [],
-      "lean_assertion_exclusions": {
-        "zw[2,3]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zw[1,2]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zv[2,3]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zv[1,1]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zt": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zi[2,3]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zi[1,2]": "The Lean static adapter reads shapes from declarations only; it does not infer the index sets of a variable declared without a `shape` (esm-spec \u00a74.3.4), so it refuses this read with array_shape_mismatch.",
-        "zr": "The Lean static adapter checks a `faq` definition's extents against the declared shape position by position; it does not place a `faq` over `{from}` index sets by name when that `faq` is the whole definition (esm-spec \u00a74.3.4 rule 2), so it refuses this transposed definition with array_shape_mismatch.",
-        "xr": "The Lean static adapter checks a `faq` definition's extents against the declared shape position by position; it does not place a `faq` over `{from}` index sets by name when that `faq` is the whole definition (esm-spec \u00a74.3.4 rule 2), so it refuses this replicated definition with array_shape_mismatch."
-      }
+      "named_exclusions": []
     },
     {
       "id": "undeclared_operand_state",
@@ -570,26 +559,7 @@
           "native"
         ]
       },
-      "named_exclusions": [],
-      "lean_assertion_exclusions": {
-        "renamed[1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "renamed[2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "renamed[3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "renamed[4]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "renamed[5]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[1,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[1,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[1,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[2,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[2,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "swapped[2,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[1,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[1,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[1,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[2,1]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[2,2]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error.",
-        "by_name[2,3]": "The Lean static adapter does not evaluate a definition whose two `faq`s name their output symbols differently or in another order; it reports a type error."
-      }
+      "named_exclusions": []
     },
     {
       "id": "derivative_sides_by_position",
@@ -793,17 +763,13 @@
       "id": "split_definition_offset_first",
       "path": "fixtures/split_definition_offset_first.esm",
       "model": "SplitDefinitionOffsetFirst",
-      "golden": null,
-      "expected_fault": {
-        "code": "array_shape_mismatch",
-        "reason": "Two indexed definitions over [3, 5] and [1, 2]. CONFORMANCE_SPEC \u00a75.36.2: a frame starting at 1 must have the declared extents."
-      },
+      "golden": "golden/split_definition_offset_first.json",
       "tags": [
-        "fault",
+        "split-definition",
         "indexed-lhs",
         "esm-spec-6.3.1"
       ],
-      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "note": "Authored here. State-free: two indexed definitions of one array, the later cells first.",
       "required": {
         "julia": [
           "interpreter",
@@ -824,17 +790,13 @@
       "id": "split_definition_offset_last",
       "path": "fixtures/split_definition_offset_last.esm",
       "model": "SplitDefinitionOffsetLast",
-      "golden": null,
-      "expected_fault": {
-        "code": "array_shape_mismatch",
-        "reason": "Two indexed definitions over [1, 2] and [3, 5]. CONFORMANCE_SPEC \u00a75.36.2: a frame starting at 1 must have the declared extents."
-      },
+      "golden": "golden/split_definition_offset_last.json",
       "tags": [
-        "fault",
+        "split-definition",
         "indexed-lhs",
         "esm-spec-6.3.1"
       ],
-      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "note": "Authored here. State-free: the same in cell order.",
       "required": {
         "julia": [
           "interpreter",
@@ -855,18 +817,42 @@
       "id": "split_definition_interleaved",
       "path": "fixtures/split_definition_interleaved.esm",
       "model": "SplitDefinitionInterleaved",
-      "golden": null,
-      "expected_fault": {
-        "code": "unsupported_construct",
-        "reason": "The stepped ranges [1, 2, 5] and [2, 2, 4] cover every cell of w exactly once (esm-spec §4.9.4). Flattening succeeds, but the evaluator cannot assemble the split definition and reports unsupported_construct."
-      },
+      "golden": "golden/split_definition_interleaved.json",
       "tags": [
-        "fault",
+        "split-definition",
         "indexed-lhs",
         "stepped-range",
         "esm-spec-4.9.4"
       ],
-      "note": "Authored here. Every required compiler of every executing binding must decline the document with unsupported_construct.",
+      "note": "Authored here. State-free: two indexed definitions of one array over interleaved stepped ranges.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_many_interleaved",
+      "path": "fixtures/split_definition_many_interleaved.esm",
+      "model": "SplitDefinitionManyInterleaved",
+      "golden": "golden/split_definition_many_interleaved.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. State-free: three and four indexed definitions of one array over interleaved stepped ranges, with literal and computed values and a recurrence.",
       "required": {
         "julia": [
           "interpreter",
@@ -912,14 +898,6 @@
         ]
       },
       "lean_assertion_exclusions": {
-        "x_whole": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_negated_outside": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_negated_inside": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_both_orders": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_nested": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_named_by_parameter": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_fewer_axes": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
-        "x_reference_argument": "The Lean static adapter does not place a `faq` over `{from}` index sets by name when that `faq`, or a reference to it, is not under a cell read (esm-spec §4.3.4 rule 2), so it refuses this valid definition with array_shape_mismatch.",
         "q_whole": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
         "q_negated_outside": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
         "q_negated_inside": "Reading it requires integrating its tendency. Lean evaluates only static assertions.",
@@ -950,6 +928,1535 @@
         "esm-spec-4.3.4"
       ],
       "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_broadcast",
+      "path": "fixtures/whole_rhs_broadcast.esm",
+      "model": "WholeRhsBroadcast",
+      "golden": "golden/whole_rhs_broadcast.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free: `w ~ X` equals `w ~ 1 * X` for arrays of one element, one row, one column and a missing axis.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_broadcast_derivative",
+      "path": "fixtures/whole_rhs_broadcast_derivative.esm",
+      "model": "WholeRhsBroadcastDerivative",
+      "golden": "golden/whole_rhs_broadcast_derivative.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "derivative",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. `D(w) ~ X` broadcasts as `w ~ X` does; `one` also reads a state.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "indexed_rhs_broadcast",
+      "path": "fixtures/indexed_rhs_broadcast.esm",
+      "model": "IndexedRhsBroadcast",
+      "golden": "golden/indexed_rhs_broadcast.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free: positions are those of the left-hand `faq`'s own axes.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_broadcast_derivative",
+      "path": "fixtures/indexed_rhs_broadcast_derivative.esm",
+      "model": "IndexedRhsBroadcastDerivative",
+      "golden": "golden/indexed_rhs_broadcast_derivative.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "derivative",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. `faq(D(w[k])) ~ X` broadcasts onto the cells the left-hand side names.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "indexed_rhs_named",
+      "path": "fixtures/indexed_rhs_named.esm",
+      "model": "IndexedRhsNamed",
+      "golden": "golden/indexed_rhs_named.json",
+      "tags": [
+        "named",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free: `faq{i,j}(w[i,j]) ~ table` with `table` declared over the axes of `w` in the other order.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_named_derivative",
+      "path": "fixtures/indexed_rhs_named_derivative.esm",
+      "model": "IndexedRhsNamedDerivative",
+      "golden": "golden/indexed_rhs_named_derivative.json",
+      "tags": [
+        "named",
+        "derivative",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Each tendency is constant, so the state at t = 1 is the right-hand side.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "whole_rhs_extra_axis",
+      "path": "fixtures/whole_rhs_extra_axis.esm",
+      "model": "WholeRhsExtraAxis",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A right-hand side of extents (5, 1) for a variable of five cells (esm-spec §4.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "inline_faq_gather_outside",
+      "path": "fixtures/inline_faq_gather_outside.esm",
+      "model": "InlineFaqGatherOutside",
+      "golden": "golden/inline_faq_gather_outside.json",
+      "tags": [
+        "gather",
+        "esm-spec-4.3.3"
+      ],
+      "note": "Authored here. State-free: one axis, one of two axes, and a scalar definition.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_elements",
+      "path": "fixtures/split_definition_elements.esm",
+      "model": "SplitDefinitionElements",
+      "golden": "golden/split_definition_elements.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "esm-spec-4.9.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free pieces along one axis.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_two_axes",
+      "path": "fixtures/split_definition_two_axes.esm",
+      "model": "SplitDefinitionTwoAxes",
+      "golden": "golden/split_definition_two_axes.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "esm-spec-4.9.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free pieces along two axes.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_stepped",
+      "path": "fixtures/split_definition_stepped.esm",
+      "model": "SplitDefinitionStepped",
+      "golden": "golden/split_definition_stepped.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.9.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free pieces over stepped ranges. The table of four elements is not read at the fifth cell.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_state",
+      "path": "fixtures/split_definition_state.esm",
+      "model": "SplitDefinitionState",
+      "golden": "golden/split_definition_state.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "state-dependent",
+        "esm-spec-4.9.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-dependent and state-free pieces, and their readers in derivative equations.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_recurrence",
+      "path": "fixtures/split_definition_recurrence.esm",
+      "model": "SplitDefinitionRecurrence",
+      "golden": "golden/split_definition_recurrence.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. The base case of each recurrence is a piece of its own.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_small_pieces",
+      "path": "fixtures/split_definition_recurrence_small_pieces.esm",
+      "model": "SplitDefinitionRecurrenceSmallPieces",
+      "golden": "golden/split_definition_recurrence_small_pieces.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: self-reading pieces of one cell each, and over interleaved steps.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_shifted",
+      "path": "fixtures/split_definition_recurrence_shifted.esm",
+      "model": "SplitDefinitionRecurrenceShifted",
+      "golden": "golden/split_definition_recurrence_shifted.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. The self-reads are measured from the cell written, not from a loop symbol.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_whole",
+      "path": "fixtures/indexed_rhs_foreign_whole.esm",
+      "model": "IndexedRhsForeignWhole",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_whole_same_symbol",
+      "path": "fixtures/indexed_rhs_foreign_whole_same_symbol.esm",
+      "model": "IndexedRhsForeignWholeSameSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_operand",
+      "path": "fixtures/indexed_rhs_foreign_operand.esm",
+      "model": "IndexedRhsForeignOperand",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "binding_codes": {
+          "julia": "E_TREEWALK_ARRAY_SHAPE_MISMATCH"
+        },
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_whole_derivative",
+      "path": "fixtures/indexed_rhs_foreign_whole_derivative.esm",
+      "model": "IndexedRhsForeignWholeDerivative",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "derivative",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_whole_same_symbol_derivative",
+      "path": "fixtures/indexed_rhs_foreign_whole_same_symbol_derivative.esm",
+      "model": "IndexedRhsForeignWholeSameSymbolDerivative",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "derivative",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_operand_derivative",
+      "path": "fixtures/indexed_rhs_foreign_operand_derivative.esm",
+      "model": "IndexedRhsForeignOperandDerivative",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`w` is over `x` and the right-hand faq over `other`, of the same size (esm-spec §4.3.4 rule 1)."
+      },
+      "tags": [
+        "fault",
+        "named",
+        "indexed-lhs",
+        "derivative",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_faq_by_name",
+      "path": "fixtures/indexed_rhs_faq_by_name.esm",
+      "model": "IndexedRhsFaqByName",
+      "golden": "golden/indexed_rhs_faq_by_name.json",
+      "tags": [
+        "named",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free. `inline_left` ranges over [1, 2] and [1, 3], and the variable declares the index set of each axis.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_faq_by_name_derivative",
+      "path": "fixtures/indexed_rhs_faq_by_name_derivative.esm",
+      "model": "IndexedRhsFaqByNameDerivative",
+      "golden": "golden/indexed_rhs_faq_by_name_derivative.json",
+      "tags": [
+        "named",
+        "derivative",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Each tendency is constant, so the state at t = 1 is the right-hand side.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "indexed_rhs_short_beside_symbol",
+      "path": "fixtures/indexed_rhs_short_beside_symbol.esm",
+      "model": "IndexedRhsShortBesideSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "Three elements do not align with four cells (esm-spec §4.3.4), where the right-hand side reads the left-hand loop too."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_foreign_beside_symbol",
+      "path": "fixtures/indexed_rhs_foreign_beside_symbol.esm",
+      "model": "IndexedRhsForeignBesideSymbol",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "An array over y does not align with cells over x, whatever their sizes (esm-spec §4.3.4), where the right-hand side reads the left-hand loop too."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_bare_array",
+      "path": "fixtures/indexed_rhs_bare_array.esm",
+      "model": "IndexedRhsBareArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_bare_array_operand",
+        "reason": "The whole array `p` is read by its bare name beside the left-hand loop `k` (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with faq_bare_array_operand.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_bare_array",
+      "path": "fixtures/split_definition_bare_array.esm",
+      "model": "SplitDefinitionBareArray",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_bare_array_operand",
+        "reason": "A piece reads the whole array `p` by its bare name beside the left-hand loop `k` (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "indexed-lhs",
+        "esm-spec-4.3.1"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with faq_bare_array_operand.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_gap",
+      "path": "fixtures/split_definition_gap.esm",
+      "model": "SplitDefinitionGap",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_count_mismatch",
+        "reason": "No equation writes w[2] (esm-spec §4.9.4)."
+      },
+      "tags": [
+        "fault",
+        "split-definition",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with equation_count_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_overlap",
+      "path": "fixtures/split_definition_overlap.esm",
+      "model": "SplitDefinitionOverlap",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_count_mismatch",
+        "reason": "Two equations write w[3] (esm-spec §4.9.4)."
+      },
+      "tags": [
+        "fault",
+        "split-definition",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with equation_count_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_stepped_overlap",
+      "path": "fixtures/split_definition_stepped_overlap.esm",
+      "model": "SplitDefinitionSteppedOverlap",
+      "golden": null,
+      "expected_fault": {
+        "code": "equation_count_mismatch",
+        "reason": "Two equations write w[5] (esm-spec §4.9.4)."
+      },
+      "tags": [
+        "fault",
+        "split-definition",
+        "stepped-range",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with equation_count_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_descending",
+      "path": "fixtures/split_definition_descending.esm",
+      "model": "SplitDefinitionDescending",
+      "golden": "golden/split_definition_descending.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "descending-range",
+        "esm-spec-4.3.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: left-hand sides over descending ranges, alone and beside other pieces.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_reads_cell",
+      "path": "fixtures/indexed_rhs_reads_cell.esm",
+      "model": "IndexedRhsReadsCell",
+      "golden": "golden/indexed_rhs_reads_cell.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "reads-cell",
+        "esm-spec-4.3.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: right-hand sides that combine an array and read the left-hand side's symbol.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "indexed_rhs_reads_cell_derivative",
+      "path": "fixtures/indexed_rhs_reads_cell_derivative.esm",
+      "model": "IndexedRhsReadsCellDerivative",
+      "golden": "golden/indexed_rhs_reads_cell_derivative.json",
+      "tags": [
+        "indexed-lhs",
+        "derivative",
+        "reads-cell",
+        "descending-range",
+        "esm-spec-4.3.4",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. Each tendency is constant, so the state at t = 1 is the right-hand side.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_recurrence_reads_cell",
+      "path": "fixtures/split_definition_recurrence_reads_cell.esm",
+      "model": "SplitDefinitionRecurrenceReadsCell",
+      "golden": "golden/split_definition_recurrence_reads_cell.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "reads-cell",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: self-reading right-hand arrays that read the left-hand side's symbol.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_transpose",
+      "path": "fixtures/split_definition_transpose.esm",
+      "model": "SplitDefinitionTranspose",
+      "golden": "golden/split_definition_transpose.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "esm-spec-4.3.5",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: pieces that are or combine a `transpose`, of literals, a computed operand and a declared array.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_concat",
+      "path": "fixtures/split_definition_concat.esm",
+      "model": "SplitDefinitionConcat",
+      "golden": "golden/split_definition_concat.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "esm-spec-4.3.5",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: pieces that are or combine a `concat`, of literals, a computed operand and a declared array, along either axis.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_arrays",
+      "path": "fixtures/split_definition_recurrence_arrays.esm",
+      "model": "SplitDefinitionRecurrenceArrays",
+      "golden": "golden/split_definition_recurrence_arrays.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. State-free: recurrences forced by, and started from, a whole array.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_recurrence_state",
+      "path": "fixtures/split_definition_recurrence_state.esm",
+      "model": "SplitDefinitionRecurrenceState",
+      "golden": "golden/split_definition_recurrence_state.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "recurrence",
+        "state-dependent",
+        "esm-spec-4.3.1.1",
+        "esm-spec-6.3.1"
+      ],
+      "note": "Authored here. The same where the array reads `t`, a state, or another definition, so each evaluation needs its new values.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "derivative_transposed_array",
+      "path": "fixtures/derivative_transposed_array.esm",
+      "model": "DerivativeTransposedArray",
+      "golden": "golden/derivative_transposed_array.json",
+      "tags": [
+        "derivative",
+        "anonymous",
+        "shape-ops",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. Whole-array derivatives equal to, or combining, a `transpose`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "derivative_reshaped_array",
+      "path": "fixtures/derivative_reshaped_array.esm",
+      "model": "DerivativeReshapedArray",
+      "golden": "golden/derivative_reshaped_array.json",
+      "tags": [
+        "derivative",
+        "anonymous",
+        "shape-ops",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. The same with a `reshape`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "indexed_rhs_operands_broadcast_derivative",
+      "path": "fixtures/indexed_rhs_operands_broadcast_derivative.esm",
+      "model": "IndexedRhsOperandsBroadcastDerivative",
+      "golden": "golden/indexed_rhs_operands_broadcast_derivative.json",
+      "tags": [
+        "derivative",
+        "indexed-lhs",
+        "anonymous",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. A sum of aggregations over inline ranges, of three elements or of one, repeats over the cells an indexed derivative writes.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_scalar_operand",
+      "path": "fixtures/split_definition_scalar_operand.esm",
+      "model": "SplitDefinitionScalarOperand",
+      "golden": "golden/split_definition_scalar_operand.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: a joined operand computed from names that declare no `shape`: a scalar where the name is known to be one, an array where its definition gives one.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_scalar_operand",
+      "path": "fixtures/whole_rhs_scalar_operand.esm",
+      "model": "WholeRhsScalarOperand",
+      "golden": "golden/whole_rhs_scalar_operand.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: the same joined operands in whole-array definitions, read whole, spread, and beside an array over index sets.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_scalar_operand_derivative",
+      "path": "fixtures/whole_rhs_scalar_operand_derivative.esm",
+      "model": "WholeRhsScalarOperandDerivative",
+      "golden": "golden/whole_rhs_scalar_operand_derivative.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "derivative",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. The derivative form, with a parameter and an integrated scalar.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_scalar_joined",
+      "path": "fixtures/split_definition_scalar_joined.esm",
+      "model": "SplitDefinitionScalarJoined",
+      "golden": "golden/split_definition_scalar_joined.json",
+      "tags": [
+        "split-definition",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: a scalar as a direct operand of a `concat`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Lean joins arrays of one rank only (esm-spec §4.3.5, \"operand arrays\"); a scalar has none."
+        }
+      ]
+    },
+    {
+      "id": "whole_rhs_scalar_operand_extents",
+      "path": "fixtures/whole_rhs_scalar_operand_extents.esm",
+      "model": "WholeRhsScalarOperandExtents",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A right-hand side of 5 elements for a variable of four cells (esm-spec §4.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "undeclared-shape",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_unknown_operand",
+      "path": "fixtures/split_definition_unknown_operand.esm",
+      "model": "SplitDefinitionUnknownOperand",
+      "golden": null,
+      "expected_fault": {
+        "code": "unsupported_construct",
+        "reason": "The extents of an array without index sets that an undeclared name holds are not known where a piece reads it (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "split-definition",
+        "indexed-lhs",
+        "undeclared-shape",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with unsupported_construct, not with the extents it has if `a` is taken for a scalar.",
       "required": {
         "julia": [
           "interpreter",

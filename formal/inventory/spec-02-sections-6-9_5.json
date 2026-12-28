@@ -13,11 +13,11 @@
     {
       "id": "spec.6.3.shape-equals-faq-ranges",
       "section": "6.3",
-      "quote": "If a `shape` is declared as well, its extents MUST equal the ranges' extents, and a mismatch is `array_shape_mismatch`.",
+      "quote": "If a `shape` is declared as well, the ranges MUST fit its extents by position (§4.3.4 rule 2: an axis of one element repeats, and missing trailing axes are padded), and a mismatch is `array_shape_mismatch`.",
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "When an unknown is defined by a faq over explicit inline ranges and also declares a shape, the declared extents equal the range extents, else array_shape_mismatch."
+      "note": "When an unknown is defined by a faq over explicit inline ranges and also declares a shape, the ranges broadcast by position onto the declared extents, else array_shape_mismatch (Q-170 ruling 2026-12-23)."
     },
     {
       "id": "spec.6.3.inline-default-matches-shape",
@@ -104,12 +104,30 @@
     {
       "id": "spec.6.3.1.bare-index-unsupported-form",
       "section": "6.3.1",
-      "quote": "Every other bare-index definition of an observed MUST be refused with `indexed_definition_unsupported_form`, naming `V`, rather than run.",
+      "quote": "Every other bare-index equation with a subscript symbol, when it is the only equation defining an observed, MUST be refused with `indexed_definition_unsupported_form`, naming `V`, rather than run.",
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
       "note": "A bare index(V, k...) ~ rhs definition runs as V ~ rhs exactly when the listed conditions hold, and is otherwise refused with indexed_definition_unsupported_form naming V.",
       "concern": "The preceding text says the definition runs 'when all three hold' but then lists four conditions (the fourth being the rank check), so the set of forms this clause refuses is stated inconsistently. Fixed editorially 2026-12-16 (Q-44)."
+    },
+    {
+      "id": "spec.6.3.1.pieces-run-as-one-array",
+      "section": "6.3.1",
+      "quote": "A binding that simulates MUST run such a definition when the equations cover the array exactly once (§4.9.4), and it then means one array holding, at each cell, the right-hand side of the equation that writes that cell.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-171 ruling 2026-12-23. The Lean static adapter rewrites the pieces to one faq over the array whose body picks the piece that writes the cell (Adapter/Pieces.lean); pieces that read the array they define are then an ordinary recurrence. Pinned by the split_definition_* fixtures of tests/conformance/broadcast_alignment."
+    },
+    {
+      "id": "spec.6.3.1.pieces-unsupported-form",
+      "section": "6.3.1",
+      "quote": "A left-hand side of any other form in a definition in pieces MUST be refused with `unsupported_construct`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-171 ruling 2026-12-23: a piece's left-hand side is an index with integer literals, a faq over an index of its output indices and literals, or a bare index whose symbols the right-hand faq binds."
     },
     {
       "id": "spec.6.3.2.bounds-validity",
@@ -128,6 +146,15 @@
       "phase": 5,
       "area": "coupling",
       "note": "The placeholder _var is never reported as undefined_variable or event_var_undeclared wherever an ODE state is legal."
+    },
+    {
+      "id": "spec.6.4.instance-scoped-ref",
+      "section": "6.4",
+      "quote": "A scoped reference may give an instance's full name. The walk of §4.6 then goes from B through the instance scope to the path within B; `validate()` MUST NOT report such a reference as unresolved, and flatten resolves it, for a reference in a coupling entry, in another component, in a test, and in B itself, wherever the `operator_compose` entry stands in `coupling`.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "A fully qualified operator intermediate resolves through its per-state instance scope regardless of coupling entry order."
     },
     {
       "id": "spec.6.6.tests-dropped-at-mount",

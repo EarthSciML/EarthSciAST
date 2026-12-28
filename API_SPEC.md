@@ -712,6 +712,12 @@ builds a `FlattenedSystem` with one keyword constructor,
 `FlattenedSystem(; fields...)`, and copies one with `FlattenedSystem(flat;
 fields...)`; its three subset maps are read off their parent maps.
 
+The flattened metadata's `placeholder_instances` (`placeholderInstances` in
+TypeScript, `PlaceholderInstances` in Go) gives every intermediate of an operator
+model that depends on `_var` (esm-spec §6.4), by its authored name, with its
+instances in the order of the matched states, so that a consumer that takes a
+list of variables can read the authored name as all of them.
+
 Rust's `FlattenedSystem::observed_named_axes()` returns the ordered index-set
 names of observeds whose array axes can be resolved from the flattened
 declarations and equations. A consumer can use it to allocate a field that
@@ -1410,6 +1416,7 @@ here except where that section says otherwise.
 | threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | `prog.n_states`, `prog.state_layout`, `prog.from_problem_state(y)` |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | `prog.parameters`, `parameter_vector(prog, overrides=None) -> ndarray` |
+| parameters read | — | `RhsProgram::parameter_reads(&self) -> Option<Vec<usize>>`: the positions of the scalar parameters a `native` program may read | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | `prog.forcing_slots` |
 | forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | `forcing_set(prog, bufs) -> ForcingSet` |
 | default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | `default_forcing_set(prog) -> ForcingSet` |
@@ -1579,6 +1586,12 @@ when every entry of it is, else binary64.
    and `ArgumentError` for a set or workspace that does not belong. A Python
    call raises `SimulationError`, with the fault's `code` for a fault; a fragment
    raises nothing and returns the record of its checks.
+
+   In Julia, `rhs!` throws an `ArgumentError` naming the parameter if `p`
+   changes a value the program retained at build time. This applies to
+   parameters that determine an index set, the rows of a join or an array
+   filled at setup. Parameters used only to compute the initial state are
+   exempt.
 8. **No internal threads.** By default, an evaluation never spawns threads,
    joins threads, or runs on a global pool. In Julia this applies to `rhs!`
    (the Problem's own `f!`, used by `solve`, may use Polyester chunking). In
@@ -1957,8 +1970,8 @@ magnitude of the variable".
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | `select(prog, *, writes="all", terms="all") -> RhsProgram` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | `halo(op, dec) -> dict[tuple[str, str], tuple[int, int]]` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | `restrict(op, dec, *, owned, storage) -> TileProgram` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
-| `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[])` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
+| `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64, inputs = String[])` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | `cp(u, aux, p, t, fs, cells, du=None) -> du` |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
 | reuse a lane slot map | — | `CellProgram::lane_slots_into(&self, batch, out: &mut LaneSlots) -> Result<(), RhsError>` fills an existing map, which can start at `LaneSlots::default()` | — |
@@ -2391,6 +2404,29 @@ keep their global 1-based values.
   the gather cannot find (one a state picks, or another cell inside an operator's
   body), where an observed of `t` with no lane form reads one, and for a name that
   is neither a scalar parameter nor a forcing slot.
+- **Lanes with their own parameters (Julia).** `lanes(op, kind, sets; inputs)`
+  names scalar parameters each lane has its own value of. This requires at least
+  one index set. Scalar `:cells` lanes over no sets share `p` and reject nonempty
+  `inputs` with an `ArgumentError`. A call gives per-lane values as
+  `inputs`, a matrix with a row per name and a column per lane, with either form
+  of the time and in the pre-gathered call: lane `l` is bitwise the evaluation at
+  a parameter vector that holds column `l`. Without the matrix every lane has the
+  values of `p`. The program reads each of them from a lane buffer, as it reads
+  `t`, and what is said below of an observed of `t` holds for an observed of one:
+  one with no lane form is computed once per call, at `p`, and a call that gives a
+  lane another value than `p`'s raises an `ArgumentError` naming it. A name that
+  is no scalar parameter of the program is an `ArgumentError`. A forcing slot
+  cannot be named: the lanes of a call share the forcing set.
+- **Scalars held by each lane (Rust).** `lanes_with_scalars(kind, capacity,
+  inputs, scalars)` is `lanes_with_inputs` whose lanes may also differ in the
+  scalar parameters named in `scalars`, such as a step length that each lane
+  chooses for itself. A lane holds each as it holds a state: a block of the lane
+  layout's `aux` with no axis of its own, after the program's and in the order
+  named, which a call is given with the lane's state. What depends on one is
+  computed per lane in the call, as what depends on `t` is, and is never among
+  the gathered values, so a new value costs no gather. The entry of the
+  parameter vector is not read. A name that is no scalar parameter, or that is
+  also in `inputs`, is a build error.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
@@ -2466,6 +2502,15 @@ blocks) evaluates those and nothing else.
   `range_box_invalid`. A call gathers each batch of cells from the
   whole-domain buffers into the lane layout, evaluates it, and scatters the
   lanes back.
+- **A time, parameters and a state per cell (Julia).** `t` may be a vector with
+  the time of each cell, and a program built with `inputs` takes a matrix of
+  them, a column per cell, both as in "Lanes" above. With `u`, `aux` and `du` as
+  matrices whose columns are whole-domain buffers, and a list `buffers` of a
+  column number per cell, each cell reads and writes its own column, so one call
+  may evaluate a cell at several states. A listed cell is bitwise the
+  whole-domain evaluation at its own state, time and parameters. Repeated entries
+  for the same cell in the same buffer must have identical times and parameter
+  values after conversion to Float64, or the call raises an `ArgumentError`.
 - **Cost.** As for lanes: work proportional to the cells listed (a batch of
   `capacity` lanes), never to the domain, after the first call on a workspace
   for a parameter vector and forcing set.

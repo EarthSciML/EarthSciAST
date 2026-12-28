@@ -35,6 +35,7 @@ import {
 } from '../coupling-imports.js'
 import { derivativeTarget } from '../classification.js'
 import { observedDefinitionReads } from './observed-checks.js'
+import { instanceDeclaration } from './placeholder-instances.js'
 import { recurrenceGroups } from '../recurrence.js'
 import {
   forEachParameterUpdate,
@@ -305,7 +306,9 @@ export function validateCouplingIntegrity(esmFile: EsmFile): StructuralError[] {
         }
       }
       if (coupling.type === 'operator_compose') {
-        const declares = (name: string) => resolveScopedReference(name, esmFile)
+        // An instance takes no part in the matching (esm-spec §6.4).
+        const declares = (name: string) =>
+          resolveScopedReference(name, esmFile) && instanceDeclaration(name, esmFile) === undefined
         for (const endpoint of unresolvedTranslateEndpoints(coupling, declares)) {
           errors.push({
             path: couplingPath,

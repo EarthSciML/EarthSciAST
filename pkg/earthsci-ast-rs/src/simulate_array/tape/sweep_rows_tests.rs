@@ -1271,3 +1271,154 @@ fn rows_row_uniform_subscripts_under_a_mask() {
     assert!(st.done > 0, "{st:?}");
     assert_eq!(st.refused, 0, "{st:?}");
 }
+
+/// `r[i, j] = ifelse(j <= 1, seed[i], ifelse(prev > cut, bc[i] * k, prev +
+/// 0.1 * seed[i]))`, with `seed`, `bc` and `k` read from the forcing buffer
+/// and only inside the branches.
+pub(super) fn conditional_forcing_doc(ni: i64, n: i64, cut: f64) -> Value {
+    let i = || json!("i");
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            ix("seed", vec![i()]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![prev(), json!(cut)]),
+                    op("*", vec![ix("bc", vec![i()]), json!("k")]),
+                    op(
+                        "+",
+                        vec![prev(), op("*", vec![json!(0.1), ix("seed", vec![i()])])],
+                    ),
+                ],
+            ),
+        ],
+    );
+    let mut doc = lane_doc(ni, n, body);
+    doc["data_sources"] =
+        json!({"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}});
+    for (v, shape) in [
+        ("seed", json!(["i"])),
+        ("bc", json!(["i"])),
+        ("k", json!([])),
+    ] {
+        doc["models"]["M"]["variables"][v] = json!({"type": "parameter", "units": "1",
+            "shape": shape,
+            "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}});
+    }
+    doc["index_sets"] = json!({"i": {"kind": "interval", "size": ni}});
+    doc
+}
+
+fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
+    let compiled = compile(conditional_forcing_doc(ni, n, cut));
+    let field = |s: f64| {
+        ndarray::ArrayD::from_shape_fn(ndarray::IxDyn(&[ni as usize]), |c| {
+            s * (1.0 + c[0] as f64 * 0.37)
+        })
+    };
+    {
+        let buf = compiled.forcing_handle();
+        let mut buf = buf.borrow_mut();
+        buf.insert("M.seed".into(), field(1.0));
+        buf.insert("M.bc".into(), field(0.3));
+        buf.insert(
+            "M.k".into(),
+            ndarray::ArrayD::from_elem(ndarray::IxDyn(&[]), 0.7),
+        );
+    }
+    compiled
+}
+
+/// An input array first read inside a branch of a recurrence's body is loaded
+/// once, ahead of the sweep, and the sweep runs row by row.
+#[test]
+fn rows_a_forcing_read_only_inside_a_branch() {
+    let compiled = conditional_forcing(5, 7, 1.6);
+    let (prog, report) = taped(compiled.build_tape_opts(&HashSet::new(), None));
+    assert!(report.fallbacks.is_empty(), "{report}");
+    assert_eq!(opcount(&prog, "LoadForcing"), 3, "{report}");
+    assert_eq!(opcount(&prog, "CheckForcing"), 4, "one per read, {report}");
+    for (pc, ins) in prog.instrs.iter().enumerate() {
+        if matches!(ins, super::ir::Instr::LoadForcing { .. }) {
+            assert_eq!(prog.section_of(pc), super::ir::Cadence::Const);
+        }
+    }
+    let st = rows_vs_scalar(&compiled, 2, 0.5, 1.5);
+    assert!(st.done > 0 && st.refused == 0, "{st:?}");
+    assert!(take_const_array_oob().is_none());
+}
+
+/// A missing entry, or one of another shape, faults where the branch that
+/// reads it is taken, as in the interpreter, and nowhere else.
+#[test]
+fn a_missing_forcing_faults_only_in_the_branch_that_reads_it() {
+    let pv = |c: &ArrayCompiled| c.debug_resolve_params(&Default::default());
+    for (cut, taken) in [(1.6, true), (1e6, false)] {
+        for held in [None, Some(6usize)] {
+            let compiled = conditional_forcing(5, 7, cut);
+            let prog = || taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
+            let built = [prog(), prog()];
+            {
+                let buf = compiled.forcing_handle();
+                let mut buf = buf.borrow_mut();
+                buf.remove("M.bc");
+                if let Some(n) = held {
+                    buf.insert(
+                        "M.bc".into(),
+                        ndarray::ArrayD::from_elem(ndarray::IxDyn(&[n]), 1.0),
+                    );
+                }
+            }
+            let state = seeded_state(5, 1, 0.5, 1.5);
+            take_const_array_oob();
+            let (oracle, _) = compiled.debug_eval_rhs(&state, 0.0, &Default::default());
+            let want = take_const_array_oob();
+            for (on, prog) in [true, false].into_iter().zip(built) {
+                let _r = Rows::set(on);
+                let mut s = scratch_with(&compiled, prog);
+                let dy = fast_dy(&compiled, &mut s, &state, 0.0, &pv(&compiled));
+                let got = take_const_array_oob();
+                let what = format!("cut {cut} held {held:?} rows {on}");
+                assert_eq!(got.is_some(), taken, "{what}: {got:?}");
+                if held.is_none() {
+                    assert_eq!(got, want, "{what}");
+                }
+                if taken {
+                    assert!(dy.iter().any(|v| v.is_nan()), "{what}");
+                } else {
+                    assert_bits_eq(&dy, &oracle, &what);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_sweep_validates_forcing_only_at_load() {
+    let compiled = conditional_forcing(5, 7, 1.6);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
+    let mut scratch = scratch_with(&compiled, prog);
+    let state = seeded_state(5, 1, 0.5, 1.5);
+    let pv = compiled.debug_resolve_params(&Default::default());
+    let _rows = Rows::set(false);
+    super::exec::FORCING_CHECKS.set(0);
+    fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
+    assert_eq!(super::exec::FORCING_CHECKS.get(), 0);
+}
+
+/// XLA takes a recurrence that reads a forcing only inside a branch.
+#[cfg(feature = "xla")]
+#[test]
+fn xla_accepts_a_forcing_read_only_inside_a_branch() {
+    for cut in [1.6, 1e6] {
+        let compiled = conditional_forcing(5, 7, cut);
+        for checked in [false, true] {
+            super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
+                .unwrap_or_else(|e| panic!("cut {cut} checked {checked}: {e}"));
+        }
+        super::xla_emit::emit_rhs_checked(&compiled, &HashSet::new())
+            .unwrap_or_else(|e| panic!("cut {cut}: {e}"));
+    }
+}

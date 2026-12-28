@@ -198,12 +198,13 @@
         "lowering": {
           "counts": {
             "affine": 2,
+            "call_subscripts_in_range": 14,
             "cg_call_fn": 28,
             "cg_call_shared": 744,
             "cg_split_by_value": 1,
             "classmerge_round1_merge": 1,
             "codegen_kernel": 1,
-            "gather_in_range": 336,
+            "gather_in_range": 512,
             "scalar_codegen": 1,
             "share_subtrees": 540
           },
@@ -239,12 +240,13 @@
         "lowering": {
           "counts": {
             "affine": 2,
+            "call_subscripts_in_range": 8,
             "cg_call_fn": 22,
             "cg_call_shared": 402,
             "cg_split_by_value": 1,
             "classmerge_round1_merge": 1,
             "codegen_kernel": 1,
-            "gather_in_range": 180,
+            "gather_in_range": 276,
             "scalar_codegen": 1,
             "share_subtrees": 316
           },

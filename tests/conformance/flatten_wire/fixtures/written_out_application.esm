@@ -5,7 +5,7 @@
     "authors": [
       "EarthSciAST test suite"
     ],
-    "description": "Calls that flattening writes out as their expansion, because no one spelling of an argument serves every place the body puts it: `lev` is an array and the index set it is over, and `q` is a scalar and a loop symbol of `counted`. Whether such a call is elementwise is decided as on the reference (esm-spec §9.6.11). An array the definition itself computes over an argument it reads whole makes no application elementwise, so the calls from `whole` to `loop_symbol`, the derivative and the initial condition of `u` stay as written. `own_array`, `total`, `nested_total` and `array_argument` read an array argument in a value position, and `beside_application` stands beside a call that does, so they are lifted."
+    "description": "Calls that flattening writes out as their expansion, because no one spelling of an argument serves every place the body puts it: `lev` is an array and the index set it is over, and `q` is a scalar and the name that `counted` gives a loop by its parameter `p`. Whether such a call is elementwise is decided as on the reference (esm-spec §9.6.11). An array the definition itself computes over an argument it reads whole makes no application elementwise, so the calls from `whole` to `loop_symbol`, the derivative and the initial condition of `u` stay as written. `own_array`, `total`, `nested_total` and `array_argument` read an array argument in a value position, and `beside_application` stands beside a call that does, so they are lifted."
   },
   "index_sets": {
     "lev": {
@@ -94,11 +94,29 @@
                   "args": [],
                   "output_idx": [],
                   "ranges": {
-                    "q": {
+                    "m": {
                       "from": "lev"
                     }
                   },
-                  "expr": "p"
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [
+                          "p"
+                        ],
+                        "ranges": {
+                          "q": {
+                            "from": "lev"
+                          }
+                        },
+                        "expr": "p"
+                      },
+                      "m"
+                    ]
+                  }
                 }
               ]
             }

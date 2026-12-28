@@ -80,6 +80,17 @@ export function inLeftHandFrame<E extends Expr>(lhs: Expr, rhs: E): E {
 }
 
 /**
+ * Undo {@link inLeftHandFrame}: the value at one cell that `lhs` writes, whose
+ * arrays align with those cells (esm-spec §6.3.1).
+ */
+export function atLeftHandCell<E extends Expr>(lhs: Expr, rhs: E): E {
+  if (!isExprNode(lhs) || !isExprNode(rhs) || lhs.op !== 'faq' || rhs.expr === undefined) return rhs
+  const { output_idx, ranges } = lhs
+  const frame = { op: 'faq', args: [], output_idx, ranges, expr: 0 } as Expr
+  return deepEqualExpr(frame, { ...rhs, expr: 0 }) ? (rhs.expr as E) : rhs
+}
+
+/**
  * Extract all variable references from an expression.
  *
  * Routes through {@link forEachChild} — the ONE walker — so every

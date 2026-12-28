@@ -3,6 +3,8 @@ package esm
 import (
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,14 +275,14 @@ func recurrenceFindingVariable(eq Equation) string {
 }
 
 // arrayShapedUnknowns is the set of variables a causal self-reference can
-// define: those carrying a non-empty declared `shape`. A scalar cannot be swept
+// define, each with its non-empty declared `shape`. A scalar cannot be swept
 // cell by cell, so a scalar self-mention is an ordinary cycle and is left to the
 // ordinary cycle diagnostics.
-func arrayShapedUnknowns(model *Model) map[string]bool {
-	out := make(map[string]bool)
+func arrayShapedUnknowns(model *Model) map[string][]string {
+	out := make(map[string][]string)
 	for name, variable := range model.Variables {
-		if len(variable.Dims()) > 0 {
-			out[name] = true
+		if dims := variable.Dims(); len(dims) > 0 {
+			out[name] = dims
 		}
 	}
 	return out
@@ -291,7 +293,7 @@ func arrayShapedUnknowns(model *Model) map[string]bool {
 // to drop the self-edge `V -> V` (see dae.go). An equation that mentions its own
 // LHS in any OTHER way (a bare read, a scalar cycle, a malformed self-read)
 // reports false, so it keeps whatever diagnostic it had before.
-func isWellFoundedRecurrence(eq Equation, file *ESMFile, arrayShaped map[string]bool) bool {
+func isWellFoundedRecurrence(eq Equation, file *ESMFile, arrayShaped map[string][]string) bool {
 	isRecurrence, finding := analyzeRecurrenceEquation(eq, file, arrayShaped)
 	return isRecurrence && finding == nil
 }
@@ -319,13 +321,13 @@ func isWellFoundedRecurrence(eq Equation, file *ESMFile, arrayShaped map[string]
 //
 // It shares analyzeRecurrenceEquation with the validator deliberately, so the
 // candidacy predicate and the well-foundedness check cannot drift apart.
-func isRecurrenceCandidate(eq Equation, file *ESMFile, arrayShaped map[string]bool) bool {
+func isRecurrenceCandidate(eq Equation, file *ESMFile, arrayShaped map[string][]string) bool {
 	candidate, _ := analyzeRecurrenceEquation(eq, file, arrayShaped)
 	return candidate
 }
 
 // recurrenceCandidateVars is the set of variables a model defines by a
-// recurrence candidate — the names whose self-edge `V -> V` an existing check
+// recurrence candidate, or by elements that read earlier ones — the names whose self-edge `V -> V` an existing check
 // must drop.
 func recurrenceCandidateVars(model *Model, file *ESMFile) map[string]bool {
 	if model == nil {
@@ -335,21 +337,55 @@ func recurrenceCandidateVars(model *Model, file *ESMFile) map[string]bool {
 	if len(arrayShaped) == 0 {
 		return nil
 	}
-	var out map[string]bool
+	out := make(map[string]bool)
+	// Whether each array with an element that reads the array reads only earlier
+	// cells there.
+	elements := make(map[string]bool)
 	for _, eq := range model.Equations {
+		if name, earlier, reads := elementSelfReads(eq, file, arrayShaped); reads {
+			before, seen := elements[name]
+			elements[name] = earlier && (before || !seen)
+			continue
+		}
 		if !isRecurrenceCandidate(eq, file, arrayShaped) {
 			continue
 		}
-		name, _, _, ok := recurrenceLHSTarget(eq.LHS)
-		if !ok {
-			continue
+		if name, _, _, ok := recurrenceLHSTarget(eq.LHS); ok {
+			out[name] = true
 		}
-		if out == nil {
-			out = make(map[string]bool)
+	}
+	for name, earlier := range elements {
+		if earlier {
+			out[name] = true
 		}
-		out[name] = true
 	}
 	return out
+}
+
+// elementSelfReads reads an equation for one element of an array, `V[3] ~ …`, a
+// piece of a definition (esm-spec §6.3.1). reads is whether it reads V through
+// `index` and earlier whether every such read names a cell before the one
+// written. The recurrence check reports nothing for it, so a read that is not
+// earlier stays with the cycle checks.
+func elementSelfReads(eq Equation, file *ESMFile, arrayShaped map[string][]string) (name string, earlier, reads bool) {
+	node, ok := asExprNode(eq.LHS)
+	if !ok || node.Op != opIndex || len(node.Args) < 2 {
+		return "", false, false
+	}
+	name, _ = node.Args[0].(string)
+	if len(arrayShaped[name]) == 0 {
+		return "", false, false
+	}
+	var env []symBinding
+	var found []recurrenceSelfRead
+	bare := false
+	collectRecurrenceSelfReadsOf(eq.RHS, map[string]bool{name: true}, file, &env, false, &found, &bare)
+	axes := cellAxes(eq, nil, nil)
+	if len(found) == 0 || len(axes) == 0 {
+		return "", false, false
+	}
+	_, _, finding := checkRecurrenceReadsGroup("", name, axes, nil, found)
+	return name, finding == nil && !bare, true
 }
 
 // analyzeRecurrenceEquation decides whether eq is a recurrence definition and,
@@ -358,7 +394,7 @@ func recurrenceCandidateVars(model *Model, file *ESMFile) map[string]bool {
 // Returns (false, nil) for every equation in every document that does not use
 // the construct — including one whose RHS mentions its LHS without a single
 // `index(V, …)` read, which is an ordinary self-cycle rather than a recurrence.
-func analyzeRecurrenceEquation(eq Equation, file *ESMFile, arrayShaped map[string]bool) (bool, *recurrenceFinding) {
+func analyzeRecurrenceEquation(eq Equation, file *ESMFile, arrayShaped map[string][]string) (bool, *recurrenceFinding) {
 	candidate, finding, _ := analyzeRecurrenceEquationIn("", eq, file, arrayShaped, nil)
 	return candidate, finding
 }
@@ -370,9 +406,9 @@ func analyzeRecurrenceEquation(eq Equation, file *ESMFile, arrayShaped map[strin
 // range as the validator resolves it, and the recurrence axis — which every
 // member of a group must share; empty when the equation is no well-founded
 // recurrence. modelName qualifies the names in a finding's message.
-func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, arrayShaped map[string]bool, group map[string]bool) (bool, *recurrenceFinding, string) {
+func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, arrayShaped map[string][]string, group map[string]bool) (bool, *recurrenceFinding, string) {
 	varName, lhsIdx, lhsIdxPresent, ok := recurrenceLHSTarget(eq.LHS)
-	if !ok || !arrayShaped[varName] {
+	if !ok || len(arrayShaped[varName]) == 0 {
 		return false, nil, ""
 	}
 
@@ -444,7 +480,8 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 	}
 
 	frameEnv := aggregateRangeBounds(eq.RHS, file)
-	axis, sameCell, finding := checkRecurrenceReadsGroup(modelName, varName, frameSyms, frameEnv, reads)
+	axes := cellAxes(eq, frameSyms, arrayShaped[varName])
+	axis, sameCell, finding := checkRecurrenceReadsGroup(modelName, varName, axes, frameEnv, reads)
 	if finding != nil {
 		return true, finding, ""
 	}
@@ -461,7 +498,11 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 	if node, isNode := asExprNode(frameNode); isNode && node.Op == opAggregate {
 		ranges = node.Ranges
 	}
-	if bad := recurrenceRangeFinding(varName, shown, frameSyms, axis, ranges, file); bad != nil {
+	loop := ""
+	if axis >= 0 {
+		loop = axes[axis].loop
+	}
+	if bad := recurrenceRangeFinding(varName, shown, frameSyms, loop, ranges, lhsIdxPresent, file); bad != nil {
 		return true, bad, ""
 	}
 	parts := make([]string, 0, len(frameSyms))
@@ -477,10 +518,156 @@ func analyzeRecurrenceEquationIn(modelName string, eq Equation, file *ESMFile, a
 	return true, nil, fmt.Sprintf("%v|%v|%d|%s", frameSyms, parts, axis, strings.Join(sameCell, ","))
 }
 
+// cellAxis is one axis of the array a recurrence defines, in the terms of the
+// right-hand side: the cell being written is `symbol + shift` along it.
+type cellAxis struct {
+	symbol string
+	// loop is the output index of the equation's frame that writes the axis.
+	loop  string
+	shift int64
+	// shiftOK is false where the shift is not known.
+	shiftOK bool
+	// uneven records that the cell is no constant shift of the symbol.
+	uneven bool
+	// fixed marks an axis a literal subscript writes: the cell is shift itself,
+	// and symbol, which no index reads, is its text.
+	fixed bool
+}
+
+// cellAxes returns the axes of the array eq defines, in the array's own order,
+// given the output indices frameSyms of its frame and its declared shape.
+//
+// `faq{k}(w[k + 1]) ~ faq{i}(…)` writes cell `k + 1` from the element of the
+// right-hand side that aligns with it (esm-spec §4.3.4), and a self-read names a
+// cell of `w`: it is measured from the cell written, not from `k` or `i`. A
+// left-hand side that is a bare name, or whose subscripts are anything but
+// literals and its output indices shifted by integers, has its own output indices
+// for axes.
+func cellAxes(eq Equation, frameSyms, shape []string) []cellAxis {
+	own := make([]cellAxis, len(frameSyms))
+	for d, sym := range frameSyms {
+		own[d] = cellAxis{symbol: sym, loop: sym, shiftOK: true}
+	}
+	lhs, ok := asExprNode(eq.LHS)
+	if !ok {
+		return own
+	}
+	gather := lhs
+	if lhs.Op == opAggregate {
+		gather, ok = asExprNode(lhs.Expr)
+	}
+	if !ok || gather.Op != opIndex || len(gather.Args) == 0 {
+		return own
+	}
+	axes := make([]cellAxis, len(gather.Args)-1)
+	axisOf := make(map[string]int, len(frameSyms))
+	for d, sub := range gather.Args[1:] {
+		if at, literal := integerLiteral(sub); literal {
+			axes[d] = cellAxis{symbol: strconv.FormatInt(at, 10), shift: at, shiftOK: true, fixed: true}
+			continue
+		}
+		sym, offset, isShift := shiftedIndex(sub)
+		if _, used := axisOf[sym]; !isShift || used || !slices.Contains(frameSyms, sym) {
+			return own
+		}
+		axisOf[sym] = d
+		axes[d] = cellAxis{symbol: sym, loop: sym, shift: offset, shiftOK: true}
+	}
+	if len(axisOf) != len(frameSyms) {
+		return own
+	}
+	rhs, ok := asExprNode(eq.RHS)
+	if !ok || rhs.Op != opAggregate || len(rhs.OutputIdx) > len(frameSyms) {
+		return axes
+	}
+	// The index set each axis is over: its range's, else the declared one.
+	sets := make([]string, len(axes))
+	for d, a := range axes {
+		if a.fixed {
+			continue
+		}
+		sets[d] = rangeSetName(lhs.Ranges[a.loop])
+		if sets[d] == "" && len(shape) == len(axes) {
+			sets[d] = shape[d]
+		}
+	}
+	named, byName := producerIndexSets(rhs)
+	byName = byName && !hasRepeatedName(named)
+	for _, name := range named {
+		at := slices.Index(sets, name)
+		byName = byName && at >= 0 && !slices.Contains(sets[at+1:], name)
+	}
+	for p, raw := range rhs.OutputIdx {
+		sym, isSym := raw.(string)
+		if !isSym {
+			continue
+		}
+		d := axisOf[frameSyms[p]]
+		if byName {
+			d = slices.Index(sets, named[p])
+		}
+		axis := &axes[d]
+		axis.symbol = sym
+		written, read := lhs.Ranges[axis.loop], rhs.Ranges[sym]
+		if byName && rangeSetName(written) == "" {
+			axis.shift = 0 // both are the index set's own coordinate
+			continue
+		}
+		if reflect.DeepEqual(written, read) {
+			continue
+		}
+		from, step, okW := rangeFirstStep(written)
+		ownFrom, ownStep, okR := rangeFirstStep(read)
+		axis.shiftOK = okW && okR
+		if !axis.shiftOK {
+			continue
+		}
+		cell, fits := addInt64(from, axis.shift)
+		shift, fitsToo := subInt64(cell, ownFrom)
+		axis.shift = shift
+		axis.uneven = !fits || !fitsToo || (step != 0 && step != ownStep)
+	}
+	return axes
+}
+
+// rangeSetName is the index set a `{"from": X}` range names, or "".
+func rangeSetName(spec any) string {
+	ref, _ := spec.(map[string]any)
+	if _, ragged := ref["of"]; ragged {
+		return ""
+	}
+	name, _ := ref["from"].(string)
+	return name
+}
+
+// rangeFirstStep is the first index a range takes and its step, 0 for a range of
+// one index; ok is false when they are not literal.
+func rangeFirstStep(spec any) (first, step int64, ok bool) {
+	if rangeSetName(spec) != "" {
+		return 1, 1, true
+	}
+	r, isList := spec.([]any)
+	if !isList || (len(r) != 2 && len(r) != 3) {
+		return 0, 0, false
+	}
+	first, ok = asExactInt64(r[0])
+	step = 1
+	if ok && len(r) == 3 {
+		step, ok = asExactInt64(r[1])
+	}
+	if last, isInt := asExactInt64(r[len(r)-1]); isInt && max(last-first, first-last) < max(step, -step) {
+		step = 0
+	}
+	return first, step, ok
+}
+
 // recurrenceRangeFinding checks the declared ranges of a definition that folds
-// along frame axis axis (-1 for none): every output index declares a range, and
-// the recurrence axis is a unit-step ascending interval that starts at 1.
-func recurrenceRangeFinding(varName, shown string, frameSyms []string, axis int, ranges map[string]any, file *ESMFile) *recurrenceFinding {
+// along the output index loop ("" for none): every output index declares a
+// range, and the recurrence axis is a unit-step ascending interval that starts
+// at 1. That axis is the array's. With indexed, the ranges are those of an
+// indexed left-hand side, which may write some of its cells (esm-spec §6.3.1),
+// so a literal interval there is not the axis and is not judged.
+func recurrenceRangeFinding(varName, shown string, frameSyms []string, loop string, ranges map[string]any, indexed bool, file *ESMFile) *recurrenceFinding {
 	for _, sym := range frameSyms {
 		if ranges[sym] == nil {
 			return &recurrenceFinding{
@@ -492,21 +679,20 @@ func recurrenceRangeFinding(varName, shown string, frameSyms []string, axis int,
 			}
 		}
 	}
-	if axis < 0 {
+	if _, literal := ranges[loop].([]any); loop == "" || (indexed && literal) {
 		return nil
 	}
-	sym := frameSyms[axis]
-	defect := recurrenceAxisDefect(ranges[sym], file)
+	defect := recurrenceAxisDefect(ranges[loop], file)
 	if defect == "" {
 		return nil
 	}
 	return &recurrenceFinding{
 		code: codeRecurrenceNotWellfounded,
-		axis: sym,
+		axis: loop,
 		message: fmt.Sprintf("the recurrence axis '%s' of the definition of '%s' %s. A self-read "+
 			"`index(%s, …)` names a position of the array, counted from 1, so a recurrence folds "+
 			"along a range that takes 1, 2, 3, … in order (esm-spec §4.3.1.1).",
-			sym, shown, defect, varName),
+			loop, shown, defect, varName),
 	}
 }
 
@@ -551,17 +737,17 @@ func recurrenceAxisDefect(spec any, file *ESMFile) string {
 // written (esm-spec §4.3.1.2 rule 1), which are admitted here and checked for a
 // cycle by the group check. The axis is -1 when every causal read is such a
 // peer read.
-func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, frameEnv map[string]symBounds, reads []recurrenceSelfRead) (int, []string, *recurrenceFinding) {
+func checkRecurrenceReadsGroup(modelName, varName string, axes []cellAxis, frameEnv map[string]symBounds, reads []recurrenceSelfRead) (int, []string, *recurrenceFinding) {
 	shown := scopedName(modelName, varName)
 	var sameCell []string
 	axis := -1
 	for _, read := range reads {
-		if len(read.args) != len(frameSyms) {
+		if len(read.args) != len(axes) {
 			return -1, nil, &recurrenceFinding{
 				code: codeRecurrenceNotWellfounded,
 				message: fmt.Sprintf("a causal self-read of '%s' supplies %d indices but its frame "+
 					"has %d axes; every self-read indexes every axis (esm-spec §4.3.1.1).",
-					shown, len(read.args), len(frameSyms)),
+					shown, len(read.args), len(axes)),
 			}
 		}
 
@@ -580,9 +766,9 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 		// self-read need not be; a PEER read must be (esm-spec §4.3.1.2).
 		proven := true
 		for d, arg := range read.args {
-			sym := frameSyms[d]
+			sym := axes[d].symbol
 			affine, ok := structuralAffineInSym(arg, sym, env)
-			if !ok {
+			if !ok || axes[d].uneven {
 				return -1, nil, &recurrenceFinding{
 					code: codeRecurrenceNotWellfounded,
 					message: fmt.Sprintf("index %d of a causal self-read of '%s' is not affine in "+
@@ -600,7 +786,8 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 			// The MANDATORY half of the proof: coefficient exactly 1. Without it
 			// the read names no position relative to the cell being written, so
 			// neither the axis nor the direction of the fold is decidable.
-			if affine.coef != 1 {
+			// The cell on a fixed axis is a literal, so there the coefficient is 0.
+			if affine.coef != 1 && (!axes[d].fixed || affine.coef != 0) {
 				return -1, nil, &recurrenceFinding{
 					code: codeRecurrenceNotWellfounded,
 					message: fmt.Sprintf("index %d of a causal self-read of '%s' carries its frame "+
@@ -615,7 +802,7 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 			// read at all, because the sweep has not published them. Rejecting here
 			// would make this validator prove less than the evaluator and refuse a
 			// document the evaluator accepts (esm-spec §4.3.1.1 "Admitted lag").
-			if !affine.konstOK {
+			if !affine.konstOK || !axes[d].shiftOK {
 				if lagged >= 0 {
 					return -1, nil, &recurrenceFinding{
 						code: codeRecurrenceNotWellfounded,
@@ -629,8 +816,9 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 				proven = false
 				continue
 			}
-			// lag = sym - arg, so the argument's bounds invert.
-			lagLo, lagHi := -affine.konst.hi, -affine.konst.lo
+			// lag = cell - arg, so the argument's bounds invert. One outside int64 is
+			// clamped, which keeps its sign.
+			lagLo, lagHi := subClamped(axes[d].shift, affine.konst.hi), subClamped(axes[d].shift, affine.konst.lo)
 			if lagLo == 0 && lagHi == 0 {
 				// Provably this axis's own cell: not the recurrence axis, and not a
 				// defect — every axis but one reads at the cell being written.
@@ -677,13 +865,13 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 		if readTarget(read, varName) != varName && !proven {
 			return -1, nil, &recurrenceFinding{
 				code: codeRecurrenceNotWellfounded,
-				axis: frameSyms[lagged],
+				axis: axes[lagged].symbol,
 				message: fmt.Sprintf("the read of '%s' in the definition of '%s' — a peer in its "+
 					"recurrence group — is not provably strictly earlier on axis '%s'. A read of a "+
 					"PEER must be strictly earlier for every value of its lag (esm-spec §4.3.1.2): "+
 					"unlike a self-read, whose same-cell values simply have not been published, a "+
 					"same-position read of another variable would make the result depend on which "+
-					"member is evaluated first.", scopedName(modelName, read.target), shown, frameSyms[lagged]),
+					"member is evaluated first.", scopedName(modelName, read.target), shown, axes[lagged].symbol),
 			}
 		}
 		switch {
@@ -694,10 +882,10 @@ func checkRecurrenceReadsGroup(modelName, varName string, frameSyms []string, fr
 		default:
 			return -1, nil, &recurrenceFinding{
 				code: codeRecurrenceNotWellfounded,
-				axis: frameSyms[lagged],
+				axis: axes[lagged].symbol,
 				message: fmt.Sprintf("the causal self-reads of '%s' disagree on the recurrence "+
 					"axis: one folds along '%s' and another along '%s'. A definition folds along "+
-					"exactly one axis (esm-spec §4.3.1.1).", shown, frameSyms[axis], frameSyms[lagged]),
+					"exactly one axis (esm-spec §4.3.1.1).", shown, axes[axis].symbol, axes[lagged].symbol),
 			}
 		}
 	}
@@ -1053,6 +1241,17 @@ func subInt64(a, b int64) (int64, bool) {
 	return d, true
 }
 
+// subClamped is a - b, held to the ends of int64.
+func subClamped(a, b int64) int64 {
+	if d, ok := subInt64(a, b); ok {
+		return d
+	}
+	if b > 0 {
+		return math.MinInt64
+	}
+	return math.MaxInt64
+}
+
 func mulInt64(a, b int64) (int64, bool) {
 	if a == 0 || b == 0 {
 		return 0, true
@@ -1284,7 +1483,7 @@ func recurrenceGroups(model *Model, file *ESMFile) []map[string]bool {
 		}
 		ok := true
 		for u := range comp {
-			if !arrayShaped[u] {
+			if len(arrayShaped[u]) == 0 {
 				ok = false
 				break
 			}
