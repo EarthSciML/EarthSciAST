@@ -1,0 +1,137 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "operator_subsystem",
+    "description": "The intermediate is declared in a subsystem of the operator model.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "b"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "Limiter.ratio"
+            ]
+          }
+        }
+      ],
+      "subsystems": {
+        "Limiter": {
+          "variables": {
+            "half": {
+              "type": "parameter",
+              "units": "1/s",
+              "default": 0.25
+            },
+            "ratio": {
+              "type": "unknown",
+              "units": "1/s"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "ratio",
+              "rhs": {
+                "op": "*",
+                "args": [
+                  "half",
+                  "_var"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

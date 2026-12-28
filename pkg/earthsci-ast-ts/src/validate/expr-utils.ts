@@ -18,6 +18,7 @@ import type {
   Expression,
   SubsystemRef,
 } from '../types.js'
+import { instanceDeclaration } from './placeholder-instances.js'
 
 /**
  * Narrow a `models` / `subsystems` map value to an inline Model.
@@ -377,6 +378,10 @@ export function resolveScopedTarget(
 
   // Try to find in models
   if (esmFile.models && esmFile.models[systemName]) {
+    // An instance of an operator model's intermediate (esm-spec §6.4) stands in
+    // a scope that no `subsystems` map holds, with the authored declaration.
+    if (instanceDeclaration(reference, esmFile) !== undefined) return { base: 'models' }
+
     let current: Model | SubsystemRef = esmFile.models[systemName]
 
     // Navigate through subsystems (unresolved refs carry none, so navigation

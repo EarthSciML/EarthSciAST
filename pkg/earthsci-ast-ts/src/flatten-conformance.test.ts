@@ -276,9 +276,10 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // whose axis renames reach a component mounted inside them, plus an
     // application that expands to a bare name in a subsystem, three whose dropped
     // argument has an axis the result does not, a transform into a subsystem, the
-    // calls that may be passed to a definition, and the arguments that share a
-    // name with a loop of one.
-    expect(corpus.cases.length).toBe(156)
+    // calls that may be passed to a definition, the arguments that share a name
+    // with a loop of one, and seventeen cases for the intermediate equations
+    // of an operator model.
+    expect(corpus.cases.length).toBe(173)
     // template_import_lib, couple_multiplicative_no_tendency,
     // couple_additive_no_tendency (an observed target),
     // couple_additive_unknown_no_tendency (an unknown with no equation),

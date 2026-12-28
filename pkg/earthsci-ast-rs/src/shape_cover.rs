@@ -614,8 +614,8 @@ fn repeated_operand(
 /// The extents of an array that names no axes and is computed by `node` itself:
 /// a literal, a `reshape` or `makearray` result, an aggregation placed by
 /// position ([`interval_extents`]), or a `transpose` or `concat` of arrays of
-/// known extents, a variable's from the index sets `shapes` gives it. `None` for
-/// anything else.
+/// known extents, a variable's from the index sets `shapes` gives it
+/// ([`operand_shapes`]). `None` for anything else.
 pub(crate) fn unnamed_extents(
     node: &ExpressionNode,
     axes: &[String],
@@ -684,7 +684,7 @@ impl Operands<'_> {
     fn over(&self, sets: &[String]) -> Option<Known> {
         let extents = sets.iter().map(|s| (self.set_size)(s));
         let extents: Vec<i64> = extents.collect::<Option<_>>()?;
-        (!extents.is_empty()).then(|| Known {
+        Some(Known {
             extents,
             sets: sets.to_vec(),
         })
@@ -730,6 +730,84 @@ impl Operands<'_> {
             _ => broadcast(args),
         }
     }
+}
+
+/// `shapes`, the index sets of the shaped variables of `model`, with an empty
+/// entry for each variable without a declared shape that is known to be a
+/// scalar: time, a parameter that no data source feeds and whose default is no array,
+/// an unknown integrated as a whole, and one whose definition gives a scalar. Any
+/// other stays out: its extents are not known (esm-spec §4.3.4). None is added
+/// when nothing in `model` joins or transposes arrays, which is all these are
+/// read for.
+pub(crate) fn operand_shapes(
+    model: &crate::Model,
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    mut shapes: HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    fn rearranges(e: &Expr, seen: &mut HashSet<*const ExpressionNode>) -> bool {
+        let Expr::Operator(node) = e else {
+            return false;
+        };
+        matches!(node.op.as_str(), "transpose" | "concat")
+            || (seen.insert(Arc::as_ptr(node)) && node.any_child(&mut |c| rearranges(c, seen)))
+    }
+    let mut seen = HashSet::new();
+    if !(model.equations.iter()).any(|eq| rearranges(&eq.rhs, &mut seen)) {
+        return shapes;
+    }
+    let scalar = |var: &crate::types::ModelVariable| match &var.shape {
+        Some(shape) => shape.is_empty(),
+        None => {
+            var.var_type == crate::types::VariableType::Parameter
+                && !matches!(var.default, Some(crate::types::InlineValue::Array(_)))
+                && !crate::simulate_array::is_data_fed_unshaped(var)
+        }
+    };
+    let mut known: Vec<&String> = (model.variables.iter())
+        .filter_map(|(name, var)| scalar(var).then_some(name))
+        .collect();
+    let mut definitions: Vec<(&String, &Expr)> = Vec::new();
+    for eq in &model.equations {
+        match &eq.lhs {
+            Expr::Variable(name) => definitions.push((name, &eq.rhs)),
+            Expr::Operator(d) if d.op == "D" => {
+                if let Some(Expr::Variable(name)) = d.args.first() {
+                    known.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    for name in known {
+        shapes.entry(name.clone()).or_default();
+    }
+    shapes.entry("t".to_string()).or_default();
+    definitions.retain(|(name, _)| !shapes.contains_key(*name));
+    let defined: HashMap<&str, usize> = (definitions.iter().enumerate())
+        .map(|(i, (name, _))| (name.as_str(), i))
+        .collect();
+    let reads: Vec<Vec<usize>> = (definitions.iter())
+        .map(|(_, rhs)| {
+            (crate::binders::free_names(rhs, crate::binders::Binders::SCOPE).iter())
+                .filter_map(|name| defined.get(name.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    for i in crate::structural::dependency_first_order(&reads) {
+        let (name, rhs) = definitions[i];
+        let mut operands = Operands {
+            set_size,
+            shapes: &shapes,
+            read: HashMap::new(),
+        };
+        if operands
+            .of(rhs)
+            .is_some_and(|known| known.extents.is_empty())
+        {
+            shapes.insert(name.clone(), Vec::new());
+        }
+    }
+    shapes
 }
 
 fn transposed(args: &[Known], perm: Option<&[i64]>) -> Option<Known> {

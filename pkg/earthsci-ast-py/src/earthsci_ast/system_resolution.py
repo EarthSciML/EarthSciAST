@@ -553,14 +553,14 @@ def _refuse_unalignable_arrays(
     shape: tuple[int, ...] | None,
     index_sets: dict[str, Any],
     sizes: dict[str, int],
-    var_axes: dict[str, tuple[str, ...]],
+    operands: Mapping[str, Sequence[str]],
 ) -> None:
     """Refuse an equation for ``name`` whose right-hand side is, or combines
     elementwise, an anonymous array that does not fit the cells it writes."""
     extents = written_extents(lhs, shape, index_sets)
     if extents is None:
         return
-    mismatch = anonymous_extent_mismatch(name, extents, rhs, sizes, var_axes)
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, sizes, operands)
     if mismatch is not None:
         raise SimulationError(mismatch)
 
@@ -1582,6 +1582,7 @@ def _align_named_operands(
     ordered_observed: list[tuple[str, Expr]],
     var_axes: dict[str, tuple[str, ...]],
     sizes: dict[str, int],
+    operands: Mapping[str, Sequence[str]],
 ) -> tuple[list[FlattenedEquation], list[tuple[str, Expr]]]:
     """Put every named array-level operand into its result's index-set frame.
 
@@ -1602,6 +1603,7 @@ def _align_named_operands(
 
     An ``faq``-LHS equation is deliberately NOT rewritten: it already
     states its own index frame explicitly via ``output_idx``/``ranges``.
+    ``operands`` is :func:`~.shape_cover.operand_shapes`.
     """
     if not var_axes:
         return driver_equations, ordered_observed
@@ -1609,7 +1611,8 @@ def _align_named_operands(
     for name, rhs in ordered_observed:
         _refuse_unalignable_operand(name, rhs, var_axes)
     ordered_observed = [
-        (name, _repeat_singletons(rhs, var_axes.get(name))) for name, rhs in ordered_observed
+        (name, _repeat_singletons(rhs, var_axes.get(name), sizes, operands))
+        for name, rhs in ordered_observed
     ]
     aligned_observed = [
         (name, align_expression(rhs, var_axes.get(name), var_axes, sizes))
@@ -1630,19 +1633,28 @@ def _align_named_operands(
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
         new_rhs = eq.rhs
         if target:
-            new_rhs = align_expression(_repeat_singletons(eq.rhs, target), target, var_axes, sizes)
+            new_rhs = align_expression(
+                _repeat_singletons(eq.rhs, target, sizes, operands), target, var_axes, sizes
+            )
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
 
 
-def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
+def _repeat_singletons(
+    rhs: Expr,
+    axes: tuple[str, ...] | None,
+    sizes: dict[str, int],
+    operands: Mapping[str, Sequence[str]],
+) -> Expr:
     """``rhs`` with each singleton output index of an aggregation on its value
     path repeated along the result's axis (esm-spec §4.3.1), and an array without
     named axes along the trailing axes it leaves out (§4.3.4 rule 2)."""
     if not axes:
         return rhs
-    whole = with_trailing_axes(rhs, len(axes)) if isinstance(rhs, ExprNode) else rhs
-    return place_in_frame(whole, list(axes), by_name=False)
+    whole = rhs
+    if isinstance(rhs, ExprNode):
+        whole = with_trailing_axes(rhs, len(axes), sizes, operands)
+    return place_in_frame(whole, list(axes), by_name=False, sizes=sizes, shapes=operands)
 
 
 def _refuse_unalignable_operand(

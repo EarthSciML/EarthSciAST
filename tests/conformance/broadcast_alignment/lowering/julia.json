@@ -885,6 +885,40 @@
         ]
       }
     ],
+    "split_definition_many_interleaved": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 17,
+            "simplification": 1,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed SplitDefinitionManyInterleaved.computed: output_compiled",
+            "observed SplitDefinitionManyInterleaved.four: output_compiled",
+            "observed SplitDefinitionManyInterleaved.literal: output_compiled",
+            "observed SplitDefinitionManyInterleaved.mixed: output_compiled",
+            "observed SplitDefinitionManyInterleaved.swept: output_compiled",
+            "observed SplitDefinitionManyInterleaved.swept: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 12,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 5,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_offset_first": [
       {
         "lowering": {
@@ -1127,6 +1161,64 @@
             "n_mat_levels": 2,
             "n_recurrence_sweeps": 4,
             "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_scalar_joined": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "SplitDefinitionScalarJoined.a"
+            ]
+          },
+          "passes": {
+            "interning": 2
+          },
+          "rules": [
+            "observed SplitDefinitionScalarJoined.piece: output_compiled",
+            "observed SplitDefinitionScalarJoined.whole: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_scalar_operand": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "SplitDefinitionScalarOperand.a",
+              "SplitDefinitionScalarOperand.a0"
+            ]
+          },
+          "passes": {
+            "interning": 8
+          },
+          "rules": [
+            "observed SplitDefinitionScalarOperand.declared: output_compiled",
+            "observed SplitDefinitionScalarOperand.defined: output_compiled",
+            "observed SplitDefinitionScalarOperand.doubled: output_compiled",
+            "observed SplitDefinitionScalarOperand.joined: output_compiled",
+            "observed SplitDefinitionScalarOperand.parameter: output_compiled",
+            "observed SplitDefinitionScalarOperand.reduced: output_compiled",
+            "observed SplitDefinitionScalarOperand.turned: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 12
           }
         },
         "tests": [
@@ -1435,6 +1527,75 @@
             "n_acc_kernels": 6,
             "n_classmerge_blocked": 4,
             "n_classmerge_in": 7,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "whole_rhs_scalar_operand": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "WholeRhsScalarOperand.a"
+            ]
+          },
+          "passes": {
+            "interning": 11
+          },
+          "rules": [
+            "observed WholeRhsScalarOperand.aligned: output_compiled",
+            "observed WholeRhsScalarOperand.operand: output_compiled",
+            "observed WholeRhsScalarOperand.spread: output_compiled",
+            "observed WholeRhsScalarOperand.turned: output_compiled",
+            "observed WholeRhsScalarOperand.whole: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "whole_rhs_scalar_operand_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "array_contraction_codegen": 5,
+            "scalar_codegen": 1
+          },
+          "kernels": {},
+          "parameters": {
+            "numeric": [
+              "WholeRhsScalarOperandDerivative.a"
+            ]
+          },
+          "passes": {
+            "interning": 16,
+            "taken_branch": 10
+          },
+          "rules": [
+            "equation D(WholeRhsScalarOperandDerivative.beside)[_p0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.indexed)[k=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.operand)[_lp0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.spread)[_lp0=4,_lp1=2]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(WholeRhsScalarOperandDerivative.whole)[_lp0=4]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation WholeRhsScalarOperandDerivative.s: scalar_codegen",
+            "equation ic(WholeRhsScalarOperandDerivative.beside): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.indexed): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.operand): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.spread): setup_constant",
+            "equation ic(WholeRhsScalarOperandDerivative.whole): setup_constant"
+          ],
+          "structure": {
+            "n_array_contractions": 5,
             "n_scalar_entries": 1
           }
         },

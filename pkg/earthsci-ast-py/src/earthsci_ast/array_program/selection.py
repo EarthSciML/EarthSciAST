@@ -43,7 +43,7 @@ def select_terms(
                 f"`writes` leaves '{name}' out",
                 variable=name,
             )
-    resolved = resolve_driver_equations(kept, prepared.var_axes, prepared.flat)
+    resolved = resolve_driver_equations(kept, prepared.var_axes, prepared.operands, prepared.flat)
     return replace(prepared, source_equations=kept, driver_equations=resolved)
 
 

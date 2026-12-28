@@ -163,10 +163,11 @@ function _normalize_indexed_observed_lhs(
     observed_here = Set{String}(observed_unknowns(model))
     shapes(name) = _declared_axes(model.variables, name)
     sets = something(index_sets, Dict{String, IndexSet}())
+    operands = _operand_shapes(eqs, model, sets, derived_extents)
     eqs = _combine_piecewise_definitions(
-        eqs, setdiff(observed_here, vi_vars), keys(model.variables), shapes, sets, derived_extents
+        eqs, setdiff(observed_here, vi_vars), keys(model.variables), shapes, operands, sets, derived_extents
     )
-    eqs = _read_derivatives_at_cells(eqs, keys(model.variables), shapes, sets, derived_extents)
+    eqs = _read_derivatives_at_cells(eqs, keys(model.variables), shapes, operands, sets, derived_extents)
     out = nothing
     for (i, eq) in enumerate(eqs)
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"
@@ -181,7 +182,7 @@ function _normalize_indexed_observed_lhs(
             push!(out, rewritten)
         end
     end
-    return _spread_whole_array_rhs(something(out, eqs), shapes, sets, derived_extents)
+    return _spread_whole_array_rhs(something(out, eqs), shapes, operands, sets, derived_extents)
 end
 
 # An indexed observed definition covers the entire declared array. Compare
