@@ -117,7 +117,7 @@ export const NO_LOOPS: LoopSymbols = new Set()
  * "Shadowing"). A `ranges` key is no substitution site (§9.6.1), so in the body
  * `bv` views one spelled as a parameter does not bind that parameter.
  */
-function namesBoundIn(
+export function namesBoundIn(
   node: Record<string, unknown>,
   bound: LoopSymbols,
   bv: BodyView | undefined,

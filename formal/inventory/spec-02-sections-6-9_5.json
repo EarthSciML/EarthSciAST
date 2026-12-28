@@ -148,6 +148,15 @@
       "note": "The placeholder _var is never reported as undefined_variable or event_var_undeclared wherever an ODE state is legal."
     },
     {
+      "id": "spec.6.4.instance-scoped-ref",
+      "section": "6.4",
+      "quote": "A scoped reference may give an instance's full name. The walk of §4.6 then goes from B through the instance scope to the path within B; `validate()` MUST NOT report such a reference as unresolved, and flatten resolves it, for a reference in a coupling entry, in another component, in a test, and in B itself, wherever the `operator_compose` entry stands in `coupling`.",
+      "class": "semantic",
+      "phase": 5,
+      "area": "coupling",
+      "note": "A fully qualified operator intermediate resolves through its per-state instance scope regardless of coupling entry order."
+    },
+    {
       "id": "spec.6.6.tests-dropped-at-mount",
       "section": "6.6",
       "quote": "the mounted component's `tests` array MUST be **dropped at load**: it is not part of the mounting document, and a runner whose test target is that document MUST NOT run it.",

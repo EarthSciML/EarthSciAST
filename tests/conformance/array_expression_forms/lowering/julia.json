@@ -672,6 +672,56 @@
         ]
       }
     ],
+    "index_of_cell_value": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 6,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 4,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 4,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 5
+          },
+          "kernels": {
+            "box of rank 1": 1,
+            "listed cells: const box x2": 1,
+            "listed cells: const box x2, state table x1": 1,
+            "listed cells: const box x3": 1,
+            "listed cells: state table x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IndexOfCellValue.nb",
+              "IndexOfCellValue.x"
+            ]
+          },
+          "passes": {
+            "class_merge": 9,
+            "interning": 10,
+            "taken_branch": 1
+          },
+          "rules": [
+            "equation D(IndexOfCellValue.at_fixed)[_lp0=3]: affine",
+            "equation D(IndexOfCellValue.at_neighbour)[_lp0=3]: affine",
+            "equation D(IndexOfCellValue.by_branch)[_lp0=3]: affine",
+            "equation D(IndexOfCellValue.by_operator)[_lp0=3]: affine",
+            "equation D(IndexOfCellValue.u)[_lp0=3]: affine",
+            "equation D(IndexOfCellValue.with_state)[_lp0=3]: affine",
+            "equation ic(IndexOfCellValue.u): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_cse_slots": 2,
+            "n_acc_kernels": 5,
+            "n_classmerge_in": 14
+          }
+        },
+        "tests": [
+          "elements"
+        ]
+      }
+    ],
     "left_hand_loop_symbol_unknown": [
       {
         "lowering": {

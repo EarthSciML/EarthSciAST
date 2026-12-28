@@ -415,6 +415,39 @@ CASES: list[tuple[str, str, str]] = [
         "operator_declared_after_owner_compose",
         "coupling/operator_declared_after_owner_compose.esm",
     ),
+    # --- operator_compose: an operator model's intermediate equations --------
+    # An observed unknown that depends on `_var` exists once per matched state,
+    # in the scope of that state (esm-spec §6.4, "Intermediate equations"). The
+    # manifest beside these fixtures pins the names and the equations; here also
+    # the metadata, the order of every map and the provenance of each term.
+    # Not here: `require_match_satisfied` and `no_partial_merge_warning`, which
+    # differ from `several_states` in what flatten reports only.
+    *[
+        (
+            "placeholder_instances",
+            f"placeholder_instances_{name}",
+            f"conformance/placeholder_instances/fixtures/{name}.esm",
+        )
+        for name in (
+            "one_state",
+            "several_states",
+            "arrayed",
+            "operator_subsystem",
+            "state_in_subsystem",
+            "read_by_full_name",
+            "authored_name_one_state",
+            "translate_beside",
+            "bare_name_not_matched",
+            "own_state_one_state",
+            "through_reference",
+            "state_merged_away_after",
+            "state_merged_away_before",
+            "bare_name_other_entry_after",
+            "bare_name_other_entry_before",
+            "intermediate_named_like_the_state",
+            "species_without_an_equation",
+        )
+    ],
     # --- reaction system: species -> derived ODEs, initial values ------------
     (
         "reaction_system",
@@ -605,6 +638,13 @@ CASES: list[tuple[str, str, str]] = [
         "captured_free_name",
         "captured_free_name_caller_loop",
         "conformance/expression_templates/captured_free_name/caller_loop.esm",
+    ),
+    # Arguments with the name of a loop of the called body that no loop captures
+    # (esm-spec §9.6.3 constraint 5).
+    (
+        "captured_argument",
+        "captured_argument_legal_arguments",
+        "conformance/expression_templates/captured_argument/legal_arguments.esm",
     ),
     # Calls passed for operands and dense bounds (esm-spec §9.6.3 constraint 5).
     (

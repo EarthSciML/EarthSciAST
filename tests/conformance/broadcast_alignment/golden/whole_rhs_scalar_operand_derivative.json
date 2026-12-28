@@ -1,0 +1,151 @@
+{
+  "fixture": "whole_rhs_scalar_operand_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "whole[1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "whole[2]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "whole[3]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "whole[4]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "operand[1]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "operand[2]",
+      "actual": 39.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "operand[3]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "operand[4]",
+      "actual": 7.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "spread[1,1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "spread[1,2]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "spread[2,1]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "spread[2,2]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "spread[3,1]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "spread[3,2]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "spread[4,1]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "spread[4,2]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "indexed[1]",
+      "actual": 9.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "indexed[2]",
+      "actual": 19.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "indexed[3]",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "indexed[4]",
+      "actual": 3.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "beside[1]",
+      "actual": 109.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "beside[2]",
+      "actual": 219.99999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "beside[3]",
+      "actual": 302.9999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "beside[4]",
+      "actual": 403.99999999999994
+    }
+  ]
+}

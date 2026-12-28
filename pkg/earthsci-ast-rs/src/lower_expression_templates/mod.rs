@@ -43,6 +43,7 @@ pub type ExpressionTemplateError = crate::diagnostic::DiagnosticError;
 use crate::diagnostic::{codes, err};
 
 mod called_bodies;
+mod captured_arguments;
 mod emit;
 mod expand;
 mod instances;

@@ -34,7 +34,7 @@
         "in_and_out": {
           "type": "unknown",
           "units": "1",
-          "description": "The argument i is the loop index in the sum, and the parameter beside it: 1+4+9 + 2"
+          "description": "The argument i is the parameter beside a sum whose loop has the same name: 1+4+9 + 2"
         },
         "free": {
           "type": "unknown",
@@ -49,7 +49,7 @@
         "passed_into_loop": {
           "type": "unknown",
           "units": "1",
-          "description": "A second definition that reads its argument only inside the loop of the first: 2 * (1+4+9)"
+          "description": "A second definition that reads its argument only inside the loop of the first: 2 * 3*(1+2+3)"
         },
         "over_set": {
           "type": "unknown",
@@ -95,7 +95,7 @@
           "rhs": {
             "op": "twice_squares",
             "args": [
-              "i"
+              "y"
             ]
           }
         },
@@ -138,7 +138,7 @@
                 "expr": {
                   "op": "*",
                   "args": [
-                    "p",
+                    "i",
                     "i"
                   ]
                 }

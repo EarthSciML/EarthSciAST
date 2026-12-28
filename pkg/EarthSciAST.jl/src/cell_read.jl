@@ -409,12 +409,12 @@ _is_array_node(e::ASTExpr) = e isa OpExpr && (
         (e.op == "const" && _assembled_extents(e) !== nothing)
 )
 
-# The static extents of an array node, or `nothing`. `shapes` gives the index sets a
-# variable is declared over, `nothing` for none.
-function _array_node_extents(e::OpExpr, shapes, index_sets, derived_extents)
+# The static extents of an array node, or `nothing`. `operands` gives the axes of a
+# variable (`_operand_shapes`).
+function _array_node_extents(e::OpExpr, operands, index_sets, derived_extents)
     _is_array_faq(e) && return _cell_faq_shape(e, index_sets, derived_extents)
     if e.op in ("transpose", "concat")
-        known = _operand_extents(e, shapes, index_sets, derived_extents, IdDict{OpExpr, Union{Nothing, _KnownExtents}}())
+        known = _operand_extents(e, operands, index_sets, derived_extents, IdDict{OpExpr, Union{Nothing, _KnownExtents}}())
         return known === nothing ? nothing : known.extents
     end
     e.op == "reshape" || return _assembled_extents(e)
@@ -432,14 +432,14 @@ const _KnownExtents = @NamedTuple{extents::Vector{Int}, sets::Vector{String}}
 # The extents of `e`, an operand of a `transpose` or `concat` (esm-spec §4.3.5) or one
 # itself, `nothing` where they are not known here or do not fit together. A shared node
 # is read once.
-function _operand_extents(e::ASTExpr, shapes, index_sets, derived_extents, memo)
+function _operand_extents(e::ASTExpr, operands, index_sets, derived_extents, memo)
     known(extents, sets = String[]) = extents === nothing ? nothing : _KnownExtents((extents, sets))
     function over(sets)
         ranges = [_cell_static_range(IndexSetRef(String(s)), index_sets, derived_extents) for s in sets]
-        return isempty(sets) || any(isnothing, ranges) ? nothing : known(Int[length(r) for r in ranges], String.(sets))
+        return any(isnothing, ranges) ? nothing : known(Int[length(r) for r in ranges], String.(sets))
     end
     if e isa VarExpr
-        sets = shapes(e.name)
+        sets = operands(e.name)
         return sets === nothing ? nothing : over(sets)
     end
     e isa OpExpr || return known(Int[])
@@ -451,10 +451,10 @@ function _operand_extents(e::ASTExpr, shapes, index_sets, derived_extents, memo)
         end
         e.op == "const" && !(e.value isa AbstractArray) && return known(Int[])
         combines = e.op in ("transpose", "concat") || _is_elementwise_node(e)
-        (combines || e.op == "index") || return known(_array_node_extents(e, shapes, index_sets, derived_extents))
+        (combines || e.op == "index") || return known(_array_node_extents(e, operands, index_sets, derived_extents))
         isempty(e.args) && return nothing
         read = combines ? e.args : view(e.args, 1:1)
-        args = [_operand_extents(a, shapes, index_sets, derived_extents, memo) for a in read]
+        args = [_operand_extents(a, operands, index_sets, derived_extents, memo) for a in read]
         any(isnothing, args) && return nothing
         e.op == "index" && return known(args[1].extents[length(e.args):end])
         if e.op == "transpose"
@@ -648,20 +648,20 @@ end
 # the array-equation lowering, and so has a top-level `faq` in the left-hand
 # side's frame; one in another frame is read at the cell.
 function _cell_read_rhs_producers(
-        lhs::OpExpr, rhs::ASTExpr, variables, index_sets, derived_extents
+        lhs::OpExpr, rhs::ASTExpr, variables, operands, index_sets, derived_extents
     )::ASTExpr
     _is_faq_op(lhs.op) || return rhs
     rhs isa OpExpr && rhs.op == "makearray" && return rhs
     if rhs isa OpExpr && _is_faq_op(rhs.op)
         return _is_array_producer(rhs) ?
-            _faq_rhs_at_cell(lhs, rhs, variables, index_sets, derived_extents) : rhs
+            _faq_rhs_at_cell(lhs, rhs, variables, operands, index_sets, derived_extents) : rhs
     end
     loops = _output_idx_strings(lhs)
     isempty(loops) && return rhs
     align = _cell_faq_align(lhs, loops)
     frame = _lhs_frame_align(lhs, loops, variables)
     function read(p)
-        r = _element_at_lhs_cell(lhs, loops, p, frame, variables, index_sets, derived_extents)
+        r = _element_at_lhs_cell(lhs, loops, p, frame, operands, index_sets, derived_extents)
         (r === p && _is_array_producer(p)) || return r
         return something(_nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents), p)
     end
@@ -734,7 +734,7 @@ end
 # cell, whatever either side calls its symbols and wherever its ranges start. Two
 # sides in one frame are kept as they are: evaluating the body under the left-hand
 # side's symbols is then the same.
-function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, derived_extents)::ASTExpr
+function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, operands, index_sets, derived_extents)::ASTExpr
     loops = _output_idx_strings(lhs)
     (isempty(loops) || lhs.ranges === nothing || rhs.ranges === nothing) && return rhs
     same_range(l) = _same_cell_range(
@@ -744,7 +744,7 @@ function _faq_rhs_at_cell(lhs::OpExpr, rhs::OpExpr, variables, index_sets, deriv
     sets = _producer_index_sets(rhs)
     one_frame = rhs.output_idx == lhs.output_idx && all(same_range, loops) &&
         (sets === nothing || frame === nothing || sets == frame.axes)
-    return one_frame ? rhs : _element_at_lhs_cell(lhs, loops, rhs, frame, variables, index_sets, derived_extents)
+    return one_frame ? rhs : _element_at_lhs_cell(lhs, loops, rhs, frame, operands, index_sets, derived_extents)
 end
 
 # The element of the array `e` at the cell the `faq` left-hand side `lhs` names,
@@ -753,7 +753,7 @@ end
 # refused, whatever its size; any other array is placed by position (esm-spec §4.3.4).
 function _element_at_lhs_cell(
         lhs::OpExpr, loops::Vector{String}, e::OpExpr, frame::Union{Nothing, _AxisAlign},
-        variables, index_sets, derived_extents
+        operands, index_sets, derived_extents
     )::ASTExpr
     sets = _producer_index_sets(e)
     if sets !== nothing && !isempty(sets) && frame !== nothing
@@ -776,7 +776,7 @@ function _element_at_lhs_cell(
             )
         )
     end
-    extents = _array_node_extents(e, name -> _declared_axes(variables, name), index_sets, derived_extents)
+    extents = _array_node_extents(e, operands, index_sets, derived_extents)
     return _positional_element(lhs, loops, e, extents, index_sets, derived_extents)
 end
 

@@ -113,6 +113,8 @@ mod sink;
 mod slab;
 #[cfg(test)]
 mod sweep_rows_tests;
+#[cfg(test)]
+mod table_read_rows_tests;
 mod taken_branch;
 #[cfg(test)]
 mod taken_branch_tests;

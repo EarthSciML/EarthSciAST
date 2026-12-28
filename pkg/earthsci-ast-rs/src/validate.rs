@@ -595,8 +595,8 @@ pub(crate) fn build_system_reference_map(esm_file: &EsmFile) -> HashMap<String, 
                 name.clone(),
                 SystemInfo {
                     variables,
-                    species: HashSet::new(),
                     parameters,
+                    ..Default::default()
                 },
             );
 
@@ -622,9 +622,9 @@ pub(crate) fn build_system_reference_map(esm_file: &EsmFile) -> HashMap<String, 
             systems.insert(
                 name.clone(),
                 SystemInfo {
-                    variables: HashSet::new(),
                     species,
                     parameters,
+                    ..Default::default()
                 },
             );
 
@@ -640,6 +640,30 @@ pub(crate) fn build_system_reference_map(esm_file: &EsmFile) -> HashMap<String, 
     // in its `update` and owns the units. Registering one here would make
     // `<source>.<something>` resolve as a scoped reference, which is exactly
     // the shape 1.0.0 removes.
+
+    // The instance scopes of operator models (esm-spec §6.4), which no
+    // `subsystems` map holds.
+    let intermediates = crate::flatten::document_intermediates(esm_file);
+    for name in &intermediates.dependent {
+        if let Some((system, name)) = name.rsplit_once('.')
+            && let Some(info) = systems.get_mut(system)
+        {
+            info.placeholder_dependent.insert(name.to_string());
+        }
+    }
+    for instance in intermediates.names.instances() {
+        let Some((scope, name)) = instance.rsplit_once('.') else {
+            continue;
+        };
+        let info = systems
+            .entry(scope.to_string())
+            .or_insert_with(|| SystemInfo {
+                instance_scope: true,
+                ..Default::default()
+            });
+        info.variables.insert(name.to_string());
+        info.placeholder_dependent.insert(name.to_string());
+    }
 
     systems
 }
@@ -665,14 +689,7 @@ fn register_subsystems<C: RegisteredMembers>(
                 register_subsystems(&path, child, systems);
             }
             None => {
-                systems.insert(
-                    path,
-                    SystemInfo {
-                        variables: HashSet::new(),
-                        species: HashSet::new(),
-                        parameters: HashSet::new(),
-                    },
-                );
+                systems.insert(path, SystemInfo::default());
             }
         }
     }
@@ -687,13 +704,13 @@ impl RegisteredMembers for crate::Model {
     fn system_info(&self) -> SystemInfo {
         SystemInfo {
             variables: self.variables.keys().cloned().collect(),
-            species: HashSet::new(),
             parameters: self
                 .variables
                 .iter()
                 .filter(|(_, v)| v.var_type == crate::VariableType::Parameter)
                 .map(|(k, _)| k.clone())
                 .collect(),
+            ..Default::default()
         }
     }
 }
@@ -701,18 +718,24 @@ impl RegisteredMembers for crate::Model {
 impl RegisteredMembers for crate::ReactionSystem {
     fn system_info(&self) -> SystemInfo {
         SystemInfo {
-            variables: HashSet::new(),
             species: self.species.keys().cloned().collect(),
             parameters: self.parameters.keys().cloned().collect(),
+            ..Default::default()
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SystemInfo {
     pub(crate) variables: HashSet<String>,
     pub(crate) species: HashSet<String>,
     pub(crate) parameters: HashSet<String>,
+    /// The instance scope of an operator model (esm-spec §6.4), which holds
+    /// names but is no system a coupling entry can name.
+    pub(crate) instance_scope: bool,
+    /// The unknowns among `variables` that depend on `_var` (esm-spec §6.4),
+    /// which `translate` cannot name.
+    pub(crate) placeholder_dependent: HashSet<String>,
 }
 
 #[cfg(test)]

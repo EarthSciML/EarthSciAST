@@ -299,7 +299,7 @@
           "passes": {
             "const_dedup": 31,
             "fuse": 3,
-            "kept_reach": 33,
+            "kept_reach": 35,
             "shared_constants": 1,
             "value_numbering": 4
           },

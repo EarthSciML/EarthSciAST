@@ -16,6 +16,14 @@
 //! fourth parameter, `f: f64[F]`: every forcing it loads, one after another
 //! ([`ForcingFeed`] says where each one sits and packs it).
 //!
+//! Known difference from the tape: every entry of `f` is checked as it is
+//! packed, before the program runs. A forcing that is missing, or held with
+//! another shape, therefore faults here even when only a branch no cell takes
+//! reads it, where the tape faults only in a taken branch
+//! ([`Instr::CheckForcing`]). With every forcing present the two agree. A
+//! program evaluated over a forcing set ([`crate::ForcingSet`]) has no such
+//! difference, since every slot of a set is present.
+//!
 //! ## Fragments: one emission path, two forms
 //!
 //! The lowering itself is an [`XlaFragment`]: a document built once, host
@@ -249,6 +257,16 @@ impl ForcingFeed {
     /// stored axis-reversed) rather than row-major.
     pub(crate) fn col_major(&self) -> bool {
         self.col_major
+    }
+
+    /// Isolate packing faults from any pending fault in the caller.
+    pub(crate) fn pack_checked(&self) -> Result<Vec<f64>, String> {
+        let scope = crate::simulate_array::eval::FaultScope::enter();
+        let values = self.pack();
+        match scope.finish() {
+            Some(fault) => Err(fault.message),
+            None => Ok(values),
+        }
     }
 
     /// `f` as the buffer stands now.
@@ -756,18 +774,6 @@ impl XlaFragment {
         let precision = compiled.precision.clone();
         let _guard = precision.enter();
         let model = ModelLayout::of(compiled)?;
-        // Packing validates the feed unconditionally. Neither emitter can
-        // guard that host fault with a branch evaluated on the device.
-        if prog
-            .instrs
-            .iter()
-            .any(|ins| matches!(ins, Instr::CheckForcing { .. }))
-        {
-            return Err(XlaEmitError::new(
-                "<program>",
-                "conditional forcing checks are unsupported by XLA",
-            ));
-        }
         let hoisted = hoist(&prog, &model)?;
         let (_, forcing_layout, forcing_len) = forcing_layout_of(&prog);
         let du_at = model
