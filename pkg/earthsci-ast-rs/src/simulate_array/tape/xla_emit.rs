@@ -259,7 +259,9 @@ impl ForcingFeed {
         self.col_major
     }
 
-    /// Isolate packing faults from any pending fault in the caller.
+    /// [`Self::pack`], with an entry the buffer lacks, or holds in another
+    /// shape, as an error rather than a latched fault beside NaN values. A
+    /// fault the caller has latched stays as it is.
     pub(crate) fn pack_checked(&self) -> Result<Vec<f64>, String> {
         let scope = crate::simulate_array::eval::FaultScope::enter();
         let values = self.pack();
