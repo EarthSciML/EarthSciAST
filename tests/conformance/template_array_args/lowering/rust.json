@@ -202,6 +202,46 @@
         ]
       }
     ],
+    "parameter_named_as_loop": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 18
+          },
+          "passes": {
+            "call_batching": 1,
+            "const_dedup": 9,
+            "fuse": 6,
+            "kept_reach": 3,
+            "prune": 23,
+            "simplification": 1,
+            "value_numbering": 4
+          },
+          "rules": [
+            "initial condition M.started: const, taped",
+            "initial condition M.u: const, taped",
+            "initial condition M.w: const, taped",
+            "observed M.array_argument: continuous, taped",
+            "observed M.array_in_loop_around: continuous, taped",
+            "observed M.computed_argument: continuous, taped",
+            "observed M.in_filter: continuous, taped",
+            "observed M.loop_around: continuous, taped",
+            "observed M.nested: continuous, taped",
+            "observed M.offset_reads: continuous, taped",
+            "observed M.own_loop_symbol: continuous, taped",
+            "observed M.scalar_argument: continuous, taped",
+            "state derivative D(M.k): continuous, taped",
+            "state derivative D(M.started): continuous, taped",
+            "state derivative D(M.u): continuous, taped",
+            "state derivative D(M.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values_by_hand"
+        ]
+      }
+    ],
     "searchsorted_array": [
       {
         "lowering": {

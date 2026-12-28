@@ -16,6 +16,7 @@
     {"name": "imported_transform_application", "fixture": "fixtures/imported_transform_application.esm", "golden": "golden/imported_transform_application.json", "refs_golden": "golden/imported_transform_application.refs.json", "builds": true},
     {"name": "mounted_transform_application", "fixture": "fixtures/mounted_transform_application.esm", "golden": "golden/mounted_transform_application.json", "refs_golden": "golden/mounted_transform_application.refs.json", "builds": true, "reloads": true},
     {"name": "faq_beside_application", "fixture": "fixtures/faq_beside_application.esm", "golden": "golden/faq_beside_application.json", "refs_golden": "golden/faq_beside_application.refs.json", "builds": true, "reloads": true},
-    {"name": "written_out_application", "fixture": "fixtures/written_out_application.esm", "golden": "golden/written_out_application.json", "refs_golden": "golden/written_out_application.refs.json", "builds": true, "reloads": true}
+    {"name": "written_out_application", "fixture": "fixtures/written_out_application.esm", "golden": "golden/written_out_application.json", "refs_golden": "golden/written_out_application.refs.json", "builds": true, "reloads": true},
+    {"name": "parameter_named_as_loop", "fixture": "fixtures/parameter_named_as_loop.esm", "golden": "golden/parameter_named_as_loop.json", "refs_golden": "golden/parameter_named_as_loop.refs.json", "builds": true, "reloads": true}
   ]
 }

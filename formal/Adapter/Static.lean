@@ -558,12 +558,46 @@ structure Model where
   float32 : List String
   deriving Inhabited
 
+private partial def localizeParameters (aliases : Std.HashMap String String) : Json → Json
+  | .str name => .str (aliases.getD name name)
+  | .arr items => .arr (items.map (localizeParameters aliases))
+  | .obj fields => Json.mkObj (fields.toArray.toList.map fun (key, value) =>
+      (key, localizeParameters aliases value))
+  | value => value
+
+/-- A parent can read inline subsystem parameters by their dotted names.
+Keep child equations out of the parent's template scope. An observation that
+needs a child equation still has no static definition. -/
+private def withSubsystemParameters (modelName : String) (component : Json) : Except String Json := do
+  let .ok children := component.getObjVal? "subsystems" | return component
+  let mut vars ← (← component.getObjVal? "variables").getObj?
+  let children ← children.getObj?
+  -- A local subsystem takes precedence over the top-level model (§4.8.4).
+  let qualified := !children.contains modelName
+  let mut aliases : Std.HashMap String String := {}
+  for (childName, child) in children.toArray do
+    for field in ["ref", "events", "subsystems", "index_set_rename"] do
+      if (child.getObjVal? field).isOk then unsupported s!"subsystem {childName} uses {field}"
+    for (name, decl) in (← (← child.getObjVal? "variables").getObj?).toArray do
+      if (decl.getObjValAs? String "type").toOption == some "parameter" then
+        let key := childName ++ "." ++ name
+        if vars.contains key then throw s!"duplicate variable {key}"
+        vars := vars.insert key decl
+        if qualified then aliases := aliases.insert (modelName ++ "." ++ key) key
+  let mut fields := (← component.getObj?).erase "subsystems"
+  unless aliases.isEmpty do
+    for field in ["equations", "operators"] do
+      if let .ok value := component.getObjVal? field then
+        fields := fields.insert field (localizeParameters aliases value)
+  return .obj (fields.insert "variables" (.obj vars))
+
 /-- Read one model. `imports` holds the definitions of its libraries
 (`importedScope`); without it a model that imports any is refused. -/
 def readModel (doc component : Json) (modelName : String)
     (imports : Option ImportedScope := none) : Except String Model := do
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
+  let component ← withSubsystemParameters modelName component
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
   for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
@@ -578,16 +612,7 @@ def readModel (doc component : Json) (modelName : String)
   let sizes := axes.map fun (name, size, _) => (name, size)
   let intervalAxes := axes.filterMap fun (name, _, isInterval) => if isInterval then some name else none
   let indexBindings ← Templates.raggedSetBindings sets
-  let mut vars := (← (← component.getObjVal? "variables").getObj?)
-  -- A parent can read a subsystem parameter by its dotted name. Keep child
-  -- observations out of scope: their equations need their own lexical scope.
-  if let .ok children := component.getObjVal? "subsystems" then
-    for (child, subsystem) in (← children.getObj?).toArray do
-      if (subsystem.getObjVal? "events").isOk then unsupported s!"{child} uses events"
-      if let .ok declarations := subsystem.getObjVal? "variables" then
-        for (name, decl) in (← declarations.getObj?).toArray do
-          if (decl.getObjValAs? String "type").toOption == some "parameter" then
-            vars := vars.insert s!"{child}.{name}" decl
+  let vars ← (← component.getObjVal? "variables").getObj?
   let mut parameters := []
   let mut shapes := []
   let mut float32 := []
@@ -936,43 +961,10 @@ private def evalRequest (model : Model) (tests : Array Json) (request : Json) :
       scalar name cell
   return .str (toString result.toBits)
 
-private partial def localizeParameters (aliases : Std.HashMap String String) : Json → Json
-  | .str name => .str (aliases.getD name name)
-  | .arr items => .arr (items.map (localizeParameters aliases))
-  | .obj fields => Json.mkObj (fields.toArray.toList.map fun (key, value) =>
-      (key, localizeParameters aliases value))
-  | value => value
-
-/-- A parent can read inline subsystem parameters by their dotted names.
-Keep child equations out of the parent's template scope. An observation that
-needs a child equation still has no static definition. -/
-private def withSubsystemParameters (modelName : String) (component : Json) : Except String Json := do
-  let .ok children := component.getObjVal? "subsystems" | return component
-  let mut vars ← (← component.getObjVal? "variables").getObj?
-  let children ← children.getObj?
-  -- A local subsystem takes precedence over the top-level model (§4.8.4).
-  let qualified := !children.contains modelName
-  let mut aliases : Std.HashMap String String := {}
-  for (childName, child) in children.toArray do
-    for field in ["ref", "events", "subsystems", "index_set_rename"] do
-      if (child.getObjVal? field).isOk then unsupported s!"subsystem {childName} uses {field}"
-    for (name, decl) in (← (← child.getObjVal? "variables").getObj?).toArray do
-      if (decl.getObjValAs? String "type").toOption == some "parameter" then
-        let key := childName ++ "." ++ name
-        if vars.contains key then throw s!"duplicate variable {key}"
-        vars := vars.insert key decl
-        if qualified then aliases := aliases.insert (modelName ++ "." ++ key) key
-  let mut fields := (← component.getObj?).erase "subsystems"
-  unless aliases.isEmpty do
-    for field in ["equations", "operators"] do
-      if let .ok value := component.getObjVal? field then
-        fields := fields.insert field (localizeParameters aliases value)
-  return .obj (fields.insert "variables" (.obj vars))
-
 private def evaluateRequests (doc : Json) (name : String) (requests : Json)
     (imports : Option ImportedScope := none) : Except String Json := do
   let component ← (← doc.getObjVal? "models").getObjVal? name
-  let model ← readModel doc (← withSubsystemParameters name component) name imports
+  let model ← readModel doc component name imports
   let tests ← (← component.getObjVal? "tests").getArr?
   return .arr (← ((← requests.getArr?).mapM (evalRequest model tests)).run' [])
 
