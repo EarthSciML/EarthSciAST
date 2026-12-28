@@ -6,6 +6,47 @@ use super::test_support::{
 };
 use serde_json::{Value, json};
 
+thread_local! {
+    pub(super) static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static EVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn repeated_calls_share_work_and_untaken_arguments_do_none() {
+    for taken in [false, true] {
+        let depth = 6;
+        let pin = apply(
+            "guarded",
+            json!({"c": if taken {1} else {0}, "b": apply("level6", json!({"v":"i"}))}),
+        );
+        let mut doc = with_operators(scatter_doc(
+            6,
+            op("==", vec![json!("j"), pin]),
+            json!({"op":"index","args":["u","i"]}),
+        ));
+        let ops = &mut doc["models"]["M"]["operators"];
+        ops["level0"] = json!({"params":["v"],"body":"v"});
+        for i in 1..=depth {
+            let prev = apply(&format!("level{}", i - 1), json!({"v":"v"}));
+            ops[format!("level{i}")] =
+                json!({"params":["v"],"body":op("max",vec![prev.clone(),prev])});
+        }
+        COMPILES.set(0);
+        CALLS.set(0);
+        EVALS.set(0);
+        let prog = ab_check(doc, -2.0, 2.0);
+        assert_eq!(opcount(&prog, "SegReduce"), 1);
+        let builds = COMPILES.get();
+        assert!(builds > 0);
+        assert_eq!(CALLS.get(), builds * (depth + 2));
+        // Guard and condition, plus at most a body and binding per level
+        // and the guarded argument itself when taken.
+        let per_point = if taken { 3 + 2 * (depth + 1) } else { 2 };
+        assert_eq!(EVALS.get(), builds * 6 * per_point);
+    }
+}
+
 fn fixture(rel: &str) -> Value {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -461,7 +502,12 @@ fn a_conjunct_that_reads_outside_an_array_is_a_run_time_mask() {
         json!({"lhs": "v", "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
         "ranges": {"k": {"from": "x"}}, "expr": op("-", vec![json!(7), json!("k")])}}),
     );
+    COMPILES.set(0);
+    CALLS.set(0);
     let prog = ab_check(doc, -2.0, 2.0);
+    // First pass compiles pin and conjunct, retry only the pin.
+    assert!(CALLS.get() > 0);
+    assert_eq!(COMPILES.get(), 3 * CALLS.get());
     assert_eq!(opcount(&prog, "SegReduce"), 1);
     assert_eq!(prog.tables.seg_tables[0].rows.last(), Some(&6));
 }
