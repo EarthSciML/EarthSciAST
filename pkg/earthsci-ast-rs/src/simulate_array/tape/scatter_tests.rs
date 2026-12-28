@@ -1,7 +1,9 @@
 //! The one-pass equality scatter (`lower/scatter.rs`): which lowering each
 //! shape takes, bit-identical to the interpreter in both executors.
 
-use super::test_support::{ab_check, ab_check_at_times, opcount};
+use super::test_support::{
+    ab_check, ab_check_at_times, apply, compile, fast_dy, op, opcount, seeded_state,
+};
 use serde_json::{Value, json};
 
 fn fixture(rel: &str) -> Value {
@@ -147,7 +149,7 @@ fn a_scatter_over_the_budget_without_a_promotable_box_keeps_its_list() {
         json!({"op": "==", "args": ["j", {"op": "/", "args": ["i", 2]}]}),
         json!({"op": "index", "args": ["u", "i"]}),
     );
-    let compiled = super::test_support::compile(doc);
+    let compiled = compile(doc);
     let prev = set_tuple_list_budget(16);
     let (prog, _) = super::taped(compiled.build_tape_opts(&std::collections::HashSet::new(), None));
     set_tuple_list_budget(prev);
@@ -264,4 +266,258 @@ fn a_gated_scatter_walks_the_gates_candidates_once() {
     let mut rows: Vec<u32> = (0..n as u32).collect();
     rows.push(n as u32 + 1);
     assert_eq!(prog.tables.seg_tables[0].rows, rows);
+}
+
+/// `f` with the operators the pinned expressions below call.
+fn with_operators(mut doc: Value) -> Value {
+    doc["models"]["M"]["operators"] = json!({
+        "next": {"params": ["v", "n"], "body":
+            op("ifelse", vec![op("<", vec![json!("v"), json!("n")]), op("+", vec![json!("v"), json!(1)]), json!(1)])},
+        "next2": {"params": ["v", "n"], "body":
+            apply("next", json!({"v": apply("next", json!({"v": "v", "n": "n"})), "n": "n"}))},
+        // A parameter with the name of the pinned output index, and one with
+        // the name of the contracted index.
+        "shifted": {"params": ["j", "i"], "body": op("-", vec![json!("j"), json!("i")])},
+        "entry": {"params": ["a", "k"], "body": {"op": "index", "args": ["a", "k"]}},
+        // `b` is read only where `c` holds.
+        "guarded": {"params": ["c", "b"], "body": op("ifelse", vec![json!("c"), json!("b"), json!(2)])}
+    });
+    doc
+}
+
+/// `D(u[j]) = Σ_{i : j == pin(i)} u[i]` over `[1, 12]` in the interpreter,
+/// both executors and by hand, with one segmented reduction and no list of
+/// every pair. `slot` is the pin worked out by hand.
+fn check_pin(pin: Value, slot: impl Fn(i64) -> f64) {
+    let filter = op("==", vec![json!("j"), pin.clone()]);
+    let mut doc = with_operators(scatter_doc(
+        12,
+        filter,
+        json!({"op": "index", "args": ["u", "i"]}),
+    ));
+    let vars = &mut doc["models"]["M"]["variables"];
+    vars["map"] = json!({"type": "unknown", "units": "1", "shape": ["x"]});
+    let map = json!({"op": "const", "args": [], "value": MAP});
+    let eqs = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    eqs.push(json!({"lhs": "map", "rhs": map}));
+
+    let prog = ab_check(doc.clone(), -2.0, 2.0);
+    assert_eq!(opcount(&prog, "SegReduce"), 1, "{pin}");
+    assert_eq!(opcount(&prog, "Reduce"), 0, "{pin}");
+    let admitted = (1..=12).filter(|&i| (1..=12).any(|j| slot(i) == j as f64));
+    let listed = prog.tables.seg_tables[0].rows.last().copied();
+    assert_eq!(listed, Some(admitted.count() as u32), "{pin}");
+
+    let compiled = compile(doc);
+    let u = seeded_state(12, 7, -2.0, 2.0);
+    let dy = fast_dy(&compiled, &mut compiled.new_scratch(), &u, 0.0, &[]);
+    for j in 1..=12i64 {
+        let want = (1..=12)
+            .filter(|&i| slot(i) == j as f64)
+            .fold(0.0, |s, i| s + u[i as usize - 1]);
+        assert_eq!(dy[j as usize - 1], want, "{pin}: cell {j}");
+    }
+}
+
+const MAP: [i64; 12] = [3, 3, 7, 1, 12, 12, 5, 2, 9, 9, 9, 4];
+
+fn at_map(i: i64) -> f64 {
+    MAP[i as usize - 1] as f64
+}
+
+/// A pin that chooses between values: only the chosen one is evaluated, so a
+/// read outside its array in the other is no fault.
+#[test]
+fn a_pin_with_a_choice_scatters() {
+    let i = || json!("i");
+    let map = |e: Value| json!({"op": "index", "args": ["map", e]});
+    let next = op("+", vec![i(), json!(1)]);
+    let below = op("<", vec![i(), json!(12)]);
+    check_pin(
+        op("ifelse", vec![below.clone(), next.clone(), json!(1)]),
+        |i| (i % 12 + 1) as f64,
+    );
+    check_pin(op("ifelse", vec![below, map(next), json!(6)]), |i| {
+        if i < 12 { at_map(i + 1) } else { 6.0 }
+    });
+}
+
+/// A pin that calls a definition: a nested call, a parameter with the name of
+/// a loop index, an array argument, and an argument read only in one branch.
+#[test]
+fn a_pin_with_a_call_scatters() {
+    let i = || json!("i");
+    let wrap = |i: i64, n: i64| if i < n { i + 1 } else { 1 };
+    check_pin(apply("next", json!({"v": "i", "n": 12})), |i| {
+        wrap(i, 12) as f64
+    });
+    check_pin(apply("next", json!({"v": "i", "n": 5})), |i| {
+        wrap(i, 5) as f64
+    });
+    check_pin(apply("next2", json!({"v": "i", "n": 12})), |i| {
+        wrap(wrap(i, 12), 12) as f64
+    });
+    check_pin(apply("shifted", json!({"j": 13, "i": "i"})), |i| {
+        (13 - i) as f64
+    });
+    check_pin(apply("shifted", json!({"j": "i", "i": 2})), |i| {
+        (i - 2) as f64
+    });
+    let read = |k: Value| apply("entry", json!({"a": "map", "k": k}));
+    check_pin(read(i()), at_map);
+    check_pin(read(apply("next", json!({"v": "i", "n": 12}))), |i| {
+        at_map(wrap(i, 12))
+    });
+    let beyond = json!({"op": "index", "args": ["map", op("+", vec![i(), json!(3)])]});
+    let inside = op("<=", vec![i(), json!(9)]);
+    check_pin(apply("guarded", json!({"c": inside, "b": beyond})), |i| {
+        if i <= 9 { at_map(i + 3) } else { 2.0 }
+    });
+}
+
+/// The other scalar operators, with values that are no cell of the box: a
+/// fractional, an infinite and an undefined one receive nothing.
+#[test]
+fn a_pin_with_any_scalar_operator_scatters() {
+    let i = || json!("i");
+    let clamp = op(
+        "max",
+        vec![
+            json!(1),
+            op("min", vec![json!(4), op("-", vec![i(), json!(3)])]),
+        ],
+    );
+    check_pin(clamp, |i| (i - 3).clamp(1, 4) as f64);
+    check_pin(op("sqrt", vec![i()]), |i| (i as f64).sqrt());
+    check_pin(op("sqrt", vec![op("-", vec![i(), json!(5)])]), |i| {
+        ((i - 5) as f64).sqrt()
+    });
+    check_pin(op("^", vec![op("-", vec![i(), json!(4)]), json!(2)]), |i| {
+        ((i - 4) * (i - 4)) as f64
+    });
+    check_pin(
+        op("/", vec![json!(12), op("-", vec![i(), json!(6)])]),
+        |i| 12.0 / (i - 6) as f64,
+    );
+    let odd = op(
+        "not",
+        vec![op(
+            "==",
+            vec![
+                op("floor", vec![op("/", vec![i(), json!(2)])]),
+                op("/", vec![i(), json!(2)]),
+            ],
+        )],
+    );
+    check_pin(op("+", vec![odd, json!(1)]), |i| (i % 2 + 1) as f64);
+}
+
+/// A read outside its array that is reached declines the scatter, and the
+/// program is the one the filter had without it: the zero the interpreter
+/// reads there places the term in no cell.
+#[test]
+fn a_pin_that_reads_outside_an_array_agrees_with_the_interpreter() {
+    let beyond = apply(
+        "entry",
+        json!({"a": "v", "k": op("+", vec![json!("i"), json!(3)])}),
+    );
+    let mut doc = with_operators(scatter_doc(
+        6,
+        op("==", vec![json!("j"), beyond]),
+        json!({"op": "index", "args": ["u", "i"]}),
+    ));
+    doc["models"]["M"]["variables"]["v"] = json!({"type": "unknown", "units": "1", "shape": ["x"]});
+    let eqs = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    eqs.push(
+        json!({"lhs": "v", "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
+        "ranges": {"k": {"from": "x"}}, "expr": op("-", vec![json!(7), json!("k")])}}),
+    );
+    let prog = ab_check(doc, -2.0, 2.0);
+    assert_eq!(opcount(&prog, "SegReduce"), 0);
+}
+
+/// A remaining conjunct with no value the build can place stays a run-time
+/// mask: the terms are still scattered once.
+#[test]
+fn a_conjunct_that_reads_outside_an_array_is_a_run_time_mask() {
+    let beyond = apply(
+        "entry",
+        json!({"a": "v", "k": op("+", vec![json!("i"), json!(3)])}),
+    );
+    let mut doc = with_operators(scatter_doc(
+        6,
+        op(
+            "and",
+            vec![
+                op("==", vec![json!("j"), json!("i")]),
+                op(">", vec![beyond, json!(1)]),
+            ],
+        ),
+        json!({"op": "index", "args": ["u", "i"]}),
+    ));
+    doc["models"]["M"]["variables"]["v"] = json!({"type": "unknown", "units": "1", "shape": ["x"]});
+    let eqs = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    eqs.push(
+        json!({"lhs": "v", "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
+        "ranges": {"k": {"from": "x"}}, "expr": op("-", vec![json!(7), json!("k")])}}),
+    );
+    let prog = ab_check(doc, -2.0, 2.0);
+    assert_eq!(opcount(&prog, "SegReduce"), 1);
+    assert_eq!(prog.tables.seg_tables[0].rows.last(), Some(&6));
+}
+
+/// The product of a derivative of polygon overlap areas with `lam`: record
+/// `r`'s vertex `next(k, 4)` receives the terms of edge `k`, under an
+/// `overlap` join of `n` records with `n` cells.
+fn overlap_product(n: usize) -> Value {
+    let ix = |a: &str, i: &str| json!({"op": "index", "args": [a, i]});
+    let side = |set: &str, v: Vec<f64>| json!({"type": "parameter", "units": "1", "shape": [set], "default": v});
+    let along = |x: f64| (0..n).map(|k| k as f64 + x).collect::<Vec<_>>();
+    let xs = (0..n).map(|r| ((r * 7) % n) as f64 + 0.5).collect();
+    let mut doc = with_operators(json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "overlap_product", "authors": ["tape tests"]},
+        "index_sets": {"cells": {"kind": "interval", "size": n}, "recs": {"kind": "interval", "size": n}},
+        "models": {"M": {
+            "variables": {
+                "W": side("cells", along(0.0)), "E": side("cells", along(1.0)),
+                "S": side("cells", vec![0.0; n]), "N": side("cells", vec![1.0; n]),
+                "X": side("recs", xs), "Y": side("recs", vec![0.5; n]),
+                "lam": {"type": "unknown", "units": "1", "shape": ["cells"], "default": 1.0},
+                "g": {"type": "unknown", "units": "1", "shape": ["recs", "verts"], "default": 0.0}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["lam"], "wrt": "t"}, "rhs": op("-", vec![json!("lam")])},
+                {"lhs": {"op": "D", "args": ["g"], "wrt": "t"},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["j", "v"], "reduce": "+",
+                         "ranges": {"j": [1, n], "v": [1, 4], "r": {"from": "recs"},
+                                    "c": {"from": "cells"}, "k": [1, 4]},
+                         "filter": op("and", vec![op("==", vec![json!("r"), json!("j")]),
+                             op("==", vec![apply("next", json!({"v": "k", "n": 4})), json!("v")])]),
+                         "join": [{"overlap": {"src_env": ["X", "Y"], "tgt_env": ["W", "S", "E", "N"], "eps": 0.0}}],
+                         "expr": op("*", vec![ix("lam", "c"), ix("X", "r"), json!("k")])}}
+            ]
+        }}
+    }));
+    doc["index_sets"]["verts"] = json!({"kind": "interval", "size": 4});
+    doc
+}
+
+/// The candidates are walked once whatever expression places the terms: one
+/// tuple per candidate and edge.
+#[test]
+fn a_gated_scatter_with_a_call_in_its_pin_walks_the_candidates_once() {
+    let prog = ab_check(overlap_product(9), -2.0, 2.0);
+    assert_eq!(opcount(&prog, "SegReduce"), 1);
+    let rows: Vec<u32> = (0..=36).collect();
+    assert_eq!(prog.tables.seg_tables[0].rows, rows);
+}
+
+/// At a size where a list of every cell's candidates passes the limit
+/// (12 000 cells × 12 000 tuples), the program still builds.
+#[test]
+fn a_gated_scatter_with_a_call_in_its_pin_builds_at_a_large_size() {
+    let compiled = compile(overlap_product(3000));
+    let (prog, report) = compiled.build_tape_opts(&std::collections::HashSet::new(), None);
+    assert!(prog.is_ok(), "{:?}", report.fallbacks);
 }
