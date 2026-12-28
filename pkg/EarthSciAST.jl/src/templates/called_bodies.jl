@@ -191,18 +191,18 @@ function _raw_free_leaves!(out::Set{String}, x, bound::Set{String})
 end
 
 # Call `f` on each expression the raw node `x` holds, and on each name its `join`
-# clauses read. The loops over values of unknown type are dynamic calls: a package
-# that adds a `foreach` method would invalidate every caller.
+# clauses read. Use _each for untyped collections so new foreach methods
+# do not invalidate callers, and keep dictionary access dynamic.
 function _each_read(f, x)
     for (k, v) in _dynamic(pairs, x)
         key = string(k)
         if _is_operand_field(x, key)
-            _is_array(v) ? _dynamic(foreach, f, v) : f(v)
+            _is_array(v) ? _each(f, v) : f(v)
         elseif key == "bindings" && _is_object(v)
-            _dynamic(foreach, f, _dynamic(values, v))
+            _each(f, _dynamic(values, v))
         elseif key == "ranges" && _is_object(v)
             # An entry is an index-set reference (no reads) or a list of bounds.
-            _dynamic(foreach, r -> _is_array(r) && _dynamic(foreach, f, r), _dynamic(values, v))
+            _each(r -> _is_array(r) && _each(f, r), _dynamic(values, v))
         elseif key == "join" && _is_array(v)
             foreach(f, _raw_join_names(v))
         end
@@ -217,7 +217,7 @@ function _raw_join_names(clauses)
     for clause in clauses
         _is_object(clause) || continue
         on = _raw_get(clause, "on")
-        _is_array(on) && _dynamic(foreach, add!, on)
+        _is_array(on) && _each(add!, on)
         overlap = _raw_get(clause, "overlap")
         _is_object(overlap) && foreach(k -> add!(_raw_get(overlap, k)), ("src_env", "tgt_env"))
     end

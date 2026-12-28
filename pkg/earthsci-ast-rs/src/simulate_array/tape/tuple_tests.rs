@@ -546,6 +546,13 @@ fn materialized_elems(prog: &TapeProgram) -> usize {
         + prog.slab.total_elems
 }
 
+/// The terms of the program's first list: those of a run of lanes that adds
+/// the same terms are listed once.
+fn listed_terms(prog: &TapeProgram) -> usize {
+    let list = &prog.tables.seg_tables[0];
+    list.rows.last().map_or(0, |&n| n as usize) * list.lanes as usize
+}
+
 /// Over the tuple-list budget, a CONST join contraction is folded at build
 /// time a chunk at a time and the program holds only its answer: what the
 /// program materializes no longer grows with the candidate pairs the join
@@ -569,10 +576,7 @@ fn a_join_over_the_tuple_list_budget_folds_and_stops_growing_with_its_pairs() {
             1,
             "n_key = {n_key}: under budget"
         );
-        assert_eq!(
-            prog.tables.seg_tables[0].rows.last().copied(),
-            Some(tuples as u32)
-        );
+        assert_eq!(listed_terms(&prog), tuples);
         whole.push(materialized_elems(&prog));
 
         // A budget of two cells' runs (chunks that split the free axis
@@ -811,10 +815,7 @@ fn a_fold_over_many_chunks_sharing_its_inputs_is_bit_identical() {
         1,
         "under budget, the whole list"
     );
-    assert_eq!(
-        prog.tables.seg_tables[0].rows.last().copied(),
-        Some(tuples as u32)
-    );
+    assert_eq!(listed_terms(&prog), tuples);
     let run = n_i / n_v * n_s; // one output cell's tuples
     let mut payloads = Vec::new();
     take_chunk_inputs_held();
@@ -984,10 +985,7 @@ fn a_fold_with_empty_output_cells_keeps_them_at_the_identity() {
     let (prog, (_, chunks, _)) = build_recording(&doc, usize::MAX);
     assert_eq!(opcount(&prog, "SegReduce"), 1, "under budget");
     assert!(chunks.is_empty());
-    assert_eq!(
-        prog.tables.seg_tables[0].rows.last().copied(),
-        Some(tuples as u32)
-    );
+    assert_eq!(listed_terms(&prog), tuples);
     for budget in [5 * run + 7, 2 * run, run + 1, run, run - 1, 7, 1] {
         let prev = set_tuple_list_budget(budget);
         ab_check(doc.clone(), -2.0, 2.0);

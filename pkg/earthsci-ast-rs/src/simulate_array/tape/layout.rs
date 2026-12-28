@@ -38,26 +38,31 @@ use smallvec::SmallVec;
 /// Rewrite `prog` axis-reversed and set [`TapeProgram::col_major`], when the
 /// state layout gains from it and every instruction keeps its meaning;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
-/// then see an ordinary program.
+/// then see an ordinary program. `sum_min_row` is the shortest row at which a
+/// program with folds in logical order is rewritten ([`rows_pay`]), `None`
+/// when the `sum_layout` pass is off and none is. Returns whether such a
+/// program was rewritten.
 pub(super) fn align_state_layout(
     prog: &mut TapeProgram,
-    min_row: usize,
+    sum_min_row: Option<usize>,
     payloads: &mut PayloadHashes,
-) {
+) -> bool {
     if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !each_reversible(prog) {
-        return;
+        return false;
     }
-    if prog.instrs.iter().any(|i| walks_in_order(prog, i)) {
-        if !rows_pay(prog, min_row) {
-            return;
+    let sums = prog.instrs.iter().any(|i| walks_in_order(prog, i));
+    if sums {
+        if !sum_min_row.is_some_and(|min_row| rows_pay(prog, min_row)) {
+            return false;
         }
         let Some(lists) = lane_lists::plan(prog) else {
-            return;
+            return false;
         };
         lane_lists::apply(prog, lists);
     }
     reverse(prog, payloads);
     prog.col_major = true;
+    sums
 }
 
 /// Lay `prog` out axis-reversed whatever its state needs (a function
@@ -181,6 +186,8 @@ fn walks_in_order(prog: &TapeProgram, ins: &Instr) -> bool {
 /// ([`walks_in_order`]) to be made row by row. The fold with the most terms at
 /// each call decides: it runs once per term over a row of its result's first
 /// logical axis, the lanes of a lane program, at a fixed cost per row.
+/// A program whose every such fold runs outside the calls pays nothing for them
+/// there, and is reversed at any row length, as a program without one is.
 fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
     let slots = &prog.tables.slots;
     prog.instrs[prog.section_range(Cadence::Continuous)]
@@ -194,8 +201,10 @@ fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
             _ => None,
         })
         .max_by_key(|&(terms, _)| terms)
-        .and_then(|(_, out)| slots[out as usize].shape.first())
-        .is_some_and(|&row| row >= min_row)
+        .is_none_or(|(_, out)| {
+            let row = slots[out as usize].shape.first();
+            row.is_some_and(|&row| row >= min_row)
+        })
 }
 
 /// Whether every instruction means the same thing in reversed coordinates

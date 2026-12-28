@@ -2,10 +2,12 @@
 //! axis-reversed ([`super::layout`], [`super::lane_lists`]): the oracle's
 //! bits, and the row length from which the program is stored so.
 
+use super::super::ArrayCompiled;
 use super::ir::*;
 use super::lower::with_kept_permille;
-use super::test_support::{ab_check_compiled, compile, d_eq_over, ix, op, opcount};
+use super::test_support::{ab_check_compiled, compile, d_eq_over, ix, op, opcount, superop_cfg};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// The lanes.
 const NC: usize = 40;
@@ -20,7 +22,7 @@ fn at(v: &str, subs: &[&str]) -> Value {
 /// `D(u[c, a]) = sum over b and e of term`, over the states `x[c, b]` and
 /// `y[c, e]` and the array `k` of build-time coefficients, over `axis` (`a` or
 /// `c`), `b` and `e`.
-fn doc(term: Value, axis: &str) -> Value {
+pub(super) fn doc(term: Value, axis: &str) -> Value {
     let n = if axis == "a" { NA } else { NC };
     let zero = |v: &str, a: &str, n: usize| {
         d_eq_over(v, &["c", a], json!({"c": [1, NC], a: [1, n]}), json!(0))
@@ -70,7 +72,7 @@ fn coefficients(n: usize) -> Vec<Vec<Vec<f64>>> {
         .collect()
 }
 
-fn pair() -> Value {
+pub(super) fn pair() -> Value {
     op("*", vec![at("x", &["c", "b"]), at("y", &["c", "e"])])
 }
 
@@ -171,4 +173,57 @@ fn grouped_terms_obey_each_lanes_runtime_mask() {
             if prog.tables.seg_tables[*table as usize].lanes as usize == NC
         )));
     });
+}
+
+/// The rows are the tape executor's: the program the XLA emitter lowers keeps
+/// its layout, as the tape does with the pass off.
+#[test]
+fn only_the_tape_reverses_a_program_with_sums() {
+    let mut compiled = compile(doc(pair(), "a"));
+    compiled.passes = compiled.passes.with_state_layout_min_row(1);
+    let none = HashSet::new();
+    let reversed = |c: &ArrayCompiled, backend| {
+        let (prog, report) = c.build_tape_backend(&none, backend, superop_cfg(), true);
+        let fired = report.passes.iter().find(|r| r.name == "sum_layout");
+        (prog.expect("tape").col_major, fired.map(|r| r.fired))
+    };
+    assert_eq!(reversed(&compiled, "tape"), (true, Some(1)));
+    assert_eq!(reversed(&compiled, "xla"), (false, None));
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
+    assert_eq!(reversed(&compiled, "tape"), (false, Some(0)));
+}
+
+/// Folds outside the calls cost a call nothing, so their rows, however short,
+/// do not decide the layout: here the only sum over two axes is over build-time
+/// coefficients, with three results.
+#[test]
+fn a_sum_outside_the_calls_does_not_decide_the_layout() {
+    let total = json!({"op": "faq", "args": [], "output_idx": ["r"], "reduce": "+",
+        "ranges": {"r": [1, NA], "b": [1, NB], "e": [1, NE]},
+        "expr": at("k", &["r", "b", "e"])});
+    let mut model = doc(json!(0), "a");
+    let m = &mut model["models"]["M"];
+    m["variables"]["total"] = json!({"type": "unknown", "shape": ["r"]});
+    m["equations"][3]["rhs"] = json!({"op": "faq", "args": [], "output_idx": ["c", "a"],
+        "ranges": {"c": [1, NC], "a": [1, NA]},
+        "expr": op("*", vec![at("total", &["a"]), at("u", &["c", "a"])])});
+    m["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "total", "rhs": total}));
+    let mut compiled = compile(model);
+    compiled.passes = compiled.passes.with_state_layout_min_row((NC + 1) as u32);
+    let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0]);
+    let folds = |section| {
+        prog.instrs[prog.section_range(section)]
+            .iter()
+            .filter(|i| matches!(i, Instr::Reduce { axes, .. } if axes.len() > 1))
+            .count()
+    };
+    assert_eq!((folds(Cadence::Const), folds(Cadence::Continuous)), (1, 0));
+    assert!(prog.col_major);
+
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
+    let (prog, _) = compiled.build_tape_backend(&HashSet::new(), "tape", superop_cfg(), true);
+    assert!(!prog.expect("tape").col_major);
 }

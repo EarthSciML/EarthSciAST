@@ -86,9 +86,10 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
 while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`sum_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
 `call_batching`. This is the order the build already used; making them passes
-did not reorder anything. `shared_constants` (§4.6) and `read_axes` were added later.
+did not reorder anything. `shared_constants` (§4.6), `read_axes` and `sum_layout`
+were added later.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -113,9 +114,12 @@ nothing. Rust also accepts two numeric settings in the text form:
 
 - `read_axes.min_saved=<elements>` sets the fewest elements a value the
   pass moves must save.
-- `state_layout.min_row=<elements>` sets the shortest row (the lanes
-  of a lane program) at which a program that sums over several axes or over a list
-  of terms is stored axis-reversed.
+- `state_layout.min_row=<elements>` sets the minimum row length for axis
+  reversal on the tape. Among sums over several axes or over a list of terms
+  evaluated on each call, the sum with the most terms determines the row
+  length (the number of lanes in a lane program). If all such sums run
+  outside calls, the minimum does not apply. With `sum_layout=off`, any such
+  sum anywhere in the program prevents reversal.
 
 Switches reach every program built from the Problem, however long after it:
 in Rust they are stored on the Problem and on every program (`RhsProgram`
@@ -165,6 +169,7 @@ when it ran in any of them, with the firings summed.
 | `const_dedup` | tape, xla | always on |
 | `scan_reads` | tape | always on |
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
+| `sum_layout` | tape | new (EarthSciIntegrator#521); before it, `state_layout` alone decided, for both backends |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
 | `read_axes` | tape | new (EarthSciIntegrator#321); before it, arithmetic was computed over the whole box of its readers |

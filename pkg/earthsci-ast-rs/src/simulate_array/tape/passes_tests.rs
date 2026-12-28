@@ -70,6 +70,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "sums",
+            super::lane_lists_tests::doc(super::lane_lists_tests::pair(), "a"),
+            -2.0,
+            2.0,
+        ),
+        (
             "known zeros",
             super::known_at_build_tests::fixture("sparse_zero_inside"),
             0.25,
