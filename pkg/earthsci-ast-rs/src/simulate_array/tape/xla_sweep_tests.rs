@@ -904,7 +904,26 @@ fn a_recurrence_group_with_unlike_members() {
     if !available() {
         return;
     }
-    let doc = super::recurrence_group_tests::unlike_members_doc(ix("u", vec![json!("i")]));
+    check_unlike_members(super::recurrence_group_tests::unlike_members_doc(ix(
+        "u",
+        vec![json!("i")],
+    )));
+}
+
+/// ESM allows a lag only on j. The validator recognizes i+i-i as i, but
+/// the sweep planner cannot prove that identity and keeps i serial.
+#[test]
+fn a_recurrence_group_with_serial_i() {
+    if !available() {
+        return;
+    }
+    let mut doc = super::recurrence_group_tests::unlike_members_doc(ix("u", vec![json!("i")]));
+    let i = minus(plus(json!("i"), json!("i")), json!("i"));
+    doc["models"]["M"]["equations"][3]["rhs"]["expr"] = ix("c", vec![i, json!("j")]);
+    check_unlike_members(doc);
+}
+
+fn check_unlike_members(doc: Value) {
     for no_unroll in [false, true] {
         let was = super::xla_emit::force_no_unroll(no_unroll);
         let (native, xla) = programs(doc.clone());
