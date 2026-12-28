@@ -89,9 +89,9 @@ func rangeParents(spec any) []string {
 // the definition reads its scalar-role parameters. depth is 0 outside, 1 inside,
 // and 2 below such a reduction or subscript, where only one value fits.
 //
-// onRead is called for every bare name and every array-valued `faq`; the latter
-// counts as applied only at depth 2, since at depth 1 the body may have written
-// it itself, over an array it reads whole. onAnonymous (when not nil) is called
+// onRead is called for every bare name and every array-valued `faq`. At depth 1
+// the latter counts as applied only when an argument put it there: one the body
+// computes itself, over an array it reads whole, does not. onAnonymous (when not nil) is called
 // for an anonymous array (a `const` array literal, a `reshape` result) in a
 // value position inside an application. An `index` base and every operand an op
 // consumes whole are array positions, not visited.
@@ -112,7 +112,7 @@ func visitValuePositions(expr Expression, bound map[string]bool, depth int, onRe
 	axes, produces := producerAxes(node)
 	switch {
 	case produces:
-		onRead(valueRead{axes: axes, applied: depth == 2})
+		onRead(valueRead{axes: axes, applied: depth == 2 || (depth == 1 && node.argument)})
 	case node.Op == "index":
 		if depth > 0 && len(node.Args) > 0 {
 			for _, a := range node.Args[1:] {

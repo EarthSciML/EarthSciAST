@@ -53,8 +53,10 @@ function _fw_canonical(io::IO, v)
     end
 end
 
-# The expression as it serializes, as plain JSON values.
-_fw_wire(e) = JSON3.read(JSON3.write(EarthSciAST.serialize_expression(e)))
+# The expression as it serializes, as plain JSON values. Read eagerly: a lazy
+# read gives an integer that follows a float in an array as a float.
+_fw_wire(e) = _fw_plain(EarthSciAST.serialize_expression(e))
+_fw_plain(v) = JSON3.read(JSON3.write(v), Any)
 
 function _fw_form(flat)
     shapes = Dict{String, Any}()
@@ -127,7 +129,7 @@ function _fw_refs_form(flat)
     end
     eqs = Any[Dict("lhs" => _fw_wire(e.lhs), "rhs" => _fw_wire(e.rhs)) for e in flat.equations]
     ics = Any[Dict("target" => t, "rhs" => _fw_wire(r)) for (t, r) in flat.field_ics]
-    tpls = Dict{String, Any}(n => JSON3.read(JSON3.write(reg[n])) for n in reached)
+    tpls = Dict{String, Any}(n => _fw_plain(reg[n]) for n in reached)
     return sprint() do io
         _fw_canonical(io, Dict("equations" => eqs, "field_ics" => ics, "templates" => tpls))
         print(io, '\n')
@@ -161,7 +163,7 @@ _fw_bits((u, d)) = (reinterpret(UInt64, Float64(u)), reinterpret(UInt64, Float64
 
 @testset "flatten_wire conformance" begin
     cases = JSON3.read(read(joinpath(_FW_DIR, "cases.json"), String))["cases"]
-    @test length(cases) == 17
+    @test length(cases) == 21
     for case in cases
         @testset "$(case["name"])" begin
             file = EarthSciAST.load_path(joinpath(_FW_DIR, case["fixture"]))
@@ -293,4 +295,47 @@ end
     @test ren3["T.cellwise1"] == "T.cellwise2" && ren3["T.cellwise2"] == "T.cellwise3"
     @test ren3["T.cellwise1.ddt"] == "T.cellwise2.ddt"
     @test reg1["U.cellwise1"]["body"]["name"] == "T.cellwise3"
+end
+
+# An argument passed to several written-out calls is marked once, so it stays
+# one node and a chain of calls does not double at each level.
+@testset "written-out calls share their marked arguments" begin
+    op(o, args...) = Dict("op" => o, "args" => Any[args...])
+    call(name, w) = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => name,
+        "bindings" => Dict("p" => "q", "w" => w)
+    )
+    two = op(
+        "*", "p", Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("q" => Dict("from" => "lev")), "expr" => "p"
+        )
+    )
+    fan(w) = merge(call("fan", w), Dict("bindings" => Dict("p" => "p", "w" => w)))
+    rhs = foldl((w, _) -> call("pair", w), 1:12; init = "s")
+    doc = Dict(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "sharing", "authors" => ["a"]),
+        "index_sets" => Dict("lev" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "fan" => Dict("params" => ["p", "w"], "body" => op("+", two, "w")),
+                    "pair" => Dict("params" => ["p", "w"], "body" => op("+", two, fan("w"), fan("w")))
+                ),
+                "variables" => Dict(
+                    "q" => Dict("type" => "parameter", "default" => 2.0),
+                    "s" => Dict("type" => "parameter", "default" => 1.0),
+                    "y" => Dict("type" => "unknown")
+                ),
+                "equations" => [Dict("lhs" => "y", "rhs" => rhs)]
+            )
+        )
+    )
+    flat = EarthSciAST.flatten(EarthSciAST.load_string(JSON3.write(doc)))
+    seen = IdDict{EarthSciAST.OpExpr, Nothing}()
+    visit(e) = e isa EarthSciAST.OpExpr && !haskey(seen, e) &&
+        (seen[e] = nothing; EarthSciAST.foreach_child(visit, e))
+    visit(only(flat.equations).rhs)
+    @test only(flat.equations).rhs.op == "+"
+    @test length(seen) < 12 * 20
 end

@@ -23,9 +23,9 @@ const ESM = EarthSciAST
     fields = Set(fieldnames(OpExpr))
 
     # The internal (never-serialized) fields are `join_gates` and
-    # `template_origin`; everything else must appear in the wire-key table.
+    # `template_origin` and `template_argument`; everything else must appear in the wire-key table.
     internal = Set(k for (k, s) in pairs(ESM.OPEXPR_FIELD_TABLE) if s.kind === :internal)
-    @test internal == Set([:join_gates, :template_origin])
+    @test internal == Set([:join_gates, :template_origin, :template_argument])
     @test Set(keys(wire)) == setdiff(fields, internal)
 
     # reconstruct(::OpExpr) must offer a kwarg for EVERY field (including the

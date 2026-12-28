@@ -364,14 +364,14 @@ const _EMISSIBLE_FIELDS = (:op, :args, :wrt, :dim, :fn, :name, :value, :units)
 # carrying them still canonicalizes, emitting the pinned fields only:
 # `bindings` — the apply_expression_template parameter map, a rendering
 # convenience normally lowered away before typed parsing (pinned by
-# op_registry_test.jl) — and `template_origin`, load provenance.
+# op_registry_test.jl) — and `template_origin` and `template_argument`, load provenance.
 #
 # `expect_cadence` and `attrs` are deliberately NOT here. Both are author
 # annotations with no canonical wire slot, and
 # `tests/conformance/canonical/README.md` names them among the fields a node may
 # carry that MUST make `canonical_json` raise `E_CANONICAL_UNSUPPORTED_FIELD`.
 # They fall through to the derived `_NON_EMISSIBLE_FIELDS` below.
-const _CANONICAL_IGNORED_FIELDS = (:bindings, :template_origin)
+const _CANONICAL_IGNORED_FIELDS = (:bindings, :template_origin, :template_argument)
 
 # OpExpr fields WITHOUT a pinned slot in the cross-binding canonical JSON node
 # encoding (see `canonical_json` docstring). If any is set, the node cannot be

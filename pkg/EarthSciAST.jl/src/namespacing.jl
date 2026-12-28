@@ -19,8 +19,8 @@ What namespacing a component's references needs of its `operators` block (raw
 JSON): `block` itself; `added`, the parameters closing each body added
 (`_tpl_explicit_free`); `captures`, per definition the loop symbols its body
 binds ([`template_captures`](@ref)); `structural`, a memo of
-`_template_structural!`; and `as_written`, one of it without the names a `join`
-spells.
+`_template_structural!`, `as_written`, one of it without the names a `join`
+spells; and `marked`, a memo of `_marked_argument!`.
 """
 struct _ComponentTemplates
     block::Any
@@ -28,12 +28,13 @@ struct _ComponentTemplates
     captures::Dict{String, Set{String}}
     structural::Dict{String, Set{String}}
     as_written::Dict{String, Set{String}}
+    marked::IdDict{OpExpr, OpExpr}
 end
 _ComponentTemplates(block, added) = _ComponentTemplates(
     block, something(added, Dict{String, Vector{String}}()), template_captures(block),
-    Dict{String, Set{String}}(), Dict{String, Set{String}}()
+    Dict{String, Set{String}}(), Dict{String, Set{String}}(), IdDict{OpExpr, OpExpr}()
 )
-const _NO_REFS = _ComponentTemplates(nothing, Dict(), Dict(), Dict(), Dict())
+const _NO_REFS = _ComponentTemplates(nothing, Dict(), Dict(), Dict(), Dict(), IdDict())
 
 """
     namespace_expr(expr, prefix, local_names; subsystem_names) -> ASTExpr
@@ -250,6 +251,12 @@ function namespace_expr(
     )
 end
 
+# `v` marked as an argument of a call written out: one copy however many calls
+# it is passed to, so that what follows still visits it once.
+_marked_argument!(refs::_ComponentTemplates, v::OpExpr) =
+    v.template_argument === true ? v :
+    get!(() -> reconstruct(v; template_argument = true), refs.marked, v)
+
 """
     _apart_from_reference(e, local_names, shadowed, refs) -> ASTExpr
 
@@ -278,9 +285,27 @@ function _apart_from_reference(e::OpExpr, local_names::Set{String}, shadowed::Se
     in_part = !isempty(captured) &&
         !isdisjoint(captured, free_variables(_expand_expr_refs(e, refs.block)))
     in_field || in_part || return e
-    root = _tpl_bind_explicit(_expanded_root(e, refs.block), refs.added)
-    # Still an application to the elementwise lift (esm-spec §9.6.11).
-    return root isa OpExpr ? reconstruct(root; template_origin = e.name) : root
+    # Still an application to the elementwise lift, which tells the arrays the
+    # call was given from those its definition computes (esm-spec §9.6.11), at
+    # each call in turn where a body is a call.
+    root = e
+    while root isa OpExpr && root.op == APPLY_EXPRESSION_TEMPLATE_OP
+        given = Dict{String, ASTExpr}()
+        held = Dict{String, ASTExpr}()
+        for (p, v) in something(root.bindings, held)
+            given[p] = v isa OpExpr ? VarExpr(_TPL_SENTINEL * p) : v
+            v isa OpExpr && (held[_TPL_SENTINEL * p] = _marked_argument!(refs, v))
+        end
+        body = _expanded_once(reconstruct(root; bindings = given), refs.block)
+        body === nothing && return e
+        root = substitute(body, held)
+    end
+    root = _tpl_bind_explicit(root, refs.added)
+    root isa OpExpr || return root
+    return reconstruct(
+        root; template_origin = e.name,
+        template_argument = something(root.template_argument, e.template_argument, Some(nothing))
+    )
 end
 
 function _namespace_expr(

@@ -94,8 +94,19 @@ import {
   type ParsedUnit,
 } from './units.js'
 import { substitute } from './substitute.js'
-import { bareApplication, carryTemplateOrigin, markBareApplication } from './template-origin.js'
-import { freshLoops, liftElementwiseApplications } from './elementwise-lift.js'
+import {
+  bareApplication,
+  carryTemplateOrigin,
+  markBareApplication,
+  templateOrigin,
+} from './template-origin.js'
+import {
+  boundBy,
+  freshLoops,
+  isReduction,
+  liftElementwiseApplications,
+  producerAxes,
+} from './elementwise-lift.js'
 import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
@@ -4304,8 +4315,13 @@ interface LiftGrid {
 /**
  * Rewrite a scalar (merged reaction + operator) RHS into its per-cell form over
  * the lift grid. Each spatial-operator `makearray` becomes
- * `index(makearray, loops…)` (its region values already index per cell);
- * `index` and `faq` nodes carry their own indexing and are left untouched.
+ * `index(makearray, loops…)` (its region values already index per cell). An
+ * array-valued `faq` over named index sets, written out or the value of a
+ * definition, is read at the cell like a variable over them. Any other `faq` and
+ * an `index` carry their own indexing and are left untouched, except in the
+ * expansion of a definition (`applied`): there the body and filter of a
+ * reduction and the subscripts of an `index` are read per cell too (esm-spec
+ * §9.6.11).
  *
  * A bare reference to a lifted species becomes `index(species, loops…)`. A bare
  * reference to a variable with a declared shape is gathered per cell by
@@ -4327,6 +4343,7 @@ function liftRhsToCell(
   varShapes: ReadonlyMap<string, string[]>,
   grid: LiftGrid,
   elementwise: boolean,
+  applied = false,
 ): Expression {
   if (typeof expr === 'string') {
     if (!arrayVars.has(expr)) return expr
@@ -4343,7 +4360,27 @@ function liftRhsToCell(
     const ma = { ...expr, output_idx: [...grid.loops] } as ExpressionNode
     return { op: 'index', args: [ma, ...grid.loops] }
   }
-  if (expr.op === 'index' || expr.op === 'faq') return expr
+  const inside = applied || templateOrigin(expr) !== undefined
+  const read = (e: Expression, names = arrayVars): Expression =>
+    liftRhsToCell(e, names, varShapes, grid, true, inside)
+  if (expr.op === 'faq') {
+    const produced = elementwise ? producerAxes(expr) : undefined
+    if (produced !== undefined) return liftGatherShaped(expr, produced, grid, elementwise)
+    if (!inside || !isReduction(expr)) return expr
+    const bound = boundBy(expr, new Set())
+    const free = new Set([...arrayVars].filter((name) => !bound.has(name)))
+    const { expr: body, filter } = expr as { expr?: Expression; filter?: Expression }
+    return {
+      ...expr,
+      ...(body === undefined ? {} : { expr: read(body, free) }),
+      ...(filter === undefined ? {} : { filter: read(filter, free) }),
+    } as ExpressionNode
+  }
+  if (expr.op === 'index') {
+    if (!inside) return expr
+    const [base, ...subscripts] = (expr.args ?? []) as Expression[]
+    return { ...expr, args: [base, ...subscripts.map((a) => read(a))] } as ExpressionNode
+  }
   if (LIFT_WHOLE_ARRAY_OPS.has(expr.op)) {
     const name = firstArrayOperand(expr, arrayVars)
     if (name !== undefined) {
@@ -4358,7 +4395,7 @@ function liftRhsToCell(
   const inner = isElementwiseNode(expr)
   return {
     ...expr,
-    args: (expr.args ?? []).map((a) => liftRhsToCell(a, arrayVars, varShapes, grid, inner)),
+    args: (expr.args ?? []).map((a) => liftRhsToCell(a, arrayVars, varShapes, grid, inner, inside)),
   } as ExpressionNode
 }
 
@@ -4374,8 +4411,8 @@ function firstArrayOperand(expr: Expression, arrayVars: ReadonlySet<string>): st
 }
 
 /**
- * Gather the shaped variable `name` at the current cell of the lift grid, by
- * index-set name (esm-spec §4.3.4).
+ * Gather the array `name`, a shaped variable or a `faq`, at the current cell of
+ * the lift grid, by index-set name (esm-spec §4.3.4).
  *
  * Each declared axis is read at the loop whose index set it names, so a SUBSET
  * of the grid's index sets replicates along the others and a permuted shape
@@ -4392,7 +4429,7 @@ function firstArrayOperand(expr: Expression, arrayVars: ReadonlySet<string>): st
  * stays bare: it is a whole-array argument of the enclosing op.
  */
 function liftGatherShaped(
-  name: string,
+  name: Expression,
   shape: readonly string[],
   grid: LiftGrid,
   elementwise: boolean,
@@ -4404,7 +4441,7 @@ function liftGatherShaped(
   if (foreign.length === shape.length && !elementwise) return name
   const mismatch = (why: string): DimensionPromotionError =>
     new DimensionPromotionError(
-      `pointwise lift: '${name}' (shape ${JSON.stringify(shape)}) cannot be read per cell ` +
+      `pointwise lift: '${typeof name === 'string' ? name : 'a faq'}' (shape ${JSON.stringify(shape)}) cannot be read per cell ` +
         `on the grid ${JSON.stringify(grid.axes)} that species '${grid.species}' is lifted ` +
         `to: ${why} (esm-spec §4.3.4)`,
     )

@@ -81,7 +81,7 @@ func withoutMarks(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, item := range x {
-			if k != templateOriginKey && k != leafCallsKey {
+			if k != templateOriginKey && k != leafCallsKey && k != templateArgumentKey && k != appliedNamesKey {
 				out[k] = withoutMarks(item)
 			}
 		}
@@ -111,6 +111,7 @@ func (w canonicalWalk) markMap(out map[string]any, source reflect.Value) {
 	calls, _ := marks[leafCallsKey].(map[string]any)
 	delete(out, templateOriginKey)
 	delete(out, appliedNamesKey)
+	delete(out, templateArgumentKey)
 	delete(out, leafCallsKey)
 	if call, ok := origin["call"].(string); ok {
 		out[templateOriginKey] = call
@@ -330,7 +331,7 @@ func (r *callRestorer) imageOf(call string, raw bool) *callImage {
 	if err != nil {
 		return nil
 	}
-	return &callImage{tree: tree, call: canonicalNumbers(ref)}
+	return &callImage{tree: tree, call: canonicalNumbers(withoutMarks(ref))}
 }
 
 // markedImage projects the expansion directly into the marked save tree.
@@ -355,7 +356,7 @@ func (r *callRestorer) markedImage(v any, raw bool, seen map[uintptr]any) (any, 
 			typed := !raw && isOperatorMap(x)
 			for k, child := range x {
 				switch k {
-				case templateOriginKey, appliedNamesKey, leafCallsKey:
+				case templateOriginKey, templateArgumentKey, appliedNamesKey, leafCallsKey:
 					continue
 				}
 				if typed {

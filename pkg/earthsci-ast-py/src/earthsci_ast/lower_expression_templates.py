@@ -973,8 +973,8 @@ TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
 #: reference it came from (``ExprNode.template_source``).
 TEMPLATE_SOURCE_KEY = "__esm_template_source"
 
-#: The private key on which a load marks an anonymous array that a binding puts
-#: into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
+#: The private key on which a load marks an anonymous array or an array-valued
+#: ``faq`` that a binding puts into an expansion (``ExprNode.template_argument``, esm-spec §9.6.11).
 TEMPLATE_ARGUMENT_KEY = "__esm_template_argument"
 
 
@@ -1088,18 +1088,20 @@ def _unread_params(decl: Any) -> list[str]:
 
 
 def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
-    """``[name, shape]`` for each shaped variable of the component being
-    expanded that a binding of one of ``decl``'s unread parameters reads in a
+    """``[name, shape]`` for each shaped variable or array-valued ``faq`` that
+    a binding of one of ``decl``'s unread parameters reads in a
     value position, as the elementwise lift reads a binding at the cell
     (esm-spec §9.6.11): a bare name, an ``index`` subscript, a reduction's body
     or filter, an operand of an elementwise operator."""
     shapes = _COMPONENT_SHAPES.get()
-    if not shapes or not _is_object(bindings):
+    if shapes is None or not _is_object(bindings):
         return []
     from .op_registry import resolve_alias, scalar_fn_names
 
     elementwise = scalar_fn_names() | {"ifelse"}
     out: list[list[Any]] = []
+    seen: set[tuple[int, frozenset[str]]] = set()
+    computed: set[tuple[str, ...]] = set()
 
     def walk(e: Any, bound: frozenset[str]) -> None:
         if isinstance(e, str):
@@ -1108,15 +1110,25 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
             return
         if not _is_object(e):
             return
+        key = (id(e), bound)
+        if key in seen:
+            return
+        seen.add(key)
         op = e.get("op")
         args = e.get("args") if _is_array(e.get("args")) else []
         if op == "index":
             for a in args[1:]:
                 walk(a, bound)
         elif op == "faq":
-            if any(isinstance(s, str) for s in e.get("output_idx") or []):
-                return
             ranges = e.get("ranges")
+            if any(isinstance(s, str) for s in e.get("output_idx") or []):
+                from .expr_walk import faq_output_axes
+
+                if _is_object(ranges) and (axes := faq_output_axes(e["output_idx"], ranges)):
+                    if tuple(axes) not in computed:
+                        computed.add(tuple(axes))
+                        out.append(["<faq>", axes])
+                return
             inner = bound | frozenset(ranges.keys() if _is_object(ranges) else ())
             for k in ("expr", "filter"):
                 if e.get(k) is not None:
@@ -1134,8 +1146,9 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
 
 
 def _mark_argument(binding: Any) -> Any:
-    """``binding`` with each anonymous array on its value path (itself, or an
-    operand of its elementwise operators) marked as an argument's."""
+    """``binding`` with each anonymous array and array-valued ``faq`` on its value
+    path (itself, or an operand of its elementwise operators) marked as an
+    argument's."""
     from .op_registry import resolve_alias, scalar_fn_names
 
     elementwise = scalar_fn_names() | {"ifelse"}
@@ -1150,8 +1163,10 @@ def _mark_argument(binding: Any) -> Any:
 
     def marked(e: dict) -> Any:
         op = e.get("op")
-        if op == "reshape" or (op == "const" and _is_array(e.get("value"))):
-            return {**e, TEMPLATE_ARGUMENT_KEY: True}
+        literal = op == "const" and _is_array(e.get("value"))
+        computed = op == "faq" and any(isinstance(s, str) for s in e.get("output_idx") or [])
+        if op == "reshape" or literal or computed:
+            return e if e.get(TEMPLATE_ARGUMENT_KEY) else {**e, TEMPLATE_ARGUMENT_KEY: True}
         fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
         if not isinstance(fn, str) or not (fn in elementwise or resolve_alias(fn) in elementwise):
             return e

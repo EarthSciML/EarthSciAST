@@ -715,18 +715,18 @@
         "lowering": {
           "counts": {
             "affine": 11,
-            "cg_call_fn": 6,
-            "cg_call_shared": 8,
+            "cg_call_fn": 7,
+            "cg_call_shared": 7,
             "cg_shared_nest": 11,
             "cg_split_by_value": 1,
-            "codegen_kernel": 11
+            "codegen_kernel": 11,
+            "share_subtrees": 2
           },
           "kernels": {
             "box of rank 2: const box x1": 1,
             "box of rank 2: const box x1, loop loop x2": 1,
             "box of rank 2: loop loop x1": 1,
-            "box of rank 2: loop loop x2": 7,
-            "box of rank 2: loop loop x4": 1
+            "box of rank 2: loop loop x2": 8
           },
           "parameters": {
             "const_folded": [
@@ -734,7 +734,7 @@
             ]
           },
           "passes": {
-            "interning": 60
+            "interning": 28
           },
           "rules": [
             "equation D(ReferenceAxesPermuted.q_argument_beside_table)[_lp0=3,_lp1=2]: affine",
@@ -760,7 +760,6 @@
             "observed ReferenceAxesPermuted.x_whole: output_compiled"
           ],
           "structure": {
-            "n_acc_cse_slots": 1,
             "n_acc_kernels": 11,
             "n_classmerge_in": 11,
             "n_obs_inlined": 10

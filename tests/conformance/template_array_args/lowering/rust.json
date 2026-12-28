@@ -2,6 +2,131 @@
   "binding": "rust",
   "compiler": "native",
   "fixtures": {
+    "array_call_beside_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 14
+          },
+          "passes": {
+            "const_dedup": 6,
+            "fuse": 4,
+            "kept_reach": 26,
+            "shared_constants": 13,
+            "simplification": 1
+          },
+          "rules": [
+            "initial condition M.u: const, taped",
+            "initial-condition scope M.x: const, vectorized",
+            "observed M.axes_by_name: const, taped",
+            "observed M.axis_argument: const, taped",
+            "observed M.before: const, taped",
+            "observed M.beside: const, taped",
+            "observed M.c: const, taped",
+            "observed M.deeper: const, taped",
+            "observed M.lev: const, taped",
+            "observed M.replicated: const, taped",
+            "observed M.undeclared: const, taped",
+            "observed M.undeclared_out: const, taped",
+            "observed M.written: const, taped",
+            "observed M.x: const, taped",
+            "state derivative D(M.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "array_call_beside_application_t0"
+        ]
+      }
+    ],
+    "array_call_spread_over_grid": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 5,
+            "kept_reach": 13,
+            "prune": 2,
+            "shared_constants": 6,
+            "simplification": 2,
+            "value_numbering": 5
+          },
+          "rules": [
+            "observed Mech.x: const, taped",
+            "observed Tend.d_argument: const, taped",
+            "observed Tend.d_beside: continuous, taped",
+            "observed Tend.d_called: const, taped",
+            "observed Tend.d_own: const, taped",
+            "observed Tend.d_same: const, taped",
+            "observed Tend.d_written_faq: const, taped",
+            "state derivative D(Mech.argument): continuous, taped",
+            "state derivative D(Mech.beside): continuous, taped",
+            "state derivative D(Mech.called): continuous, taped",
+            "state derivative D(Mech.own): continuous, taped",
+            "state derivative D(Mech.same): continuous, taped",
+            "state derivative D(Mech.written_faq): continuous, taped"
+          ]
+        },
+        "tests": [
+          "array_call_spread_over_grid_t0"
+        ]
+      }
+    ],
+    "array_faq_argument": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 10
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 13,
+            "kept_reach": 48,
+            "shared_constants": 31,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition M.u: const, taped",
+            "initial-condition scope M.x: const, vectorized",
+            "observed Fed.y: const, taped",
+            "observed M.a: const, taped",
+            "observed M.beside_name: const, taped",
+            "observed M.beside_scalar: const, taped",
+            "observed M.c: const, taped",
+            "observed M.direct: const, taped",
+            "observed M.from_body: const, taped",
+            "observed M.from_call: const, taped",
+            "observed M.in_argument: const, taped",
+            "observed M.lev: const, taped",
+            "observed M.named: const, taped",
+            "observed M.read_whole_too: const, taped",
+            "observed M.reduced: const, taped",
+            "observed M.same: const, taped",
+            "observed M.same_from_call: const, taped",
+            "observed M.subscript: const, taped",
+            "observed M.two_sets: const, taped",
+            "observed M.two_sets_undeclared: const, taped",
+            "observed M.two_sets_undeclared_out: const, taped",
+            "observed M.undeclared: const, taped",
+            "observed M.undeclared_out: const, taped",
+            "observed M.written: const, taped",
+            "observed M.x: const, taped",
+            "observed Source.f: const, taped",
+            "observed Source.x: const, taped",
+            "state derivative D(Fed.z): continuous, taped",
+            "state derivative D(M.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "array_faq_argument_t0"
+        ]
+      }
+    ],
     "bilin_2d_grid": [
       {
         "lowering": {
@@ -199,6 +324,45 @@
         },
         "tests": [
           "template_array_args_lin3d_levcol_t0"
+        ]
+      }
+    ],
+    "own_array_beside_parameter": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 9,
+            "kept_reach": 31,
+            "shared_constants": 19
+          },
+          "rules": [
+            "initial condition M.u: const, taped",
+            "initial-condition scope M.x: const, vectorized",
+            "observed M.beside_array: const, taped",
+            "observed M.c: const, taped",
+            "observed M.free_names: const, taped",
+            "observed M.lev: const, taped",
+            "observed M.nested: const, taped",
+            "observed M.not_elementwise: const, taped",
+            "observed M.one: const, taped",
+            "observed M.other_order: const, taped",
+            "observed M.two_sets: const, taped",
+            "observed M.two_sets_undeclared: const, taped",
+            "observed M.two_sets_undeclared_out: const, taped",
+            "observed M.undeclared: const, taped",
+            "observed M.undeclared_out: const, taped",
+            "observed M.written: const, taped",
+            "observed M.x: const, taped",
+            "state derivative D(M.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "own_array_beside_parameter_t0"
         ]
       }
     ],

@@ -79,6 +79,7 @@ const OPEXPR_FIELD_TABLE = (
     expect_cadence = (wire = :expect_cadence, kind = :scalar, parse = :string, binds_scope = false),
     attrs = (wire = :attrs, kind = :scalar, parse = :attrs, binds_scope = false),
     template_origin = (wire = nothing, kind = :internal, parse = nothing, binds_scope = false),
+    template_argument = (wire = nothing, kind = :internal, parse = nothing, binds_scope = false),
 )
 
 # The table must cover EXACTLY the struct's fields, in struct-field order —

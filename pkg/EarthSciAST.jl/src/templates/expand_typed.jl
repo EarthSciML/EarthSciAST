@@ -39,10 +39,17 @@ no definition of the registry `reg`.
 function _expanded_root(e::ASTExpr, reg)
     r = e
     while r isa OpExpr && r.op == APPLY_EXPRESSION_TEMPLATE_OP
-        (r.name !== nothing && reg !== nothing && haskey(reg, r.name)) || return e
-        r = expression_from_json(_substitute(_raw_get(reg[r.name], "body"), _raw_bindings(r)))
+        r = _expanded_once(r, reg)
+        r === nothing && return e
     end
     return r
+end
+
+# The body the reference `r` names, its parameters bound: one step of
+# `_expanded_root`. `nothing` when it names no definition of `reg`.
+function _expanded_once(r::OpExpr, reg)
+    (r.name !== nothing && reg !== nothing && haskey(reg, r.name)) || return nothing
+    return expression_from_json(_substitute(_raw_get(reg[r.name], "body"), _raw_bindings(r)))
 end
 
 # `sites`-recording variants (compile-once template tier, RFC out-of-line-

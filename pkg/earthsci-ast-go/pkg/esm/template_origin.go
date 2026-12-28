@@ -3,6 +3,7 @@ package esm
 import (
 	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 )
 
@@ -11,13 +12,62 @@ import (
 // flatten_elementwise.go) applies only to what came from one, so the load marks
 // the root of each expansion. While the document is JSON the mark is a member
 // under a private key. In a loaded file it is outside the document: in
-// ExprNode.origin and the `applied` members for a typed node, and in
+// ExprNode.origin, ExprNode.argument and the `applied` members for a typed node, and in
 // ESMFile.templateOrigins for a node of an inline subsystem, which stays a raw
 // map. The marks also hold what a save needs to write each expansion back as
 // its call (saved_calls.go).
 
 // templateOriginKey is the private key a mark has in the JSON a load works on.
 const templateOriginKey = "__esm_template_origin"
+
+// templateArgumentKey is the private key that marks an array-valued `faq` that an
+// argument put into an expansion.
+const templateArgumentKey = "__esm_template_argument"
+
+// markArgumentArrays is the binding arg of a reference with each array-valued
+// `faq` on its value path, itself or an operand of its elementwise operators,
+// marked as an argument's. changed is false when arg has none. memo holds the
+// answers so far: bindings share their subtrees.
+func markArgumentArrays(arg any, memo expandMemo) (marked any, changed bool) {
+	node, ok := arg.(map[string]any)
+	if !ok || node[templateArgumentKey] != nil {
+		return arg, false
+	}
+	key := reflect.ValueOf(node).Pointer()
+	if hit, ok := memo[key]; ok {
+		return hit.out, hit.changed
+	}
+	defer func() { memo[key] = expandMemoEntry{in: node, out: marked, changed: changed} }()
+	op, _ := node["op"].(string)
+	if outputs, _ := node["output_idx"].([]any); op == "faq" && isReduction(ExprNode{Op: op, OutputIdx: outputs}) {
+		return arg, false
+	}
+	if op == "faq" {
+		out := cloneMapAny(node)
+		out[templateArgumentKey] = true
+		return out, true
+	}
+	var fn *string
+	if name, ok := node["fn"].(string); ok {
+		fn = &name
+	}
+	args, _ := node["args"].([]any)
+	if !isElementwiseNode(ExprNode{Op: op, Fn: fn}) || len(args) == 0 {
+		return arg, false
+	}
+	operands := slices.Clone(args)
+	for i, a := range args {
+		if m, ch := markArgumentArrays(a, memo); ch {
+			operands[i], changed = m, true
+		}
+	}
+	if !changed {
+		return arg, false
+	}
+	out := cloneMapAny(node)
+	out["args"] = operands
+	return out, true
+}
 
 // appliedNamesKey is the private key under which a JSON object that holds bare
 // names an application expanded to keeps their appliedNames.
@@ -87,7 +137,7 @@ func (file *ESMFile) takeTemplateOrigins() {
 			}
 		case map[string]any:
 			marks := map[string]any{}
-			for _, key := range []string{templateOriginKey, appliedNamesKey, leafCallsKey} {
+			for _, key := range []string{templateOriginKey, templateArgumentKey, appliedNamesKey, leafCallsKey} {
 				if mark, ok := x[key]; ok {
 					marks[key] = mark
 					delete(x, key)

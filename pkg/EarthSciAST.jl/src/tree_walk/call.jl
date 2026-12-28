@@ -1297,7 +1297,8 @@ every reference in it) as load's expansion does, so the expression is read
 where the body reads the parameter; an implicit parameter the reference binds
 to another name reads that name. Element calls substitute into their prepared
 body, where output indices are coordinate arguments. Calls with lanes use the
-hoisted body and substitute the caller's lane reads as well.
+hoisted body and substitute the caller's lane reads as well. The `{"from": S}`
+ranges of the body are resolved, as the equations' own are by then.
 """
 function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
     b = call.bindings
@@ -1318,10 +1319,18 @@ function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
         end
         body === nothing && return nothing
         slots = Dict{String, ASTExpr}(_tpl_binding_sentinel(k) => v for (k, v) in b)
-        return _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
+        return _tpl_resolve_ranges(
+            tt, _tpl_subst_scoped(body, slots, IdDict{OpExpr, ASTExpr}(); protect_reductions = true)
+        )
     end
-    return _expand_array_call(tt, call)
+    return _tpl_resolve_ranges(tt, _expand_array_call(tt, call))
 end
+
+# `e` with its `{"from": S}` ranges resolved against the build's registry
+# (set by `_tpl_prepare_model!`).
+_tpl_resolve_ranges(tt::_TplTable, e::ASTExpr) = _resolve_isr(
+    e, tt.root_memos[:index_sets], tt.root_memos[:vi_extents], tt.root_memos[:factor_scope]
+)
 
 function _expand_array_call(tt::_TplTable, call::OpExpr)
     b = something(call.bindings, Dict{String, ASTExpr}())
@@ -2383,6 +2392,7 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     # The index-set registry a call body's `{"from": S}` range reads.
     calls.tt.root_memos[:index_sets] = index_sets
     calls.tt.root_memos[:vi_extents] = vi_extents
+    calls.tt.root_memos[:factor_scope] = _ragged_factor_scope(index_sets, model.variables)
     _build_state().calls = calls
     _expand_bare_index_definitions!(model, reg)
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)

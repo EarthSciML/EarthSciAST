@@ -94,6 +94,26 @@ export function markTemplateOrigin(
   return copy
 }
 
+const argumentArrays = new WeakSet<object>()
+const argumentCopies = new WeakMap<object, object>()
+
+/** Whether `node` is an array-valued `faq` that an argument put into an expansion. */
+export function isArgumentArray(node: object): boolean {
+  return argumentArrays.has(node)
+}
+
+/** The copy of `node` that {@link isArgumentArray} holds for; equal nodes stay one object. */
+export function markArgumentArray<T extends object>(node: T): T {
+  if (argumentArrays.has(node)) return node
+  let copy = argumentCopies.get(node) as T | undefined
+  if (copy === undefined) {
+    copy = carryTemplateOrigin(node, { ...node })
+    argumentArrays.add(copy)
+    argumentCopies.set(node, copy)
+  }
+  return copy
+}
+
 /** The reference an expansion came from. */
 export interface Application {
   readonly call: Record<string, unknown>
@@ -142,6 +162,7 @@ export function carryTemplateOrigin<T extends object>(from: object, to: T): T {
   }
   const origin = origins.get(from)
   if (origin !== undefined) origins.set(to, origin)
+  if (argumentArrays.has(from)) argumentArrays.add(to)
   const application = applications.get(from)
   if (application !== undefined) applications.set(to, application)
   const found = literals.get(from)

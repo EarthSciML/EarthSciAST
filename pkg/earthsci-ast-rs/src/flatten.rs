@@ -4824,7 +4824,7 @@ struct Namespacer<'a> {
     /// itself is held so its address cannot be reused while the memo lives.
     memo: HashMap<(*const ExpressionNode, usize), (Expr, Expr)>,
     /// Share each marked argument across calls before namespacing it.
-    marked: HashMap<(*const ExpressionNode, usize), (Expr, Expr)>,
+    marked: HashMap<*const ExpressionNode, (Expr, Expr)>,
 }
 
 impl<'a> Namespacer<'a> {
@@ -5101,34 +5101,30 @@ impl<'a> Namespacer<'a> {
         (in_field || (!captures.is_empty() && in_part())).then(|| {
             // Still an application to the elementwise lift, which tells the
             // arrays the call was given from those its definition computes
-            // (esm-spec §9.6.11).
-            // A root chain has one expansion root. Only the outer
-            // bindings cross it, but every call supplies arguments.
-            let mut expand = |r: &crate::operator_refs::Reference<'_>, outer: bool| {
-                let instance = ops.instance(r).ok()?;
-                let mut bindings = r.bindings.clone();
+            // (esm-spec §9.6.11), at each call in turn where a body is a call.
+            let mut root = Expr::operator(node.clone());
+            while let Some(call) = crate::operator_refs::reference(&root) {
+                let mut bindings = call.bindings.clone();
                 for value in bindings.values_mut() {
                     let Expr::Operator(n) = value else { continue };
-                    let depth = n.template_argument.unwrap_or_default() + usize::from(outer);
-                    if n.template_argument == Some(depth) {
+                    if n.template_argument.is_some() {
                         continue;
                     }
-                    let key = (std::sync::Arc::as_ptr(n), depth);
-                    let (_, marked) = self.marked.entry(key).or_insert_with(|| {
-                        let mut copy = (**n).clone();
-                        copy.template_argument = Some(depth);
-                        (Expr::Operator(n.clone()), Expr::operator(copy))
-                    });
+                    let (_, marked) =
+                        self.marked
+                            .entry(std::sync::Arc::as_ptr(n))
+                            .or_insert_with(|| {
+                                let mut copy = (**n).clone();
+                                copy.template_argument = Some(1);
+                                (Expr::Operator(n.clone()), Expr::operator(copy))
+                            });
                     *value = marked.clone();
                 }
-                Some(instance.bound_body(&crate::operator_refs::Reference {
+                let instance = ops.instance(&call).ok()?;
+                root = instance.bound_body(&crate::operator_refs::Reference {
                     bindings: &bindings,
-                    ..*r
-                }))
-            };
-            let mut root = expand(&r, true)?;
-            while let Some(next) = crate::operator_refs::reference(&root) {
-                root = expand(&next, false)?;
+                    ..call
+                });
             }
             if let Expr::Operator(n) = &mut root {
                 let n = std::sync::Arc::make_mut(n);
@@ -7855,7 +7851,9 @@ struct CellRefs<'a, 'c, 'r> {
 /// Rewrite a scalar (merged reaction + operator) RHS into its per-cell form over
 /// the lift grid. Each spatial-operator `makearray` becomes
 /// `index(makearray, loops…)` (its region values already index per cell);
-/// `index` and `faq` nodes carry their own indexing and are left untouched.
+/// an array-valued `faq` over named index sets is read at the cell like a
+/// variable over them; any other `faq` and an `index` carry their own indexing
+/// and are left untouched.
 ///
 /// A bare reference to a lifted species becomes `index(species, loops…)`. A
 /// bare reference to a variable with a declared shape is gathered per cell by
@@ -7888,12 +7886,19 @@ fn lift_rhs_to_cell(
             if node.op == "makearray" {
                 return Ok(index_makearray(node, grid.loops));
             }
-            if node.op == crate::operator_refs::APPLY_OP || node.template_origin.is_some() {
+            let array = node.op == "faq"
+                && elementwise
+                && crate::structural::producer_index_sets(node)
+                    .is_some_and(|sets| !sets.is_empty());
+            let applied =
+                node.op == crate::operator_refs::APPLY_OP || node.template_origin.is_some();
+            if applied || array {
                 // An operator written as a reference denotes its
                 // `makearray`: read per cell like one, and it stays a
                 // reference. Any other reference is read at the cell as the
                 // elementwise lift reads one (esm-spec §9.6.11): its
-                // bindings by their parameters' roles.
+                // bindings by their parameters' roles. So is an array that a
+                // `faq` computes: by its index sets.
                 let root = cell
                     .refs
                     .denoted_root(node, &crate::operator_refs::Frame::root());

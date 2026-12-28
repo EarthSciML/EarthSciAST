@@ -12,6 +12,7 @@ import (
 // fixtures of tests/conformance/round_trip and tests/conformance/flatten_wire.
 
 const savedCallsOperators = `{
+	"outer": {"defines": "outer", "params": ["a"], "body": {"op": "+", "args": [{"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}, 1]}},
 	"half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
 	"ident": {"defines": "ident", "params": ["a"], "body": "a"},
 	"twice": {"defines": "twice", "params": ["a"], "body": {"op": "+", "args": ["a", "a"]}},
@@ -163,4 +164,17 @@ func TestSavedCallsWhereNoCallMayStand(t *testing.T) {
 		bounds := strings.ReplaceAll(tc.operand, `"a"`, tc.expanded)
 		requireSaved(t, file, `{"op": "*", "args": [4, `+bounds+`]}`)
 	}
+}
+
+func TestSavedCallsArrayArgument(t *testing.T) {
+	call := savedCall("half", `{"op":"faq","args":[],"ranges":{"i":{"from":"lev"}},"output_idx":["i"],"expr":"i"}`)
+	requireSaved(t, loadSavedCalls(t, call), call)
+}
+
+func TestSavedCallsNestedArrayAfterEdit(t *testing.T) {
+	const array = `{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":{"from":"lev"}},"expr":"i"}`
+	file := loadSavedCalls(t, savedCall("outer", array))
+	file.Models["M"].Equations[0].RHS.(ExprNode).Args[1] = 2
+	file.Coupling[0].(VariableMapCoupling).Transform.(ExprNode).Args[1] = 2
+	requireSaved(t, file, `{"op":"+","args":[`+savedCall("half", array)+`,2]}`)
 }

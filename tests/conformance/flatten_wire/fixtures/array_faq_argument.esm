@@ -1,0 +1,1677 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_faq_argument",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "An array-valued `faq` over declared index sets given to a definition that reads its parameter as a value. It names its index sets, so it is an array argument exactly as a variable declared over them (esm-spec §9.6.11, \"Anonymous arrays\"): the application is elementwise and the equation is lifted. `named` gives the array a name first and is lifted the same way. Also: a definition that is its parameter (`id`), a `faq` inside a larger argument, one a nested call computes (`arr`) or a definition's own body passes on (`half_arr`), two on different index sets, a reduction and a subscript that read the parameter, a parameter read whole as well (`total`), and a scalar parameter that a coupling feeds with an array."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Fed": {
+      "operators": {
+        "half": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "p"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "p": {
+          "type": "parameter",
+          "default": 1.0
+        },
+        "y": {
+          "type": "unknown"
+        },
+        "z": {
+          "type": "unknown",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": "p"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    0.125,
+                    {
+                      "op": "*",
+                      "args": [
+                        "i",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "M": {
+      "operators": {
+        "add": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "arr": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q"
+            ],
+            "ranges": {
+              "q": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "q"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "half": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "p"
+            ]
+          }
+        },
+        "half_arr": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              1,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "half",
+                "bindings": {
+                  "p": {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "arr",
+                    "bindings": {
+                      "p": "p"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "pick": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "index",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1,
+                  4,
+                  9,
+                  16,
+                  25,
+                  36,
+                  49
+                ]
+              },
+              {
+                "op": "floor",
+                "args": [
+                  "p"
+                ]
+              }
+            ]
+          }
+        },
+        "total": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "m": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "m"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "weighted": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "q": {
+          "type": "parameter",
+          "default": 2.0
+        },
+        "lev": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            4.0,
+            5.0,
+            6.5
+          ]
+        },
+        "direct": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "undeclared": {
+          "type": "unknown"
+        },
+        "undeclared_out": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "a": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "named": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "same": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "in_argument": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "from_call": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "same_from_call": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "from_body": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "two_sets": {
+          "type": "unknown",
+          "shape": [
+            "col",
+            "lev"
+          ]
+        },
+        "two_sets_undeclared": {
+          "type": "unknown"
+        },
+        "two_sets_undeclared_out": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "col"
+          ]
+        },
+        "beside_name": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "beside_scalar": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "reduced": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "subscript": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "read_whole_too": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "written": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "direct",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "undeclared",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "undeclared_out",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "undeclared",
+                "l"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "l"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "named",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": "a"
+            }
+          }
+        },
+        {
+          "lhs": "same",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "in_argument",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "*",
+                "args": [
+                  3,
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "l"
+                    ],
+                    "ranges": {
+                      "l": {
+                        "from": "lev"
+                      }
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        2,
+                        {
+                          "op": "index",
+                          "args": [
+                            "x",
+                            "l"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": "from_call",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "same_from_call",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "from_body",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half_arr",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": "two_sets",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "add",
+            "bindings": {
+              "a": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "b": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "r"
+                ],
+                "ranges": {
+                  "r": {
+                    "from": "col"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "r"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "two_sets_undeclared",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "add",
+            "bindings": {
+              "a": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "b": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "r"
+                ],
+                "ranges": {
+                  "r": {
+                    "from": "col"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "r"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "two_sets_undeclared_out",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l",
+              "c"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              },
+              "c": {
+                "from": "col"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "two_sets_undeclared",
+                "l",
+                "c"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "beside_name",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "add",
+            "bindings": {
+              "a": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "b": "x"
+            }
+          }
+        },
+        {
+          "lhs": "beside_scalar",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "add",
+            "bindings": {
+              "a": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "b": "q"
+            }
+          }
+        },
+        {
+          "lhs": "reduced",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "weighted",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "subscript",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "pick",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "read_whole_too",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "written",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "lev"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "array_faq_argument_t0",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "abs": 0.0,
+            "rel": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "direct",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "direct",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "direct",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "undeclared_out",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "a",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "named",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "named",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "named",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "same",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "same",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "same",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "in_argument",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "in_argument",
+              "time": 0.0,
+              "expected": 7.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "in_argument",
+              "time": 0.0,
+              "expected": 10.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "from_call",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "from_call",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "from_call",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "same_from_call",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "same_from_call",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "same_from_call",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "from_body",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "from_body",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "from_body",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 23.0,
+              "coords": {
+                "col": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "col": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 27.0,
+              "coords": {
+                "col": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 43.0,
+              "coords": {
+                "col": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 45.0,
+              "coords": {
+                "col": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "two_sets",
+              "time": 0.0,
+              "expected": 47.0,
+              "coords": {
+                "col": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 23.0,
+              "coords": {
+                "lev": 1,
+                "col": 1
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 43.0,
+              "coords": {
+                "lev": 1,
+                "col": 2
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "lev": 2,
+                "col": 1
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 45.0,
+              "coords": {
+                "lev": 2,
+                "col": 2
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 27.0,
+              "coords": {
+                "lev": 3,
+                "col": 1
+              }
+            },
+            {
+              "variable": "two_sets_undeclared_out",
+              "time": 0.0,
+              "expected": 47.0,
+              "coords": {
+                "lev": 3,
+                "col": 2
+              }
+            },
+            {
+              "variable": "beside_name",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside_name",
+              "time": 0.0,
+              "expected": 7.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside_name",
+              "time": 0.0,
+              "expected": 10.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "reduced",
+              "time": 0.0,
+              "expected": 18.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "reduced",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "reduced",
+              "time": 0.0,
+              "expected": 42.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "subscript",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "subscript",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "subscript",
+              "time": 0.0,
+              "expected": 49.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "read_whole_too",
+              "time": 0.0,
+              "expected": 18.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "read_whole_too",
+              "time": 0.0,
+              "expected": 20.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "read_whole_too",
+              "time": 0.0,
+              "expected": 22.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "written",
+              "time": 0.0,
+              "expected": 6.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "lev": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Source": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "f": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "f",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "l"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Source.f",
+      "to": "Fed.p",
+      "transform": "param_to_var"
+    }
+  ]
+}

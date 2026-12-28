@@ -1,0 +1,115 @@
+{
+  "fixture": "array_call_spread_over_grid",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 1,
+      "variable": "Tend.d_called[1]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 2,
+      "variable": "Tend.d_called[2]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 3,
+      "variable": "Tend.d_called[3]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 4,
+      "variable": "Tend.d_own[1]",
+      "actual": 4.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 5,
+      "variable": "Tend.d_own[2]",
+      "actual": 7.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 6,
+      "variable": "Tend.d_own[3]",
+      "actual": 10.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 7,
+      "variable": "Tend.d_argument[1]",
+      "actual": 1.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 8,
+      "variable": "Tend.d_argument[2]",
+      "actual": 2.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 9,
+      "variable": "Tend.d_argument[3]",
+      "actual": 3.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 10,
+      "variable": "Tend.d_beside[1]",
+      "actual": 2.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 11,
+      "variable": "Tend.d_beside[2]",
+      "actual": 4.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 12,
+      "variable": "Tend.d_beside[3]",
+      "actual": 6.5
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 13,
+      "variable": "Tend.d_same[1]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 14,
+      "variable": "Tend.d_same[2]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 15,
+      "variable": "Tend.d_same[3]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 16,
+      "variable": "Tend.d_written_faq[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 17,
+      "variable": "Tend.d_written_faq[2]",
+      "actual": 15.0
+    },
+    {
+      "test_id": "array_call_spread_over_grid_t0",
+      "assertion_idx": 18,
+      "variable": "Tend.d_written_faq[3]",
+      "actual": 21.0
+    }
+  ]
+}
