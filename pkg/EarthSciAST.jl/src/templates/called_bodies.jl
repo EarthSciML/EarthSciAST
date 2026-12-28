@@ -62,7 +62,7 @@ _CalledBodies(named::AbstractDict, owner; fields_only = false) =
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
     fields = _CalledBodies(c.named, c.owner; fields_only = true)
-    return foreach(name -> _body_reads(fields, string(name)), keys(c.named))
+    return foreach(name -> _body_reads(fields, string(name)), _dynamic(keys, c.named))
 end
 
 """
@@ -228,7 +228,7 @@ function _declared_names(comp)
     out = Set{String}()
     for block in ("variables", "species", "parameters")
         entries = _raw_get(comp, block)
-        _is_object(entries) && union!(out, string.(keys(entries)))
+        _is_object(entries) && foreach(k -> push!(out, string(k)), _dynamic(keys, entries))
     end
     return out
 end
