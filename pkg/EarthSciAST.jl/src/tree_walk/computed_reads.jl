@@ -164,7 +164,7 @@ function _computed_axes(g::_ReadGuards, base::ASTExpr)
     return Any[(x = _axis_extent(w, a); x isa Int ? x : nothing) for a in ax]
 end
 # A literal output position is an axis of one element.
-_output_ranges(ranges, outs) = Any[x isa AbstractString ? get(ranges, String(x), nothing) : 1 for x in outs]
+_output_ranges(ranges, outs) = Any[x isa AbstractString ? get(ranges, String(x), nothing) : 1 for x in outs]::Vector{Any}
 
 # ---- What the build proves ------------------------------------------------------------
 
@@ -178,7 +178,7 @@ function _subscript_ints(g::_ReadGuards, s::_ReadScope, e::ASTExpr)
             haskey(g.extrema, n) && return
             a = g.table(n)
             if a isa AbstractArray{<:Real} && !isempty(a)
-                g.extrema[n] = collect(Float64, extrema(a))
+                g.extrema[n] = collect(Float64, _dynamic(extrema, a))
             else
                 g.extrema[n] = nothing
             end
@@ -479,7 +479,7 @@ function _argument_scope(given::Dict{String, _Arguments}, name::String)
     return s
 end
 
-function _argument_ints(tt::_TplTable, sites)
+function _argument_ints(tt::_TplTable, sites::Vector{Tuple{ASTExpr, Any}})
     g = _ReadGuards(tt)
     bodies = Dict{String, ASTExpr}()
     order = String[]                        # a body after every body it calls
@@ -635,7 +635,7 @@ function _guard_cache_reads(equations, defs::Dict{String, ASTExpr}, tt, index_se
         n => _output_ranges(_ranges_dict(d), something(d.output_idx, ()))
             for (n, d) in defs if d isa OpExpr && _is_faq_op(d.op)
     )
-    tt === nothing || union!(get!(() -> Set{String}(), tt.root_memos, :refreshed), keys(named))
+    tt === nothing || union!(get!(() -> Set{String}(), tt.root_memos, :refreshed)::Set{String}, keys(named))
     g = _ReadGuards(tt, index_sets, extents; named)
     eqs = Equation[_guard_equation(g, eq) for eq in equations]
     return eqs, Dict{String, ASTExpr}(n => _guard_computed_reads(g, d) for (n, d) in defs)

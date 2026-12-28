@@ -160,8 +160,8 @@ function _land!(
         own = Set{String}(s for s in symbols if haskey(w.params, s))
         union!(w.out.loop_params, own)
         loops = union(Set{String}(get(w.params, s, s) for s in symbols), keyed)
-        always = union(always, loops)
-        bound, indices = union(bound, loops), union(indices, own)
+        always = union(always::Set{String}, loops)
+        bound, indices = union(bound::Set{String}, loops), union(indices::Set{String}, own)
         around = merge(around, _Around(s => nothing for s in sort!(collect(loops))))
     end
     # A closure over the reassigned names would leave their types unknown.

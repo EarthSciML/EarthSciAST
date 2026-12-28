@@ -927,15 +927,15 @@ function _refreshed_fields(
     out = Dict{String, Vector{Any}}()
     isempty(param_arrays) && return out
     fixed = union(
-        Set{String}(keys(_normalize_const_array_keys(model, const_arrays))),
-        keys(_normalize_param_override_keys(model, parameter_overrides))
+        Set{String}(_dynamic(keys, _normalize_const_array_keys(model, const_arrays))),
+        _dynamic(keys, _normalize_param_override_keys(model, parameter_overrides))
     )
     for (k, a) in param_arrays
         n = String(k)
         (a isa AbstractArray && !(n in fixed) && !startswith(n, "__lane_")) || continue
         v = get(model.variables, n, nothing)
         v !== nothing && _keeps_runtime_array(runtime, n) && !_externally_fed(v) && continue
-        out[n] = collect(Any, size(a))
+        out[n] = collect(Any, _dynamic(size, a))::Vector{Any}
     end
     return out
 end
