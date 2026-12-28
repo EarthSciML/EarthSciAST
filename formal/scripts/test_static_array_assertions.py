@@ -40,6 +40,33 @@ class StaticArrayAssertions(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def test_indexed_definition_from_positional_operator(self):
+        vector = {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "cells"}},
+            "expr": "x",
+        }
+        model = {
+            "operators": {"make_vector": {"params": ["x"], "body": vector}},
+            "variables": {
+                "y": {"type": "unknown", "shape": ["cells"]},
+                "result": {"type": "unknown"},
+            },
+            "equations": [
+                {
+                    "lhs": {"op": "index", "args": ["y", "i"]},
+                    "rhs": {"op": "make_vector", "args": [7]},
+                },
+                {"lhs": "result", "rhs": {"op": "index", "args": ["y", 2]}},
+            ],
+            "tests": [{"id": "probe", "assertions": [{"variable": "result", "time": 0}]}],
+        }
+        doc = {"index_sets": {"cells": {"kind": "interval", "size": 2}}, "models": {"M": model}}
+        (result,) = self.request_static("M", [doc])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 7)
+
     def test_inline_subsystem_parameter(self):
         model = {
             "variables": {"k": {"type": "parameter", "default": 2}, "y": {"type": "unknown"}},

@@ -108,6 +108,14 @@ class StaticAssertions(unittest.TestCase):
             second["f"] = identity
             self.assertEqual(json.loads(evaluate().stdout), [str(2**62)])
 
+            second["g"]["body"] = {"op": "helper", "args": ["x"]}
+            self.assertEqual(json.loads(evaluate().stdout), [str(2**62)])
+
+            second["g"]["body"] = apply("helper", "x")
+            model["equations"][0]["rhs"] = {"op": "helper", "args": [2]}
+            path.write_text(json.dumps({"models": {"M": model}}))
+            self.assertIn("operator helper is not defined or imported", evaluate().stderr)
+
     def test_override_resolution_and_unsupported_scalar_features(self):
         parameter = {"type": "parameter", "default": 90}
         test = {
