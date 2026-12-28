@@ -390,6 +390,139 @@ func literalExtents(value any) (extents []int64, ok bool) {
 	return append([]int64{int64(len(items))}, inner...), true
 }
 
+// scalarOperand excludes parameters whose shape comes from data or an array
+// default. An unshaped observed name can itself hold an array.
+func scalarOperand(shape []string, value, update any) bool {
+	if len(shape) > 0 || isDataFed(FlattenedVariable{Update: update}) {
+		return false
+	}
+	_, array := value.([]any)
+	return !array
+}
+
+// rearrangedExtents reads positional operands of concat and transpose
+// (§4.3.4–5). An empty slice means scalar and nil means unknown.
+func rearrangedExtents(root ExprNode, scalars map[string]bool) []int64 {
+	seen := map[*any][]int64{}
+	var read func(Expression) []int64
+	read = func(e Expression) []int64 {
+		if name, ok := e.(string); ok && !scalars[name] {
+			return nil
+		}
+		node, ok := asExprNode(e)
+		if !ok {
+			return []int64{}
+		}
+		if node.Op == "const" {
+			dims, rectangular := literalExtents(node.Value)
+			if !rectangular {
+				return nil
+			}
+			if len(dims) == 0 {
+				return []int64{}
+			}
+			return dims
+		}
+		if node.Op != "concat" && node.Op != "transpose" && !isElementwiseNode(node) {
+			return assembledExtents(node)
+		}
+		if len(node.Args) == 0 {
+			return nil
+		}
+		key := &node.Args[0]
+		if dims, ok := seen[key]; ok {
+			return dims
+		}
+		parts := make([][]int64, len(node.Args))
+		for i, arg := range node.Args {
+			parts[i] = read(arg)
+			if parts[i] == nil {
+				seen[key] = nil
+				return nil
+			}
+		}
+		dims := combineOperandExtents(node, parts)
+		seen[key] = dims
+		return dims
+	}
+	return read(root)
+}
+
+func combineOperandExtents(node ExprNode, parts [][]int64) []int64 {
+	switch node.Op {
+	case "transpose":
+		if len(parts) != 1 {
+			return nil
+		}
+		out := slices.Clone(parts[0])
+		if node.Perm == nil {
+			slices.Reverse(out)
+			return out
+		}
+		if len(node.Perm) != len(out) {
+			return nil
+		}
+		used := make([]bool, len(out))
+		for i, p := range node.Perm {
+			d, ok := integerLiteral(p)
+			if !ok || d < 0 || d >= int64(len(out)) || used[d] {
+				return nil
+			}
+			used[d] = true
+			out[i] = parts[0][d]
+		}
+		return out
+	case "concat":
+		var axis int64
+		if node.Axis != nil {
+			d, ok := integerLiteral(node.Axis)
+			if !ok {
+				return nil
+			}
+			axis = d
+		}
+		var joined []int64
+		for _, part := range parts {
+			if len(part) == 0 {
+				part = []int64{1}
+			}
+			if axis < 0 || axis >= int64(len(part)) {
+				return nil
+			}
+			if joined == nil {
+				joined = slices.Clone(part)
+				continue
+			}
+			if len(joined) != len(part) {
+				return nil
+			}
+			for d, n := range part {
+				if int64(d) == axis {
+					joined[d] += n
+				} else if joined[d] != n {
+					return nil
+				}
+			}
+		}
+		return joined
+	}
+	// Anonymous operands align from the left, with trailing singleton axes.
+	out := []int64{}
+	for _, part := range parts {
+		for d, n := range part {
+			switch {
+			case d == len(out):
+				out = append(out, n)
+			case out[d] == 1:
+				out[d] = n
+			case n != 1 && n != out[d]:
+				return nil
+			}
+		}
+	}
+	return out
+}
+
 // assembledExtents returns the extents of an array written out in place, a
 // `makearray` (esm-spec §4.3.2) or a literal array: it covers `1 … n` on each
 // axis. nil for any other node, a scalar literal, and extents that are not known
@@ -472,7 +605,7 @@ func (flat *FlattenedSystem) indexSetExtents() map[string]int64 {
 // the frame's extent or one element on each axis and may leave out trailing axes
 // (§4.3.4 rule 2). As the whole of an initial condition it lies within the
 // declared extents instead, a singleton output index repeating along its axis.
-func findShapeMismatch(rhs Expression, frame valueFrame, extents map[string]int64) *shapeMismatch {
+func findShapeMismatch(rhs Expression, frame valueFrame, extents map[string]int64, scalars map[string]bool) *shapeMismatch {
 	rank := len(frame.sets)
 	if rank == 0 {
 		return nil
@@ -513,7 +646,11 @@ func findShapeMismatch(rhs Expression, frame valueFrame, extents map[string]int6
 				return true
 			}
 		} else {
-			for _, n := range assembledExtents(node) {
+			dims := assembledExtents(node)
+			if node.Op == "concat" || node.Op == "transpose" {
+				dims = rearrangedExtents(node, scalars)
+			}
+			for _, n := range dims {
 				spans = append(spans, axisSpan{lo: 1, hi: n, known: true})
 			}
 			if spans == nil {
@@ -587,6 +724,10 @@ func repeatedIndexMessage(outputs []any, sym string) string {
 // right-hand side or a solved initial condition that does not fit the cells it
 // gives values to (array_shape_mismatch, §4.3.4, §6.3, §11.4.3).
 func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
+	scalars := map[string]bool{}
+	for _, v := range flat.Parameters {
+		scalars[v.Name] = scalarOperand(v.Shape, v.Default, v.Update)
+	}
 	var sides []Expression
 	for _, eqs := range [][]FlattenedEquation{flat.Equations, flat.InitializationEquations} {
 		for _, eq := range eqs {
@@ -625,7 +766,7 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 				return foreign
 			}
 		}
-		m := findShapeMismatch(value, frame, lookup.extents)
+		m := findShapeMismatch(value, frame, lookup.extents, scalars)
 		if m == nil {
 			return nil
 		}
@@ -811,6 +952,12 @@ func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Mod
 			}
 		}
 	}
+	scalars := map[string]bool{}
+	for name, v := range model.Variables {
+		if v.Type == "parameter" {
+			scalars[name] = scalarOperand(v.Dims(), v.Default, v.Update)
+		}
+	}
 	shapeOf := func(name string) []string {
 		variable := model.Variables[name]
 		return variable.Dims()
@@ -826,7 +973,7 @@ func (s *structuralScan) validateDeclaredShapeCover(modelName string, model *Mod
 		} else if frame, ok = equationFrame(eq.LHS, eq.RHS, shapeOf, extents); !ok {
 			continue
 		}
-		if m := findShapeMismatch(value, frame, extents); m != nil {
+		if m := findShapeMismatch(value, frame, extents, scalars); m != nil {
 			s.addErr(StructuralError{
 				Path:    fmt.Sprintf("%s/equations/%d/%s", basePath, i, side),
 				Code:    CodeArrayShapeMismatch,

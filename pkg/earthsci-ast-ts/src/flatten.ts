@@ -110,6 +110,7 @@ import {
   placeInFrame,
   repeatedMessage,
   repeatedOutputIndices,
+  scalarParameter,
   shapeMismatch,
 } from './shape-cover.js'
 import type { ValueFrame } from './shape-cover.js'
@@ -5130,7 +5131,9 @@ function checkShapeCovers(
     if (axes !== undefined) {
       refusingForeignSets(frame.name, axes, () => checkSetsInFrame(value, axes))
     }
-    const found = shapeMismatch(value, frame, extents)
+    const found = shapeMismatch(value, frame, extents, (name) =>
+      scalarParameter(flat.parameters[name]),
+    )
     if (found === undefined) continue
     throw new FlattenError(
       mismatchMessage(found, frame.name),

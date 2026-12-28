@@ -1,8 +1,8 @@
 /**
  * `validate` and `flatten` over the shared `declared_shape_cover` and
  * `broadcast_alignment` documents (esm-spec §4.3.4, §6.3, §6.3.1, §11.4.3). The
- * evaluating bindings run them for values; here each refused one is refused with its
- * code, and each legal one is valid and flattens with its initial conditions in the
+ * evaluating bindings run them for values. Here each structural fault has its
+ * code, and valid documents flatten with their initial conditions in the
  * unknown's frame.
  */
 
@@ -45,16 +45,21 @@ function refusalCode(text: string): string | undefined {
 describe.each(['declared_shape_cover', 'broadcast_alignment'])('%s', (tier) => {
   const { fixtures } = JSON.parse(read('manifest.json', tier)) as { fixtures: Fixture[] }
 
-  // A build refuses this one, on the application it lifts.
+  // An executing binding can refuse a structurally valid split definition
+  // when building it. TypeScript checks that it still validates and flattens.
+  const buildOnly = (f: Fixture) => f.expected_fault?.code === 'unsupported_construct'
+  // A build refuses unread_param_foreign_index_set on the application it lifts.
   const refused = fixtures.filter(
-    (f) => f.expected_fault && f.id !== 'unread_param_foreign_index_set',
+    (f) => f.expected_fault && !buildOnly(f) && f.id !== 'unread_param_foreign_index_set',
   )
   it.each(refused)('$id is refused', (f) => {
     expect(refusalCode(read(f.path, tier))).toBe(f.expected_fault!.code)
   })
 
   // Two initial conditions over different cells of one state are not supported here.
-  const legal = fixtures.filter((f) => !f.expected_fault && f.id !== 'initial_condition_some_cells')
+  const legal = fixtures.filter(
+    (f) => (!f.expected_fault || buildOnly(f)) && f.id !== 'initial_condition_some_cells',
+  )
   it.each(legal)('$id is valid and flattens', (f) => {
     const file = loadString(read(f.path, tier))
     expect(validate(file).structural_errors).toEqual([])
@@ -125,4 +130,14 @@ it('validates the shape of a solved initialization equation', () => {
       path: '/models/InitialConditionSolvedLong/equations/3/rhs',
     }),
   )
+})
+
+it('reports a joined array larger than its target during both validation and flattening', () => {
+  const file = loadString(
+    read('fixtures/whole_rhs_scalar_operand_extents.esm', 'broadcast_alignment'),
+  )
+  expect(validate(file).structural_errors).toContainEqual(
+    expect.objectContaining({ code: 'array_shape_mismatch' }),
+  )
+  expect(() => flatten(file)).toThrow(expect.objectContaining({ code: 'array_shape_mismatch' }))
 })
