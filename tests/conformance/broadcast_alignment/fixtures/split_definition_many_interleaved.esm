@@ -1,0 +1,853 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionManyInterleaved",
+    "description": "Arrays defined by three or four pieces over interleaved steps, not written in the order of their first cells (esm-spec §6.3.1). The right-hand sides are literals (`literal`, `mixed`, `four`), read the cell (`computed`), or read earlier cells of the other pieces (`swept`), where a piece is read only at its own cells.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 12
+    }
+  },
+  "models": {
+    "SplitDefinitionManyInterleaved": {
+      "variables": {
+        "source": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "mixed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "computed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "swept": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "four": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "source",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                100,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "literal",
+                "k"
+              ]
+            }
+          },
+          "rhs": 30
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "literal",
+                "k"
+              ]
+            }
+          },
+          "rhs": 10
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "literal",
+                "k"
+              ]
+            }
+          },
+          "rhs": 20
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "mixed",
+                "k"
+              ]
+            }
+          },
+          "rhs": 0.5
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "mixed",
+                "k"
+              ]
+            }
+          },
+          "rhs": -1.5
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "mixed",
+                "k"
+              ]
+            }
+          },
+          "rhs": 2
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "computed",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "computed",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "computed",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "index",
+            "args": [
+              "source",
+              "k"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "swept",
+                "k"
+              ]
+            }
+          },
+          "rhs": "k"
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "swept",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "swept",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              },
+              100
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "swept",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "swept",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      2
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "swept",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                4,
+                4,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "four",
+                "k"
+              ]
+            }
+          },
+          "rhs": 4
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                4,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "four",
+                "k"
+              ]
+            }
+          },
+          "rhs": 2
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                4,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "four",
+                "k"
+              ]
+            }
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                4,
+                12
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "four",
+                "k"
+              ]
+            }
+          },
+          "rhs": 3
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "literal[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "literal[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "literal[3]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "literal[4]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "literal[5]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "literal[6]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "literal[7]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "literal[8]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "literal[9]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "literal[10]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "literal[11]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "literal[12]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "mixed[1]",
+              "time": 0,
+              "expected": -1.5
+            },
+            {
+              "variable": "mixed[2]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "mixed[3]",
+              "time": 0,
+              "expected": 0.5
+            },
+            {
+              "variable": "mixed[4]",
+              "time": 0,
+              "expected": -1.5
+            },
+            {
+              "variable": "mixed[5]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "mixed[6]",
+              "time": 0,
+              "expected": 0.5
+            },
+            {
+              "variable": "mixed[7]",
+              "time": 0,
+              "expected": -1.5
+            },
+            {
+              "variable": "mixed[8]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "mixed[9]",
+              "time": 0,
+              "expected": 0.5
+            },
+            {
+              "variable": "mixed[10]",
+              "time": 0,
+              "expected": -1.5
+            },
+            {
+              "variable": "mixed[11]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "mixed[12]",
+              "time": 0,
+              "expected": 0.5
+            },
+            {
+              "variable": "computed[1]",
+              "time": 0,
+              "expected": -1
+            },
+            {
+              "variable": "computed[2]",
+              "time": 0,
+              "expected": 200
+            },
+            {
+              "variable": "computed[3]",
+              "time": 0,
+              "expected": 9
+            },
+            {
+              "variable": "computed[4]",
+              "time": 0,
+              "expected": -4
+            },
+            {
+              "variable": "computed[5]",
+              "time": 0,
+              "expected": 500
+            },
+            {
+              "variable": "computed[6]",
+              "time": 0,
+              "expected": 18
+            },
+            {
+              "variable": "computed[7]",
+              "time": 0,
+              "expected": -7
+            },
+            {
+              "variable": "computed[8]",
+              "time": 0,
+              "expected": 800
+            },
+            {
+              "variable": "computed[9]",
+              "time": 0,
+              "expected": 27
+            },
+            {
+              "variable": "computed[10]",
+              "time": 0,
+              "expected": -10
+            },
+            {
+              "variable": "computed[11]",
+              "time": 0,
+              "expected": 1100
+            },
+            {
+              "variable": "computed[12]",
+              "time": 0,
+              "expected": 36
+            },
+            {
+              "variable": "swept[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "swept[2]",
+              "time": 0,
+              "expected": 101
+            },
+            {
+              "variable": "swept[3]",
+              "time": 0,
+              "expected": 102
+            },
+            {
+              "variable": "swept[4]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "swept[5]",
+              "time": 0,
+              "expected": 104
+            },
+            {
+              "variable": "swept[6]",
+              "time": 0,
+              "expected": 108
+            },
+            {
+              "variable": "swept[7]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "swept[8]",
+              "time": 0,
+              "expected": 107
+            },
+            {
+              "variable": "swept[9]",
+              "time": 0,
+              "expected": 114
+            },
+            {
+              "variable": "swept[10]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "swept[11]",
+              "time": 0,
+              "expected": 110
+            },
+            {
+              "variable": "swept[12]",
+              "time": 0,
+              "expected": 120
+            },
+            {
+              "variable": "four[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "four[2]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "four[3]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "four[4]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "four[5]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "four[6]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "four[7]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "four[8]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "four[9]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "four[10]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "four[11]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "four[12]",
+              "time": 0,
+              "expected": 4
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

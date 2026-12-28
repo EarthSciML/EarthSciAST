@@ -885,6 +885,40 @@
         ]
       }
     ],
+    "split_definition_many_interleaved": [
+      {
+        "lowering": {
+          "counts": {
+            "recurrence_sweep": 1
+          },
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 17,
+            "simplification": 1,
+            "taken_branch": 2
+          },
+          "rules": [
+            "observed SplitDefinitionManyInterleaved.computed: output_compiled",
+            "observed SplitDefinitionManyInterleaved.four: output_compiled",
+            "observed SplitDefinitionManyInterleaved.literal: output_compiled",
+            "observed SplitDefinitionManyInterleaved.mixed: output_compiled",
+            "observed SplitDefinitionManyInterleaved.swept: output_compiled",
+            "observed SplitDefinitionManyInterleaved.swept: recurrence_sweep"
+          ],
+          "structure": {
+            "n_mat_array_cells": 12,
+            "n_mat_array_obs": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 5,
+            "n_recurrence_sweeps": 1
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_offset_first": [
       {
         "lowering": {
