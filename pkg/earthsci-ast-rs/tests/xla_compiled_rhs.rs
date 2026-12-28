@@ -965,6 +965,7 @@ fn forcing_reads_lower_and_follow_the_buffer() {
         panic!("expected a forcing fault during evaluation");
     };
     assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
     let Err(CompileRhsError::Runtime(fault)) = program.on_device(&u, &param_vec) else {
         panic!("expected a forcing fault during upload");
     };
