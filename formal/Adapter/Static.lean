@@ -468,6 +468,26 @@ private partial def inferShapes (declared : Shapes) (definitions : List (String 
   let inferred := ((definitions.toList.forM fun (name, _) => visit name).run {}).2
   inferred.toList.filter (!·.2.isEmpty)
 
+/-- `dims` with each variable known to be a scalar although it declares no `shape`:
+`names`, and the unknowns whose whole `definitions` give one (esm-spec §4.3.4). -/
+private partial def withScalars (dims : Env Float) (names : List String)
+    (definitions : List (String × Ast)) : Env Float :=
+  let bodies := Std.HashMap.ofList definitions
+  let scalar (name : String) : String × Val Float := (shapeKey name, .shaped [] [])
+  let rec operands : Ast → List String
+    | .var name => [name]
+    | .node _ args | .array _ args => args.flatMap operands
+    | _ => []
+  let rec visit (name : String) : StateM (Env Float × Std.HashSet String) Unit := do
+    let (known, seen) ← get
+    if seen.contains name || (variableDims known name).isSome then return
+    let some rhs := bodies[name]? | return
+    set (known, seen.insert name)
+    (operands rhs).forM visit
+    modify fun (known, seen) =>
+      (if (expressionDims rhs known).toOption.join == some [] then scalar name :: known else known, seen)
+  ((definitions.forM fun (name, _) => visit name).run (dims ++ names.map scalar, {})).2.1
+
 private def recurrenceDefinitions (shapes : Shapes) (equations : List (String × Except String Ast)) :
     List Recurrence.Definition :=
   equations.filterMap fun (name, rhs) =>
@@ -633,13 +653,15 @@ def readModel (doc component : Json) (modelName : String)
   let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates
   let equations := written.map fun (name, several) =>
     (name, several.map fun (position, lhs, rhs) => (⟨position, lhs, rhs, readRhs rhs⟩ : Equation))
-  let spans := inferShapes shapes (equations.filterMap fun
+  let whole := equations.filterMap fun
     | (name, [equation]) => if equation.isWhole then equation.value.toOption.map (name, ·) else none
-    | _ => none) ++ shapes
+    | _ => none
+  let spans := inferShapes shapes whole ++ shapes
   let dims := spans.filterMap fun (name, axes) => (dimensions axes sizes).toOption.map fun dims =>
     (shapeKey name, .shaped dims [])
-  let scope : Pieces.Scope := ⟨spans, sizes, dims ++ sizes.map fun (name, size) =>
-    (setKey name, .num (Float.ofNat size))⟩
+  let dims := dims ++ sizes.map fun (name, size) => (setKey name, .num (Float.ofNat size))
+  let scope : Pieces.Scope :=
+    ⟨spans, sizes, withScalars dims (independent :: parameters.map Prod.fst) whole⟩
   -- An undeclared unknown is an array if its cells or its definition say so.
   let undeclared := equations.filterMap fun (name, several) => do
     guard (several.any fun equation => !equation.lhs.getStr?.isOk ||

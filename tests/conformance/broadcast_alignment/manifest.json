@@ -842,6 +842,34 @@
       }
     },
     {
+      "id": "split_definition_many_interleaved",
+      "path": "fixtures/split_definition_many_interleaved.esm",
+      "model": "SplitDefinitionManyInterleaved",
+      "golden": "golden/split_definition_many_interleaved.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. State-free: three and four indexed definitions of one array over interleaved stepped ranges, with literal and computed values and a recurrence.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "reference_axes_permuted",
       "path": "fixtures/reference_axes_permuted.esm",
       "model": "ReferenceAxesPermuted",
@@ -2240,6 +2268,210 @@
           "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
         }
       ]
+    },
+    {
+      "id": "split_definition_scalar_operand",
+      "path": "fixtures/split_definition_scalar_operand.esm",
+      "model": "SplitDefinitionScalarOperand",
+      "golden": "golden/split_definition_scalar_operand.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: a joined operand computed from names that declare no `shape`: a scalar where the name is known to be one, an array where its definition gives one.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_scalar_operand",
+      "path": "fixtures/whole_rhs_scalar_operand.esm",
+      "model": "WholeRhsScalarOperand",
+      "golden": "golden/whole_rhs_scalar_operand.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: the same joined operands in whole-array definitions, read whole, spread, and beside an array over index sets.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "whole_rhs_scalar_operand_derivative",
+      "path": "fixtures/whole_rhs_scalar_operand_derivative.esm",
+      "model": "WholeRhsScalarOperandDerivative",
+      "golden": "golden/whole_rhs_scalar_operand_derivative.json",
+      "tags": [
+        "anonymous",
+        "positional",
+        "derivative",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.4",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. The derivative form, with a parameter and an integrated scalar.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "split_definition_scalar_joined",
+      "path": "fixtures/split_definition_scalar_joined.esm",
+      "model": "SplitDefinitionScalarJoined",
+      "golden": "golden/split_definition_scalar_joined.json",
+      "tags": [
+        "split-definition",
+        "shape-ops",
+        "undeclared-shape",
+        "esm-spec-4.3.5"
+      ],
+      "note": "Authored here. State-free: a scalar as a direct operand of a `concat`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Lean joins arrays of one rank only (esm-spec §4.3.5, \"operand arrays\"); a scalar has none."
+        }
+      ]
+    },
+    {
+      "id": "whole_rhs_scalar_operand_extents",
+      "path": "fixtures/whole_rhs_scalar_operand_extents.esm",
+      "model": "WholeRhsScalarOperandExtents",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A right-hand side of 5 elements for a variable of four cells (esm-spec §4.3.4 rule 2)."
+      },
+      "tags": [
+        "fault",
+        "anonymous",
+        "undeclared-shape",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "split_definition_unknown_operand",
+      "path": "fixtures/split_definition_unknown_operand.esm",
+      "model": "SplitDefinitionUnknownOperand",
+      "golden": null,
+      "expected_fault": {
+        "code": "unsupported_construct",
+        "reason": "The extents of an array without index sets that an undeclared name holds are not known where a piece reads it (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "split-definition",
+        "indexed-lhs",
+        "undeclared-shape",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with unsupported_construct, not with the extents it has if `a` is taken for a scalar.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }
