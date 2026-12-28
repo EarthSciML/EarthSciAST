@@ -687,14 +687,15 @@ function _read_derivatives_at_cells(eqs::Vector{Equation}, declared, shapes, ope
         piece === nothing && continue
         reader = _CellReader(name, piece, shapes, operands, index_sets, derived_extents)
         piece.at_cell || _varies_with_cell(reader) || continue
-        loops = _fresh_loops(ASTExpr[piece.eq.rhs, lhs], length(lhs.output_idx))
-        fresh = Dict{String, ASTExpr}(s => VarExpr(l) for (s, l) in zip(lhs.output_idx, loops))
+        symbols = lhs.output_idx::Vector{Any}
+        loops = _fresh_loops(ASTExpr[piece.eq.rhs, lhs], length(symbols))
+        fresh = Dict{String, ASTExpr}(s => VarExpr(l) for (s, l) in zip(symbols, loops))
         cell = ASTExpr[
             a.symbol === nothing ? IntExpr(first(a.cells)) : _shift_index_position(fresh[a.symbol], a.offset)
                 for a in piece.axes
         ]
         ranges = _ranges_dict(lhs)
-        ranges = Dict{String, Any}(l => ranges[s] for (s, l) in zip(lhs.output_idx, loops))
+        ranges = Dict{String, Any}(l => ranges[s] for (s, l) in zip(symbols, loops))
         out === eqs && (out = copy(eqs))
         out[i] = Equation(
             _cell_faq(_substitute_shared(lhs.expr_body, fresh), loops, ranges),

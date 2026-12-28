@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Esm.Expr.JoinResolve
 import Adapter.LibraryPath
 import Lean.Data.Json
@@ -68,7 +69,7 @@ partial def constOf (j : Json) : Except String Const :=
 /-- A JSON Expression (§4.1) as an `Ast`. A node field outside the modelled
 slice is refused, not dropped. -/
 partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List JoinGate)) := none)
-    (signatures : List (String × List String) := []) : Except String Ast := do
+    (signatures : Std.HashMap String (List String) := {}) : Except String Ast := do
   let parse := fun value => astOf value resolveJoin signatures
   match j with
   | .num n => return .num n.mantissa n.exponent
@@ -173,10 +174,10 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
       match filter with
       | some p => return .faqWhere out red ranges p body args
       | none => return .faq out red ranges body args
-    else if let some params := signatures.lookup op then
+    else if let some params := signatures[op]? then
       -- Resolve positional calls to the same AST as explicit apply_operator.
       unless params.length == args.length do
-        throw s!"{op}: expected {params.length} arguments, got {args.length}"
+        throw s!"unsupported_construct: {op}: expected {params.length} arguments, got {args.length}"
       let binds := (params.zip args).foldr (fun (k, v) acc => Binds.cons k v acc) Binds.nil
       return .apply op binds
     else

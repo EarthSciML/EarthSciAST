@@ -192,6 +192,7 @@ private def templateScope (component : Json) (imports : TemplateScope := []) :
   let localParams ← entries.mapM fun (name, entry) => do
     return (name, ← Templates.paramsOf entry)
   let signatures := localParams ++ imports.map fun (name, t) => (name, t.params)
+  let signatures := Std.HashMap.ofList signatures.reverse
   let mut scope : TemplateScope := []
   for ((name, entry), (_, params)) in entries.zip localParams do
     for (key, _) in (← entry.getObj?).toArray do
@@ -213,7 +214,40 @@ private partial def appliedNames : Json → List String
     else nested
   | _ => []
 
-private abbrev ImportedScope := TemplateScope × List (String × Json)
+private abbrev CallParams := Std.HashMap String (List String)
+
+private def callParams (entries : List (String × Json)) : CallParams :=
+  Std.HashMap.ofList <| entries.reverse.filterMap fun (name, entry) =>
+    (entry.getObjValAs? (List String) "params").toOption.map fun params => (name, params)
+
+/-- `json` with each operator call `{op: N, args}` of one of `definitions` written
+as the `apply_operator` reference it stands for (esm-spec §9.6.1), its operands
+bound to the parameters in order. A call with another number of operands is kept,
+and refused where it is evaluated. -/
+private partial def resolveCalls (definitions : CallParams) : Json → Json
+  | .arr items => .arr (items.map (resolveCalls definitions))
+  | node@(.obj fields) =>
+    let resolved := Json.mkObj <| fields.toArray.toList.map fun (key, value) =>
+      (key, resolveCalls definitions value)
+    let reference : Option Json := do
+      let name ← (node.getObjValAs? String "op").toOption
+      let params ← definitions[name]?
+      let args ← (resolved.getObjVal? "args" >>= (·.getArr?)).toOption
+      guard (params.length == args.size && fields.toArray.all fun (key, _) => ["op", "args"].contains key)
+      return Json.mkObj [("op", "apply_operator"), ("args", .arr #[]), ("name", .str name),
+        ("bindings", Json.mkObj (params.zip args.toList))]
+    reference.getD resolved
+  | value => value
+
+/-- `owner` with the calls of `definitions` resolved in its equations and in the
+bodies of its own definitions. -/
+private def resolveOwnCalls (definitions : CallParams) (owner : Json) : Json :=
+  ["equations", "operators", "expression_templates"].foldl (init := owner) fun owner field =>
+    match owner.getObjVal? field with
+    | .ok value => owner.setObjVal! field (resolveCalls definitions value)
+    | .error _ => owner
+
+private abbrev ImportedScope := TemplateScope × List (String × Json) × Std.HashSet String
 
 /-- The definitions of the libraries a component imports. A library body may
 apply every definition of its file (§9.7.3); the component itself may apply only
@@ -221,6 +255,7 @@ the names each import admits, and naming another one is refused. -/
 private def importedScope (dir : System.FilePath) (component : Json) :
     ExceptT String IO ImportedScope := do
   let locals ← liftExcept (Templates.definitionEntries component)
+  let mut original := Std.HashMap.ofList locals.reverse
   let mut admitted := locals.map Prod.fst
   let mut imported : List (String × Json) := []
   for (library, only) in ← Templates.importedLibraries dir component do
@@ -228,34 +263,35 @@ private def importedScope (dir : System.FilePath) (component : Json) :
       if (library.getObjVal? field).isOk then
         liftExcept (unsupported "an imported library that imports another")
     let entries ← liftExcept (Templates.definitionEntries library)
+    let params := callParams entries
+    let byName := Std.HashMap.ofList entries.reverse
     let selected := only.getD (entries.map Prod.fst)
     admitted := selected ++ admitted
     -- Carry private helpers for expansion, without admitting them at call sites.
     let mut pending := selected
-    let mut kept : List String := []
+    let mut kept : Std.HashMap String Json := {}
     repeat
       let name :: rest := pending | break
       pending := rest
       if kept.contains name then continue
-      let some entry := entries.lookup name | throw s!"operator_import_unknown_name: {name}"
-      kept := name :: kept
-      pending := appliedNames (entry.getObjValD "body") ++ pending
+      let some entry := byName[name]? | throw s!"operator_import_unknown_name: {name}"
+      let resolved := resolveCalls params entry
+      kept := kept.insert name resolved
+      pending := appliedNames (resolved.getObjValD "body") ++ pending
     for (name, entry) in entries do
-      unless kept.contains name do continue
-      if let some prior := imported.lookup name <|> locals.lookup name then
+      let some resolved := kept[name]? | continue
+      -- Compare the original declarations, independent of call resolution.
+      if let some prior := original[name]? then
         unless prior == entry do throw s!"operator_import_name_conflict: {name}"
       else
-        imported := (name, entry) :: imported
-  for name in appliedNames (component.getObjValD "equations") do
-    unless admitted.contains name do
-      liftExcept (unsupported s!"operator {name} is not defined or imported")
+        original := original.insert name entry
+        imported := (name, resolved) :: imported
   let library := Json.mkObj [("operators", Json.mkObj imported)]
-  return (← liftExcept (templateScope library), templateBodies library)
+  return ⟨← liftExcept (templateScope library), imported, Std.HashSet.ofList admitted⟩
 
 /-- A definition as authored, with its template references expanded (§9.6.4). -/
-private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (expression : Json) :
+private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (signatures : CallParams) (expression : Json) :
     Except String Ast := do
-  let signatures := templates.map fun (name, t) => (name, t.params)
   let ast ← Templates.astOf expression (some (Joins.resolve scope)) signatures
   (expandRefs templates 64 ast).mapError fun err => Templates.errorString (.expand err)
 
@@ -609,9 +645,17 @@ def readModel (doc component : Json) (modelName : String)
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
   for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
-  let (importedTemplates, importedBodies) := imports.getD ([], [])
+  let (importedTemplates, imported, admitted) := imports.getD ([], [], {})
+  let params := callParams ((← Templates.definitionEntries component) ++ imported)
+  let component := resolveOwnCalls params component
+  let ownBodies := templateBodies component
+  if imports.isSome then
+    for expr in component.getObjValD "equations" :: ownBodies.map Prod.snd do
+      for name in appliedNames expr do
+        unless admitted.contains name do
+          unsupported s!"operator {name} is not defined or imported"
   let templates := (← templateScope component importedTemplates) ++ importedTemplates
-  let bodies := templateBodies component ++ importedBodies
+  let bodies := ownBodies ++ imported.map fun (name, entry) => (name, entry.getObjValD "body")
   let domain := doc.getObjValD "domain"
   if isFloat32 domain then refuseFloat32 "domain.element_type"
   let independent := (domain.getObjValAs? String "independent_variable").toOption.getD "t"
@@ -683,7 +727,7 @@ def readModel (doc component : Json) (modelName : String)
     | _ => none
   let declaredData := parameters.map Prod.fst ++ constants.map Prod.fst
   let nonconstant := Joins.nonconstantColumns sets (independent :: differentialStates) rightSides
-  let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates
+  let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates params
   let equations := written.map fun (name, several) =>
     (name, several.map fun (position, lhs, rhs) => (⟨position, lhs, rhs, readRhs rhs⟩ : Equation))
   let whole := equations.filterMap fun

@@ -2894,12 +2894,14 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
 /// blocks, one longer than a register, and the sum folds both ways.
 #[test]
 fn ab_small_boxes_run_in_their_own_executor() {
-    let run = |ni: i64, nj: i64| {
+    // `row` is the first subscript of the `exp` operand: a constant leaves a term
+    // over `j` alone, which is computed in a box of its own.
+    let run = |ni: i64, nj: i64, row: serde_json::Value| {
         let ranges = json!({"i": [1, ni], "j": [1, nj]});
         let u = |i: serde_json::Value| json!({"op": "index", "args": ["u", i, "j"]});
         let term = json!({"op": "ifelse", "args": [
             {"op": ">", "args": [u(json!("i")), 0.1]},
-            {"op": "*", "args": [u(json!("i")), {"op": "exp", "args": [u(json!(2))]}]},
+            {"op": "*", "args": [u(json!("i")), {"op": "exp", "args": [u(row)]}]},
             {"op": "-", "args": [u(json!("i")), {"op": "index", "args": ["s", "i"]}]}
         ]});
         let doc = json!({
@@ -2937,9 +2939,11 @@ fn ab_small_boxes_run_in_their_own_executor() {
         super::exec::take_short_groups()
     };
     for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
-        assert!(run(ni, nj) > 0, "[{ni}, {nj}] is a small box");
+        // With a varying row, no separate exp group can satisfy the assertion.
+        assert!(run(ni, nj, json!("i")) > 0, "[{ni}, {nj}] is a small box");
+        assert!(run(ni, nj, json!(2)) > 0, "[{ni}, {nj}] is a small box");
     }
-    assert_eq!(run(70, 80), 0, "[70, 80] is a large box");
+    assert_eq!(run(70, 80, json!("i")), 0, "[70, 80] is a large box");
 }
 
 /// Step 4 export demotion: with no explicit request, the
