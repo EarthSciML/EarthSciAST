@@ -479,7 +479,9 @@ impl OperatorModels {
             }
             let table = tables.entry(here).or_insert_with(|| {
                 let mut shapes = shapes.clone();
-                shapes.insert(VAR_PLACEHOLDER.to_string(), here.clone());
+                let mut order = here.clone();
+                order.extend(own.iter().filter(|axis| !here.contains(axis)).cloned());
+                shapes.insert(VAR_PLACEHOLDER.to_string(), order);
                 state_table(shapes, &self.index_sets, placement, &self.lifted)
             });
             let mut left = Expr::Integer(0);

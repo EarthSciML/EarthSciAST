@@ -191,7 +191,6 @@ export class StateFrame {
     readonly stored: ReadonlyMap<string, string[]>,
     private readonly shapes: ReadonlyMap<string, string[]>,
     private readonly indexSets: Record<string, unknown>,
-    private readonly where: string,
   ) {
     this.sizes = added.map((axis) => (indexSets[axis] as { size?: unknown } | undefined)?.size)
     // An array of another component that has an added axis is read at the cell.
@@ -206,7 +205,7 @@ export class StateFrame {
    * The equation for the state, with the names as authored. `placeholder` is the
    * declared shape of `_var` where the equation stands.
    */
-  lift({ lhs, rhs }: Sides, placeholder: string[] | undefined): Sides {
+  lift({ lhs, rhs }: Sides, placeholder: string[] | undefined, where: string): Sides {
     const own = (axes: string[]): string[] => axes.filter((axis) => !this.added.includes(axis))
     const state = own(this.stored.get(PLACEHOLDER_VAR)!)
     if (
@@ -218,7 +217,11 @@ export class StateFrame {
     const variables: Record<string, unknown> = {}
     for (const [name, shape] of this.shapes) variables[name] = { shape }
     for (const [name, axes] of this.placement) variables[name] = { shape: own(axes) }
-    variables[PLACEHOLDER_VAR] = { shape: placeholder ?? state }
+    variables[PLACEHOLDER_VAR] = {
+      shape: placeholder
+        ? [...placeholder, ...state.filter((a) => !placeholder.includes(a))]
+        : state,
+    }
     const table = new ComponentShapes({ variables }, this.indexSets, {
       stored: this.placement,
       lift: this.added,
@@ -231,9 +234,9 @@ export class StateFrame {
     const equation: Record<string, unknown> = {
       // Whatever the document calls time.
       lhs: target === undefined ? lhs : { op: 'D', args: [target], wrt: 't' },
-      rhs: deepClone(cell === undefined ? rhs : this.inLoopsOf(lhs, cell.loops, rhs)),
+      rhs: deepClone(cell === undefined ? rhs : this.inLoopsOf(lhs, cell.loops, rhs, where)),
     }
-    liftEquation({ equation, path: [] }, table, this.added, this.sizes, this.where)
+    liftEquation({ equation, path: [] }, table, this.added, this.sizes, where)
     if (cell?.wrt !== undefined) (equation.lhs as { expr: ExpressionNode }).expr.wrt = cell.wrt
     return {
       lhs: derivative === undefined ? (equation.lhs as Expression) : lhs,
@@ -242,7 +245,7 @@ export class StateFrame {
   }
 
   /** `rhs` as an array over the loops of a left side written per cell. */
-  private inLoopsOf(lhs: Expression, loops: string[], rhs: Expression): Expression {
+  private inLoopsOf(lhs: Expression, loops: string[], rhs: Expression, where: string): Expression {
     const left = lhs as unknown as ExpressionNode
     if (!isObject(rhs) || rhs.op !== 'faq') return { ...left, expr: rhs } as Expression
     const right = rhs as unknown as ExpressionNode
@@ -255,19 +258,19 @@ export class StateFrame {
     ) {
       throw new EsmMachineryError(
         ERROR_CODES.LIFT_OVER_UNSUPPORTED,
-        `${this.where}: the right side of a derivative written per cell needs the loops of the left side`,
+        `${where}: the right side of a derivative written per cell needs the loops of the left side`,
       )
     }
     return rhs
   }
 
   /** An array default of the unknown `name`, with a copy for each added cell. */
-  liftDefault(name: string, value: unknown): unknown {
+  liftDefault(name: string, value: unknown, where: string): unknown {
     if (!Array.isArray(value)) return value
     const depth = this.stored.get(name)!.length - this.added.length
     const replicate = (item: unknown, below: number): unknown =>
       below === 0
-        ? replicateDefault(item, this.added, this.sizes, this.where, name)
+        ? replicateDefault(item, this.added, this.sizes, where, name)
         : (item as unknown[]).map((entry) => replicate(entry, below - 1))
     return replicate(value, depth)
   }

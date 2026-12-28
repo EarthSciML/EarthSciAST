@@ -5427,10 +5427,9 @@ class _OperatorModels:
             return False
         return any(not names.isdisjoint(self.dependent.get(o, ())) for o in self.peers(target))
 
-    def frame(self, a: str, b: str, state: str) -> StateFrame | None:
-        """How the equations of ``b`` are read for ``state``, a state of ``a``;
+    def frame(self, b: str, shape: list[str]) -> StateFrame | None:
+        """How the equations of ``b`` are read for a state of ``shape``;
         ``None`` when they are read as authored."""
-        shape = list(self.components[a].state_vars[state].shape or ())
         if not shape:
             return None
         added = self._added(b, shape)
@@ -5479,7 +5478,6 @@ class _OperatorModels:
             shapes,
             self.index_sets,
             {n: s.get("size") for n, s in self.index_sets.items()},
-            f"operator_compose({a} + {b}), the state {state!r} of shape {shape}",
         )
 
     def _added(self, operator: str, shape: list[str]) -> list[str]:
@@ -5642,7 +5640,18 @@ def _expand_onto_states(
     for x in states if composes else ():
         if axes := operators.check_axes(b.name, a, x):
             metadata.placeholder_scalar_states.append((b.name, x, axes))
-    frames = [operators.frame(a.name, b.name, x) if composes else None for x in states]
+    by_shape: dict[tuple[str, ...], StateFrame | None] = {}
+
+    def frame_for(state: str) -> tuple[StateFrame | None, str]:
+        if not composes:
+            return None, ""
+        shape = tuple(a.state_vars[state].shape or ())
+        if shape not in by_shape:
+            by_shape[shape] = operators.frame(b.name, list(shape))
+        where = f"operator_compose({a.name} + {b.name}), the state {state!r} of shape {list(shape)}"
+        return by_shape[shape], where
+
+    frames = [frame_for(x) for x in states]
 
     new_equations: list[FlattenedEquation] = []
     for eq in b.equations:
@@ -5652,8 +5661,8 @@ def _expand_onto_states(
             or has_var_placeholder(eq.rhs)
             or (read and not read.keys().isdisjoint(_names_read(eq.lhs, eq.rhs)))
         ):
-            for frame, renames in zip(frames, bindings):
-                clone = eq if frame is None else _lifted_for_state(operators, frame, eq)
+            for (frame, where), renames in zip(frames, bindings):
+                clone = eq if frame is None else _lifted_for_state(operators, frame, eq, where)
                 # Each clone keeps B's contributions, and so B's component as
                 # their origin.
                 new_equations.append(
@@ -5667,15 +5676,15 @@ def _expand_onto_states(
             new_equations.append(eq)
     b.equations = new_equations
     for name in single:
-        for frame in frames:  # one, or none
+        for frame, where in frames:  # one, or none
             if frame is not None:
-                b.state_vars[name] = _with_added_axes(name, b.state_vars[name], frame)
+                b.state_vars[name] = _with_added_axes(name, b.state_vars[name], frame, where)
     if not made:
         return made
 
     def instances_of(name: str, var: FlattenedVariable) -> Iterator[tuple[str, FlattenedVariable]]:
-        for instance, frame, renames in zip(made[name], frames, bindings):
-            declared = var if frame is None else _with_added_axes(name, var, frame)
+        for instance, (frame, where), renames in zip(made[name], frames, bindings):
+            declared = var if frame is None else _with_added_axes(name, var, frame, where)
             yield (
                 instance,
                 _map_bounds(
@@ -5707,7 +5716,7 @@ def _expand_onto_states(
 
 
 def _lifted_for_state(
-    operators: _OperatorModels, frame: StateFrame, eq: FlattenedEquation
+    operators: _OperatorModels, frame: StateFrame, eq: FlattenedEquation, where: str
 ) -> FlattenedEquation:
     """``eq`` of an operator model, read per cell of the state's added axes and
     with the names as authored (esm-spec §6.4, "Axes of `_var`")."""
@@ -5721,23 +5730,26 @@ def _lifted_for_state(
 
     def lift(expr: Expr) -> tuple[Any, Any]:
         try:
-            return frame.lift(lhs, _expression_json(expr), declared)
+            return frame.lift(lhs, _expression_json(expr), declared, where)
         except MountLiftError as why:
             raise PlaceholderLiftError(f"[{PlaceholderLiftError.code}] {why}") from why
 
-    return _map_contributions(
-        eq,
-        lambda e: _parse_expression(lift(e)[1]),
-        lhs=_parse_expression(lift(eq.rhs)[0]),
-    )
+    first, *rest = eq.contributions
+    left, right = lift(first.expr)
+    lifted_lhs = _parse_expression(left)
+    contributions = [Contribution(_parse_expression(right), first.origins)]
+    contributions.extend(Contribution(_parse_expression(lift(c.expr)[1]), c.origins) for c in rest)
+    return _equation_from(eq, contributions, lhs=lifted_lhs)
 
 
-def _with_added_axes(name: str, var: FlattenedVariable, frame: StateFrame) -> FlattenedVariable:
+def _with_added_axes(
+    name: str, var: FlattenedVariable, frame: StateFrame, where: str
+) -> FlattenedVariable:
     """The declaration of the unknown ``name`` with the frame's added axes."""
     if not frame.added:
         return var
     try:
-        default = frame.lift_default(name, var.default)
+        default = frame.lift_default(name, var.default, where)
     except MountLiftError as why:
         raise PlaceholderLiftError(f"[{PlaceholderLiftError.code}] {why}") from why
     return replace(var, shape=list(frame.stored[name]), default=default)

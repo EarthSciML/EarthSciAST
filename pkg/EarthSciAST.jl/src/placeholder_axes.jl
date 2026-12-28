@@ -410,6 +410,8 @@ function _lift_for_state(f::_StateFrame, st, fe)
     isempty(f.added) && (declared === nothing || declared == f.state) && return fe.eq.lhs, fe.contribs
     shapes, placement = f.shapes, f.placement
     if declared !== nothing
+        # Keep axes used outside the declaration, after the declared gather axes.
+        declared = vcat(declared, filter(!in(declared), shapes[PLACEHOLDER_VAR]))
         shapes = merge(shapes, Dict(PLACEHOLDER_VAR => declared))
         axes = merge(placement.axes, Dict(PLACEHOLDER_VAR => _axis_placement(f.state, declared, f.added)))
         placement = _LiftPlacement(axes, placement.foreign)

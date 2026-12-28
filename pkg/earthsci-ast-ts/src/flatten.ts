@@ -2164,13 +2164,7 @@ class OperatorModels {
       const own = (spans.get(name) ?? []).filter((axis) => !axes.includes(axis))
       stored.set(name, [...own, ...axes])
     }
-    return new StateFrame(
-      added,
-      stored,
-      shapes,
-      this.indexSets,
-      `operator_compose(${a.name} + ${b.name}), the state '${state}' of shape [${shape.join(', ')}]`,
-    )
+    return new StateFrame(added, stored, shapes, this.indexSets)
   }
 }
 
@@ -2353,7 +2347,18 @@ function expandOntoStates(
         .map((name) => [name, other] as const),
     )
   const composes = b.equations.some(({ lhs, rhs }) => namesRead(lhs, rhs).has(PLACEHOLDER_VAR))
-  const frames = states.map((x) => (composes ? operators.frame(a, b, x) : undefined))
+  const byShape = new Map<string, StateFrame | undefined>()
+  const frames = states.map((x) => {
+    if (!composes) return undefined
+    const shape = a.stateVars[x]!.shape
+    // Scalar states each register their own deferred axis check.
+    if (!shape?.length) return operators.frame(a, b, x)
+    const key = JSON.stringify(shape)
+    if (!byShape.has(key)) byShape.set(key, operators.frame(a, b, x))
+    return byShape.get(key)
+  })
+  const where = (k: number): string =>
+    `operator_compose(${a.name} + ${b.name}), the state '${states[k]}' of shape [${a.stateVars[states[k]!]!.shape!.join(', ')}]`
   const bindings = states.map((x, k) => ({
     [PLACEHOLDER_VAR]: x,
     ...Object.fromEntries(read.map(([name, other]) => [name, instanceName(name, other, x)])),
@@ -2372,7 +2377,7 @@ function expandOntoStates(
     return bindings.map((renames, k) => {
       const frame = frames[k]
       const read = (rhs: Expression): { lhs: Expression; rhs: Expression } =>
-        frame?.lift({ lhs: eq.lhs, rhs }, placeholder) ?? { lhs: eq.lhs, rhs }
+        frame?.lift({ lhs: eq.lhs, rhs }, placeholder, where(k)) ?? { lhs: eq.lhs, rhs }
       return mapContributions(
         eq,
         (e) => renameNames(read(e).rhs, renames),
@@ -2380,21 +2385,17 @@ function expandOntoStates(
       )
     })
   })
-  const withAddedAxes = (
-    name: string,
-    v: FlattenedVariable,
-    frame: StateFrame | undefined,
-  ): FlattenedVariable => {
+  const withAddedAxes = (name: string, v: FlattenedVariable, k: number): FlattenedVariable => {
+    const frame = frames[k]
     if (frame === undefined || frame.added.length === 0) return v
     const out = { ...v, shape: [...frame.stored.get(name)!] }
     if (v.default !== undefined) {
-      out.default = frame.liftDefault(name, v.default) as FlattenedVariable['default']
+      out.default = frame.liftDefault(name, v.default, where(k)) as FlattenedVariable['default']
     }
     return out
   }
   if (frames[0] !== undefined) {
-    for (const name of single)
-      b.stateVars[name] = withAddedAxes(name, b.stateVars[name]!, frames[0])
+    for (const name of single) b.stateVars[name] = withAddedAxes(name, b.stateVars[name]!, 0)
   }
   if (made.size === 0) return {}
   const expanded = (table: FlattenedVariableMap): FlattenedVariableMap =>
@@ -2405,7 +2406,7 @@ function expandOntoStates(
             .get(name)
             ?.map((instance, k) => [
               instance,
-              mapVariableBounds({ ...withAddedAxes(name, v, frames[k]), name: instance }, (e) =>
+              mapVariableBounds({ ...withAddedAxes(name, v, k), name: instance }, (e) =>
                 renameNames(e, bindings[k]!),
               ),
             ]) ?? [[name, v]],

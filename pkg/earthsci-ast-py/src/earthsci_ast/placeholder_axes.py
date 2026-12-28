@@ -171,7 +171,6 @@ class StateFrame:
         shapes: Mapping[str, list[str]],
         index_sets: Mapping[str, Any],
         sizes: Mapping[str, int],
-        where: str,
     ) -> None:
         self.added = added
         self.stored = dict(stored)
@@ -180,9 +179,10 @@ class StateFrame:
         self.shapes = shapes
         self.index_sets = dict(index_sets)
         self.sizes = [sizes.get(axis) for axis in added]
-        self.where = where
 
-    def lift(self, lhs: Any, rhs: Any, placeholder: list[str] | None) -> tuple[Any, Any]:
+    def lift(
+        self, lhs: Any, rhs: Any, placeholder: list[str] | None, where: str
+    ) -> tuple[Any, Any]:
         """The equation ``lhs = rhs`` (JSON) for the state, with the names as
         authored. ``placeholder`` is the declared shape of ``_var`` where the
         equation stands. Raises :class:`MountLiftError`."""
@@ -194,7 +194,10 @@ class StateFrame:
             name: [axis for axis in axes if axis not in self.added]
             for name, axes in self.stored.items()
         }
-        here[PLACEHOLDER_VAR] = placeholder or own
+        # The declaration orders gathers. Other axes used by the operator
+        # (for example, a parameter's bin axis) still belong to the output.
+        if placeholder:
+            here[PLACEHOLDER_VAR] = [*placeholder, *(a for a in own if a not in placeholder)]
         shapes = {**self.shapes, **here}
         variables = _Variables(
             set(shapes), shapes, self.index_sets, self.stored, tuple(self.added), self.foreign
@@ -210,18 +213,18 @@ class StateFrame:
             elif [rhs["ranges"].get(s) for s in _output(rhs)] != [lhs["ranges"][s] for s in loops]:
                 raise MountLiftError(
                     "lift_over_unsupported",
-                    f"{self.where}, equation for {lhs!r}: lift_over requires the loops of the "
+                    f"{where}, equation for {lhs!r}: lift_over requires the loops of the "
                     "left side on the right side",
                 )
             equation = {"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": rhs}
-        _lift_equation(equation, variables, (), self.added, self.sizes, self.where)
+        _lift_equation(equation, variables, (), self.added, self.sizes, where)
         if isinstance(lhs, dict) and lhs.get("op") == "D":
             equation["lhs"] = lhs  # it defines the whole array, as authored
         elif cell is not None and "wrt" in lhs["expr"]:
             equation["lhs"]["expr"]["wrt"] = lhs["expr"]["wrt"]
         return equation["lhs"], equation["rhs"]
 
-    def lift_default(self, name: str, value: Any) -> Any:
+    def lift_default(self, name: str, value: Any, where: str) -> Any:
         """An array default of ``name`` with a copy for each cell of the added axes."""
         if not isinstance(value, list):
             return value
@@ -229,7 +232,7 @@ class StateFrame:
             if type(size) is not int:
                 raise MountLiftError(
                     "lift_over_unsupported",
-                    f"{self.where}: lift_over cannot replicate {name!r}'s array default over "
+                    f"{where}: lift_over cannot replicate {name!r}'s array default over "
                     f"{axis!r} because its size does not fold to an integer",
                 )
             value = _each_element(value, len(self.stored[name]) - len(self.added), size)

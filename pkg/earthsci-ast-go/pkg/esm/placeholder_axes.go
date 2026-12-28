@@ -560,7 +560,13 @@ func (f *stateFrame) lift(lhs, rhs Expression, placeholder []string) (Expression
 			return lhs, rhs, nil
 		}
 		l.shapes = maps.Clone(l.shapes)
-		l.shapes[operatorPlaceholderVar] = placeholder
+		order := slices.Clone(placeholder)
+		for _, axis := range l.shapes[operatorPlaceholderVar] {
+			if !slices.Contains(placeholder, axis) {
+				order = append(order, axis)
+			}
+		}
+		l.shapes[operatorPlaceholderVar] = order
 	} else if len(l.axes) == 0 {
 		return lhs, rhs, nil
 	}

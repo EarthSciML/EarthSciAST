@@ -54,6 +54,28 @@ def test_names_shapes_and_values(case):
     assert rows and [r for r in rows if not r.passed] == []
 
 
+def test_same_shape_species_share_frame_and_lift_each_term_once(monkeypatch):
+    from earthsci_ast.placeholder_axes import StateFrame
+
+    path = CATEGORY_DIR / "fixtures" / "state_with_its_axes_in_another_order.esm"
+    document = json.loads(path.read_text())
+    chem = document["models"]["Chem"]
+    chem["variables"]["m"] = chem["variables"]["n"]
+    chem["equations"].append(json.loads(json.dumps(chem["equations"][0]).replace('"n"', '"m"')))
+
+    calls = []
+    lift = StateFrame.lift
+
+    def counted(frame, *args):
+        calls.append(frame)
+        return lift(frame, *args)
+
+    monkeypatch.setattr(StateFrame, "lift", counted)
+    flatten(load_string(json.dumps(document)))
+    assert len(set(calls)) == 1
+    assert len(calls) == 2 * len(document["models"]["Adv"]["equations"])
+
+
 @_by_id(MANIFEST["refusals"])
 def test_the_refusal_is_the_recorded_one(case):
     with pytest.raises(Exception) as refusal:

@@ -1,0 +1,174 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "parameter_axis_outside_placeholder",
+    "description": "A settling loss with one speed per size: the operator model uses `bin` itself.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "n": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              1.0,
+              10.0
+            ],
+            [
+              2.0,
+              20.0
+            ],
+            [
+              4.0,
+              40.0
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "n"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "n"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "Computed by hand.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "Fall.Chem.n.loss",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "x": 1,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Fall.Chem.n.loss",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 2,
+                "bin": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Fall": {
+      "variables": {
+        "v": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": [
+            1.0,
+            3.0
+          ],
+          "shape": [
+            "bin"
+          ]
+        },
+        "loss": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x",
+            "bin"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "loss"
+            ]
+          }
+        },
+        {
+          "lhs": "loss",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "v",
+              "_var"
+            ]
+          }
+        }
+      ],
+      "placeholder": {
+        "shape": [
+          "x"
+        ]
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Fall"
+      ]
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import (
 // placeholder_axes_conformance_test.go drives the SHARED manifest at
 // tests/conformance/placeholder_axes/ (esm-spec §6.4, "Axes of `_var`" and
 // "Another operator model's intermediate"; CONFORMANCE_SPEC §5.64). This binding
-// has no evaluator, so it checks names, shapes and refusals.
+// has no evaluator, so it checks names, shapes, reads and refusals.
 
 const placeholderAxesDir = "../../../../tests/conformance/placeholder_axes"
 
@@ -24,6 +24,7 @@ type placeholderAxesManifest struct {
 		StateVariables    []string            `json:"state_variables"`
 		ObservedVariables []string            `json:"observed_variables"`
 		Shapes            map[string][]string `json:"shapes"`
+		Reads             map[string][]any    `json:"reads"`
 		Warning           string              `json:"warning"`
 	} `json:"cases"`
 	Refusals []struct {
@@ -97,10 +98,28 @@ func TestPlaceholderAxesCases(t *testing.T) {
 				}
 			}
 			mustEqualJSON(t, shapes, tc.Shapes)
+			reads := map[string][]any{}
 			for _, eq := range flat.Equations {
+				name, _ := eq.LHS.(string)
+				if _, check := tc.Reads[name]; check {
+					rhs, _ := asExprNode(eq.RHS)
+					if rhs.Op == "faq" {
+						reads[name] = []any{rhs.OutputIdx}
+						walkExprNodes(rhs, func(node ExprNode) {
+							if node.Op == "index" {
+								reads[name] = append(reads[name], node.Args)
+							}
+						})
+					} else if rhs.Op == "*" {
+						reads[name] = rhs.Args
+					}
+				}
 				if exprHasVarPlaceholder(eq.LHS) || exprHasVarPlaceholder(eq.RHS) {
 					t.Errorf("%v still reads `_var`", eq.LHS)
 				}
+			}
+			if tc.Reads != nil {
+				mustEqualJSON(t, jsonTree(reads), tc.Reads)
 			}
 			if tc.Warning == "" && len(warnings) > 0 {
 				t.Errorf("unexpected warnings %q", warnings)

@@ -15,8 +15,9 @@
     "observed_variables": "the names of the observed unknowns, in order",
     "shapes": "the declared shape of the named flattened variables",
     "warning": "the code of the only warning flatten reports, or null",
-    "values": "a binding with an evaluator runs the inline tests of the fixture; how the equations of an added axis are written is not compared beyond `references`",
-    "references": "in a binding whose flattened system holds references: no equation contains an operator of `only_in_definitions`, the definitions hold each of them, and the right sides of the equations of each list in `same_definitions` reference the same definitions, at least one"
+    "values": "a binding with an evaluator runs the inline tests of the fixture",
+    "references": "in a binding whose flattened system holds references: no equation contains an operator of `only_in_definitions`, the definitions hold each of them, and the right sides of the equations of each list in `same_definitions` reference the same definitions, at least one",
+    "reads": "Go and TypeScript compare the output indices and all gather arguments of selected FAQ right sides, or the arguments of a direct product."
   },
   "cases": [
     {
@@ -186,7 +187,26 @@
           "x"
         ]
       },
-      "warning": null
+      "warning": null,
+      "reads": {
+        "Adv.Chem.n.flux": [
+          [
+            "_p1",
+            "_p0"
+          ],
+          [
+            "Chem.n",
+            "_p0",
+            {
+              "op": "-",
+              "args": [
+                "_p1",
+                1
+              ]
+            }
+          ]
+        ]
+      }
     },
     {
       "id": "axis_the_operator_uses",
@@ -236,7 +256,24 @@
           "bin"
         ]
       },
-      "warning": null
+      "warning": null,
+      "reads": {
+        "Lim.Chem.g.part": [
+          0.5,
+          "Mix.Chem.g.tend"
+        ],
+        "Lim.Chem.n.part": [
+          [
+            "_p1",
+            "_p0"
+          ],
+          [
+            "Mix.Chem.n.tend",
+            "_p1",
+            "_p0"
+          ]
+        ]
+      }
     },
     {
       "id": "reads_another_operator_through_a_parameter",
@@ -406,6 +443,24 @@
           "bin",
           "x_stag",
           "comp"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "parameter_axis_outside_placeholder",
+      "path": "fixtures/parameter_axis_outside_placeholder.esm",
+      "note": "The placeholder declares x and the settling speed uses bin. Both axes belong to the state output.",
+      "state_variables": [
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Fall.Chem.n.loss"
+      ],
+      "shapes": {
+        "Fall.Chem.n.loss": [
+          "x",
+          "bin"
         ]
       },
       "warning": null
