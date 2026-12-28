@@ -320,6 +320,11 @@ named_ops! {
         /// parse and never authored: a transparent unary wrapper naming the
         /// element type its operand is evaluated at.
         Precision = "__precision",
+        /// The engine-internal body of a stacked recurrence group
+        /// (`simulate_array::recurrence_group`), written by the build and
+        /// never authored: `args[m - 1]` is the cell value of member `m`,
+        /// the member axis's index.
+        MemberBody = "__esm_member_body",
         Atan2 = "atan2",
         Min = "min",
         Max = "max",
@@ -468,6 +473,7 @@ impl CoreOp {
                 O::PowWord => deprecated(Exact(2), false, O::Pow),
                 O::Neg => deprecated(Exact(1), true, O::Sub),
                 O::Precision => row(Exact(1), false),
+                O::MemberBody => row(AtLeast(2), false),
                 O::Atan2 => row(Exact(2), true),
                 // "n-ary with arity >= 2 … Conforming bindings MUST reject
                 // `min`/`max` nodes with fewer than two arguments." (§4.2)
@@ -1023,9 +1029,13 @@ mod tests {
         "==", "!=", "<", "<=", ">", ">=", "and", "or", "not",
     ];
     /// Core ops pinned by their own tests rather than by the two lists above:
-    /// the deprecated `pow` (not a `broadcast.fn`) and the engine-internal
-    /// precision marker.
-    const UNPARTITIONED: &[&str] = &["pow", crate::precision_infer::MARKER_OP];
+    /// the deprecated `pow` (not a `broadcast.fn`), the engine-internal
+    /// precision marker and the engine-internal bodies of a recurrence group.
+    const UNPARTITIONED: &[&str] = &[
+        "pow",
+        crate::precision_infer::MARKER_OP,
+        OtherOp::MemberBody.name(),
+    ];
     const NOT_SCALAR: &[&str] = &[
         "D",
         "ic",

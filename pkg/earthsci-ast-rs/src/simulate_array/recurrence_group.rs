@@ -8,14 +8,17 @@
 //! member read at the cell being written precedes its reader, ties in equation
 //! order), whose cell
 //! body at `m = p` is member `p`'s cell body with every `index(V_q, i…)` read of
-//! a member rewritten to `index(W, i…, q)`; each member is then the slice
+//! a member rewritten to `index(W, i…, q)` (the stacked body is one node that
+//! holds them all, [`crate::op_registry::OtherOp::MemberBody`], internal to
+//! the build: no document holds it); each member is then the slice
 //! `V_p[i…] = W[i…, p]`. That rewrite runs here, on the model, before any rule
 //! is built, so every evaluation route this crate has — the per-step observed
 //! materialization, the build pipeline, the tape and the emitters downstream
 //! of it — sweeps a group through the ONE recurrence implementation they
-//! already share (CONFORMANCE_SPEC §5.19.3b). Nothing downstream knows a group
-//! exists, except that the recurrence lowering admits a constant index on the
-//! member axis and nowhere else ([`MEMBER_SYM`]).
+//! already share (CONFORMANCE_SPEC §5.19.3b). What knows of a
+//! group downstream: the recurrence lowering admits a constant index on the
+//! member axis and nowhere else ([`MEMBER_SYM`]), and a cell runs its member's
+//! body alone.
 //!
 //! The member axis is innermost, so the sweep visits the recurrence axis
 //! outermost, the remaining frame axes inside it, and the members fastest —
@@ -284,15 +287,6 @@ fn frame_ranges(m: &Member) -> HashMap<String, RangeSpec> {
         .collect()
 }
 
-/// `a == b` as an expression node.
-fn eq_node(a: Expr, b: Expr) -> Expr {
-    Expr::operator(ExpressionNode {
-        op: "==".into(),
-        args: vec![a, b],
-        ..Default::default()
-    })
-}
-
 /// Rewrite every recurrence group of `model` into its stacked single
 /// recurrence plus one slice per member (module docs), and return each
 /// stacked variable's name and the axes it is declared over. A model with no
@@ -418,31 +412,18 @@ fn lower_one_group(
     let member_set = format!("{w}__members");
     let m_count = members.len() as i64;
 
-    // The stacked body: `ifelse(m == 1, body_1, ifelse(m == 2, body_2, … body_M))`,
-    // a scalar-conditioned `ifelse`, so only the selected member's body is
-    // evaluated at each cell (esm-spec §4.3.1.1).
+    // The stacked body: one node holding every member's body, of which a cell
+    // evaluates its own member's alone (esm-spec §4.3.1.1).
     let _intern = crate::intern::InternScope::new();
     let mut memo = StackMemo::new();
-    let mut stacked: Option<Expr> = None;
-    for (p, m) in members.iter().enumerate().rev() {
-        let body = stack_reads(&m.body, &names, &w, &mut memo)?;
-        stacked = Some(match stacked {
-            None => body,
-            Some(rest) => Expr::operator(ExpressionNode {
-                op: "ifelse".into(),
-                args: vec![
-                    eq_node(
-                        Expr::Variable(MEMBER_SYM.into()),
-                        Expr::Integer(p as i64 + 1),
-                    ),
-                    body,
-                    rest,
-                ],
-                ..Default::default()
-            }),
-        });
-    }
-    let stacked = stacked.expect("a group has at least two members");
+    let stacked = Expr::operator(ExpressionNode {
+        op: crate::op_registry::OtherOp::MemberBody.name().into(),
+        args: members
+            .iter()
+            .map(|m| stack_reads(&m.body, &names, &w, &mut memo))
+            .collect::<Result<_, _>>()?,
+        ..Default::default()
+    });
 
     let mut out_idx = first.idx_names.clone();
     out_idx.push(MEMBER_SYM.into());

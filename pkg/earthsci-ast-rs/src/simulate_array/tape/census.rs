@@ -991,10 +991,21 @@ impl Counter<'_, '_> {
                     }
                     let end = (pc + 1 + sw.body_len as usize).min(range.end);
                     self.sweep_depth += 1;
-                    self.walk(pc + 1..end, times * cells, jump_depth);
+                    // Each body of a recurrence group runs at its member's
+                    // share of the cells.
+                    let each = times * cells / sw.bodies.len() as u64;
+                    for b in 0..sw.bodies.len() {
+                        let body = sw.body(b).0;
+                        self.walk(
+                            pc + 1 + body.start..(pc + 1 + body.end).min(end),
+                            each,
+                            jump_depth,
+                        );
+                    }
                     self.sweep_depth -= 1;
-                    let result = self.operand(&sw.result);
-                    self.plain(&[result], 0, Some(sw.out), false);
+                    let results: SmallVec<[_; 1]> =
+                        sw.bodies.iter().map(|b| self.operand(&b.result)).collect();
+                    self.plain(&results, 0, Some(sw.out), false);
                     // The body's walk counts its own work behind jumps.
                     pc = end;
                     continue;

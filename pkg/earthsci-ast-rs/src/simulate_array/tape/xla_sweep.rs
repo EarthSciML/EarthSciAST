@@ -21,8 +21,10 @@
 //!   sweep order. The recurrence axis (and, when they are many, the other
 //!   serial axes) is the `While` loop's counter; a few other serial
 //!   positions (at most [`UNROLL_MAX`]) are unrolled inside one iteration,
-//!   each with its coordinate a literal, so that a branch on it (a group's
-//!   member dispatch) keeps only its taken arm.
+//!   each with its coordinate a literal, so that a branch on it keeps only
+//!   its taken arm. A recurrence group's member axis is always unrolled:
+//!   each position emits its member's body alone, so the program holds every
+//!   body once per position of the other unrolled axes.
 //! * **Branches** run both arms over the lanes, each arm's faults masked by
 //!   the lanes that take it, and the values they define are selected lane by
 //!   lane, as the stand-alone branch lowering does. A branch whose condition
@@ -477,8 +479,10 @@ impl Emitter<'_> {
                 note(s, &mut free);
             }
         }
-        if let Operand::Slot(s) = sw.result {
-            note(s, &mut free);
+        for b in &sw.bodies {
+            if let Operand::Slot(s) = b.result {
+                note(s, &mut free);
+            }
         }
         let mut states: Vec<usize> = Vec::new();
         let mut state = |o: &Operand| {
@@ -490,7 +494,7 @@ impl Emitter<'_> {
         };
         let mut sites = Vec::new();
         let mut site_at = HashMap::new();
-        state(&sw.result);
+        sw.bodies.iter().for_each(|b| state(&b.result));
         for pc in b0..b1 {
             let src_state = |s: &SrcRef| match s {
                 SrcRef::State(ix) => Some(Operand::State(*ix)),
@@ -685,6 +689,12 @@ impl Emitter<'_> {
         }
         let mut serial = vec![false; rank];
         serial[axis] = true;
+        // A recurrence group's members have bodies of their own, so its last
+        // axis is always unrolled: the program holds each body once.
+        let member = sw.by_member().then_some(rank - 1);
+        if let Some(m) = member {
+            serial[m] = true;
+        }
         for pc in b0..b1 {
             let Instr::ScalarRead { spec, .. } = &self.prog.instrs[pc] else {
                 continue;
@@ -709,7 +719,7 @@ impl Emitter<'_> {
         let lanes: Vec<usize> = (0..rank).filter(|&d| !serial[d]).collect();
         let others: Vec<usize> = order[1..].iter().copied().filter(|&d| serial[d]).collect();
         let n_others: usize = others.iter().map(|&d| sw.shape[d]).product();
-        let body = (b1 - b0).max(1);
+        let body = ((b1 - b0) / sw.bodies.len()).max(1);
         let (loops, unrolled) = if !others.is_empty()
             && unroll_allowed()
             && n_others <= UNROLL_MAX
@@ -717,7 +727,10 @@ impl Emitter<'_> {
         {
             (vec![axis], others)
         } else {
-            (std::iter::once(axis).chain(others).collect(), Vec::new())
+            let (unrolled, loops): (Vec<_>, Vec<_>) = std::iter::once(axis)
+                .chain(others)
+                .partition(|&d| Some(d) == member);
+            (loops, unrolled)
         };
         Plan {
             order,
@@ -978,8 +991,13 @@ impl Emitter<'_> {
                 cur_sidx,
                 bad: None,
             }));
-            sub.emit_range(b0, b1)?;
-            let r = sub.operand(&sw.result)?;
+            // A group's member axis is unrolled: this position's member alone.
+            let (at, result) = sw.body(match uc.get(&(rank - 1)) {
+                Some(&m) if sw.by_member() => m as usize,
+                _ => 0,
+            });
+            sub.emit_range(b0 + at.start, b0 + at.end)?;
+            let r = sub.operand(result)?;
             let r = sub.to_shape(&r, &lane_dims)?;
             let upd = r.reshape(&pub_dims).map_err(&serr)?;
             let zero = bb.c0(0i64).map_err(&serr)?;
