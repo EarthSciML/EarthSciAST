@@ -360,8 +360,12 @@ pub fn reserved_opn(n: &str) -> bool {
 /// `distinct`, which print in the open-operator form.
 pub fn is_notation_core(o: &str) -> bool {
     use crate::op_registry::{CoreOp, OtherOp};
-    CoreOp::from_name(o)
-        .is_some_and(|c| !matches!(c, CoreOp::Other(OtherOp::Precision | OtherOp::Distinct)))
+    CoreOp::from_name(o).is_some_and(|c| {
+        !matches!(
+            c,
+            CoreOp::Other(OtherOp::Precision | OtherOp::MemberBody | OtherOp::Distinct)
+        )
+    })
 }
 
 /// `Math.opnOK`: a name `\operatorname{…}` can carry: identifier characters and
@@ -714,6 +718,7 @@ pub fn kind_of(o: &str) -> OpK {
             O::PowWord
             | O::Neg
             | O::Precision
+            | O::MemberBody
             | O::D
             | O::Const
             | O::ApplyExpressionTemplate
