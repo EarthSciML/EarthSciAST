@@ -1785,7 +1785,8 @@ end
 
 function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
     e isa OpExpr || return nothing
-    _constant_array_operand(tt, e) === nothing || return e
+    literal = _constant_array_operand(tt, e)
+    literal === nothing || return literal
     if _is_faq_op(e.op) && e.output_idx !== nothing && !isempty(e.output_idx)
         # An output index is a name the view's loop binds, or an integer
         # literal (a singleton output position, `[1, "s"]`), which binds
