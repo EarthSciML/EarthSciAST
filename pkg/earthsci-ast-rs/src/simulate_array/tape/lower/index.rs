@@ -1213,10 +1213,11 @@ impl<'m> TapeBuilder<'m> {
             && matches!(&kind, ScalarReadKind::ConstArray { policy, .. }
             if policy.iter().any(|p| matches!(p, BoundaryKind::Error)));
         let lazy = faults && self.fault.lazy_depth > 0;
+        let noted = self.fault.lazy.len();
         let order = if lazy {
             // The oracle reads this gather only at the cells its conditions
-            // admit: the rule's `FaultScan` checks those cells, and the
-            // instruction itself only reads `NaN` where one would fault.
+            // admit: the instruction itself only reads `NaN` where one would
+            // fault, and if it read any the rule's `FaultScan` checks them.
             let ScalarReadKind::ConstArray { name, policy } = &kind else {
                 unreachable!("only a const-array gather faults");
             };
@@ -1301,6 +1302,9 @@ impl<'m> TapeBuilder<'m> {
             self.fault.rule_sec = self.fault.rule_sec.max(sec);
         }
         let out = self.new_slot(&shape, &lo, shape.is_empty(), sec);
+        for (_, cand) in &mut self.fault.lazy[noted..] {
+            cand.read = Some(out);
+        }
         let instr = Instr::DataGather {
             src: self.src_of(src),
             spec,

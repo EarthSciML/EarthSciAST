@@ -1147,19 +1147,27 @@ impl RuntimeCheck {
                     .map(|(key, msg)| (rule, key, msg))
             }
             FaultCheckKind::Scan { spec, faults, ops } => spec
-                .first(faults, |op, cell| {
-                    if let Operand::Lit(v) = op {
-                        return *v;
-                    }
-                    let i = ops
-                        .iter()
-                        .position(|o| o == op)
-                        .expect("every operand a fault scan reads was evaluated");
-                    match cell {
-                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, self.col_major)],
-                        None => vals[i][0],
-                    }
-                })
+                .first(
+                    faults,
+                    |op, cell| {
+                        if let Operand::Lit(v) = op {
+                            return *v;
+                        }
+                        let i = ops
+                            .iter()
+                            .position(|o| o == op)
+                            .expect("every operand a fault scan reads was evaluated");
+                        match cell {
+                            Some((shape, c)) => {
+                                vals[i][super::ir::slab_flat(shape, c, self.col_major)]
+                            }
+                            None => vals[i][0],
+                        }
+                    },
+                    // The program does not return what the gathers read, so
+                    // every cell is checked.
+                    |_| true,
+                )
                 .map(|(key, msg)| (spec.rule, key, msg)),
             FaultCheckKind::Sweep(_)
             | FaultCheckKind::ScalarRead { .. }

@@ -83,3 +83,8 @@ fn tuple_list_contractions_and_element_types() {
         portable::check_native_rhs_doc(id, text);
     }
 }
+
+#[test]
+fn guarded_table_reads() {
+    portable::check_guarded_table_reads();
+}
