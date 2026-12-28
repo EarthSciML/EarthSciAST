@@ -519,11 +519,10 @@ pub(super) fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Va
 }
 
 /// A recurrence group (esm-spec §4.3.1.2): `b` reads `a` at the same cell,
-/// so the stacked frame's member axis is read within a row; the walk demotes
-/// it to serial (once, remembered on the warm scratch) and the result is the
-/// scalar sweep's.
+/// and each has its own body, so the walk takes the members one after
+/// another, a row of `i` each, and the result is the scalar sweep's.
 #[test]
-fn rows_recurrence_group_demotes_the_member_axis() {
+fn rows_recurrence_group_walks_its_members_one_by_one() {
     let (ni, n) = (4, 6);
     let a_body = op(
         "ifelse",
@@ -584,7 +583,10 @@ fn rows_recurrence_group_demotes_the_member_axis() {
     });
     let st = rows_vs_scalar(&compile(doc), 4, -2.0, 2.0);
     assert!(st.done > 0, "{st:?}");
-    assert!(st.demotions > 0, "the member axis must be demoted: {st:?}");
+    assert_eq!(
+        st.demotions, 0,
+        "the member axis is never a lane axis: {st:?}"
+    );
     assert_eq!(st.refused, 0, "{st:?}");
 }
 

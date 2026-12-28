@@ -818,7 +818,11 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond),
-            Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
+            Instr::Sweep { spec } => {
+                for b in &t.sweeps[*spec as usize].bodies {
+                    op(&b.result);
+                }
+            }
             Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
@@ -911,7 +915,11 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond),
-            Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
+            Instr::Sweep { spec } => {
+                for b in &t.sweeps[*spec as usize].bodies {
+                    op(&b.result);
+                }
+            }
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
@@ -1057,7 +1065,11 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
-            Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
+            Instr::Sweep { spec } => {
+                for b in &mut t.sweeps[*spec as usize].bodies {
+                    op(&mut b.result, f);
+                }
+            }
             Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
@@ -1196,7 +1208,11 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
-            Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
+            Instr::Sweep { spec } => {
+                for b in &mut t.sweeps[*spec as usize].bodies {
+                    op(&mut b.result, f);
+                }
+            }
             Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
@@ -2581,8 +2597,20 @@ pub(crate) struct SweepSpec {
     pub shape: DimU,
     /// The recurrence axis: the outermost loop, ascending.
     pub axis: u8,
-    /// The body: this many instructions after the `Sweep`.
+    /// The bodies together: this many instructions after the `Sweep`.
     pub body_len: u32,
+    /// What a cell runs: one body for every cell, or, for a stacked
+    /// recurrence group, one per position of the frame's last axis, the
+    /// members one after another (`recurrence_group`).
+    pub bodies: SmallVec<[SweepBody; 1]>,
+}
+
+/// One body of a [`SweepSpec`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SweepBody {
+    /// Its end among the sweep's body instructions; it starts where the one
+    /// before it ends.
+    pub end: u32,
     /// The cell's value, read after each pass through the body.
     pub result: Operand,
 }
@@ -2598,6 +2626,26 @@ impl SweepSpec {
     fn order(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let axis = self.axis as usize;
         std::iter::once(axis).chain((0..self.shape.len()).filter(move |&d| d != axis))
+    }
+
+    /// Whether the frame's last axis selects the body (a recurrence group).
+    pub(crate) fn by_member(&self) -> bool {
+        self.bodies.len() > 1
+    }
+
+    /// Body `b`: its instructions, counted from the first after the `Sweep`,
+    /// and its result.
+    pub(crate) fn body(&self, b: usize) -> (std::ops::Range<usize>, &Operand) {
+        let start = b.checked_sub(1).map_or(0, |p| self.bodies[p].end as usize);
+        (start..self.bodies[b].end as usize, &self.bodies[b].result)
+    }
+
+    /// The body the 0-based frame cell `cell` runs, as [`Self::body`].
+    pub(crate) fn body_at(&self, cell: &[usize]) -> (std::ops::Range<usize>, &Operand) {
+        self.body(match cell.last() {
+            Some(&m) if self.by_member() => m,
+            _ => 0,
+        })
     }
 
     /// Advance the 0-based frame cell `cell` to the next one in sweep order

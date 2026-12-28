@@ -1283,11 +1283,11 @@ function _cg_call_axes(ctx::_CGFunction, tg::_CallTarget)
                     foreach(d -> meet!(n.children[d], sg.lo[d], sg.hi[d]), eachindex(n.children))
                 elseif kind !== :state
                     dims = ref.target.arrdims[ref.j]
-                    length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(dims))
+                    length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(n.children))
                 end
             elseif n.kind === _NK_CONST_GATHER
                 dims = (n.payload::_ConstGatherArray).dims
-                length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(dims))
+                length(dims) == length(n.children) && foreach(d -> meet!(n.children[d], 1, dims[d]), eachindex(n.children))
             elseif n.kind === _NK_CALL
                 inner = _cg_call_axes(ctx, (n.payload::_CallSite).target)
                 for (c, a) in zip(n.children, inner)
