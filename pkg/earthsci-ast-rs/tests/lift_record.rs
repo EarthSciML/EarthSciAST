@@ -787,6 +787,13 @@ fn the_host_may_give_the_start_values() {
         assert!(flat.lifted[0].system.field_ics.is_empty());
     }
 
+    doc["models"]["Start"]["equations"] = json!([ic("Chem.a"), ic("Chem.b")]);
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert_eq!(flat.field_ics.len(), 2);
+    for name in ["Chem.a", "Chem.b"] {
+        assert_eq!(tendency(&flat, name), &Expr::Number(0.0));
+    }
+
     let mut both = transported_column();
     let own = json!({"lhs": {"op": "ic", "args": ["b"]}, "rhs": 3.0});
     both["models"]["Chem"]["equations"]
@@ -882,6 +889,39 @@ fn each_shape_of_the_states_has_an_entry() {
     );
 }
 
+#[test]
+fn compound_derivative_reads_a_split_tendency() {
+    let mut column = transported_column();
+    column["models"]["Chem"]["equations"][2]["rhs"] =
+        json!({"op": "D", "args": [{"op": "*", "args": [2, "a"]}], "wrt": "t"});
+    let error = flatten_transported(&transported(), &column).unwrap_err();
+    assert!(
+        error.contains("reads the time derivative of 'a'"),
+        "{error}"
+    );
+    // r = j * a is differentiated through its definition.
+    column["models"]["Chem"]["equations"][2]["rhs"]["args"] = json!(["r"]);
+    let error = flatten_transported(&transported(), &column).unwrap_err();
+    assert!(
+        error.contains("reads the time derivative of 'a'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_independent_operator_observed_survives_composition() {
+    let mut doc = transported();
+    let wind = &mut doc["models"]["Wind"];
+    wind["variables"]["state"] = json!({"type":"unknown", "units":"1/s", "shape":["x","y","lev"]});
+    wind["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs":"state", "rhs":"k"}));
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert!(flat.observed_variables.contains_key("Wind.state"));
+    assert_ne!(flat.applied[0].state, "Chem_each.state");
+}
+
 /// A term for one state by its name is that state's equation in the host.
 #[test]
 fn a_term_for_one_state_is_its_equation() {
@@ -902,6 +942,26 @@ fn a_term_for_one_state_is_its_equation() {
     let text = serde_json::to_string(tendency(&flat, "Chem.a")).unwrap();
     assert!(text.contains("Source.e"), "{text}");
     assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
+
+    // Without Wind only a receives a host contribution.
+    doc["models"].as_object_mut().unwrap().remove("Wind");
+    doc["coupling"].as_array_mut().unwrap().remove(0);
+    let mut column = transported_column();
+    let chem = &mut column["models"]["Chem"];
+    chem["variables"]["s"] = json!({"type":"unknown", "units":"1/s", "shape":["lev"]});
+    chem["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs":"s", "rhs":{"op":"D","args":["b"],"wrt":"t"}}));
+    let flat = flatten_transported(&doc, &column).unwrap();
+    assert!(
+        flat.lifted[0]
+            .system
+            .observed_variables
+            .contains_key("Chem.s")
+    );
+    column["models"]["Chem"]["equations"][1]["rhs"] = json!("s");
+    flatten_transported(&doc, &column).unwrap();
 }
 
 #[test]
