@@ -225,21 +225,29 @@ fn xla_faults_on_a_missing_forcing_that_only_an_untaken_branch_reads() {
     let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
     assert_eq!(opcount(&prog, "CheckForcing"), 1);
     let mut scratch = scratch_with(&compiled, prog);
-    let emitted = super::xla_emit::emit_rhs(&compiled).expect("XLA takes the program");
-    let feed = emitted.forcing().expect("the program reads forcings");
+    let rhs = crate::xla_runtime::CompiledRhs::compile(&compiled).unwrap();
     let take = crate::simulate_array::take_const_array_oob;
 
     take();
     let dy = fast_dy(&compiled, &mut scratch, &state, 0.0, &param_vec);
     assert_eq!(take(), None, "the tape does not take the branch");
     assert!(dy.iter().all(|v| v.is_finite()), "{dy:?}");
-    feed.pack();
-    let fault = take().expect("XLA checks every forcing");
-    assert!(fault.contains("M.k"), "{fault}");
+    let mut out = vec![0.0; state.len()];
+    for t in [0.0, 2.0] {
+        let err = rhs.eval_into(&state, &param_vec, t, &mut out).unwrap_err();
+        assert!(err.to_string().contains("M.k"), "{err}");
+    }
+    let err = rhs
+        .on_device(&state, &param_vec)
+        .err()
+        .expect("missing M.k");
+    assert!(err.to_string().contains("M.k"), "{err}");
+    assert_eq!(take(), None);
 
     buf.borrow_mut()
         .insert("M.k".into(), ArrayD::from_elem(IxDyn(&[]), 0.7));
-    feed.pack();
+    rhs.eval_into(&state, &param_vec, 0.0, &mut out).unwrap();
+    rhs.on_device(&state, &param_vec).unwrap();
     assert_eq!(take(), None, "every forcing is present");
 }
 

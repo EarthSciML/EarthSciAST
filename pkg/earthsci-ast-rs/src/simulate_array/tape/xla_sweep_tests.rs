@@ -172,6 +172,42 @@ fn forcing_read_only_in_the_base_case() {
     }
 }
 
+#[test]
+fn forcing_read_in_a_lane_dependent_branch() {
+    if !available() {
+        return;
+    }
+    let state = seeded_state(5, 1, 0.5, 1.5);
+    for cut in [1.6, 1e6] {
+        let mut doc = super::sweep_rows_tests::conditional_forcing_doc(5, 7, cut);
+        for name in ["seed", "bc", "k"] {
+            doc["models"]["M"]["variables"][name]["default"] = json!(0.0);
+        }
+        let (native, xla) = programs(doc);
+        let run = |p: &RhsProgram| {
+            let mut forcing = p.default_forcing();
+            let field = |s: f64| {
+                (0..5)
+                    .map(|i| s * (1.0 + i as f64 * 0.37))
+                    .collect::<Vec<_>>()
+            };
+            for (k, slot) in p.forcing_slots().iter().enumerate() {
+                let values = match slot.name.as_str() {
+                    "M.seed" => field(1.0),
+                    "M.bc" => field(0.3),
+                    "M.k" => vec![0.7],
+                    other => panic!("unexpected forcing {other}"),
+                };
+                forcing = forcing.replace(k, values.into()).unwrap();
+            }
+            eval_with_forcing(p, &state, 0.0, &forcing).unwrap()
+        };
+        for (lane, (x, y)) in run(&xla).iter().zip(run(&native)).enumerate() {
+            assert!((x - y).abs() < 1e-12, "cut {cut} lane {lane}: {x} vs {y}");
+        }
+    }
+}
+
 /// The same outside a recurrence: a choice by one condition for the whole
 /// rule, whose branches alone read the supplied values, as a column model's
 /// `theta = ifelse(is_moist > 0.5, theta_m, theta_m / (1 + r * qv))` is.

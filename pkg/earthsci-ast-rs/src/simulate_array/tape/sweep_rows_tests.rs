@@ -1275,7 +1275,7 @@ fn rows_row_uniform_subscripts_under_a_mask() {
 /// `r[i, j] = ifelse(j <= 1, seed[i], ifelse(prev > cut, bc[i] * k, prev +
 /// 0.1 * seed[i]))`, with `seed`, `bc` and `k` read from the forcing buffer
 /// and only inside the branches.
-fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
+pub(super) fn conditional_forcing_doc(ni: i64, n: i64, cut: f64) -> Value {
     let i = || json!("i");
     let body = op(
         "ifelse",
@@ -1308,7 +1308,11 @@ fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
             "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}});
     }
     doc["index_sets"] = json!({"i": {"kind": "interval", "size": ni}});
-    let compiled = compile(doc);
+    doc
+}
+
+fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
+    let compiled = compile(conditional_forcing_doc(ni, n, cut));
     let field = |s: f64| {
         ndarray::ArrayD::from_shape_fn(ndarray::IxDyn(&[ni as usize]), |c| {
             s * (1.0 + c[0] as f64 * 0.37)

@@ -259,6 +259,16 @@ impl ForcingFeed {
         self.col_major
     }
 
+    /// Isolate packing faults from any pending fault in the caller.
+    pub(crate) fn pack_checked(&self) -> Result<Vec<f64>, String> {
+        let scope = crate::simulate_array::eval::FaultScope::enter();
+        let values = self.pack();
+        match scope.finish() {
+            Some(fault) => Err(fault.message),
+            None => Ok(values),
+        }
+    }
+
     /// `f` as the buffer stands now.
     pub fn pack(&self) -> Vec<f64> {
         let mut f = vec![0.0f64; self.len()];
