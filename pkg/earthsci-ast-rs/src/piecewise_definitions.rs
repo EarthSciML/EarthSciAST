@@ -187,10 +187,25 @@ impl<'m> Piece<'m> {
         self.axes.iter().filter_map(|a| a.symbol.as_ref())
     }
 
-    /// The axis over the index set `set`, when there is exactly one.
-    fn axis_over(&self, set: &str) -> Option<usize> {
-        let mut over = (0..self.sets.len()).filter(|&d| self.sets[d].as_deref() == Some(set));
-        over.next().filter(|_| over.next().is_none())
+    /// The axis each of `sets`, the index sets of an array, lies along, when they
+    /// name distinct ones. Axes over one set are told apart by their order, which
+    /// only an array over the same sets has.
+    fn axes_along(&self, sets: &[String]) -> Option<Vec<usize>> {
+        if self
+            .sets
+            .iter()
+            .map(Option::as_ref)
+            .eq(sets.iter().map(Some))
+        {
+            return Some((0..sets.len()).collect());
+        }
+        let axis_over = |set: &String| {
+            let mut over = (0..self.sets.len()).filter(|&d| self.sets[d].as_ref() == Some(set));
+            over.next().filter(|_| over.next().is_none())
+        };
+        let along: Vec<usize> = sets.iter().map(axis_over).collect::<Option<_>>()?;
+        let distinct: HashSet<&usize> = along.iter().collect();
+        (distinct.len() == along.len()).then_some(along)
     }
 
     /// The cell `cell` as the index of the index set axis `d` is over.
@@ -611,14 +626,7 @@ impl Reader<'_, '_, '_> {
         let mut by = piece.symbols_at(loops);
         let outputs = node.output_idx.as_deref().unwrap_or_default();
         let named = producer_index_sets(node);
-        let along: Option<Vec<usize>> = named.as_ref().and_then(|sets| {
-            let along: Vec<usize> = (sets.iter())
-                .map(|s| piece.axis_over(s))
-                .collect::<Option<_>>()?;
-            let distinct: HashSet<&usize> = along.iter().collect();
-            (distinct.len() == along.len()).then_some(along)
-        });
-        if let Some(along) = along {
+        if let Some(along) = named.as_ref().and_then(|sets| piece.axes_along(sets)) {
             for (s, d) in outputs.iter().zip(along) {
                 by.insert(s.clone(), piece.index_of(d, &loops.cell(d)));
             }

@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "BodyArrayAxes",
-    "description": "Which axis of a `faq` an array in its body lies along (esm-spec §4.3.4). Over index sets it lies along those of its names, in any order (`turned`) and repeats along the others (`subset`). Without them it lies along the first axes in `output_idx` order (`first`), and an index the outer `faq` contracts is no axis (`contracted`), not even over the same set as an output index (`same_set`).",
+    "description": "Which axis of a `faq` an array in its body lies along (esm-spec §4.3.4). Over index sets it lies along those of its names, in any order (`turned`) and repeats along the others (`subset`). Without them it lies along the first axes in `output_idx` order (`first`), and an index the outer `faq` contracts is no axis (`contracted`), not even over the same set as an output index (`same_set`). Two axes over one set are told apart by their order (`square`), not by their symbols.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]
@@ -74,6 +74,14 @@
           "type": "unknown",
           "units": "1",
           "shape": [
+            "y"
+          ]
+        },
+        "square": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
             "y"
           ]
         }
@@ -386,6 +394,84 @@
               ]
             }
           }
+        },
+        {
+          "lhs": "square",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g",
+              "j"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "j",
+                    "g"
+                  ],
+                  "ranges": {
+                    "j": {
+                      "from": "y"
+                    },
+                    "g": {
+                      "from": "y"
+                    }
+                  },
+                  "expr": {
+                    "op": "+",
+                    "args": [
+                      {
+                        "op": "*",
+                        "args": [
+                          10,
+                          {
+                            "op": "index",
+                            "args": [
+                              "a",
+                              "j"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "a",
+                          "g"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    100,
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
         }
       ],
       "tolerance": {
@@ -619,6 +705,86 @@
               "variable": "same_set[4]",
               "time": 0,
               "expected": 100
+            },
+            {
+              "variable": "square[1,1]",
+              "time": 0,
+              "expected": 111
+            },
+            {
+              "variable": "square[1,2]",
+              "time": 0,
+              "expected": 212
+            },
+            {
+              "variable": "square[1,3]",
+              "time": 0,
+              "expected": 313
+            },
+            {
+              "variable": "square[1,4]",
+              "time": 0,
+              "expected": 414
+            },
+            {
+              "variable": "square[2,1]",
+              "time": 0,
+              "expected": 121
+            },
+            {
+              "variable": "square[2,2]",
+              "time": 0,
+              "expected": 222
+            },
+            {
+              "variable": "square[2,3]",
+              "time": 0,
+              "expected": 323
+            },
+            {
+              "variable": "square[2,4]",
+              "time": 0,
+              "expected": 424
+            },
+            {
+              "variable": "square[3,1]",
+              "time": 0,
+              "expected": 131
+            },
+            {
+              "variable": "square[3,2]",
+              "time": 0,
+              "expected": 232
+            },
+            {
+              "variable": "square[3,3]",
+              "time": 0,
+              "expected": 333
+            },
+            {
+              "variable": "square[3,4]",
+              "time": 0,
+              "expected": 434
+            },
+            {
+              "variable": "square[4,1]",
+              "time": 0,
+              "expected": 141
+            },
+            {
+              "variable": "square[4,2]",
+              "time": 0,
+              "expected": 242
+            },
+            {
+              "variable": "square[4,3]",
+              "time": 0,
+              "expected": 343
+            },
+            {
+              "variable": "square[4,4]",
+              "time": 0,
+              "expected": 444
             }
           ]
         }

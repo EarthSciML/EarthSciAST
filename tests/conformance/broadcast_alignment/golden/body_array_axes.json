@@ -266,6 +266,102 @@
       "assertion_idx": 44,
       "variable": "same_set[4]",
       "actual": 100.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 45,
+      "variable": "square[1,1]",
+      "actual": 111.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 46,
+      "variable": "square[1,2]",
+      "actual": 212.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 47,
+      "variable": "square[1,3]",
+      "actual": 313.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 48,
+      "variable": "square[1,4]",
+      "actual": 414.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 49,
+      "variable": "square[2,1]",
+      "actual": 121.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 50,
+      "variable": "square[2,2]",
+      "actual": 222.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 51,
+      "variable": "square[2,3]",
+      "actual": 323.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 52,
+      "variable": "square[2,4]",
+      "actual": 424.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 53,
+      "variable": "square[3,1]",
+      "actual": 131.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 54,
+      "variable": "square[3,2]",
+      "actual": 232.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 55,
+      "variable": "square[3,3]",
+      "actual": 333.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 56,
+      "variable": "square[3,4]",
+      "actual": 434.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 57,
+      "variable": "square[4,1]",
+      "actual": 141.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 58,
+      "variable": "square[4,2]",
+      "actual": 242.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 59,
+      "variable": "square[4,3]",
+      "actual": 343.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 60,
+      "variable": "square[4,4]",
+      "actual": 444.0
     }
   ]
 }

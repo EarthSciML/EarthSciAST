@@ -377,6 +377,15 @@ function _CellReader(name::String, piece::_Piece, shapes, operands, index_sets, 
     return _CellReader(name, piece, sets, shapes, operands, index_sets, derived_extents)
 end
 
+# The axis of the unknown each of `sets`, the index sets of an array, lies along, or
+# `nothing` where they do not name distinct ones. Axes over one set are told apart by
+# their order, which only an array over the same sets has.
+function _axes_along(r::_CellReader, sets)::Union{Nothing, Vector{Int}}
+    length(sets) == length(r.sets) && all(isequal.(sets, r.sets)) && return collect(eachindex(r.sets))
+    along = [findall(isequal(s), r.sets) for s in sets]
+    return allunique(sets) && all(d -> length(d) == 1, along) ? Int[only(d) for d in along] : nothing
+end
+
 # What a refusal calls the cells: those of an unknown, or of a `faq` that has no name.
 _cells_of(name) = isempty(name) ? "a `faq`" : "an equation for '$name'"
 
@@ -399,12 +408,10 @@ function _array_placement(r::_CellReader, e::OpExpr)
     axes = r.piece.axes
     named = _producer_index_sets(e)
     if named !== nothing
-        along = [findall(isequal(s), r.sets) for s in named]
-        if allunique(named) && all(d -> length(d) == 1, along)
-            return Tuple{Int, Int, Bool}[
-                (length(axes[only(d)].cells), only(d), axes[only(d)].source === nothing) for d in along
-            ]
-        end
+        along = _axes_along(r, named)
+        along === nothing || return Tuple{Int, Int, Bool}[
+            (length(axes[d].cells), d, axes[d].source === nothing) for d in along
+        ]
         any(isnothing, view(r.sets, frame)) || _throw_cell_mismatch(
             r.name, "writes cells over the index sets $(r.sets[frame]), but reads a faq over $named"
         )
@@ -439,11 +446,11 @@ function _read_piece(
         any(a -> a.symbol == v.name, r.piece.axes) && return v
         shape = r.shapes(v.name)
         shape === nothing && return v
-        along = [findall(isequal(s), r.sets) for s in shape]
-        (allunique(shape) && all(d -> length(d) == 1, along)) || _throw_cell_mismatch(
+        along = _axes_along(r, shape)
+        along === nothing && _throw_cell_mismatch(
             r.name, "reads '$(v.name)' over $shape, which are not axes of '$(r.name)'"
         )
-        return OpExpr("index", ASTExpr[v; (cell[only(d)] for d in along)...])
+        return OpExpr("index", ASTExpr[v; cell[along]])
     end
     node(a, _) = haskey(elements, a) ? elements[a] :
         _is_array_node(a) ? OpExpr("index", ASTExpr[a; _array_subscripts(r, a, cell)]) :

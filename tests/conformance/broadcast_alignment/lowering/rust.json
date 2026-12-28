@@ -93,13 +93,13 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 4,
-            "instructions": 16
+            "groups": 5,
+            "instructions": 22
           },
           "passes": {
-            "const_dedup": 4,
-            "fuse": 4,
-            "kept_reach": 20,
+            "const_dedup": 6,
+            "fuse": 5,
+            "kept_reach": 23,
             "simplification": 1,
             "value_numbering": 1
           },
@@ -109,6 +109,7 @@
             "observed BodyArrayAxes.first: const, taped",
             "observed BodyArrayAxes.m: const, taped",
             "observed BodyArrayAxes.same_set: const, taped",
+            "observed BodyArrayAxes.square: const, taped",
             "observed BodyArrayAxes.subset: const, taped",
             "observed BodyArrayAxes.turned: const, taped"
           ]
@@ -1117,6 +1118,28 @@
             "observed SplitDefinitionRecurrenceState.o: continuous, taped",
             "observed SplitDefinitionRecurrenceState.seeded: continuous, taped",
             "state derivative D(SplitDefinitionRecurrenceState.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "split_definition_repeated_set": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 10
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "simplification": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRepeatedSet.a: const, taped",
+            "observed SplitDefinitionRepeatedSet.w: const, taped"
           ]
         },
         "tests": [
