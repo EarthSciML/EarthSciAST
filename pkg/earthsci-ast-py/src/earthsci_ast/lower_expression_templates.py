@@ -1121,7 +1121,7 @@ def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
                 walk(a, bound)
         elif op == "faq":
             ranges = e.get("ranges")
-            if any(isinstance(s, str) for s in e.get("output_idx") or []):
+            if e.get("output_idx"):
                 from .expr_walk import faq_output_axes
 
                 if _is_object(ranges) and (axes := faq_output_axes(e["output_idx"], ranges)):
@@ -1165,7 +1165,7 @@ def _mark_argument(binding: Any) -> Any:
     def marked(e: dict) -> Any:
         op = e.get("op")
         literal = op == "const" and _is_array(e.get("value"))
-        computed = op == "faq" and any(isinstance(s, str) for s in e.get("output_idx") or [])
+        computed = op == "faq" and bool(e.get("output_idx"))
         if op == "reshape" or literal or computed:
             return e if e.get(TEMPLATE_ARGUMENT_KEY) else {**e, TEMPLATE_ARGUMENT_KEY: True}
         if op == "faq":

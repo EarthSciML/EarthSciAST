@@ -240,7 +240,7 @@ def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
 
 def is_reduction(node: ExprNode) -> bool:
     """Whether ``node`` is a ``faq`` with no output index."""
-    return node.op == "faq" and not any(isinstance(s, str) for s in (node.output_idx or []))
+    return node.op == "faq" and not node.output_idx
 
 
 def faq_axes(node: ExprNode) -> list[str] | None:

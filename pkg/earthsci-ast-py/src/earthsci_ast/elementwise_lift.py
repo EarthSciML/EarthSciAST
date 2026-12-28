@@ -151,7 +151,7 @@ def _reads(expr: Expr, target: str) -> list[tuple[Operand, bool]]:
     def refuse(node: ExprNode) -> None:
         array, instead = f"a `{node.op}` node", ""
         if node.op == "faq":
-            array = "a `faq` with an output index over an inline interval"
+            array = "a `faq` with an output index over an inline interval or a singleton axis"
             instead = (
                 "; range each output index of the `faq` over a declared index set "
                 '({"from": <index set>})'

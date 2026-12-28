@@ -72,7 +72,7 @@ function outputSymbols(node: ExpressionNode): string[] {
 }
 
 export const isReduction = (node: ExpressionNode): boolean =>
-  node.op === 'faq' && outputSymbols(node).length === 0
+  node.op === 'faq' && !(node as { output_idx?: unknown[] }).output_idx?.length
 
 /** A `faq`'s body and filter. */
 function reductionParts(node: ExpressionNode): Expression[] {

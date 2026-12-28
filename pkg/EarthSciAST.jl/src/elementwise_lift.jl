@@ -27,7 +27,7 @@
 
 _is_rank0_faq(e::OpExpr) =
     e.op in _ARRAY_PRODUCER_OPS && e.op != "makearray" &&
-    (e.output_idx === nothing || !any(s -> s isa AbstractString, e.output_idx))
+    (e.output_idx === nothing || isempty(e.output_idx))
 
 function _faq_bound(e::OpExpr, bound::Set{String})
     e.ranges === nothing && return bound
@@ -92,17 +92,16 @@ function _ew_body_reads(ctx, name::AbstractString)::Vector{Tuple{_EwOperand, Boo
     end
 end
 
-# The anonymous arrays `_ew_visit` reports in template `name`'s body: those it
-# binds to a parameter read as a value, and, where the reference to it is itself
-# an argument, those on its value path (memoized per template).
-function _ew_body_anonymous(ctx, name::AbstractString, argument::Bool)::Vector{OpExpr}
+# Cache only the first offending node. Repeated references can represent
+# exponentially many occurrences of the same anonymous array.
+function _ew_body_anonymous(ctx, name::AbstractString, argument::Bool)::Union{Nothing, OpExpr}
     return get!(ctx.anonymous, (String(name), argument)) do
-        out = OpExpr[]
+        found = Ref{Union{Nothing, OpExpr}}(nothing)
         t = _ew_template(ctx, name)
         t === nothing || _ew_visit(
-            last(t), ctx, Set{String}(), true, argument, (_, _) -> nothing, n -> push!(out, n)
+            last(t), ctx, Set{String}(), true, argument, (_, _) -> nothing, found
         )
-        return out
+        return found[]
     end
 end
 
@@ -119,7 +118,7 @@ end
 # elementwise, if it is an array: every name inside one, and a `faq` that an
 # application is given (`argument`); one a definition's own body computes, over an
 # array it reads whole, does not. Whether a name is an array is the caller's to
-# decide. `on_anonymous(node)` is called for an anonymous array
+# decide. `found`, when supplied, records the first anonymous array
 # (`_is_anonymous_array`) that an application is given in a value position; one of
 # a definition's own body is an operand placed by position. An `index` base and
 # every operand an op consumes whole are array positions, not visited.
@@ -133,9 +132,10 @@ end
 # without the repeats.
 function _ew_visit(
         expr::ASTExpr, ctx::Union{Nothing, _ElementwiseContext}, bound::Set{String},
-        inside::Bool, argument::Bool, on_read, on_anonymous = nothing,
+        inside::Bool, argument::Bool, on_read, found = nothing,
         seen::IdDict{OpExpr, Set{Tuple{Bool, Bool, Set{String}}}} = IdDict{OpExpr, Set{Tuple{Bool, Bool, Set{String}}}}()
     )
+    found !== nothing && found[] !== nothing && return
     if expr isa VarExpr
         expr.name in bound || on_read(expr.name, inside)
         return
@@ -149,24 +149,27 @@ function _ew_visit(
     op = expr.op
     if op == "apply_operator"
         _ew_template(ctx, expr.name) === nothing && return
-        on_anonymous === nothing || foreach(on_anonymous, _ew_body_anonymous(ctx, expr.name, argument))
+        if found !== nothing
+            found[] = _ew_body_anonymous(ctx, expr.name, argument)
+            found[] === nothing || return
+        end
         for (operand, applied) in _ew_body_reads(ctx, expr.name)
             if operand isa Vector{String}
                 on_read(String[_ew_axis_at_call(expr, a) for a in operand], applied || argument)
             elseif expr.bindings !== nothing && haskey(expr.bindings, operand)
-                _ew_visit(expr.bindings[operand], ctx, bound, true, true, on_read, on_anonymous, seen)
+                _ew_visit(expr.bindings[operand], ctx, bound, true, true, on_read, found, seen)
             elseif !(operand in bound)
                 on_read(operand, true)
             end
         end
         return
     end
-    rec(a, b = bound) = _ew_visit(a, ctx, b, inside, argument, on_read, on_anonymous, seen)
+    rec(a, b = bound) = _ew_visit(a, ctx, b, inside, argument, on_read, found, seen)
     axes = _ew_faq_axes(expr, ctx)
     if axes !== nothing
         on_read(axes, argument)
     elseif _is_anonymous_array(expr)
-        argument && on_anonymous !== nothing && on_anonymous(expr)
+        argument && found !== nothing && (found[] = expr)
     elseif op == "index"
         inside && foreach(rec, expr.args[2:end])
     elseif op in _ARRAY_PRODUCER_OPS
@@ -198,17 +201,17 @@ _has_elementwise_application(expr::ASTExpr, shapes, ctx) = any(last, _ew_reads(e
 # anonymous array in a value position: it has no index sets, so nothing says
 # which element each cell reads (esm-spec §9.6.11).
 function _refuse_anonymous_arrays(rhs::ASTExpr, lhs, ctx)
-    found = OpExpr[]
+    found = Ref{Union{Nothing, OpExpr}}(nothing)
     _ew_visit(
         rhs, ctx, Set{String}(), false, false,
-        (_, _) -> nothing, n -> push!(found, n)
+        (_, _) -> nothing, found
     )
-    isempty(found) && return
+    found[] === nothing && return
     name = lhs isa VarExpr ? lhs.name : sprint(show, lhs)
-    op = found[1].op
+    op = found[].op
     array, instead = _is_faq_op(op) ?
         (
-            "a `faq` with an output index over an inline interval",
+            "a `faq` with an output index over an inline interval or a singleton axis",
             "; range each output index of the `faq` over a declared index set ({\"from\": <index set>})",
         ) :
         ("a `$(op)` node", "")

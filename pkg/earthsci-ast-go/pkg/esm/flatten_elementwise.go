@@ -42,8 +42,7 @@ func (r valueRead) shape(shapes map[string][]string) []string {
 }
 
 func isReduction(node ExprNode) bool {
-	return node.Op == "faq" &&
-		!slices.ContainsFunc(node.OutputIdx, func(s any) bool { _, ok := s.(string); return ok })
+	return node.Op == "faq" && len(node.OutputIdx) == 0
 }
 
 // producerAxes is the index sets of an array-valued `faq` whose every output

@@ -102,10 +102,27 @@ end
         @test occursin("anonymous array", sprint(showerror, err))
     end
 
-    @testset "an argument over an inline interval is refused with the remedy" begin
+    @testset "nested references cache only the first anonymous array" begin
+        registry = Dict{String, Any}()
+        registry["T0"] = Dict("body" => Dict(
+            "op" => "faq", "args" => [], "output_idx" => ["i"],
+            "ranges" => Dict("i" => [1, 3]), "expr" => 7
+        ))
+        for i in 1:12
+            calls = [Dict("op" => "apply_operator", "args" => [], "name" => "T$(i - 1)",
+                "bindings" => Dict()) for _ in 1:2]
+            registry["T$i"] = Dict("body" => Dict("op" => "+", "args" => calls))
+        end
+        ctx = EarthSciAST._ElementwiseContext(registry)
+        @test EarthSciAST._ew_body_anonymous(ctx, "T12", true) isa EarthSciAST.OpExpr
+        @test EarthSciAST._ew_body_anonymous(ctx, "T12", false) === nothing
+    end
+
+    @testset "an anonymous faq argument is refused with the remedy" begin
         dir = joinpath(_TAA_DIR, "refused")
         paths = filter(startswith("interval_faq_"), readdir(dir))
         @test length(paths) == 10
+        push!(paths, "singleton_faq.esm")
         for path in paths, compiler in (:interpreter, :native)
             err = try
                 EarthSciAST.esm_problem(

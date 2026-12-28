@@ -169,13 +169,13 @@ fn an_anonymous_array_argument_is_refused() {
 
 /// The refusal of a `faq` over an inline interval says what to write instead.
 #[test]
-fn an_argument_over_an_inline_interval_is_refused_with_the_remedy() {
+fn an_anonymous_faq_argument_is_refused_with_the_remedy() {
     let dir = common::repo_fixture("conformance/template_array_args/refused");
     let mut seen = 0;
     for entry in std::fs::read_dir(dir).expect("the refused fixtures") {
         let path = entry.expect("an entry").path();
         let name = path.file_name().expect("a name").to_string_lossy();
-        if !name.starts_with("interval_faq_") {
+        if !name.starts_with("interval_faq_") && name != "singleton_faq.esm" {
             continue;
         }
         seen += 1;
@@ -191,7 +191,7 @@ fn an_argument_over_an_inline_interval_is_refused_with_the_remedy() {
             }
         }
     }
-    assert_eq!(seen, 10);
+    assert_eq!(seen, 11);
 }
 
 /// Issue #844: `double_b(a, b) = 2 b` never reads `a`. Bound to an array, `a`

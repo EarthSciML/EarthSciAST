@@ -594,6 +594,37 @@
    }
   },
   {
+   "id": "singleton_faq",
+   "path": "refused/singleton_faq.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "A `faq` with only a singleton output axis passed to a scalar-role parameter."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
    "id": "interval_faq_whole",
    "path": "refused/interval_faq_whole.esm",
    "model": "M",

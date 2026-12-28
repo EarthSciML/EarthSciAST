@@ -178,7 +178,6 @@ fn is_anonymous_array(node: &ExpressionNode) -> bool {
     node.op == "reshape"
         || (node.op == "const" && node.value.as_ref().is_some_and(crate::ConstValue::is_array))
         || (crate::faq::is_faq_op(&node.op)
-            && node.output_idx.iter().flatten().any(|s| s != SINGLETON)
             && node.output_idx.iter().flatten().any(|symbol| {
                 symbol == SINGLETON
                     || matches!(
@@ -1190,7 +1189,7 @@ fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> R
     };
     let (array, instead) = match op.as_str() {
         "faq" => (
-            "a `faq` with an output index over an inline interval",
+            "a `faq` with an output index over an inline interval or a singleton axis",
             "; range each output index of the `faq` over a declared index set \
              ({\"from\": <index set>})",
         ),
