@@ -970,6 +970,25 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     assert_eq!(refusal(upload), want);
     // An error is the whole report: nothing is left latched for a later call.
     assert_eq!(earthsci_ast::simulate_array::take_const_array_oob(), None);
+
+    // A fault already pending in the caller survives each pack.
+    let latch_missing = || {
+        compiled.forcing_handle().borrow_mut().remove("M.bc");
+        oracle(&compiled, &params).eval(&u, 0.0);
+        feed_forced(&compiled, n, 1.0, 0.7);
+    };
+    latch_missing();
+    program.eval(&u, &param_vec, 0.0).expect("compiled eval");
+    assert_eq!(
+        earthsci_ast::simulate_array::take_const_array_oob(),
+        Some(want.clone())
+    );
+    latch_missing();
+    program.on_device(&u, &param_vec).expect("upload");
+    assert_eq!(
+        earthsci_ast::simulate_array::take_const_array_oob(),
+        Some(want)
+    );
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
