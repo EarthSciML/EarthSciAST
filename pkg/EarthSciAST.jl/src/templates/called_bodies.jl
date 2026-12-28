@@ -62,7 +62,7 @@ _CalledBodies(named::AbstractDict, owner; fields_only = false) =
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
     fields = _CalledBodies(c.named, c.owner; fields_only = true)
-    return foreach(name -> _body_reads(fields, string(name)), _dynamic(keys, c.named))
+    return _each(name -> _body_reads(fields, string(name)), _dynamic(keys, c.named))
 end
 
 """
@@ -196,12 +196,12 @@ function _each_read(f, x)
     for (k, v) in _dynamic(pairs, x)
         key = string(k)
         if _is_operand_field(x, key)
-            _is_array(v) ? foreach(f, v) : f(v)
+            _is_array(v) ? _each(f, v) : f(v)
         elseif key == "bindings" && _is_object(v)
-            foreach(f, values(v))
+            _each(f, _dynamic(values, v))
         elseif key == "ranges" && _is_object(v)
             # An entry is an index-set reference (no reads) or a list of bounds.
-            foreach(r -> _is_array(r) && foreach(f, r), values(v))
+            _each(r -> _is_array(r) && _each(f, r), _dynamic(values, v))
         elseif key == "join" && _is_array(v)
             foreach(f, _raw_join_names(v))
         end
@@ -216,7 +216,7 @@ function _raw_join_names(clauses)
     for clause in clauses
         _is_object(clause) || continue
         on = _raw_get(clause, "on")
-        _is_array(on) && foreach(add!, on)
+        _is_array(on) && _each(add!, on)
         overlap = _raw_get(clause, "overlap")
         _is_object(overlap) && foreach(k -> add!(_raw_get(overlap, k)), ("src_env", "tgt_env"))
     end
@@ -228,7 +228,7 @@ function _declared_names(comp)
     out = Set{String}()
     for block in ("variables", "species", "parameters")
         entries = _raw_get(comp, block)
-        _is_object(entries) && foreach(k -> push!(out, string(k)), _dynamic(keys, entries))
+        _is_object(entries) && _each(k -> push!(out, string(k)), _dynamic(keys, entries))
     end
     return out
 end

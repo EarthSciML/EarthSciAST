@@ -138,7 +138,10 @@ function _land!(
         if !haskey(w.params, name)
             _land_name!(w, name, bound, name in mixed ? _Around() : around)
         else
-            intersect!(get!(() -> copy(always), w.out.always, name), always)
+            # Capture the current set, since the walk reassigns always below.
+            let always = always
+                intersect!(get!(() -> copy(always), w.out.always, name), always)
+            end
             lands = get!(() -> OrderedDict{String, _Origin}(), w.out.params, name)
             for (loop, origin) in around
                 name in mixed && loop == w.params[name] && continue
