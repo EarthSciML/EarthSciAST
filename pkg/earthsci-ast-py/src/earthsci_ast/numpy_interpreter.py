@@ -1689,8 +1689,8 @@ def _array_positions(subscript: Any, n: int) -> tuple[np.ndarray, np.ndarray | N
     """The 0-based positions of 1-based subscripts along an axis of ``n`` cells,
     and where they are outside it, or ``None`` when all of them are inside."""
     x = np.asarray(subscript, dtype=float)
-    if x.size == 0 or (x.min() >= 0.5 and x.max() < n + 0.5):
-        return (x - 0.5).astype(np.intp), None
+    if x.size == 0 or (x.item(x.argmin()) >= 0.5 and x.item(x.argmax()) < n + 0.5):
+        return np.subtract(x, _HALF).astype(np.intp), None
     inside = (x >= 0.5) & (x < n + 0.5)
     return (np.where(inside, x, 1.0) - 0.5).astype(np.intp), ~inside
 
@@ -1725,6 +1725,26 @@ def _index_count_error(count: int, arr_val: np.ndarray) -> NumpyInterpreterError
     return NumpyInterpreterError(f"index got {count} indices for array of shape {arr_val.shape}")
 
 
+def _gather_positions(
+    idxs: Sequence[Any],
+    shape: Shape,
+    const_name: str | None,
+    boundaries: Mapping[str, Sequence[str]] | None,
+) -> tuple[tuple[np.ndarray, ...], np.ndarray | None]:
+    """Resolve vector subscripts and the mask of cells that read zero."""
+    positions = []
+    outside = None
+    for axis, (i, n) in enumerate(zip(idxs, shape)):
+        position, beyond = _array_positions(i, n)
+        if beyond is not None:
+            if const_name is not None:
+                position = _const_positions(i, n, axis, const_name, boundaries)
+            else:
+                outside = beyond if outside is None else outside | beyond
+        positions.append(position)
+    return tuple(positions), outside
+
+
 def _gather_index(
     arr_val: float | np.ndarray,
     idxs: list[float | np.ndarray],
@@ -1750,32 +1770,10 @@ def _gather_index(
     if any([isinstance(i, np.ndarray) for i in idxs]):
         if len(idxs) != len(shape):
             raise _index_count_error(len(idxs), arr_val)
-        positions = []
-        for i in idxs:
-            x = np.asarray(i, dtype=float)
-            if not (x.size and x.item(x.argmin()) >= 0.5):
-                break
-            positions.append(np.subtract(x, _HALF).astype(np.intp))
-        else:
-            # None is before its axis. One past the end fails the read, which
-            # spares every other read a test.
-            try:
-                return arr_val[tuple(positions)]
-            except IndexError:
-                pass
-        positions = []
-        outside = None
-        for axis, (i, n) in enumerate(zip(idxs, shape)):
-            position, beyond = _array_positions(i, n)
-            if beyond is not None:
-                if const_name is not None:
-                    position = _const_positions(i, n, axis, const_name, boundaries)
-                else:
-                    outside = beyond if outside is None else outside | beyond
-            positions.append(position)
+        positions, outside = _gather_positions(idxs, shape, const_name, boundaries)
         if outside is None:
-            return arr_val[tuple(positions)]
-        return _gather_or_zero(arr_val, tuple(positions), outside)
+            return arr_val[positions]
+        return _gather_or_zero(arr_val, positions, outside)
     if len(idxs) > len(shape):
         raise _index_count_error(len(idxs), arr_val)
     position = tuple([_scalar_position(i, n) for i, n in zip(idxs, shape)])
@@ -1810,9 +1808,8 @@ _LOOP_GATHER_CAP = 64
 
 class _LoopGather:
     """The gather of one ``index`` whose subscripts depend on loop symbols only,
-    over one box. The positions are found once, and whether they are inside the
-    array once for each shape it takes, so that a read inside costs no test of
-    its subscripts."""
+    over one box. Resolve positions once per shape and boundary policy so
+    repeated reads need no subscript checks."""
 
     __slots__ = ("subscripts", "axes", "found")
 
@@ -1821,28 +1818,28 @@ class _LoopGather:
         #: The arrays the closure recognizes this box by, held so that no other
         #: array takes their identity.
         self.axes = axes
-        self.found: dict[Shape, tuple[tuple[np.ndarray, ...], np.ndarray | None]] = {}
+        self.found: dict[
+            tuple[Shape, tuple[str, ...] | None], tuple[tuple[np.ndarray, ...], np.ndarray | None]
+        ] = {}
 
     def read(self, arr: Any, base: Any, ctx: EvalContext) -> np.ndarray:
         """The array ``arr`` of the operand ``base`` at every cell of the box."""
         if not isinstance(arr, np.ndarray):
             raise IndexOnScalarError
-        found = self.found.get(arr.shape)
+        if len(self.subscripts) != arr.ndim:
+            raise _index_count_error(len(self.subscripts), arr)
+        name = _const_gather_name(base, ctx)
+        boundaries = ctx.const_array_boundaries
+        policy = None if name is None else tuple(boundaries.get(name, ()))
+        key = (arr.shape, policy)
+        found = self.found.get(key)
         if found is None:
-            if len(self.subscripts) != arr.ndim:
-                raise _index_count_error(len(self.subscripts), arr)
-            located = [_array_positions(i, n) for i, n in zip(self.subscripts, arr.shape)]
-            beyond = [outside for _, outside in located if outside is not None]
-            outside = functools.reduce(np.logical_or, beyond) if beyond else None
             if len(self.found) >= _LOOP_GATHER_CAP:
                 self.found.clear()
-            found = self.found[arr.shape] = (tuple(z for z, _ in located), outside)
+            found = self.found[key] = _gather_positions(self.subscripts, arr.shape, name, boundaries)
         positions, outside = found
         if outside is None:
             return arr[positions]
-        name = _const_gather_name(base, ctx)
-        if name is not None:
-            return _gather_index(arr, self.subscripts, name, ctx.const_array_boundaries)
         return _gather_or_zero(arr, positions, outside)
 
 

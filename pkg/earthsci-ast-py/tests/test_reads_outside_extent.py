@@ -295,6 +295,12 @@ def test_a_const_array_still_fails(array: str, form: str, compiler: str) -> None
         _final(_document({"w": (read, ("x",))}), compiler)
 
 
+def test_infinite_vector_subscript_reads_zero() -> None:
+    with np.errstate(invalid="raise"):
+        result = ni._gather_index(np.array(ROW), [np.array([2.0, np.inf, 1.0])])
+    np.testing.assert_array_equal(result, [20.0, 0.0, 10.0])
+
+
 def test_loop_subscripts_are_located_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Later calls neither find nor test the positions that loop symbols give."""
     located = []
@@ -313,6 +319,13 @@ def test_loop_subscripts_are_located_once(monkeypatch: pytest.MonkeyPatch) -> No
         with ni._bound_index_box(ctx, ["i"], [cells]):
             assert read(ctx).tolist() == expected
     assert len(located) == 2
+
+    ctx.const_array_names = frozenset({"u"})
+    for mode, last in [("periodic", 10.0), ("clamp", 40.0)] * 3:
+        ctx.const_array_boundaries = {"u": [mode]}
+        with ni._bound_index_box(ctx, ["i"], [[2, 3, 4]]):
+            assert read(ctx).tolist() == [30.0, 40.0, last]
+    assert len(located) == 4
 
 
 def test_a_ragged_row_past_the_lengths_is_empty() -> None:
