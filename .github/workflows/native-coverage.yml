@@ -169,6 +169,7 @@ jobs:
             native-coverage/julia_*.jsonl.shard*.err
             native-coverage/*_report.json
             native-coverage/corpus.txt
+            native-coverage/julia_corpus.txt
             native-coverage/provenance.json
           if-no-files-found: warn
           retention-days: 30

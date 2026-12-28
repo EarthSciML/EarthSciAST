@@ -141,9 +141,20 @@ export -f rust_one
 census_julia() {
   local env="${JULIA_CENSUS_ENV:-$REPO_ROOT/pkg/EarthSciAST.jl/scripts/compiler_agreement_env}"
   local script="$REPO_ROOT/pkg/EarthSciAST.jl/scripts/compiler_census.jl"
+  # Julia workers take contiguous ranges. The N1000 regrid can consume the
+  # entire interpreter timeout. Put it opposite the other scaling fixtures
+  # in the two-worker CI sweep, last so a timeout needs no fresh Julia JIT.
+  # Keep the original corpus for Rust's dynamic queue and the ledger check.
+  local manifest="$OUT/julia_corpus.txt"
+  awk -v slow="$REPO_ROOT/tests/conformance/scaling/fixtures/regrid/regrid_N1000.esm" '
+    $0 == slow { deferred[++n] = $0; next }
+    { print }
+    END { for (i = 1; i <= n; i++) print deferred[i] }
+  ' "$CORPUS" > "$manifest" || return 1
+
   local pids=() c
   for c in native interpreter; do
-    julia --project="$env" "$script" --manifest "$CORPUS" --out "$OUT/julia_$c.jsonl" \
+    julia --project="$env" "$script" --manifest "$manifest" --out "$OUT/julia_$c.jsonl" \
       --compiler "$c" --jobs "$JOBS" --timeout "$TIMEOUT" --project "$env" \
       2>&1 | tee "$OUT/julia_$c.log" &
     pids+=($!)
