@@ -1,0 +1,136 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "species_without_an_equation",
+    "description": "A species in no reaction is matched; one held fixed is not.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "slope": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "twice",
+              "slope"
+            ]
+          }
+        },
+        {
+          "lhs": "slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "_var"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Rx",
+        "Adv"
+      ]
+    }
+  ],
+  "reaction_systems": {
+    "Rx": {
+      "species": {
+        "A": {
+          "units": "1",
+          "default": 1.0
+        },
+        "inert": {
+          "units": "1",
+          "default": 2.0
+        },
+        "B": {
+          "units": "1",
+          "default": 0.5
+        },
+        "fixed": {
+          "units": "1",
+          "default": 3.0,
+          "constant": true
+        }
+      },
+      "parameters": {
+        "kr": {
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "reactions": [
+        {
+          "id": "R1",
+          "substrates": [
+            {
+              "species": "A",
+              "stoichiometry": 1
+            }
+          ],
+          "products": [
+            {
+              "species": "B",
+              "stoichiometry": 1
+            }
+          ],
+          "rate": "kr"
+        }
+      ]
+    }
+  }
+}

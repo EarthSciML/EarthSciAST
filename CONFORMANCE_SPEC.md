@@ -8649,6 +8649,54 @@ holds a referenced rule with a `where` and a compound rule keyed `exp` rooted at
 byte (emit → load → emit is exact). `constrained_match_scope` is no longer exempt from the
 emit-idempotency property of §9.6.7.
 
+### 5.63 Intermediate Equations of an Operator Model (normative)
+
+`tests/conformance/placeholder_instances/` pins esm-spec §6.4, "Intermediate
+equations": an observed unknown of an operator model that depends on `_var`
+exists once per state `operator_compose` matches, in the instance scope of that
+state (`Advection.Chemistry.O3.flux`).
+
+`manifest.json` has two lists. Every entry of `cases` flattens, and gives the
+names of its states and of its observeds, in order, and both sides of every
+equation, in order, with references expanded; `comparison` says how a binding
+reads each. `merged_variable_renames` is that field of the flattened metadata:
+the authored name of an intermediate maps onto its instance while it has one,
+so a test or a caller that holds the authored name reads it (§5.35), and is
+absent when it has several. `placeholder_instances` is the metadata's record of
+every such intermediate, by its authored name, with its instances in the order of
+the matched states: one, several, or none. `warning` is the code of the only
+warning flatten may report, and `warning_names` the unmatched variables it names:
+no instance is ever among them. `validate()` reports no error for a case. Every entry of `refusals` is
+refused by flatten with `code`, and the message contains each of
+`message_names`. Refusals are required of flatten only: what `validate()`
+reports for one is not compared, so a binding whose `validate()` defers a deep
+reference to flatten conforms.
+
+The expected systems are written by hand, not recorded from a binding. Pairs
+that differ in one thing keep a binding from passing by accident: one state and
+several give the same names; `require_match_satisfied` and
+`no_partial_merge_warning` hold only when instances are left out of the count;
+`authored_name_one_state` and `ambiguous_in_equation` read the same reference;
+`state_merged_away_*` and `bare_name_other_entry_*` differ in the order of their
+entries only.
+
+`no_state_left`, `no_state_left_reader` and `no_state_left_no_merge` give the
+operator model a target whose only state was merged away: nothing written on
+`_var` is left, a reader of an intermediate is refused, and the entry is reported
+as one that merged nothing unless it says `require_match: false`.
+`operator_onto_operator` keeps a binding from removing such equations too early:
+there they are still to be matched.
+
+`species_without_an_equation` has a species in no reaction, which is matched, and
+one held fixed, which is not. It follows from §6.4 that a species a constraint
+equation defines is not matched either, but no case pins it: where the flattened
+system lists such a species is open (how a reaction system's
+`constraint_equations` join the derived model, esm-libraries-spec), and the
+bindings differ. Rust lists it with the observed unknowns, Python, TypeScript and
+Go with the states, and Julia's flattened system has no constraint equation.
+
+**All five bindings** are in scope, because the expansion is a rewrite.
+
 ## 6. CI Integration
 
 ### 6.1 GitHub Actions Workflow

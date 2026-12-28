@@ -1362,7 +1362,7 @@ func (s *structuralScan) validateSubsystemEquationRefs(prefix, basePath string, 
 // once per scan, so a reference into a subsystem costs no re-decode of it.
 func (s *structuralScan) scopedReferenceResolves(ref, currentSystem string) bool {
 	ix := s.scopedNameIndex()
-	return ix.declared[ix.resolve(currentSystem, ref)]
+	return ix.declares(ix.resolve(currentSystem, ref))
 }
 
 // localSubsystemHead reports whether head is a subsystem key of the component

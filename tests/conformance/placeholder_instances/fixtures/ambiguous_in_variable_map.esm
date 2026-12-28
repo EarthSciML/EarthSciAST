@@ -1,0 +1,183 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ambiguous_in_variable_map",
+    "description": "A `variable_map` before the `operator_compose` reads the authored name.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "b"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "slope": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "twice",
+              "slope"
+            ]
+          }
+        },
+        {
+          "lhs": "slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "_var"
+            ]
+          }
+        }
+      ]
+    },
+    "Diag": {
+      "variables": {
+        "given": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0
+        },
+        "kept": {
+          "type": "unknown",
+          "units": "1/s"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "kept",
+          "rhs": {
+            "op": "*",
+            "args": [
+              5,
+              "given"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Adv.flux",
+      "to": "Diag.given",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

@@ -713,6 +713,11 @@ COUPLE_REPLACEMENT_NOT_ALGEBRAIC = "couple_replacement_not_algebraic"
 OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge"
 OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched"
 OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name"
+#: An operator model's intermediates that depend on ``_var``, one instance per
+#: matched state (esm-spec §6.4, "Intermediate equations"), refused at flatten.
+PLACEHOLDER_SCOPE_NAME_TAKEN = "placeholder_scope_name_taken"
+PLACEHOLDER_INSTANCE_AMBIGUOUS = "placeholder_instance_ambiguous"
+PLACEHOLDER_UNKNOWN_NOT_REPEATED = "placeholder_unknown_not_repeated"
 #: A ``variable_map`` expression transform that does not reference the entry's
 #: ``from`` variable (esm-spec §10.4), refused at flatten.
 VARIABLE_MAP_TRANSFORM_MISSING_FROM = "variable_map_transform_missing_from"

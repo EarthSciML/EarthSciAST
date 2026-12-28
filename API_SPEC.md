@@ -712,6 +712,12 @@ builds a `FlattenedSystem` with one keyword constructor,
 `FlattenedSystem(; fields...)`, and copies one with `FlattenedSystem(flat;
 fields...)`; its three subset maps are read off their parent maps.
 
+The flattened metadata's `placeholder_instances` (`placeholderInstances` in
+TypeScript, `PlaceholderInstances` in Go) gives every intermediate of an operator
+model that depends on `_var` (esm-spec §6.4), by its authored name, with its
+instances in the order of the matched states, so that a consumer that takes a
+list of variables can read the authored name as all of them.
+
 Rust's `FlattenedSystem::observed_named_axes()` returns the ordered index-set
 names of observeds whose array axes can be resolved from the flattened
 declarations and equations. A consumer can use it to allocate a field that
