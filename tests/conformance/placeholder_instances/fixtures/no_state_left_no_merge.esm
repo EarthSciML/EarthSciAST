@@ -1,0 +1,160 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "no_state_left_no_merge",
+    "description": "`no_state_left` without `require_match`, and with an operator model that depends on `_var` in every equation.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "a"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "slope": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "u",
+              "slope"
+            ]
+          }
+        },
+        {
+          "lhs": "slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "_var"
+            ]
+          }
+        }
+      ]
+    },
+    "Other": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "default": 3.0
+        },
+        "ky": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.2
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "ky"
+                ]
+              },
+              "y"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Other",
+        "Chem"
+      ],
+      "translate": {
+        "Other.y": "Chem.a"
+      },
+      "require_match": false
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

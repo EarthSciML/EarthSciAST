@@ -20,6 +20,8 @@ REFUSAL_CODES = {
     "array_default_without_shape",
     "array_shape_mismatch",
     "assertion_coords_invalid",
+    "equation_count_mismatch",
+    "faq_bare_array_operand",
     "float32_unsupported",
     "indexed_definition_unsupported_form",
     "inline_array_shape_mismatch",
@@ -38,7 +40,7 @@ def decode_float_bits(value):
 
 
 def run_fixture(manifest_path, fixture):
-    scope = INLINE.lean_assertion_exclusions(fixture, "lean", "interpreter")
+    scope = INLINE.assertion_exclusions(fixture, "lean", "interpreter")
     authored = [
         a
         for a in INLINE.authored_assertions(manifest_path, fixture)

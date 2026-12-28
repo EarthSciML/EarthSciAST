@@ -15,9 +15,9 @@
 #
 # Subscripts that fold to integers map exactly. A symbolic subscript maps only
 # where the remap is a relabelling of axes (a `transpose`, a `reshape` that
-# inserts or drops unit axes, a `concat` subscript off the joined axis); any
-# other symbolic remap needs integer division or a per-cell operand choice and
-# is refused by name.
+# inserts or drops unit axes, a `concat` subscript off the joined axis) or a
+# choice of operand by position (a `concat` subscript on it); any other symbolic
+# `reshape` needs integer division and is refused by name.
 const _SHAPE_REMAP_OPS = Tuple(sort!(collect(_ops_with(:shape_remap))))
 
 _try_const_int(a::ASTExpr, const_arrays) =
@@ -163,7 +163,8 @@ _shape_remap_refuse(o::OpExpr, why::AbstractString) =
 )
 
 # `index(o, subs…)` with `o` a shape op → `index(X, subs′…)` (or the scalar
-# operand itself for a scalar `concat` part). Not yet resolved: the caller runs
+# operand itself for a scalar `concat` part, and a choice of these by position for
+# a symbolic subscript on the axis a `concat` joins). Not yet resolved: the caller runs
 # `_resolve_indices` on the result, which recurses through nested shape ops.
 function _index_through_shape_op(o::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveCtx)::ASTExpr
     shp = _remap_operand_shape(o, rc)
@@ -225,27 +226,25 @@ function _index_through_shape_op(o::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveC
     end
     # concat
     ax = something(o.axis, 0) + 1
-    kax = ks[ax]
-    kax === nothing &&
-        _shape_remap_refuse(
-        o, "a symbolic subscript on the joined axis selects an operand " *
-            "per cell, which has no gather form"
-    )
-    off = 0
-    for a in o.args
-        plo, pext = _remap_operand_shape(a, rc)
-        n = isempty(pext) ? 1 : pext[ax]
-        if kax <= off + n
-            isempty(pext) && return a
-            xs = ASTExpr[
-                d == ax ? IntExpr(Int64(kax - off - 1 + plo[d])) : at(d, plo[d])
-                    for d in eachindex(pext)
-            ]
-            return OpExpr("index", ASTExpr[a, xs...])
-        end
-        off += n
+    shapes = [_remap_operand_shape(a, rc) for a in o.args]
+    last_of = cumsum(isempty(pext) ? 1 : pext[ax] for (_, pext) in shapes)
+    # The element of operand `p` there, where the position is one of `p`'s.
+    function element(p)
+        plo, pext = shapes[p]
+        isempty(pext) && return o.args[p]
+        before = p == 1 ? 0 : last_of[p - 1]
+        return OpExpr(
+            "index", ASTExpr[o.args[p]; [at(d, d == ax ? plo[d] - before : plo[d]) for d in eachindex(pext)]]
+        )
     end
-    return _shape_remap_refuse(o, "subscript $(kax) is past the joined axis")
+    ks[ax] === nothing || return element(findfirst(>=(ks[ax]), last_of))
+    # A symbolic position selects the operand per cell.
+    result = element(length(last_of))
+    for p in (length(last_of) - 1):-1:1
+        within = OpExpr("<=", ASTExpr[subs[ax], IntExpr(Int64(last_of[p]))])
+        result = OpExpr("ifelse", ASTExpr[within, element(p), result])
+    end
+    return result
 end
 
 # Anonymous arrays use positional broadcasting, through nested elementwise ops.

@@ -16,6 +16,14 @@
 //! fourth parameter, `f: f64[F]`: every forcing it loads, one after another
 //! ([`ForcingFeed`] says where each one sits and packs it).
 //!
+//! Known difference from the tape: every entry of `f` is checked as it is
+//! packed, before the program runs. A forcing that is missing, or held with
+//! another shape, therefore faults here even when only a branch no cell takes
+//! reads it, where the tape faults only in a taken branch
+//! ([`Instr::CheckForcing`]). With every forcing present the two agree. A
+//! program evaluated over a forcing set ([`crate::ForcingSet`]) has no such
+//! difference, since every slot of a set is present.
+//!
 //! ## Fragments: one emission path, two forms
 //!
 //! The lowering itself is an [`XlaFragment`]: a document built once, host
@@ -251,6 +259,16 @@ impl ForcingFeed {
         self.col_major
     }
 
+    /// Isolate packing faults from any pending fault in the caller.
+    pub(crate) fn pack_checked(&self) -> Result<Vec<f64>, String> {
+        let scope = crate::simulate_array::eval::FaultScope::enter();
+        let values = self.pack();
+        match scope.finish() {
+            Some(fault) => Err(fault.message),
+            None => Ok(values),
+        }
+    }
+
     /// `f` as the buffer stands now.
     pub fn pack(&self) -> Vec<f64> {
         let mut f = vec![0.0f64; self.len()];
@@ -262,6 +280,7 @@ impl ForcingFeed {
                 &buffer,
                 &self.declared,
                 self.col_major,
+                false,
                 &mut f[*off..*off + n],
             );
         }
@@ -1764,7 +1783,7 @@ fn forcing_layout_of(prog: &TapeProgram) -> (Vec<Option<usize>>, Vec<(ForcingRef
     let mut forcing_layout: Vec<(ForcingRef, usize)> = Vec::new();
     let mut forcing_len = 0usize;
     for ins in &prog.instrs {
-        if let Instr::LoadForcing { forcing, .. } = ins {
+        if let Instr::LoadForcing { forcing, .. } | Instr::CheckForcing { forcing } = ins {
             let ix = *forcing as usize;
             if forcing_offsets[ix].is_none() {
                 let fr = prog.forcings[ix].clone();
@@ -1812,7 +1831,7 @@ impl StandaloneParams {
         let loads_forcing = prog
             .instrs
             .iter()
-            .any(|i| matches!(i, Instr::LoadForcing { .. }));
+            .any(|i| matches!(i, Instr::LoadForcing { .. } | Instr::CheckForcing { .. }));
         let f = if loads_forcing {
             Some(
                 b.parameter(base + 2, f64::TY, &[forcing_len.max(1) as i64], "f")
@@ -2867,7 +2886,9 @@ impl<'a> Emitter<'a> {
                 };
                 self.define(*out, v);
             }
-            Instr::LoadForcing { forcing, out } => {
+            // Packing `f` checks every entry the program reads.
+            Instr::CheckForcing { .. } => {}
+            Instr::LoadForcing { forcing, out, .. } => {
                 let v = self.forcing_at(*forcing, *out)?;
                 self.define(*out, v);
             }
@@ -3274,7 +3295,10 @@ impl<'a> Emitter<'a> {
         if f.instrs.iter().any(|i| {
             matches!(
                 i,
-                Instr::LoadForcing { .. } | Instr::DyWrite { .. } | Instr::Sweep { .. }
+                Instr::LoadForcing { .. }
+                    | Instr::CheckForcing { .. }
+                    | Instr::DyWrite { .. }
+                    | Instr::Sweep { .. }
             )
         }) {
             return Err(self.err(

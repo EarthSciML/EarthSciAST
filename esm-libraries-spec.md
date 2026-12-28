@@ -376,8 +376,8 @@ with no heavy external dependencies** — the codegen a binding already carries,
 its own tape, its own vectorized array library — which is exactly why it is the
 default: it is the one member that is both fast and always available. The
 remaining members are **specialty compilers**, each special in one of two ways:
-`sympy` and `mtk` work only for some documents, and `xla` requires a heavy
-external dependency to exist at all. A binding MUST NOT make `native` depend on
+`sympy` and `mtk` work only for some documents, and `xla` and `jax` require a
+heavy external dependency to exist at all. A binding MUST NOT make `native` depend on
 something a caller has to install, and MUST NOT make `interpreter` fast at the
 cost of sharing machinery with the compilers it checks.
 
@@ -557,7 +557,7 @@ among them by inspecting the document, silently. **`compiler` makes the choice
 the caller's and the outcome readable.**
 
 **The vocabulary is closed**, and the same in every binding:
-`interpreter`, `native`, `xla`, `mtk`, `sympy`. `API_SPEC.md` §5.8 carries the
+`interpreter`, `native`, `xla`, `mtk`, `sympy`, `jax`. `API_SPEC.md` §5.8 carries the
 per-binding spelling and the per-binding coverage table; this section states
 what each value MEANS, which is the part a binding must not reinterpret.
 
@@ -609,6 +609,18 @@ what each value MEANS, which is the part a binding must not reinterpret.
   documents.* A lambdified SymPy **scalar** right-hand side. It refuses array
   documents, and it refuses an algebraic constraint it cannot solve rather than
   dropping the equation.
+- **`jax`** — *a specialty compiler, and the kind that needs a heavy external
+  dependency.* A right-hand side compiled through JAX, offered by the Python
+  binding only. As for `xla`, its availability is a property of the
+  installation and the process, not of the document: without JAX, on a Python
+  older than 3.12, or with JAX's 64-bit mode off, the binding answers
+  `compiler_unavailable` naming what is missing. Naming it changes how the
+  right-hand side is evaluated, not who integrates it: `solve` runs the same
+  host integrator as the binding's other compilers, unless the caller names
+  another. Its results agree with the
+  other compilers' within a tolerance and not to the bit
+  (`CONFORMANCE_SPEC.md` §5.38.2). It is meant to cover what `native` covers,
+  so a refusal of anything else is a gap to close.
 
 **The default is `native`, and it is strict.** A binding MUST build under
 `native` when no compiler is named. It MUST NOT choose `interpreter`, or any
@@ -673,8 +685,8 @@ document, which is a defect.
 
 #### 2.5.11 Range-restricted right-hand sides
 
-A Problem's right-hand side covers the whole model over the whole domain. Julia
-and Rust also expose it as a program value, `rhs_program(prob)`, from which a
+A Problem's right-hand side covers the whole model over the whole domain. Julia,
+Rust and Python also expose it as a program value, `rhs_program(prob)`, from which a
 caller derives one operator's program by provenance (`select(prog; writes,
 terms)`, a rewrite of the flattened system keyed by the per-term origins of
 §4.7.5), asks how far its owned output reaches into each state along a
@@ -683,13 +695,13 @@ from an extended local array (`restrict`; Rust `tile`), or evaluates it over a
 run-time list of cells or columns (`lanes`), or evaluates it at a run-time list
 of cells in its own whole-domain layout, writing only those cells
 (`cell_program`). Index space stays global, and each restricted evaluation is
-bitwise the selected program's whole-domain evaluation. A lane program reads
+bitwise the selected program's whole-domain evaluation (under `jax`, within the
+tolerances of `CONFORMANCE_SPEC.md` §5.38.2). A lane program reads
 an operator reference (§9.6.4) through its body and never expands it. The surface, the selection rules, the tile and lane semantics, the
 layouts and the four `range_*` diagnostics are normative in `API_SPEC.md` §5.8,
 "Range-restricted right-hand sides"; `CONFORMANCE_SPEC.md` §5.50 is the gate.
-Tiles, lanes and cell programs require `compiler = native` and are refused with
-`compiler_unavailable` under any other. Python exports the entry points and
-raises `compiler_unavailable` from each.
+Tiles, lanes and cell programs require `compiler = native`, in Python
+`compiler = jax`, and are refused with `compiler_unavailable` under any other.
 
 #### 2.5.12 The public right-hand side
 
@@ -705,9 +717,9 @@ A construction option, `runtime_array_parameters`, makes shaped parameters
 (all of them, or only the named ones) run-time forcing-set inputs instead of
 baked constants. The surface and the
 semantics are normative in `API_SPEC.md` §5.8, "The public right-hand side";
-`CONFORMANCE_SPEC.md` §5.51 is the gate. Python exports `rhs_program`,
-`forcing_set` and `default_forcing_set`, and raises `compiler_unavailable` from
-each.
+`CONFORMANCE_SPEC.md` §5.51 is the gate. Python implements it under
+`compiler = jax`, where a program is a pure function and has no workspace, and
+raises `compiler_unavailable` under its other compilers.
 
 #### 2.5.13 Strip and expose
 
@@ -717,7 +729,7 @@ because running the model without the construct reports a number the document
 does not describe. An external integrator that runs those constructs ITSELF
 needs them handed over instead. `esm_problem` therefore takes `strip`, a set of
 construct classes drawn from `continuous_events`, `discrete_events`,
-`parameter_updates` and `algebraic`; empty is the default and changes nothing.
+`parameter_updates`, `algebraic` and `initialization`; empty is the default and changes nothing.
 For each class the caller names, the build removes the class's constructs from
 what it lowers, compiles the rest, and returns them as one structured object,
 `stripped(prob)`, flattened and fully namespaced. Algebraic unknowns leave the
@@ -737,8 +749,9 @@ JSON, the kernel spec, the ABI and the three diagnostics
 (`stripped_problem_not_solvable`, `kernel_output_unresolved`,
 `affect_reads_post_value`) are normative in `API_SPEC.md` §5.8, "Strip and
 expose"; `CONFORMANCE_SPEC.md` §5.57 is the gate. Julia and Rust implement all of
-it under `compiler = native` and `interpreter`. Python implements `strip` and
-`stripped` in full and raises `compiler_unavailable` from `compile_kernels`.
+it under `compiler = native` and `interpreter`, and Python under `jax`. Python's
+`native` and `interpreter` implement `strip` and `stripped` and raise
+`compiler_unavailable` from `compile_kernels`.
 
 #### 2.5.14 Optimization passes
 
@@ -1202,6 +1215,9 @@ text.
 | `operator_compose_partial_merge` | **WARNING.** An `operator_compose` entry merged SOME but not all of the equations `systems[1]` authored. Names the unmatched dependent variables. A warning and not an error because — unlike a zero merge — it is indistinguishable from an operator that legitimately contributes states of its own ALONGSIDE the ones it does merge (§4.7.1 step 5) |
 | `operator_compose_require_match_unmatched` | An `operator_compose` entry declares `require_match: true` — its `systems[1]` equations are contributions and must land — and at least one of them matched no equation of `systems[0]`. A PARTIAL match raises too; there is no "some is enough" reading (§4.7.1 step 5) |
 | `operator_compose_ambiguous_bare_name` | The bare-name fallback (§4.7.1 step 3) would unify two STATE variables. Each carries its own initial condition and the merge keeps only one, so the choice decides what the flattened system integrates from — and the document, which bound them on a shared local name alone, has not expressed it. Resolve with a `translate` entry naming the surviving spelling, or by renaming one of the two. A match where only ONE side is a state is not ambiguous: the state owns the quantity |
+| `placeholder_scope_name_taken` | An `operator_compose` entry gives an intermediate of its operator model one instance per state (esm-spec §6.4), and the model has a subsystem whose key is the first segment of the name of a matched state. Raised at flatten |
+| `placeholder_instance_ambiguous` | A reference gives the authored name of an intermediate of an operator model that has several instances (esm-spec §6.4). The message lists them. Raised at flatten |
+| `placeholder_unknown_not_repeated` | An operator model composed onto several states has an unknown that depends on `_var` and is no observed, or an event or update handler that reads or sets an intermediate with several instances (esm-spec §6.4). Raised at flatten |
 | `unresolved_scoped_ref` | Scoped reference (e.g., `"Model.Subsystem.var"`) cannot be resolved — a segment in the system path does not exist or the final variable is not declared. Also raised at flatten for an edge produced by a `coupling_import` expansion whose bound component lacks a referenced variable (esm-spec §10.10.3) |
 | `coupling_import_unresolved` | A `coupling_import` `ref` failed to load or parse (esm-spec §10.11) |
 | `coupling_import_not_library` | A `coupling_import` `ref` targets a document that is not a coupling-library file (no top-level `coupling_roles`) |
@@ -1478,7 +1494,17 @@ order; the application sequence and the reporting sequence are separate.
    runs first, over all of B's equations; then each of B's equations, clones included, is matched
    against A's equations by comparing dependent variables, trying the match kinds in the order
    listed: direct, then translation, then the bare-name fallback.
-   - **Placeholder expansion:** If system B's equation uses the `_var` placeholder (e.g., `D(_var, t) = ...`), it matches _every_ state variable in system A. The placeholder equation is cloned once per matched variable, with `_var` substituted for the actual variable name. An initial-condition definition `ic(_var) ~ e` in B is a placeholder equation too, and MUST be cloned the same way: one `ic(x) ~ e` per state `x` of A, `_var` in `e` substituted as well. These clones are classified out into `field_ics` at step 4, so `field_ics` holds one entry per state of A, keyed by that state, and never an entry for `_var`. A clone is an initial condition like any authored one, so a state that already has its own `ic(x)`, or that a second `ic(_var)` definition also reaches, has two; flatten MUST refuse that with `ConflictingDerivativeError` rather than keep both or let one win (step 4, `field_ics`; pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic_conflict.esm`). A clone of a lifted state reaches `field_ics` as written; the pointwise lift does not rewrite it. Pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic.esm`.
+   - **Placeholder expansion:** If system B's equation uses the `_var` placeholder (e.g., `D(_var, t) = ...`), it matches _every_ ODE state of system A, and every species of A that no equation determines (esm-spec §6.4). The placeholder equation is cloned once per matched variable, with `_var` substituted for the actual variable name. An initial-condition definition `ic(_var) ~ e` in B is a placeholder equation too, and MUST be cloned the same way: one `ic(x) ~ e` per state `x` of A, `_var` in `e` substituted as well. These clones are classified out into `field_ics` at step 4, so `field_ics` holds one such entry per state of A, keyed by that state, and never an entry for `_var`. A clone is an initial condition like any authored one, so a state that already has its own `ic(x)`, or that a second `ic(_var)` definition also reaches, has two; where they set the same cell, flatten MUST refuse that with `ConflictingDerivativeError` rather than keep both or let one win (step 4, `field_ics`; pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic_conflict.esm`). A clone of a lifted state reaches `field_ics` as written; the pointwise lift does not rewrite it. Pinned by `tests/conformance/pointwise_lift/fixtures/lift_placeholder_ic.esm`.
+     An observed unknown of B that depends on `_var` is expanded with it, into one instance per
+     state, by the rule and under the names of esm-spec §6.4 ("Intermediate equations"):
+     `Advection.flux` becomes `Advection.Chemistry.O3.flux`. Instances are not matched, and
+     step 5 neither counts nor reports them. Pinned by
+     `tests/conformance/placeholder_instances/`.
+
+     While A has no state to match, an equation of B for `_var` stays as authored and takes part
+     in the matching under the name `_var`: it merges into an equation of A for `_var`, where A is
+     an operator model itself, and is unmatched otherwise, which step 5 counts and reports. What
+     still reads `_var` after the last `operator_compose` entry is removed (esm-spec §6.4, point 1).
    - **Direct match:** Both equations have `D(x, t)` on the LHS with the same variable name `x`.
    - **Translation match:** The translate map maps A's variable to B's variable. When the
      `translate` map names B's dependent variable, the translation decides: if the A-side endpoint
@@ -2027,10 +2053,10 @@ TypeScript `camelCase`, others verbatim).
 | `equation_contributions` | list, parallel to `equations`, of non-empty ordered lists of contributions | Per-term provenance: entry *i* lists the summands whose left-fold sum is `equations[i]`'s right-hand side, each with the component or coupling entry that authored it. Specified under "Per-term provenance" below. A binding whose flattened equation is a record MAY carry the list on that record (`contributions`) instead of beside it. |
 | `continuous_events` / `discrete_events` | list | Events from top-level components and all resolved subsystems. References use the declaring component's scope. Each component contributes its events in declaration order before its subsystems, visited depth first in their declaration order. |
 | `domain` | domain or null | The file's `domain` section, unchanged. |
-| `metadata` | record | Which components were flattened, which coupling rules applied, and `merged_variable_renames` — every state spelling an `operator_compose` renaming match DELETED, mapped onto the survivor it was folded into (step 3, CONFORMANCE_SPEC §5.35). Empty for a document with no renaming merge. |
+| `metadata` | record | Which components were flattened, which coupling rules applied, and `merged_variable_renames` — every state spelling an `operator_compose` renaming match DELETED, mapped onto the survivor it was folded into (step 3, CONFORMANCE_SPEC §5.35), and the authored name of every intermediate of an operator model that has exactly one instance, mapped onto that instance (esm-spec §6.4). Empty for a document with neither. |
 | `index_sets` | ordered map | Document-scoped index-set registry; required to interpret arrayed equations. |
 | `template_registry` | ordered map | The merged operator-definition registry specified above. |
-| `field_ics` | list of (state, expr) | Deferred scoped-reference / array **explicit** initial conditions `ic(state) ~ expr` (esm-spec §11.4.1, §11.4.3: `expr` mentions no `ic`), at most one per state; two for one state are refused with `ConflictingDerivativeError`. An `ic` equation that is not an explicit initial condition is never here; it is in `initialization_equations`. |
+| `field_ics` | list of (state, expr) | Deferred scoped-reference / array **explicit** initial conditions `ic(state) ~ expr` (esm-spec §11.4.1, §11.4.3: `expr` mentions no `ic`), in document order. A state may have several over separate cells; two that set the same cell of one state are refused with `ConflictingDerivativeError` (esm-spec §11.4.3). An `ic` equation that is not an explicit initial condition is never here; it is in `initialization_equations`. |
 | `loader_fields` | list | Provider-served loaded fields the system consumes, one per data-fed parameter ("Loader fields" below). |
 | `lifted_shapes` | ordered map | Post-lift grid extents of each pointwise-lifted state, keyed by the state. The state's `shape` names the index sets of those extents ("Pointwise lift: index sets" below). |
 | `initialization_equations` | list | *(esm 2.5.0.)* Every initialization equation (esm-spec §11.4.3: an equation that mentions `ic`) that is not an explicit initial condition, in document order, named as `equations` are: namespaced in the component's scope (step 2, definition rename included), then rewritten by the `operator_compose` merged-away rename and the `variable_map` substitution (step 3), so an initialization equation never names a variable the flattened system does not declare. Such equations are REMOVED from `equations`, as `field_ics` entries are. A document's deprecated `initialization_equations` block reaches flatten already rewritten into `ic` equations (esm-spec §11.4.4). Not in the flatten corpus. *(Before 2.5.0 the field held the old block and was optional.)* |
@@ -2435,7 +2461,7 @@ The hybrid flattening path defines eight named errors that every implementation 
 
 | Error | Status | Trigger |
 |---|---|---|
-| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), two equations of one derivative that an `operator_compose` matches but that write different elements (§4.7.1 step 3), or a state left with two initial conditions `ic(x)` after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
+| `ConflictingDerivativeError` | **raised** | Two systems define non-additive equations for the same dependent variable — the same §4.7.5 flatten check (a species is both an explicit `D(X,t)` LHS and a reaction reactant/product), two equations of one derivative that an `operator_compose` matches but that write different elements (§4.7.1 step 3), or a state left with two initial conditions `ic(x)` that set the same cell after coupling (§4.7.1 step 3). Not a dimension-mapping error. |
 | `DimensionPromotionError` | **raised (repurposed)** | Not by Interface validation (which no longer exists), but by the §10.5 pointwise spatial lift / array shape-promotion: a species' operator makearrays yield no full-rank interior-stencil gather, or elementwise array-observed operands resolve to conflicting grid shapes. |
 | `DomainUnitMismatchError` | **raised (optional parity)** | An OPTIONAL preflight over `variable_map` couplings whose `transform == "identity"`, when the source and target variables carry non-empty, declared-**different** units. A units check on an identity `variable_map`, not tied to any Interface; `conversion_factor` and `param_to_var` transforms are exempt. Implemented in the Julia binding. |
 | `UnmappedDomainError` | *reserved / never raised* | Formerly: a cross-domain coupling with no `Interface` mapping rule. With Interfaces removed and 0D↔N-D handled by implicit broadcast, nothing raises it. |
@@ -3087,9 +3113,9 @@ faster["Box.T_air"][-1]   # 2097.5
 
 **Inputs.** `esm_problem` takes a path, a decoded `dict`, an `EsmFile` or a `FlattenedSystem`. `p` and `u0` accept dot-namespaced names (`"Box.k"`) or bare names (`"k"`). A key that names no single parameter or state is an error, not a silently ignored binding (esm-spec §6.6.2). A state with no `u0` entry falls back to its `ic` equation, then its declared default. The other keywords (`providers`, `metaparameters`, `callback`, `compiler`, ...) are as in §2.5.2.
 
-**Solving.** `alg` is a SciPy `solve_ivp` method name and defaults to `"LSODA"`. `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
+**Solving.** `alg` is a SciPy `solve_ivp` method name, and `None`, the default, means `"LSODA"`. `backend` names another integrator, as a function or an installed package, for a Problem built with `compiler="jax"`; `alg` is then that integrator's (API_SPEC.md §3). `abstol` and `reltol` resolve per esm-spec §2.2.2: an explicit argument wins, then the document's `solver` block, then the defaults `abstol = 1e-6`, `reltol = 1e-4`. `saveat` is a list of output times or a scalar step. A run that fails comes back with a non-`Success` `retcode` and a `message`, not an exception. `remake`, `init` / `step` / `solve_all` and `EnsembleProblem` follow §2.5.5, §2.5.6 and §2.5.8. `Solution.plot()` draws the trajectories when the `plot` extra is installed.
 
-**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
+**Compilers.** `compiler` selects the right-hand side over the closed vocabulary of API_SPEC.md §5.8. `"native"` (the default) is whole-box vectorized NumPy for every document. `"interpreter"` is the reference evaluator that checks the others. `"sympy"` is a lambdified SymPy scalar right-hand side, and it refuses array documents. `"jax"` compiles the right-hand side through JAX, while `solve` still integrates on the host with SciPy unless a `backend` is named; a rule it cannot lower raises `compiler_refused_rule` at construction. It needs Python 3.12 or newer, the `jax` extra, and JAX's 64-bit mode (`JAX_ENABLE_X64=1`, or `jax.config.update("jax_enable_x64", True)` before the Problem is built), and raises `CompilerUnavailableError` without them. `"xla"` and `"mtk"` raise `CompilerUnavailableError` in this binding.
 
 **What is refused.** Every refusal happens at construction, not mid-run:
 

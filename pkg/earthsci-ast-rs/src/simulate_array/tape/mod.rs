@@ -110,10 +110,14 @@ mod scan_shift;
 #[cfg(test)]
 mod scatter_tests;
 mod shared_consts;
+#[cfg(test)]
+mod short_pattern_tests;
 mod sink;
 mod slab;
 #[cfg(test)]
 mod sweep_rows_tests;
+#[cfg(test)]
+mod table_read_rows_tests;
 mod taken_branch;
 #[cfg(test)]
 mod taken_branch_tests;
@@ -153,6 +157,7 @@ pub(crate) use ir::*;
 #[doc(hidden)]
 pub use lower::MAX_PROMOTED_ELEMS;
 pub(crate) use lower::StandaloneError;
+pub(in crate::simulate_array) use lower::baked_join_key_params;
 use lower::build_tape_program;
 #[cfg(test)]
 pub(in crate::simulate_array) use lower::take_sub_box_key_comparisons;

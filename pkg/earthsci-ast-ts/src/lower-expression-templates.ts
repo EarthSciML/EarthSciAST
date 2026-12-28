@@ -78,7 +78,7 @@
 
 import { pointerToken } from './json-pointer.js'
 import { isNumericLiteral, numericValue } from './numeric-literal.js'
-import { deepClone, isObject } from './object-utils.js'
+import { deepClone, isObject, setOwn } from './object-utils.js'
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { lowerEnumOpsForFile } from './lower-enums.js'
 import { wireOldSpellings } from './old-spellings.js'
@@ -89,8 +89,9 @@ import {
   carryTemplateOrigin,
   markBareApplication,
   markTemplateOrigin,
+  markLiteralApplications,
+  type LiteralApplication,
   type TemplateOrigin,
-  rememberTransformSource,
 } from './template-origin.js'
 import { unreadParams } from './validate/operator-param-checks.js'
 import type { Expression } from './types.js'
@@ -109,7 +110,7 @@ import {
   substituteBindings,
   withDefines,
 } from './operator-definitions.js'
-import { CapturedNames, declaredNames, namesDeclaredBelow } from './captured-names.js'
+import { CalledBodies, declaredNames, namesDeclaredBelow } from './called-bodies.js'
 import {
   JSON_DESCEND,
   canonicalCompact,
@@ -781,6 +782,49 @@ function originOf(
   return { dead }
 }
 
+const snapshots = new WeakMap<object, Json>()
+
+/**
+ * A copy of the reference form `value`, which the document an expansion lands in
+ * shares no object with, so that no edit of one reaches the other. Equal objects
+ * have one copy.
+ */
+function snapshot<T extends Json>(value: T): T {
+  if (!isObject(value) && !Array.isArray(value)) return value
+  const known = snapshots.get(value)
+  if (known !== undefined) return known as T
+  const out: Record<string, unknown> | unknown[] = Array.isArray(value) ? [] : {}
+  for (const [k, v] of Object.entries(value)) {
+    setOwn(out as Record<string, unknown>, k, snapshot(v as Json))
+  }
+  snapshots.set(value, out)
+  return out as T
+}
+
+/**
+ * The applications directly in `node` that are a name or a number in its
+ * expansion `out`, where an application may stand.
+ */
+function expandedLiterals(
+  node: Record<string, unknown>,
+  out: Record<string, unknown>,
+  registry: Templates,
+): LiteralApplication[] {
+  const found: LiteralApplication[] = []
+  const visit = (from: unknown, to: unknown, path: (string | number)[]): void => {
+    if (from === to) return
+    if (Array.isArray(from) && Array.isArray(to)) {
+      from.forEach((v, i) => visit(v, to[i], [...path, i]))
+    } else if (isObject(from) && from.op === APPLY_OP && !isObject(to) && !Array.isArray(to)) {
+      found.push({ path, application: { call: snapshot(from), registry } })
+    }
+  }
+  for (const k of Object.keys(node)) {
+    if (typeof node.op !== 'string' || isOperandField(node, k)) visit(node[k], out[k], [k])
+  }
+  return found
+}
+
 /**
  * Fully expand EVERY `apply_operator` node in `node` by pure
  * substitution to a fixpoint (innermost-first: bindings are expanded before the
@@ -825,7 +869,8 @@ function expandAllNode(
       res = expandAllNode(body, templates, scope, shapeEnv, memo)
       if (shapeEnv !== undefined) {
         const origin = originOf(newnode, templates, shapeEnv)
-        if (isObject(res)) res = markTemplateOrigin(res, origin)
+        if (isObject(res))
+          res = markTemplateOrigin(res, origin, { call: snapshot(node), registry: templates })
         else if (typeof res === 'string') {
           const inner = isObject(body) ? (bareApplication(body, 'expr')?.dead ?? []) : []
           markBareApplication(node, 'expr', { dead: [...inner, ...origin.dead] })
@@ -850,6 +895,7 @@ function expandAllNode(
           const { args } = out
           node.args.forEach((a, i) => mark(i, a, args[i]))
         }
+        markLiteralApplications(out, expandedLiterals(node, out, templates))
       }
     }
     memo.set(node, res)
@@ -1025,7 +1071,7 @@ function capturesLeafBody(
  * parameter the match never bound being bound to its own name. A rule whose
  * body is a single leaf writes the leaf (for one of its parameters, what that
  * parameter bound): there is no body to share. `keepLeaf` writes the reference
- * all the same, for the check of captured names ({@link CapturedNames}).
+ * all the same, for the check of captured names ({@link CalledBodies}).
  */
 function ruleReference(rule: MatchRule, captured: Record<string, Json>, keepLeaf: boolean): Json {
   const body = rule.body
@@ -1200,9 +1246,15 @@ function shapeEntry(shape: readonly string[]): string {
  * (`wrt`, `dim`, `fn`, …), a `ranges` bound or `from`, an `enum` argument. An
  * operand position is an element of `args` or `values` (but not an `enum` op's
  * `args`), the value of `expr`, `filter`, `key`, `lower` or `upper`, a value of
- * a nested reference's `bindings`, or the body itself.
+ * a nested reference's `bindings`, or the body itself. Without `denseBounds`, the
+ * bounds of a dense `ranges` entry are operands too, which leaves the scalar
+ * fields.
  */
-function structuralParams(body: Json, params: readonly string[]): Set<string> {
+export function structuralParams(
+  body: Json,
+  params: Iterable<string>,
+  denseBounds = true,
+): Set<string> {
   const P = new Set(params)
   const out = new Set<string>()
   const walk = (x: Json, operand: boolean): void => {
@@ -1217,6 +1269,10 @@ function structuralParams(body: Json, params: readonly string[]): Set<string> {
         if (k === 'op' || (k === 'name' && ops === APPLY_OP)) continue
         if (k === 'bindings' && ops === APPLY_OP && isObject(v)) {
           for (const bvv of Object.values(v)) walk(bvv, true)
+        } else if (k === 'attrs' && isObject(v)) {
+          for (const value of Object.values(v)) walk(value, false)
+        } else if (k === 'ranges' && !denseBounds && isObject(v)) {
+          for (const entry of Object.values(v)) walk(entry, Array.isArray(entry))
         } else {
           walk(v, isOperandField(x, k))
         }
@@ -2485,14 +2541,15 @@ export function lowerExpressionTemplates<T extends object>(
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
     }
-    const captures = new CapturedNames(L.named)
+    const bodies = new CalledBodies(L.named, L.scope)
+    bodies.checkDefinitions()
     mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
-      captures.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
+      bodies.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)
       return node
     })
     for (const { entry, at } of transforms) {
       const declared = declaredNames(subsystemAt(comp, at))
-      captures.check(entry.transform, declared, `${L.scope} coupling transform`)
+      bodies.check(entry.transform, declared, `${L.scope} coupling transform`)
     }
     markSubsystemOwned(comp, L)
   }
@@ -2512,7 +2569,7 @@ export function lowerExpressionTemplates<T extends object>(
 // `Expand` — the public full-expansion function (esm-spec §9.6.4 rule 2)
 // ===========================================================================
 
-const COMP_KINDS = ['models', 'reaction_systems'] as const
+export const COMP_KINDS = ['models', 'reaction_systems'] as const
 
 /** Collect the named registry of one component (match + match-less templates). */
 function namedRegistry(comp: Record<string, unknown>): Templates {
@@ -2622,18 +2679,16 @@ export function expandTransform<T extends object>(
 }
 
 /**
- * Keep, for a save, the reference form of each transform in `coupling` that the
- * load expanded; `references` is the same coupling before the expansion.
+ * The reference `call` expanded against `registry` and marked as
+ * {@link expandLoadedDocument} does it. `memo` holds what earlier calls against
+ * the same registry expanded.
  */
-export function rememberTransformSources(coupling: unknown, references: unknown): void {
-  if (!Array.isArray(coupling) || !Array.isArray(references)) return
-  coupling.forEach((entry: Json, i) => {
-    const call = (references[i] as { transform?: Json } | undefined)?.transform
-    if (!isObject(entry) || entry.type !== 'variable_map' || !isObject(call)) return
-    if (collectApplyNames(call, []).length === 0) return
-    if (collectApplyNames(entry.transform as Json, [], new Set()).length > 0) return // awaits a mount
-    rememberTransformSource(entry, call)
-  })
+export function expandApplication(
+  call: Record<string, unknown>,
+  registry: Record<string, unknown>,
+  memo: Map<object, unknown>,
+): unknown {
+  return expandAllNode(call, registry as Templates, '', {}, memo as Map<object, Json>)
 }
 
 /** The declared shape of each shaped variable of `document`, by its scoped name. */

@@ -67,20 +67,33 @@ _BUILD_ONCE_SPATIAL = (
 
 @pytest.fixture(scope="module")
 def unvectorizable_map(tmp_path_factory) -> Path:
-    """A pure map whose BODY the whole-box tiers cannot express — a partial
-    `index` into a rank-3 array, then indexed again. Nothing gated about it, and
-    no tier below the per-cell walk, so it is what a `native` refusal looks like
-    today. `area[c]` is vertex 2's x coordinate of ring `c` (10, 30, 60), the
-    same values as the fixture's overlap-area call, so the rest of the document
-    is unchanged. Written at run time: generated documents are not checked in.
+    """A pure map whose BODY the whole-box tiers cannot express: a gather of a
+    nested map that itself subscripts a product of a whole ring of the cell and
+    the nested loop's number. Nothing gated about it, and no tier below the
+    per-cell walk, so it is what a `native` refusal looks like today. `area[c]`
+    is vertex 2's x coordinate of ring `c` (10, 30, 60), the same values as the
+    fixture's overlap-area call, so the rest of the document is unchanged.
+    Written at run time: generated documents are not checked in.
     """
+    ring = {"op": "index", "args": ["poly", "c"]}
+    scaled = {"op": "*", "args": [ring, {"op": "min", "args": ["v", 1]}]}
+    column = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["v"],
+        "ranges": {"v": [1, 4]},
+        "expr": {"op": "index", "args": [scaled, "v", 1]},
+    }
+    return _with_area(tmp_path_factory, {"op": "index", "args": [column, 2]})
+
+
+def _with_area(tmp_path_factory, body) -> Path:
     doc = json.loads(_BUILD_ONCE_SPATIAL.read_text())
     field = doc["models"]["Field"]
     field.pop("operator_imports", None)
     (area,) = [eq for eq in field["equations"] if eq["lhs"] == "area"]
-    ring = {"op": "index", "args": ["poly", "c"]}
-    area["rhs"]["expr"] = {"op": "index", "args": [ring, 2, 1]}
-    path = tmp_path_factory.mktemp("unvectorizable_map") / "unvectorizable_map.esm"
+    area["rhs"]["expr"] = body
+    path = tmp_path_factory.mktemp("area") / "area.esm"
     path.write_text(json.dumps(doc))
     return path
 
@@ -104,8 +117,8 @@ def _loader_provider():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_vocabulary_is_the_five_members_of_the_spec() -> None:
-    assert COMPILERS == ("native", "interpreter", "xla", "mtk", "sympy")
+def test_the_vocabulary_is_closed() -> None:
+    assert COMPILERS == ("native", "interpreter", "xla", "mtk", "sympy", "jax")
 
 
 @pytest.mark.parametrize("value", ["numpy", "NATIVE", "", "tape", "auto"])
@@ -177,6 +190,14 @@ def test_the_same_document_builds_and_runs_under_the_interpreter(unvectorizable_
     assert "observed Field.area" in prob.compiler_report.per_cell_rules()
 
 
+def test_native_subscripts_a_partial_gather_of_the_cells_own_row(tmp_path_factory) -> None:
+    ring = {"op": "index", "args": ["poly", "c"]}
+    path = _with_area(tmp_path_factory, {"op": "index", "args": [ring, 2, 1]})
+    for compiler in ("interpreter", "native"):
+        prob = esm_problem(str(path), (0.0, 1.0), compiler=compiler)
+        assert list(observed_field(prob, "Field.area")) == [10.0, 30.0, 60.0], compiler
+
+
 def test_a_refusal_names_how_to_get_an_answer_instead_of_only_failing(
     unvectorizable_map: Path,
 ) -> None:
@@ -218,7 +239,7 @@ def test_a_tier_that_declined_on_a_BROKEN_body_reports_the_body_s_own_error() ->
     sol = solve(prob)
     assert sol.retcode is not ReturnCode.Success
     # The interpreter's own diagnostic, not `compiler_refused_rule`.
-    assert "index got 1 indices" in (sol.message or "")
+    assert "E_TREEWALK_INDEX_ON_SCALAR" in (sol.message or "")
     assert "compiler_refused_rule" not in (sol.message or "")
 
 

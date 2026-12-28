@@ -1,0 +1,1315 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "written_out_application",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Calls that flattening writes out as their expansion, because no one spelling of an argument serves every place the body puts it: `lev` is an array and the index set it is over, and `q` is a scalar and the name that `counted` gives a loop by its parameter `p`. Whether such a call is elementwise is decided as on the reference (esm-spec §9.6.11). An array the definition itself computes over an argument it reads whole makes no application elementwise, so the calls from `whole` to `loop_symbol`, the derivative and the initial condition of `u` stay as written. `own_array`, `total`, `nested_total` and `array_argument` read an array argument in a value position, and `beside_application` stands beside a call that does, so they are lifted."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "added": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": {
+                    "from": "p"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "m"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "w"
+            ]
+          }
+        },
+        "counted": {
+          "params": [
+            "p",
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    "p",
+                    {
+                      "op": "index",
+                      "args": [
+                        "v",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "m": {
+                      "from": "lev"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [
+                          "p"
+                        ],
+                        "ranges": {
+                          "q": {
+                            "from": "lev"
+                          }
+                        },
+                        "expr": "p"
+                      },
+                      "m"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "double": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "p"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "negated": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "-",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": {
+                    "from": "p"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "m"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double",
+            "bindings": {
+              "p": "p"
+            }
+          }
+        },
+        "outer_total": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2.0,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "with_total",
+                "bindings": {
+                  "p": "p"
+                }
+              }
+            ]
+          }
+        },
+        "product": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "r",
+              "m"
+            ],
+            "ranges": {
+              "r": {
+                "from": "col"
+              },
+              "m": {
+                "from": "p"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "r"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "scaled": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              3.0,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": {
+                    "from": "p"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "m"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              1.0,
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "double",
+                "bindings": {
+                  "p": "p"
+                }
+              }
+            ]
+          }
+        },
+        "with_double": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "m"
+                ],
+                "ranges": {
+                  "m": {
+                    "from": "p"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "m"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "with_total": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "m": {
+                    "from": "p"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "m"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "lev": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            4.0,
+            5.0,
+            6.5
+          ]
+        },
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "q": {
+          "type": "parameter",
+          "default": 2.0
+        },
+        "whole": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "unshaped": {
+          "type": "unknown"
+        },
+        "unshaped_out": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "scaled_whole": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "negated_whole": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "nested": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "nested_operand": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "beside_scalar": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "beside_array": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "over_two": {
+          "type": "unknown",
+          "shape": [
+            "col",
+            "lev"
+          ]
+        },
+        "scalar_argument": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "loop_symbol": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "in_a_loop": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "own_array": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "total": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "nested_total": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "array_argument": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "beside_application": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "whole",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "unshaped",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "unshaped_out",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "unshaped",
+                "l"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "scaled_whole",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "scaled",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "negated_whole",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "negated",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "nested",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "nested_operand",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shifted",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "beside_scalar",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "q",
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "double",
+                "bindings": {
+                  "p": "lev"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "beside_array",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "x",
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "double",
+                "bindings": {
+                  "p": "lev"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "over_two",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "product",
+            "bindings": {
+              "p": "lev",
+              "w": "c"
+            }
+          }
+        },
+        {
+          "lhs": "scalar_argument",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "added",
+            "bindings": {
+              "p": "lev",
+              "w": "q"
+            }
+          }
+        },
+        {
+          "lhs": "loop_symbol",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "counted",
+            "bindings": {
+              "p": "q",
+              "v": "x"
+            }
+          }
+        },
+        {
+          "lhs": "in_a_loop",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "l",
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "double",
+                      "bindings": {
+                        "p": "lev"
+                      }
+                    },
+                    "l"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "own_array",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "with_double",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "with_total",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "nested_total",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer_total",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": "array_argument",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "added",
+            "bindings": {
+              "p": "lev",
+              "w": "x"
+            }
+          }
+        },
+        {
+          "lhs": "beside_application",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "id",
+                "bindings": {
+                  "p": "x"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "double",
+                "bindings": {
+                  "p": "lev"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double",
+            "bindings": {
+              "p": "lev"
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "written_out_application_t0",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "abs": 0.0,
+            "rel": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "whole",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "whole",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "whole",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "unshaped_out",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "unshaped_out",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "unshaped_out",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "scaled_whole",
+              "time": 0.0,
+              "expected": 24.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "scaled_whole",
+              "time": 0.0,
+              "expected": 30.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "scaled_whole",
+              "time": 0.0,
+              "expected": 39.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "negated_whole",
+              "time": 0.0,
+              "expected": -8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "negated_whole",
+              "time": 0.0,
+              "expected": -10.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "negated_whole",
+              "time": 0.0,
+              "expected": -13.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "nested",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "nested",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "nested",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "nested_operand",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "nested_operand",
+              "time": 0.0,
+              "expected": 11.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "nested_operand",
+              "time": 0.0,
+              "expected": 14.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 12.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside_scalar",
+              "time": 0.0,
+              "expected": 15.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "beside_array",
+              "time": 0.0,
+              "expected": 9.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside_array",
+              "time": 0.0,
+              "expected": 12.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside_array",
+              "time": 0.0,
+              "expected": 16.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 40.0,
+              "coords": {
+                "col": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 50.0,
+              "coords": {
+                "col": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 65.0,
+              "coords": {
+                "col": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 80.0,
+              "coords": {
+                "col": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 100.0,
+              "coords": {
+                "col": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "over_two",
+              "time": 0.0,
+              "expected": 130.0,
+              "coords": {
+                "col": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "scalar_argument",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "scalar_argument",
+              "time": 0.0,
+              "expected": 12.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "scalar_argument",
+              "time": 0.0,
+              "expected": 15.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "loop_symbol",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "loop_symbol",
+              "time": 0.0,
+              "expected": 11.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "loop_symbol",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "in_a_loop",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "in_a_loop",
+              "time": 0.0,
+              "expected": 20.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "in_a_loop",
+              "time": 0.0,
+              "expected": 39.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "own_array",
+              "time": 0.0,
+              "expected": 12.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "own_array",
+              "time": 0.0,
+              "expected": 15.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "own_array",
+              "time": 0.0,
+              "expected": 19.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 19.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 20.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 22.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "nested_total",
+              "time": 0.0,
+              "expected": 39.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "nested_total",
+              "time": 0.0,
+              "expected": 41.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "nested_total",
+              "time": 0.0,
+              "expected": 44.0,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "array_argument",
+              "time": 0.0,
+              "expected": 9.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "array_argument",
+              "time": 0.0,
+              "expected": 12.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "array_argument",
+              "time": 0.0,
+              "expected": 16.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "beside_application",
+              "time": 0.0,
+              "expected": 9.5,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "beside_application",
+              "time": 0.0,
+              "expected": 12.5,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "beside_application",
+              "time": 0.0,
+              "expected": 16.5,
+              "coords": {
+                "lev": 3
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 8.0,
+              "coords": {
+                "lev": 1
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "lev": 2
+              }
+            },
+            {
+              "variable": "u",
+              "time": 0.0,
+              "expected": 13.0,
+              "coords": {
+                "lev": 3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

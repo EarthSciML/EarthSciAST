@@ -4,10 +4,9 @@
  * lifted (esm-spec §9.6.11), and every declaration as it was. This binding
  * expands references at load, so it checks the `golden` form directly.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { loadDocument, loadString } from './parse.js'
 import { toJson } from './serialize.js'
-import * as objectUtils from './object-utils.js'
 import { flatten, type FlattenedSystem } from './flatten.js'
 import { loadMountedFixture, numberKinds, readFixture } from './test-helpers.js'
 
@@ -94,38 +93,4 @@ it('shares nested arguments across sibling reductions binding the same name', ()
   )
   const { expr } = flat.equations[0]!.rhs as { expr: { args: { expr: unknown }[] } }
   expect(expr.args[0]!.expr).toBe(expr.args[1]!.expr)
-})
-
-it('records a deeply shared transform without traversing its full expansion', () => {
-  let transform: unknown = 'A.x'
-  for (let i = 0; i < 36; i++) transform = apply('twice', transform)
-  const file = loadDocument({
-    ...document,
-    models: {
-      A: { variables: { x }, equations: [] },
-      B: {
-        variables: { x },
-        operators: { twice: { params: ['p'], body: { op: '+', args: ['p', 'p'] } } },
-        equations: [],
-      },
-    },
-    coupling: [{ type: 'variable_map', from: 'A.x', to: 'B.x', transform }],
-  })
-  expect(JSON.parse(toJson(file)).coupling[0].transform).toEqual(transform)
-})
-
-it('restores multiple transforms into one operator dictionary per receiver', () => {
-  const file = loadMountedFixture(`${TIER}/fixtures/transform_application.esm`)
-  const writes = vi.spyOn(objectUtils, 'setOwn')
-  try {
-    const saved = JSON.parse(toJson(file))
-    expect(Object.keys(saved.models.B.operators).sort()).toEqual(['id', 'weighted'])
-    const targets = writes.mock.calls
-      .filter(([, key]) => key === 'id' || key === 'weighted')
-      .map(([target]) => target)
-    expect(new Set(targets).size).toBe(1)
-    expect(file.models?.B).not.toHaveProperty('operators')
-  } finally {
-    writes.mockRestore()
-  }
 })

@@ -15,6 +15,33 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StaticAssertions(unittest.TestCase):
+    def test_inline_parameter_spellings(self):
+        fixture = ROOT / "tests/conformance/expression_templates/captured_argument/legal_arguments.esm"
+        doc = json.loads(fixture.read_text())
+        model = doc["models"]["M"]
+        test = model["tests"][0]
+        index = next(i for i, a in enumerate(test["assertions"], 1) if a["variable"] == "dotted")
+        requests = [{"test_id": test["id"], "assertion_idx": index}]
+        rhs = next(eq["rhs"] for eq in model["equations"] if eq["lhs"] == "dotted")
+
+        def evaluate(reference):
+            rhs["args"] = [reference]
+            proc = subprocess.run(
+                [BINARY, "static-assertions-jsonl", "M"],
+                input=json.dumps({"document": doc, "requests": requests}) + "\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return json.loads(proc.stdout)
+
+        expected = {"values": [str(0x4045000000000000)]}  # 42.0
+        self.assertEqual(evaluate("S.k"), expected)
+        self.assertEqual(evaluate("M.S.k"), expected)
+        model["subsystems"]["M"] = {"variables": {}, "equations": []}
+        self.assertEqual(evaluate("S.k"), expected)
+        self.assertIn("error", evaluate("M.S.k"))
+
     def test_complete_array_gathers_scale_linearly(self):
         def gather(size):
             assertions = [{"variable": f"x[{i}]", "time": 0} for i in range(1, size + 1)]

@@ -34,32 +34,168 @@ fn total(shape: &[usize]) -> usize {
     shape.iter().product::<usize>()
 }
 
-/// [`data_gather`] of `M` subscripts each read at `ps[d] + k * step[d]`: an
-/// element [`DataGatherSpec::direct_offset`] places reads its position
-/// directly; any other element goes through [`DataGatherSpec::at`].
-#[inline(never)]
-unsafe fn gather_direct<const M: usize>(
-    dst: *mut f64,
-    n: usize,
+/// The axes `shape` and the strides of `M` views over it, with axes of one
+/// element dropped and neighbours every view walks as one axis merged.
+/// Row-major order over the result is row-major order over `shape`.
+fn merge_axes<const M: usize>(shape: &[usize], subs: &[Rv]) -> (DimU, [DimI; M]) {
+    let stride = |d: usize, a: usize| match &subs[d] {
+        Rv::S(_) => 0,
+        Rv::V { strides, .. } => strides[a],
+    };
+    let mut dims = DimU::new();
+    let mut st: [DimI; M] = std::array::from_fn(|_| DimI::new());
+    for (a, &n) in shape.iter().enumerate() {
+        if n == 1 {
+            continue;
+        }
+        if let Some(last) = dims.len().checked_sub(1)
+            && (0..M).all(|d| st[d][last] == stride(d, a) * n as i64)
+        {
+            dims[last] *= n;
+            for (d, s) in st.iter_mut().enumerate() {
+                s[last] = stride(d, a);
+            }
+        } else {
+            dims.push(n);
+            for (d, s) in st.iter_mut().enumerate() {
+                s.push(stride(d, a));
+            }
+        }
+    }
+    (dims, st)
+}
+
+/// [`data_gather`] of `M` subscripts over a box of any number of axes, one
+/// row of the innermost axis at a time. A subscript that does not vary along
+/// the row is resolved once for it. An element
+/// [`DataGatherSpec::direct_offset`] places reads its position directly; any
+/// other goes through [`DataGatherSpec::at`].
+///
+/// # Safety
+/// As for [`data_gather`], whose source has `M` axes.
+unsafe fn gather_rows<const M: usize>(
+    mut dst: *mut f64,
     spec: &DataGatherSpec,
     src: *const f64,
-    ps: &[*const f64; 4],
-    step: &[usize; 4],
+    subs: &[Rv],
     faulted: &mut bool,
 ) {
-    let mut ext = [0usize; M];
-    ext.copy_from_slice(&spec.src_shape[..M]);
-    for k in 0..n {
-        let mut v = [0.0f64; M];
-        for d in 0..M {
-            v[d] = unsafe { *ps[d].add(k * step[d]) };
-        }
-        let y = match DataGatherSpec::direct_offset(&ext, &v) {
-            Some(p) => unsafe { *src.add(p) },
-            None => unsafe { gather_resolved(spec, src, &v, faulted) },
-        };
-        unsafe { *dst.add(k) = y };
+    let (dims, st) = merge_axes::<M>(&spec.shape, subs);
+    let (outer, n) = match dims.split_last() {
+        Some((&n, outer)) => (outer, n),
+        None => (&dims[..], 1),
+    };
+    let nd = outer.len();
+    let mut ps: [*const f64; M] = std::array::from_fn(|d| match &subs[d] {
+        Rv::S(v) => std::ptr::from_ref(v),
+        Rv::V { ptr, .. } => *ptr,
+    });
+    let step: [isize; M] = std::array::from_fn(|d| st[d].get(nd).map_or(0, |&s| s as isize));
+    // The source's extents and strides, the row's varying subscripts first.
+    let mut order: [usize; M] = std::array::from_fn(|d| d);
+    order.sort_by_key(|&d| step[d] == 0);
+    let vary = step.iter().filter(|&&s| s != 0).count();
+    let mut weight = [1usize; M];
+    for d in (0..M.saturating_sub(1)).rev() {
+        weight[d] = weight[d + 1] * spec.src_shape[d + 1];
     }
+    let row = GatherRow {
+        spec,
+        src,
+        n,
+        step: order.map(|d| step[d]),
+        ext: order.map(|d| spec.src_shape[d]),
+        weight: order.map(|d| weight[d]),
+        order,
+    };
+    let mut pos = DimU::from_elem(0, nd);
+    for _ in 0..total(outer) {
+        let at = order.map(|d| ps[d]);
+        // SAFETY: the views hold the box, so every row's subscripts are read
+        // inside them, and the rows fill `dst` once in order.
+        unsafe {
+            match vary {
+                0 => row.run::<0>(dst, &at, faulted),
+                1 => row.run::<1>(dst, &at, faulted),
+                2 => row.run::<2>(dst, &at, faulted),
+                3 => row.run::<3>(dst, &at, faulted),
+                _ => row.run::<4>(dst, &at, faulted),
+            }
+            dst = dst.add(n);
+        }
+        for a in (0..nd).rev() {
+            pos[a] += 1;
+            let back = pos[a] == outer[a];
+            for d in 0..M {
+                let by = if back { 1 - outer[a] as i64 } else { 1 } * st[d][a];
+                ps[d] = ps[d].wrapping_offset(by as isize);
+            }
+            if !back {
+                break;
+            }
+            pos[a] = 0;
+        }
+    }
+}
+
+/// What every row of a [`gather_rows`] shares. The arrays are over the
+/// subscripts, those that vary along the row first; `order` names the source
+/// axis of each.
+struct GatherRow<'a, const M: usize> {
+    spec: &'a DataGatherSpec,
+    src: *const f64,
+    n: usize,
+    step: [isize; M],
+    ext: [usize; M],
+    weight: [usize; M],
+    order: [usize; M],
+}
+
+impl<const M: usize> GatherRow<'_, M> {
+    /// One row, whose first `V` subscripts vary along it.
+    ///
+    /// # Safety
+    /// `at[d].offset(k * step[d])` must be readable for `k < n`, `src` must
+    /// hold the source box, and `dst` must take `n` elements.
+    #[inline(never)]
+    unsafe fn run<const V: usize>(&self, dst: *mut f64, at: &[*const f64; M], faulted: &mut bool) {
+        let mut base = 0usize;
+        let mut whole = true;
+        for d in V..M {
+            let (ok, i) = DataGatherSpec::whole_offset(self.ext[d], unsafe { *at[d] });
+            whole &= ok;
+            base = base.wrapping_add(i.wrapping_mul(self.weight[d]));
+        }
+        for k in 0..self.n {
+            let mut flat = base;
+            let mut inside = whole;
+            for d in 0..V.min(M) {
+                let x = unsafe { *at[d].offset(k as isize * self.step[d]) };
+                let (ok, i) = DataGatherSpec::whole_offset(self.ext[d], x);
+                inside &= ok;
+                flat = flat.wrapping_add(i.wrapping_mul(self.weight[d]));
+            }
+            let y = if inside {
+                unsafe { *self.src.add(flat) }
+            } else {
+                let mut v = [0.0f64; M];
+                for d in 0..M {
+                    v[self.order[d]] = unsafe { *at[d].offset(k as isize * self.step[d]) };
+                }
+                unsafe { gather_resolved(self.spec, self.src, &v, faulted) }
+            };
+            if V == 0 {
+                unsafe { std::slice::from_raw_parts_mut(dst, self.n).fill(y) };
+                return;
+            }
+            unsafe { *dst.add(k) = y };
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GATHER_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One element of a [`data_gather`] at subscripts `v` through
@@ -76,6 +212,8 @@ unsafe fn gather_resolved(
     v: &[f64],
     faulted: &mut bool,
 ) -> f64 {
+    #[cfg(test)]
+    GATHER_RESOLUTIONS.set(GATHER_RESOLUTIONS.get() + 1);
     match spec.at(|d| v[d]) {
         DataAt::Elem(p) => unsafe { *src.add(p) },
         DataAt::Ghost => 0.0,
@@ -695,7 +833,10 @@ impl Zero {
 
 /// Source base offset and strides in output axis order.
 #[inline]
-pub(super) fn gather_strides(plan: &GatherPlan, strides: &[i64]) -> (i64, DimI) {
+pub(in crate::simulate_array::tape) fn gather_strides(
+    plan: &GatherPlan,
+    strides: &[i64],
+) -> (i64, DimI) {
     // 1. Reduce fixed axes: advance the base pointer, keep the rest ascending
     //    (fixed_desc is sorted descending, but we rebuild by skipping).
     let mut base = 0;
@@ -1383,85 +1524,18 @@ pub(super) unsafe fn data_gather(
             }
         }
     };
-    // One subscript read contiguously (or a scalar): the common
-    // `c[j[i]]` shape, without the per-subscript odometer.
-    if let [sub] = subs {
-        let (ip, step): (*const f64, isize) = match sub {
-            Rv::S(v) => (v as *const f64, 0),
-            Rv::V { ptr, strides } if is_contig(strides, shape) => (*ptr, 1),
-            Rv::V { .. } => (std::ptr::null(), 0),
-        };
-        if !ip.is_null() {
-            for k in 0..n {
-                let v = unsafe { *ip.offset(k as isize * step) };
-                let x = read(spec.at(|_| v), &mut faulted);
-                unsafe { *dst.add(k) = x };
-            }
-            return faulted;
-        }
-    }
     let m = subs.len();
-    // Two to four subscripts, each contiguous over the box or one scalar:
-    // the common `table[i[k], j[k]]` shape, addressed directly.
-    if (2..=4).contains(&m) && m == spec.src_shape.len() {
-        let mut ps = [std::ptr::null::<f64>(); 4];
-        let mut step = [0usize; 4];
-        let mut ok = true;
-        for (d, sub) in subs.iter().enumerate() {
-            match sub {
-                Rv::S(v) => ps[d] = v as *const f64,
-                Rv::V { ptr, strides } if is_contig(strides, shape) => {
-                    ps[d] = *ptr;
-                    step[d] = 1;
-                }
-                Rv::V { .. } => ok = false,
-            }
-        }
-        if ok {
-            let src_ptr = src.ptr;
-            unsafe {
-                match m {
-                    2 => gather_direct::<2>(dst, n, spec, src_ptr, &ps, &step, &mut faulted),
-                    3 => gather_direct::<3>(dst, n, spec, src_ptr, &ps, &step, &mut faulted),
-                    _ => gather_direct::<4>(dst, n, spec, src_ptr, &ps, &step, &mut faulted),
-                }
-            }
-            return faulted;
-        }
+    if n == 0 {
+        return false;
     }
-    // Up to four subscripts over a box of up to three axes: nested loops
-    // over fixed-size stride tables, the same row-major element order as the
-    // odometer below without its per-element bookkeeping.
-    if m <= 4 && (1..=3).contains(&nd) {
-        let mut dims = [1usize; 3];
-        dims[3 - nd..].copy_from_slice(shape);
-        let mut ps = [std::ptr::null::<f64>(); 4];
-        let mut st = [[0isize; 3]; 4];
-        for (d, sub) in subs.iter().enumerate() {
-            match sub {
-                Rv::S(v) => ps[d] = v as *const f64,
-                Rv::V { ptr, strides } => {
-                    ps[d] = *ptr;
-                    for a in 0..nd {
-                        st[d][3 - nd + a] = strides[a] as isize;
-                    }
-                }
-            }
-        }
-        let mut k = 0usize;
-        for i0 in 0..dims[0] {
-            for i1 in 0..dims[1] {
-                for i2 in 0..dims[2] {
-                    let at = spec.at(|d| unsafe {
-                        let o = i0 as isize * st[d][0]
-                            + i1 as isize * st[d][1]
-                            + i2 as isize * st[d][2];
-                        *ps[d].offset(o)
-                    });
-                    let x = read(at, &mut faulted);
-                    unsafe { *dst.add(k) = x };
-                    k += 1;
-                }
+    debug_assert_eq!(m, spec.src_shape.len());
+    if (1..=4).contains(&m) {
+        unsafe {
+            match m {
+                1 => gather_rows::<1>(dst, spec, src.ptr, subs, &mut faulted),
+                2 => gather_rows::<2>(dst, spec, src.ptr, subs, &mut faulted),
+                3 => gather_rows::<3>(dst, spec, src.ptr, subs, &mut faulted),
+                _ => gather_rows::<4>(dst, spec, src.ptr, subs, &mut faulted),
             }
         }
         return faulted;
@@ -1681,6 +1755,131 @@ mod tests {
 
     fn off(ix: &[usize], st: &[i64]) -> usize {
         ix.iter().zip(st).map(|(&i, &s)| i as i64 * s).sum::<i64>() as usize
+    }
+
+    /// [`data_gather`] places every element as [`DataGatherSpec::at`] does,
+    /// for one to five subscripts over boxes of one to five axes, each
+    /// subscript a scalar or a view that is contiguous, transposed, or the
+    /// same along some axes, with whole, fractional and outside values under
+    /// every boundary.
+    #[test]
+    fn data_gather_reads_what_the_spec_resolves() {
+        use super::super::super::ir::{DataAt, ScalarReadKind};
+        use crate::value_invention::BoundaryKind;
+        let shapes: [&[usize]; 8] = [
+            &[],
+            &[7],
+            &[3, 5],
+            &[1, 6],
+            &[2, 3, 4],
+            &[4, 3, 2, 1],
+            &[2, 3, 2, 3],
+            &[2, 1, 3, 2, 2],
+        ];
+        let boundaries = [
+            Some(BoundaryKind::Error),
+            Some(BoundaryKind::Clamp),
+            Some(BoundaryKind::Periodic),
+            None,
+        ];
+        let mut seen = [0usize; 3];
+        for (m, shape, forms) in (1..=5usize)
+            .flat_map(|m| shapes.map(|s| (m, s)))
+            .flat_map(|(m, s)| (0..5usize).map(move |f| (m, s, f)))
+        {
+            for boundary in boundaries {
+                let n = total(shape);
+                let spec = DataGatherSpec {
+                    subs: SmallVec::new(),
+                    kind: match boundary {
+                        Some(b) => ScalarReadKind::ConstArray {
+                            name: "C".into(),
+                            policy: SmallVec::from_elem(b, m),
+                        },
+                        None => ScalarReadKind::ZeroGhost,
+                    },
+                    src_shape: (0..m).map(|d| 2 + d % 3).collect(),
+                    shape: shape.iter().copied().collect(),
+                    order: None,
+                    reversed: forms % 2 == 1,
+                };
+                let src: Vec<f64> = (0..total(&spec.src_shape)).map(|v| v as f64).collect();
+                let src_strides = rm_strides(&spec.src_shape);
+                let view = SrcView {
+                    ptr: src.as_ptr(),
+                    shape: &spec.src_shape,
+                    strides: &src_strides,
+                };
+                let vals: Vec<Vec<f64>> = (0..m)
+                    .map(|d| {
+                        let value = |k: usize| match (k * 7 + d * 3 + forms) % 19 {
+                            0 => 0.0,
+                            1 => 6.0,
+                            2 => 1.5,
+                            3 => f64::NAN,
+                            v => (v % 2 + 1) as f64,
+                        };
+                        (0..n.max(1)).map(value).collect()
+                    })
+                    .collect();
+                let subs: Vec<Rv> = vals
+                    .iter()
+                    .enumerate()
+                    .map(|(d, v)| {
+                        let mut strides = match (d + forms) % 5 {
+                            0 => return Rv::S(v[0]),
+                            1 => cm_strides(shape),
+                            _ => rm_strides(shape),
+                        };
+                        // The same along one axis, or along all but one.
+                        for (a, s) in strides.iter_mut().enumerate() {
+                            match (d + forms) % 5 {
+                                3 if a == forms % shape.len().max(1) => *s = 0,
+                                4 if a != d % shape.len().max(1) => *s = 0,
+                                _ => {}
+                            }
+                        }
+                        Rv::V {
+                            ptr: v.as_ptr(),
+                            strides,
+                        }
+                    })
+                    .collect();
+                let mut dst = vec![-1.0; n];
+                GATHER_RESOLUTIONS.set(0);
+                let faulted = unsafe { data_gather(dst.as_mut_ptr(), &spec, &view, &subs) };
+                // A scalar zero subscript broadcasts one boundary lookup across the row.
+                if m == 1 && forms == 0 && shape == [7] {
+                    assert_eq!(GATHER_RESOLUTIONS.get(), 1);
+                }
+                let mut any = false;
+                for (k, got) in dst.iter().enumerate() {
+                    let at = spec.at(|d| unsafe { data_gather_sub(&subs[d], &spec.shape, k) });
+                    let want = match at {
+                        DataAt::Elem(p) => {
+                            seen[0] += 1;
+                            src[p]
+                        }
+                        DataAt::Ghost => {
+                            seen[1] += 1;
+                            0.0
+                        }
+                        DataAt::Fault { .. } => {
+                            seen[2] += 1;
+                            any = true;
+                            f64::NAN
+                        }
+                    };
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{m} subscripts over {shape:?}, form {forms}, {boundary:?}, element {k}"
+                    );
+                }
+                assert_eq!(faulted, any, "{m} subscripts over {shape:?}, form {forms}");
+            }
+        }
+        assert!(seen.iter().all(|&s| s > 100), "{seen:?}");
     }
 
     /// The row-folding and row-copy paths move exactly the elements the

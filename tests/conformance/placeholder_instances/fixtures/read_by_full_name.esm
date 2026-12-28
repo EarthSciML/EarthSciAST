@@ -1,0 +1,197 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "read_by_full_name",
+    "description": "Another component reads one instance by its full name, in an equation and through a `variable_map` that stands before the `operator_compose`.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "models": {
+    "Diag": {
+      "variables": {
+        "seen": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "given": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0
+        },
+        "kept": {
+          "type": "unknown",
+          "units": "1/s"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "seen",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "Adv.Chem.b.flux"
+            ]
+          }
+        },
+        {
+          "lhs": "kept",
+          "rhs": {
+            "op": "*",
+            "args": [
+              5,
+              "given"
+            ]
+          }
+        }
+      ]
+    },
+    "Chem": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "default": 2.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "a"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "b"
+            ]
+          }
+        }
+      ]
+    },
+    "Adv": {
+      "variables": {
+        "u": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        },
+        "twice": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1/s"
+        },
+        "slope": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "twice",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "u"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "twice",
+              "slope"
+            ]
+          }
+        },
+        {
+          "lhs": "slope",
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              "_var"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Adv.Chem.a.slope",
+      "to": "Diag.given",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

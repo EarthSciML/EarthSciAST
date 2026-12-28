@@ -118,7 +118,8 @@ include("enum_lowering.jl")
 include("ref_location.jl")
 include("templates/declarations.jl")
 include("templates/rewrite.jl")
-include("templates/captured_names.jl")
+include("templates/captured_arguments.jl")
+include("templates/called_bodies.jl")
 include("templates/instances.jl")
 include("templates/metaparameters.jl")
 include("templates/imports.jl")
@@ -134,6 +135,7 @@ include("term_provenance.jl")
 include("expr_axes.jl")
 include("namespacing.jl")
 include("coupling_apply.jl")
+include("placeholder_instances.jl")
 include("cell_read.jl")
 include("elementwise_refs.jl")
 include("pointwise_lift.jl")
@@ -143,6 +145,7 @@ include("region_cover.jl")  # esm-spec §4.9.4 item 2: an arrayed unknown's regi
 include("flatten_template_dt.jl")
 include("array_shape_inference.jl")
 include("shape_promotion.jl")
+include("piecewise_definitions.jl")
 include("elementwise_lift.jl")
 # esm-spec §4.7 mount helpers (mount-declared metaparameters, data-source
 # `extent` check, mount-edge index-set rename).
@@ -303,6 +306,8 @@ export
     DomainExtentMismatchError, SliceOutOfDomainError, CyclicPromotionError,
     OperatorComposeNoMergeError, OperatorComposeRequireMatchError,
     OperatorComposeAmbiguousBareNameError,
+    PlaceholderScopeNameTakenError, PlaceholderInstanceAmbiguousError,
+    PlaceholderUnknownNotRepeatedError,
     Domain, Reference, Metadata, EsmFile,
     # Load and emit. `to_json` is listed with the graph exports below.
     load_path, load_string, load_document,

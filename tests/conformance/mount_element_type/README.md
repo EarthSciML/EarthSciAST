@@ -49,7 +49,8 @@ its own declaration, else the one it inherits from its mounter, else, at a root,
   (esm-spec §11.3.3) returns on the loaded document and on its emit-then-reload:
   `""` is the document default, `Model.var` a variable.
 - `values`, `build_errors` — asserted by the bindings in `evaluated_by` (those
-  that evaluate per-variable precision; today Rust). Values are compared bit for
+  that evaluate per-variable precision: Rust, and Python under
+  `compiler="jax"`). Values are compared bit for
   bit: `0.9999999403953552` is the binary32 witness, `2265007015` the key that
   binary32 would turn into `2265007104`. `subsystems.esm` and `deep.esm` pin
   values inside a `subsystems.<k>` component (`Host.Leaf.x`, `Leaf.Inner.x`).
@@ -57,7 +58,8 @@ its own declaration, else the one it inherits from its mounter, else, at a root,
 ## What each binding asserts
 
 - `pkg/EarthSciAST.jl/test/mount_element_type_test.jl`
-- `pkg/earthsci-ast-py/tests/test_mount_element_type.py`
+- `pkg/earthsci-ast-py/tests/test_mount_element_type.py` (also `values` and
+  `build_errors`, under `compiler="jax"`)
 - `pkg/earthsci-ast-rs/tests/mount_element_type.rs` (also `values` and `build_errors`)
 - `pkg/earthsci-ast-go/pkg/esm/mount_element_type_test.go`
 - `pkg/earthsci-ast-ts/src/mount-element-type.test.ts`

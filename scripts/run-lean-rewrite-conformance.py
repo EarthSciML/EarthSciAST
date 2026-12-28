@@ -8,6 +8,7 @@ import difflib
 import json
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,10 +314,10 @@ def check_bound_name_constraint(adapter):
         raise AssertionError(f"expected {expected!r}, got {result!r}")
 
 
-def check_captured_free_names(adapter):
-    """A loop may not capture a variable that a called body reads (esm-spec §9.6.3
+def check_called_bodies(case, adapter):
+    """The calls refused for what the called body does with them (esm-spec §9.6.3
     constraint 5)."""
-    directory = CORPUS / "captured_free_name"
+    directory = CORPUS / case
     want = json.loads((directory / "expected.json").read_bytes())
     refused = {name: want["code"] for name in want["load_refuses"]}
     for name in want["load_refuses"] + want["valid"]:
@@ -426,7 +427,16 @@ def check_shared_bodies(adapter):
         }
         for index in range(24)
     }
-    operators["node_24"] = {"params": [], "body": 3}
+    # k is undeclared, so its capture must survive as one candidate through
+    # the DAG without rejecting the document or duplicating it at each level.
+    operators["over"] = {
+        "params": ["p"],
+        "body": {"op": "integral", "var": "k", "lower": 0, "upper": 1, "args": ["p"]},
+    }
+    operators["node_24"] = {
+        "params": [],
+        "body": {"op": "apply_operator", "args": [], "name": "over", "bindings": {"p": "k"}},
+    }
     equations = [{"lhs": "out", "rhs": reference(0)}]
     document = {
         "esm": "2.4.0",
@@ -594,7 +604,9 @@ def main():
     checks = {
         "coupling transform using mounted receiver operators": check_mounted_transform,
         "`where` on a name its node binds": check_bound_name_constraint,
-        "variables a loop captures": check_captured_free_names,
+        "variables a loop captures": partial(check_called_bodies, "captured_free_name"),
+        "arguments a loop captures": partial(check_called_bodies, "captured_argument"),
+        "calls in scalar fields": partial(check_called_bodies, "call_in_scalar_field"),
         "top-level reaction mounts": check_reaction_mounts,
         "conflict between forwarded mount axes": check_forwarded_axis_conflict,
         "negative index-set sizes": check_index_set_sizes,

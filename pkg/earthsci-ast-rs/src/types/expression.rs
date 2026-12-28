@@ -662,6 +662,16 @@ impl RangeSpec {
         }
     }
 
+    /// The first index the range takes and the step to the next, where it says.
+    pub(crate) fn first_and_step(&self) -> Option<(i64, i64)> {
+        match self {
+            RangeSpec::Interval([lo, _]) => Some((*lo, 1)),
+            RangeSpec::Strided([first, step, _]) => Some((*first, *step)),
+            RangeSpec::IndexSetRef { of: None, .. } => Some((1, 1)),
+            _ => None,
+        }
+    }
+
     /// The `(offsets-factor-name, parent-index-names)` pair if this is a
     /// resolved ragged range; `None` otherwise. The evaluator uses this to
     /// compute the dynamic per-output-tuple upper bound `offsets[of…]`.
@@ -1032,6 +1042,17 @@ pub struct ExpressionNode {
     /// ([`crate::lower_expression_templates::TEMPLATE_ORIGIN_KEY`]).
     #[serde(default, rename = "__esm_template_origin", skip_serializing)]
     pub template_origin: Option<String>,
+
+    /// Flatten provenance, never on the wire: how many of the calls around
+    /// this node that flattening wrote out as their expansions
+    /// ([`Self::template_origin`]) it is the root of an argument of, the
+    /// innermost first; more than one where a definition passes its own
+    /// argument on. The elementwise lift reads an array a call was given and
+    /// one its definition computes differently, and the expansion alone does
+    /// not tell them apart. Some(0) marks an argument supplied by a
+    /// definition to another call in the same root expansion.
+    #[serde(skip)]
+    pub template_argument: Option<usize>,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

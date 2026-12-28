@@ -269,7 +269,7 @@ impl RowCodes {
                         rs.call_bytes.per_share
                     ),
                     Err(why) => eprintln!(
-                        "sweep rows: `{}` frame {:?}: scalar ({why})",
+                        "sweep rows: `{}` frame {:?}: scalar (no row form: {why})",
                         sw.var, sw.shape
                     ),
                 }
@@ -278,6 +278,14 @@ impl RowCodes {
         });
         let r = match entry {
             Err(_) => Outcome::Refused,
+            Ok(rs)
+                if !rs
+                    .forcings
+                    .iter()
+                    .all(|&f| env.forcing.holds(&prog.forcings[f as usize])) =>
+            {
+                Outcome::Refused
+            }
             // SAFETY: the caller's contract.
             Ok(rs) => unsafe { rs.run(env, slab, spc, from, funcs, threads) },
         };
@@ -381,6 +389,10 @@ pub(super) struct RowSweep {
     reads: Vec<RowRead>,
     calls: Vec<RowCall>,
     uniforms: Vec<(ScalarSrc, u16)>,
+    /// The forcing entries the body checks ([`Instr::CheckForcing`]). With
+    /// one of them missing the sweep runs scalar, which latches the fault at
+    /// the cell that reads it, if any does.
+    forcings: Vec<u32>,
     n_regs: usize,
     /// The register of each frame axis's coordinate (1-based, as the scalar
     /// sweep writes its coordinate slots).
@@ -442,6 +454,8 @@ pub(super) struct RowSweep {
 // Decoding.
 // ---------------------------------------------------------------------------
 
+/// The error says why the sweep has no row form: a reason, or the opcode of the
+/// instruction that has none.
 type DResult<T> = Result<T, &'static str>;
 
 struct Decoder<'a> {
@@ -455,6 +469,7 @@ struct Decoder<'a> {
     reads: Vec<RowRead>,
     calls: Vec<RowCall>,
     uniforms: Vec<(ScalarSrc, u16)>,
+    forcings: Vec<u32>,
     ukeys: FxHashMap<UKey, u16>,
     bind: FxHashMap<usize, Bind>,
     /// Slab offsets of the slots the body defines.
@@ -789,6 +804,12 @@ impl Decoder<'_> {
                     });
                     self.ops.push(RowOp::Read(k));
                 }
+                // The same at every cell, so the run settles it once.
+                Instr::CheckForcing { forcing } => {
+                    if !self.forcings.contains(forcing) {
+                        self.forcings.push(*forcing);
+                    }
+                }
                 Instr::Fault { .. } => {
                     self.flush()?;
                     self.ops.push(RowOp::Fault);
@@ -845,7 +866,7 @@ impl Decoder<'_> {
                             Instr::FaultScan { .. } => "a fault scan in the body",
                             Instr::Sweep { .. } => "a nested sweep",
                             Instr::DyWrite { .. } | Instr::Export { .. } => "writes dy or exports",
-                            _ => "an instruction with no scalar row form",
+                            _ => ins.opcode(),
                         });
                     }
                     if self.seg.regs > u16::MAX as usize / 2 {
@@ -925,6 +946,7 @@ fn decode(
         reads: Vec::new(),
         calls: Vec::new(),
         uniforms: Vec::new(),
+        forcings: Vec::new(),
         ukeys: FxHashMap::default(),
         bind: FxHashMap::default(),
         body_offs,
@@ -959,6 +981,7 @@ fn decode(
         max_ways: 1,
         calls: d.calls,
         uniforms: d.uniforms,
+        forcings: d.forcings,
         n_regs: d.regs,
         coord_regs,
         result,

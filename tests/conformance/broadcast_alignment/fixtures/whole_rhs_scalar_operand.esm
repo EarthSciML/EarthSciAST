@@ -1,0 +1,438 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "WholeRhsScalarOperand",
+    "description": "Whole-array definitions that join or transpose an array computed from a scalar without a declared `shape` (esm-spec §4.3.4, §4.3.5). `whole` and `operand` have the array's extents, `spread` repeats it along a second axis, `turned` repeats a transposed row, and `aligned` adds an array over the result's index set.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    },
+    "z": {
+      "kind": "interval",
+      "size": 4
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    },
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "WholeRhsScalarOperand": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "ramp": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        },
+        "whole": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        },
+        "operand": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        },
+        "spread": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z",
+            "c"
+          ]
+        },
+        "turned": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z",
+            "c"
+          ]
+        },
+        "aligned": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "s",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": "ramp",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "z"
+              }
+            },
+            "expr": "i"
+          }
+        },
+        {
+          "lhs": "whole",
+          "rhs": {
+            "op": "concat",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "a",
+                  {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      1,
+                      2
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  3,
+                  4
+                ]
+              }
+            ],
+            "axis": 0
+          }
+        },
+        {
+          "lhs": "operand",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "concat",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "s",
+                      {
+                        "op": "const",
+                        "args": [],
+                        "value": [
+                          1,
+                          2
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      3,
+                      4
+                    ]
+                  }
+                ],
+                "axis": 0
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "spread",
+          "rhs": {
+            "op": "concat",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "a",
+                  {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      1,
+                      2
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  3,
+                  4
+                ]
+              }
+            ],
+            "axis": 0
+          }
+        },
+        {
+          "lhs": "turned",
+          "rhs": {
+            "op": "+",
+            "args": [
+              1,
+              {
+                "op": "transpose",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "a",
+                      {
+                        "op": "const",
+                        "args": [],
+                        "value": [
+                          [
+                            1,
+                            2,
+                            3,
+                            4
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "aligned",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "concat",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "a",
+                      {
+                        "op": "const",
+                        "args": [],
+                        "value": [
+                          1,
+                          2
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      3,
+                      4
+                    ]
+                  }
+                ],
+                "axis": 0
+              },
+              "ramp"
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "whole[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "whole[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "whole[3]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "whole[4]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "operand[1]",
+              "time": 0,
+              "expected": 40
+            },
+            {
+              "variable": "operand[2]",
+              "time": 0,
+              "expected": 80
+            },
+            {
+              "variable": "operand[3]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "operand[4]",
+              "time": 0,
+              "expected": 8
+            },
+            {
+              "variable": "spread[1,1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "spread[1,2]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "spread[2,1]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "spread[2,2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "spread[3,1]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "spread[3,2]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "spread[4,1]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "spread[4,2]",
+              "time": 0,
+              "expected": 4
+            },
+            {
+              "variable": "turned[1,1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "turned[1,2]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "turned[2,1]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "turned[2,2]",
+              "time": 0,
+              "expected": 21
+            },
+            {
+              "variable": "turned[3,1]",
+              "time": 0,
+              "expected": 31
+            },
+            {
+              "variable": "turned[3,2]",
+              "time": 0,
+              "expected": 31
+            },
+            {
+              "variable": "turned[4,1]",
+              "time": 0,
+              "expected": 41
+            },
+            {
+              "variable": "turned[4,2]",
+              "time": 0,
+              "expected": 41
+            },
+            {
+              "variable": "aligned[1]",
+              "time": 0,
+              "expected": 11
+            },
+            {
+              "variable": "aligned[2]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "aligned[3]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "aligned[4]",
+              "time": 0,
+              "expected": 8
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -38,6 +38,110 @@
         ]
       }
     ],
+    "definition_operand_chosen": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "const_dedup": 6,
+            "kept_reach": 26,
+            "shared_constants": 3,
+            "value_numbering": 7
+          },
+          "rules": [
+            "observed DefinitionOperandChosen.h_full_off: const, taped",
+            "observed DefinitionOperandChosen.h_full_on: const, taped",
+            "observed DefinitionOperandChosen.h_one_off: const, taped",
+            "observed DefinitionOperandChosen.h_one_on: const, taped",
+            "observed DefinitionOperandChosen.h_profile_off: const, taped",
+            "observed DefinitionOperandChosen.h_profile_on: const, taped",
+            "observed DefinitionOperandChosen.h_two_off: const, taped",
+            "observed DefinitionOperandChosen.h_two_on: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_chosen_in_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 14
+          },
+          "passes": {
+            "call_batching": 4,
+            "const_dedup": 1,
+            "fuse": 5,
+            "kept_reach": 15,
+            "shared_constants": 6
+          },
+          "rules": [
+            "observed DefinitionOperandChosenInDefinition.h_full_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_full_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_one_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_one_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_profile_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_profile_on_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_two_off_defined: const, taped",
+            "observed DefinitionOperandChosenInDefinition.h_two_on_defined: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_of_computed_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "shared_constants": 3
+          },
+          "rules": [
+            "observed DefinitionOperandOfComputedDefinition.h_scaled: const, taped",
+            "observed DefinitionOperandOfComputedDefinition.h_sum: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "definition_operand_of_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 1,
+            "kept_reach": 9,
+            "shared_constants": 2,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed DefinitionOperandOfDefinition.h_beside: const, taped",
+            "observed DefinitionOperandOfDefinition.h_interval: const, taped",
+            "observed DefinitionOperandOfDefinition.h_one: const, taped",
+            "observed DefinitionOperandOfDefinition.h_profile: const, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
     "initial_condition_covers": [
       {
         "lowering": {
@@ -72,6 +176,137 @@
             "state derivative D(InitialConditionCovers.u_negated): continuous, taped",
             "state derivative D(InitialConditionCovers.u_one_lev): continuous, taped",
             "state derivative D(InitialConditionCovers.u_reference): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_operand_beside_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 2
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 4,
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionOperandBesideApplication.u_column: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_defined: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_in_body: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_in_nested_body: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_interval: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_literal: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_one: const, taped",
+            "initial condition InitialConditionOperandBesideApplication.u_with_named: const, taped",
+            "initial-condition scope InitialConditionOperandBesideApplication.w: const, taped",
+            "observed InitialConditionOperandBesideApplication.w: const, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_column): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_in_body): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_in_nested_body): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_interval): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_literal): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_one): continuous, taped",
+            "state derivative D(InitialConditionOperandBesideApplication.u_with_named): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_operand_chosen": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionOperandChosen.u_full_off: const, taped",
+            "initial condition InitialConditionOperandChosen.u_full_off_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_full_on: const, vectorized",
+            "initial condition InitialConditionOperandChosen.u_full_on_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_one_off: const, taped",
+            "initial condition InitialConditionOperandChosen.u_one_off_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_one_on: const, taped",
+            "initial condition InitialConditionOperandChosen.u_one_on_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_profile_off: const, taped",
+            "initial condition InitialConditionOperandChosen.u_profile_off_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_profile_on: const, taped",
+            "initial condition InitialConditionOperandChosen.u_profile_on_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_two_off: const, taped",
+            "initial condition InitialConditionOperandChosen.u_two_off_defined: const, taped",
+            "initial condition InitialConditionOperandChosen.u_two_on: const, taped",
+            "initial condition InitialConditionOperandChosen.u_two_on_defined: const, taped",
+            "state derivative D(InitialConditionOperandChosen.u_full_off): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_full_off_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_full_on): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_full_on_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_one_off): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_one_off_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_one_on): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_one_on_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_profile_off): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_profile_off_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_profile_on): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_profile_on_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_two_off): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_two_off_defined): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_two_on): continuous, taped",
+            "state derivative D(InitialConditionOperandChosen.u_two_on_defined): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_operand_fewer_axes": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionOperandFewerAxes.u_interval: const, taped",
+            "initial condition InitialConditionOperandFewerAxes.u_literal: const, taped",
+            "state derivative D(InitialConditionOperandFewerAxes.u_interval): continuous, taped",
+            "state derivative D(InitialConditionOperandFewerAxes.u_literal): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_operand_of_definition": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionOperandOfDefinition.u_beside: const, taped",
+            "initial condition InitialConditionOperandOfDefinition.u_interval: const, taped",
+            "initial condition InitialConditionOperandOfDefinition.u_one: const, taped",
+            "initial condition InitialConditionOperandOfDefinition.u_profile: const, taped",
+            "initial condition InitialConditionOperandOfDefinition.u_scaled: const, taped",
+            "initial condition InitialConditionOperandOfDefinition.u_sum: const, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_beside): continuous, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_interval): continuous, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_one): continuous, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_profile): continuous, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_scaled): continuous, taped",
+            "state derivative D(InitialConditionOperandOfDefinition.u_sum): continuous, taped"
           ]
         },
         "tests": [
@@ -132,6 +367,105 @@
             "state derivative D(InitialConditionSolved.u_times_exchanged): continuous, taped",
             "state derivative D(InitialConditionSolved.u_times_lat): continuous, taped",
             "state derivative D(InitialConditionSolved.u_times_reference): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved_operand_chosen": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionSolvedOperandChosen.s: const, vectorized",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_full_off): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_full_off_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_full_on): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_full_on_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_one_off): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_one_off_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_one_on): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_one_on_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_profile_off): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_profile_off_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_profile_on): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_profile_on_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_two_off): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_two_off_defined): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_two_on): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandChosen.u_two_on_defined): const, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.s): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_full_off): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_full_off_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_full_on): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_full_on_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_one_off): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_one_off_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_one_on): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_one_on_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_profile_off): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_profile_off_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_profile_on): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_profile_on_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_two_off): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_two_off_defined): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_two_on): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandChosen.u_two_on_defined): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved_operand_fewer_axes": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionSolvedOperandFewerAxes.s: const, vectorized",
+            "initialization equation init(InitialConditionSolvedOperandFewerAxes.u_interval): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandFewerAxes.u_literal): const, taped",
+            "state derivative D(InitialConditionSolvedOperandFewerAxes.s): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandFewerAxes.u_interval): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandFewerAxes.u_literal): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "initial_condition_solved_operand_of_definition": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "state_layout": 1
+          },
+          "rules": [
+            "initial condition InitialConditionSolvedOperandOfDefinition.s: const, vectorized",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_beside): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_interval): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_one): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_profile): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_scaled): const, taped",
+            "initialization equation init(InitialConditionSolvedOperandOfDefinition.u_sum): const, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.s): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_beside): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_interval): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_one): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_profile): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_scaled): continuous, taped",
+            "state derivative D(InitialConditionSolvedOperandOfDefinition.u_sum): continuous, taped"
           ]
         },
         "tests": [
@@ -226,6 +560,98 @@
             "state derivative D(TendencyCovers.q_one_lev): continuous, taped",
             "state derivative D(TendencyCovers.q_reference): continuous, taped",
             "state derivative D(TendencyCovers.q_stepped): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_operand_chosen": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 14,
+            "instructions": 33
+          },
+          "passes": {
+            "call_batching": 4,
+            "const_dedup": 24,
+            "fuse": 18,
+            "kept_reach": 41,
+            "shared_constants": 11,
+            "state_layout": 1,
+            "value_numbering": 7
+          },
+          "rules": [
+            "state derivative D(TendencyOperandChosen.u_full_off): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_full_off_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_full_on): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_full_on_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_one_off): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_one_off_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_one_on): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_one_on_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_profile_off): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_profile_off_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_profile_on): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_profile_on_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_two_off): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_two_off_defined): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_two_on): continuous, taped",
+            "state derivative D(TendencyOperandChosen.u_two_on_defined): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_operand_fewer_axes": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "shared_constants": 1,
+            "state_layout": 1
+          },
+          "rules": [
+            "state derivative D(TendencyOperandFewerAxes.u_interval): continuous, taped",
+            "state derivative D(TendencyOperandFewerAxes.u_literal): continuous, taped"
+          ]
+        },
+        "tests": [
+          "t"
+        ]
+      }
+    ],
+    "tendency_operand_of_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 17
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 5,
+            "kept_reach": 14,
+            "shared_constants": 5,
+            "state_layout": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "state derivative D(TendencyOperandOfDefinition.u_beside): continuous, taped",
+            "state derivative D(TendencyOperandOfDefinition.u_interval): continuous, taped",
+            "state derivative D(TendencyOperandOfDefinition.u_one): continuous, taped",
+            "state derivative D(TendencyOperandOfDefinition.u_profile): continuous, taped",
+            "state derivative D(TendencyOperandOfDefinition.u_scaled): continuous, taped",
+            "state derivative D(TendencyOperandOfDefinition.u_sum): continuous, taped"
           ]
         },
         "tests": [

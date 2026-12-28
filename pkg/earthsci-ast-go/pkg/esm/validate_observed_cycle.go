@@ -298,10 +298,18 @@ type scopedNameIndex struct {
 	// depth, an unresolved `{"ref": …}` mount included: its key still claims
 	// the first segment.
 	subsystems map[string]bool
+	file       *ESMFile
+}
+
+// declares reports whether the full scoped name is a declared one, or can be an
+// instance of an operator model's intermediate, which has the authored
+// declaration (esm-spec §6.4).
+func (ix *scopedNameIndex) declares(name string) bool {
+	return ix.declared[name] || instanceDeclaration(ix.file, name) != ""
 }
 
 func newScopedNameIndex(file *ESMFile) *scopedNameIndex {
-	ix := &scopedNameIndex{declared: map[string]bool{}, subsystems: map[string]bool{}}
+	ix := &scopedNameIndex{declared: map[string]bool{}, subsystems: map[string]bool{}, file: file}
 	if file == nil {
 		return ix
 	}

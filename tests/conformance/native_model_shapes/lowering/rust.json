@@ -133,13 +133,14 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 4,
-            "instructions": 16
+            "groups": 3,
+            "instructions": 13
           },
           "passes": {
-            "fuse": 4,
-            "kept_reach": 39,
-            "shared_constants": 3,
+            "fuse": 3,
+            "kept_reach": 35,
+            "shared_constants": 5,
+            "sparse_contraction": 1,
             "value_numbering": 1
           },
           "rules": [
@@ -172,13 +173,14 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 4,
-            "instructions": 16
+            "groups": 3,
+            "instructions": 13
           },
           "passes": {
-            "fuse": 4,
-            "kept_reach": 38,
-            "shared_constants": 3,
+            "fuse": 3,
+            "kept_reach": 34,
+            "shared_constants": 5,
+            "sparse_contraction": 1,
             "value_numbering": 1
           },
           "rules": [
@@ -944,12 +946,15 @@
         "lowering": {
           "fusion": {
             "groups": 2,
-            "instructions": 26
+            "instructions": 13
           },
           "passes": {
             "fuse": 2,
             "kept_reach": 27,
-            "value_numbering": 4
+            "shared_constants": 2,
+            "sparse_contraction": 1,
+            "static_select": 1,
+            "value_numbering": 2
           },
           "rules": [
             "observed OverlapJoinBinning.E: const, taped",
@@ -974,12 +979,15 @@
         "lowering": {
           "fusion": {
             "groups": 2,
-            "instructions": 26
+            "instructions": 12
           },
           "passes": {
             "fuse": 2,
             "kept_reach": 26,
-            "value_numbering": 4
+            "shared_constants": 2,
+            "sparse_contraction": 1,
+            "static_select": 1,
+            "value_numbering": 2
           },
           "rules": [
             "observed OverlapJoinBinning.E: const, taped",

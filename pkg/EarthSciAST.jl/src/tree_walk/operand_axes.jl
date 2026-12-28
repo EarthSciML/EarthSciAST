@@ -97,6 +97,26 @@ function _name_operand_axes(w::_AxisScope, name::String)
     return w.memo[name] = axes
 end
 
+# What is known of the axes of each variable of `model` before its shapes are final, by
+# name: the index sets they are over, none for a scalar, and `nothing` where neither the
+# declaration nor the definition in `equations` settles them (esm-spec §4.3.4).
+function _operand_shapes(equations, model::Model, index_sets, derived_extents)
+    scope = _AxisScope(model, Dict{String, ASTExpr}(_bare_definitions(equations)); index_sets, derived_extents)
+    integrated = Set{String}(
+        eq.lhs.args[1].name for eq in equations
+            if eq.lhs isa OpExpr && eq.lhs.op == "D" && first(eq.lhs.args) isa VarExpr
+    )
+    for (name, v) in model.variables
+        settled = v.type == ParameterVariable ? !(v.default isa Union{AbstractArray, _RaggedInlineArray}) :
+            haskey(scope.defs, name) || name in integrated
+        settled || (scope.memo[name] = nothing)
+    end
+    return function (name)
+        axes = _name_operand_axes(scope, name)
+        return axes === nothing || !all(a -> a isa String, axes) ? nothing : String[a for a in axes]
+    end
+end
+
 function _faq_operand_axes(o::OpExpr)
     ranges = _ranges_dict(o)
     axes = _Axis[]
@@ -142,8 +162,11 @@ function _call_operand_axes(w::_AxisScope, call::OpExpr, params)
     info = _tpl_call_info(tt, call.name)
     info === nothing && return nothing
     isempty(info.outs) || return _faq_operand_axes(_tpl_def(tt, call.name).closed.body)
-    # A scalar body over scalar values; the array parameters are read at
-    # subscripts.
+    # Scalar arguments alone do not imply a scalar result. An elementwise
+    # body can also combine array literals, which a scalar call cannot read
+    # at the enclosing definition's subscripts.
+    axes = _operand_axes(w, _tpl_def(tt, call.name).closed.body)
+    axes == [] || return nothing
     b = something(call.bindings, Dict{String, ASTExpr}())
     return all(p -> _operand_axes(w, _call_arg(b, p), params) == [], info.scalars) ? _Axis[] : nothing
 end

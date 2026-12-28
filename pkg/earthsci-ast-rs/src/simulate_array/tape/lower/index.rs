@@ -36,23 +36,26 @@ impl<'m> TapeBuilder<'m> {
         ElementwiseCell::plan(
             base,
             rank,
-            &|name| {
-                if name == "t"
-                    || self.param_ix.contains_key(name)
-                    || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
-                {
-                    return Some(DimU::new());
-                }
-                if let Some(i) = self.state_read_ix(name) {
-                    return Some(self.state_vars[i].shape.clone());
-                }
-                if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
-                    return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
-                }
-                self.forcing_shapes.get(name).cloned()
-            },
+            &|name| self.name_shape(name, bx),
             self.ops.map(|ops| ops.registry()),
         )
+    }
+
+    /// The extents of what `name` reads in `bx`; none for a loop symbol.
+    pub(super) fn name_shape(&self, name: &str, bx: Option<&LBox>) -> Option<DimU> {
+        if name == "t"
+            || self.param_ix.contains_key(name)
+            || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
+        {
+            return Some(DimU::new());
+        }
+        if let Some(i) = self.state_read_ix(name) {
+            return Some(self.state_vars[i].shape.clone());
+        }
+        if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
+            return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
+        }
+        self.forcing_shapes.get(name).cloned()
     }
 
     /// The bounds of the `makearray` the operator reference `node` denotes:
@@ -232,10 +235,16 @@ impl<'m> TapeBuilder<'m> {
             self.held_exprs.push(Expr::Operator(Arc::clone(&closed)));
             return self.lower_index(&closed, bx);
         }
+        if let Some(v) = self.lower_known_table_read(node, bx)? {
+            return Ok(v);
+        }
         if let Some(v) = self.lower_index_on_sub_box(node, bx)? {
             return Ok(v);
         }
         if let Some(v) = self.lower_index_of_makearray(node, bx)? {
+            return Ok(v);
+        }
+        if let Some(v) = self.lower_index_of_cell_value(node, bx)? {
             return Ok(v);
         }
         if let Some(cell) = self.fixed_elementwise_index(node, Some(bx)) {
@@ -307,7 +316,7 @@ impl<'m> TapeBuilder<'m> {
             base => self.lower_expr(base, bx)?,
         };
         let n = node.args.len() - 1;
-        let Some((src_shape, src_origin)) = self.lv_box(&arg0) else {
+        let Some((mut src_shape, mut src_origin)) = self.lv_box(&arg0) else {
             return if n == 0 {
                 Ok(arg0)
             } else {
@@ -359,6 +368,9 @@ impl<'m> TapeBuilder<'m> {
         let mut mapped: SmallVec<[Option<(usize, AxisIndex)>; 4]> =
             (0..out_ndim).map(|_| None).collect();
         let mut n_mapped = 0usize;
+        // Per output axis: the subscripts of a short pattern's position table
+        // (`short_pattern`) that maps it.
+        let mut tables: SmallVec<[Option<Vec<i64>>; 4]> = (0..out_ndim).map(|_| None).collect();
         // `(source dim, 1-based index)` of every constant subscript.
         let mut fixed_raw: SmallVec<[(usize, i64); 4]> = SmallVec::new();
         // The one source axis whose subscript is DATA (`u[nbr[i, k]]`), if
@@ -366,6 +378,15 @@ impl<'m> TapeBuilder<'m> {
         let mut data_axis: Option<usize> = None;
         for d in 0..n {
             let e = &node.args[1 + d];
+            if let Some((a, at)) = self.table_subscript(e, bx) {
+                if mapped[a].is_some() || const_base {
+                    bail_tape!("index: a position table on an axis another subscript maps");
+                }
+                mapped[a] = Some((d, AxisIndex::Affine(0)));
+                tables[a] = Some(at);
+                n_mapped += 1;
+                continue;
+            }
             match classify_axis_role(e, &vb) {
                 Some(AxisRole::Map { out_axis, ax }) if mapped[out_axis].is_none() => {
                     mapped[out_axis] = Some((d, ax));
@@ -379,11 +400,60 @@ impl<'m> TapeBuilder<'m> {
                 _ => return self.lower_data_gather(node, bx, &arg0),
             }
         }
+        // Beside a data subscript, the source is first copied with the table's
+        // positions alone, at the source's own cadence, and the read of the
+        // copy follows the box: two segment-wise reads in place of one that
+        // computes every position.
+        // Bound even a one-time copy by the larger of source and output.
+        // A continuous copy must fit the output alone on every call.
+        let mut reordered = None;
+        if data_axis.is_some() && tables.iter().any(Option::is_some) {
+            if self.tile_source(&arg0).is_some() {
+                bail_tape!("index: a position table beside a data subscript of a tile");
+            }
+            let mut copy = src_shape.clone();
+            for (at, m) in tables.iter().zip(&mapped) {
+                if let (Some(at), Some((d, _))) = (at, m) {
+                    copy[*d] = at.len();
+                }
+            }
+            let size = copy.iter().product::<usize>();
+            if size > bx.shape.iter().product::<usize>()
+                && (self.lv_cadence(&arg0) == Cadence::Continuous
+                    || size > src_shape.iter().product::<usize>())
+            {
+                return self.lower_data_gather(node, bx, &arg0);
+            }
+            let mut segs: SmallVec<[SmallVec<[(usize, usize, usize); 2]>; 4]> = src_shape
+                .iter()
+                .map(|&n| SmallVec::from_elem((0, n, 0), 1))
+                .collect();
+            for a in 0..out_ndim {
+                if let Some(at) = tables[a].take() {
+                    let d = mapped[a].as_ref().expect("a table maps its axis").0;
+                    segs[d] = short_pattern::table_segs(&at, src_origin[d], src_shape[d]);
+                    src_origin[d] = bx.lo[a];
+                }
+            }
+            src_shape = copy;
+            let dims: SmallVec<[usize; 4]> = (0..src_shape.len()).collect();
+            let flags = SmallVec::from_elem(true, src_shape.len());
+            reordered = Some(self.emit_gather(
+                &arg0,
+                SmallVec::new(),
+                &dims,
+                flags,
+                segs,
+                &src_shape,
+                &src_origin,
+            ));
+        }
         let read = IndexRead {
             src_shape: &src_shape,
             src_origin: &src_origin,
             mapped: &mapped,
             fixed_raw: &fixed_raw,
+            tables: &tables,
             data_axis,
         };
         if let Some((name, axes)) = self.tile_source(&arg0) {
@@ -397,7 +467,10 @@ impl<'m> TapeBuilder<'m> {
         }
         let (fixed, any_fixed_oob) = read.fixed_positions();
         if data_axis.is_some() {
-            if let Some(v) = self.lower_index_gather(node, bx, &arg0, &read)? {
+            // Only the affine read consumes the reordered source. The general
+            // gather evaluates the original subscripts, including the table.
+            let base = reordered.as_ref().unwrap_or(&arg0);
+            if let Some(v) = self.lower_index_gather(node, bx, base, &read)? {
                 return Ok(v);
             }
             return self.lower_data_gather(node, bx, &arg0);
@@ -428,6 +501,10 @@ impl<'m> TapeBuilder<'m> {
             };
             let so = src_origin[*orig_d];
             let ssz = src_shape[*orig_d] as i64;
+            if let Some(at) = &tables[a] {
+                axis_segs.push(short_pattern::table_segs(at, so, src_shape[*orig_d]));
+                continue;
+            }
             match ax {
                 AxisIndex::Affine(k) => {
                     let k = *k;
@@ -969,6 +1046,7 @@ impl<'m> TapeBuilder<'m> {
             src_origin: &[1],
             mapped: &[None],
             fixed_raw: &[],
+            tables: &[],
             data_axis: Some(0),
         };
         self.lower_index_gather(node, bx, base, &read)
@@ -1375,6 +1453,18 @@ impl<'m> TapeBuilder<'m> {
                     },
                     Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                         self.lower_call_wholesale(r)?
+                    }
+                    // One array for the whole sweep is built ahead of it.
+                    Expr::Operator(ma)
+                        if ma.op == "makearray" && self.same_array_at_every_cell(base, bx) =>
+                    {
+                        self.lower_makearray_once(ma, bx)?
+                    }
+                    Expr::Operator(t)
+                        if matches!(t.op.as_str(), "transpose" | "reshape" | "concat")
+                            && self.same_array_at_every_cell(base, bx) =>
+                    {
+                        self.lower_wholesale(base)?
                     }
                     other => self.lower_expr(other, bx)?,
                 };

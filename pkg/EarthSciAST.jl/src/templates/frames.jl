@@ -345,7 +345,7 @@ function _constant_operand(operand)
 end
 
 _as_array_literal(literal) =
-    literal !== nothing && literal.value isa AbstractVector ? literal : nothing
+    literal !== nothing && literal.op == "const" && literal.value isa AbstractVector ? literal : nothing
 _constant_array_operand(tt, operand) = _as_array_literal(_constant_operand(tt, operand))
 _constant_array_operand(operand) = _as_array_literal(_constant_operand(operand))
 
@@ -1665,6 +1665,9 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         return true
     end
     e isa OpExpr || return true
+    # A whole array literal needs the array view. Indexed literals are
+    # handled by the index branch without walking the base as a scalar.
+    _as_array_literal(e) === nothing || return false
     if _tpl_is_call(e)
         inner = _tpl_call_info(tt, e.name)
         inner === nothing && return false
@@ -1735,8 +1738,6 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         # The body is evaluated once per term; a range may be empty.
         return _tpl_call_walk!(tt, e.expr_body, true, info)
     end
-    # A bare array literal belongs in the array view, not a scalar call.
-    _constant_array_operand(tt, e) === nothing || return false
     (e.op in _TPL_CALL_OPS && _tpl_structless(e)) || return false
     isempty(_bound_symbols(e)) || return false
     for (j, a) in enumerate(e.args)

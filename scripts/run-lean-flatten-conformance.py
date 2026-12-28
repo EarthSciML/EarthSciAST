@@ -821,6 +821,10 @@ def check_reaction_parameter_updates(adapter):
 UNLOWERED = "an operator no document definition lowers; the golden keeps it, Lean refuses it"
 EVENTS = "events are not modelled in the flattener"
 HANDLER = "a registered update handler is outside the document"
+INTERMEDIATES = (
+    "an operator model's intermediates per matched state (esm-spec §6.4) are not modelled"
+)
+# The code Lean refuses each case with, or None where it flattens to another system.
 UNSCORED_CASES = {
     "advanced_coupling": ("unlowered_operator", UNLOWERED),
     "axis_shares_a_variable_name": ("unlowered_operator", UNLOWERED),
@@ -848,6 +852,28 @@ UNSCORED_CASES = {
         "unsupported_construct",
         "`lift_over` at a mount is not modelled",
     ),
+    **{
+        f"placeholder_instances_{name}": (code, INTERMEDIATES)
+        for name, code in (
+            ("one_state", None),
+            ("several_states", "equation_count_mismatch"),
+            ("arrayed", "equation_count_mismatch"),
+            ("operator_subsystem", "equation_count_mismatch"),
+            ("state_in_subsystem", None),
+            ("read_by_full_name", "unresolved_scoped_ref"),
+            ("authored_name_one_state", None),
+            ("translate_beside", "equation_count_mismatch"),
+            ("bare_name_not_matched", "equation_count_mismatch"),
+            ("own_state_one_state", None),
+            ("through_reference", "equation_count_mismatch"),
+            ("state_merged_away_after", "unresolved_scoped_ref"),
+            ("state_merged_away_before", None),
+            ("bare_name_other_entry_after", "equation_count_mismatch"),
+            ("bare_name_other_entry_before", "equation_count_mismatch"),
+            ("intermediate_named_like_the_state", None),
+            ("species_without_an_equation", "equation_count_mismatch"),
+        )
+    },
 }
 UNSCORED_WIRE_CASES = {
     "template_time_derivative_unanswered": (
@@ -937,6 +963,14 @@ def check_wire_case(adapter, case):
     assert shapes == want["shapes"], "shapes"
 
 
+def expect_difference(adapter, case, check):
+    try:
+        check(adapter, case)
+    except AssertionError:
+        return
+    raise AssertionError("listed as unscored, but Lean gives the expected system")
+
+
 def check_corpus(adapter, corpus, cases, key, unscored, check):
     """Score every case: all but `unscored` match, and those fail as listed."""
     unknown = unscored.keys() - {case[key] for case in cases}
@@ -947,7 +981,10 @@ def check_corpus(adapter, corpus, cases, key, unscored, check):
             if case[key] in unscored:
                 code, _ = unscored[case[key]]
                 fixture = TESTS / "conformance/flatten_wire" if check is check_wire_case else TESTS
-                expect_failure(adapter, fixture / case["fixture"], code)
+                if code is None:
+                    expect_difference(adapter, case, check)
+                else:
+                    expect_failure(adapter, fixture / case["fixture"], code)
             else:
                 check(adapter, case)
         except (AssertionError, KeyError) as error:
@@ -955,7 +992,7 @@ def check_corpus(adapter, corpus, cases, key, unscored, check):
     assert not failures, "\n".join([f"{corpus}: {len(failures)} failed", *failures])
     print(f"{corpus}: {len(cases) - len(unscored)} of {len(cases)} cases match")
     for name, (code, reason) in unscored.items():
-        print(f"  not scored: {name} ({code}): {reason}")
+        print(f"  not scored: {name} ({code or 'another system'}): {reason}")
 
 
 def check_shared_corpora(adapter):

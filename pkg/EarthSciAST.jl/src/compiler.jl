@@ -21,7 +21,7 @@ the spec lists them. A value outside it raises `compiler_unknown`; a value in
 it that this binding cannot provide raises `compiler_unavailable`. Neither is
 ever answered by building with a different compiler.
 """
-const COMPILER_VOCABULARY = (:interpreter, :native, :xla, :mtk, :sympy)
+const COMPILER_VOCABULARY = (:interpreter, :native, :xla, :mtk, :sympy, :jax)
 
 # ---------------------------------------------------------------------------
 # The plan: one Bool per tier, derived from the vocabulary value
@@ -195,6 +195,16 @@ function _check_compiler(compiler::Symbol)
                     "scalar right-hand side) and has no Julia implementation; use " *
                     "compiler=:native, or the Python binding's esm_problem(..., " *
                     "compiler=\"sympy\")",
+                ERROR_CODES.COMPILER_UNAVAILABLE
+            )
+        )
+    elseif compiler === :jax
+        throw(
+            SimulateError(
+                "compiler=:jax is a Python-binding compiler (a right-hand side " *
+                    "compiled through JAX) and has no Julia implementation; use " *
+                    "compiler=:native, or the Python binding's esm_problem(..., " *
+                    "compiler=\"jax\")",
                 ERROR_CODES.COMPILER_UNAVAILABLE
             )
         )
@@ -562,8 +572,11 @@ abstract type _RangeSpec end
 struct _WsCapture
     pgathers::Vector{Any}
     scratch::IdDict{Any, Nothing}
+    # The scalar parameters whose value the build put into the program, with
+    # that value (`_range_note_fixed!`): `rhs!` refuses another one.
+    fixed::Dict{String, Float64}
 end
-_WsCapture() = _WsCapture(Any[], IdDict{Any, Nothing}())
+_WsCapture() = _WsCapture(Any[], IdDict{Any, Nothing}(), Dict{String, Float64}())
 
 mutable struct _BuildState
     # A state array's slot map (table, run base, strides), by array name

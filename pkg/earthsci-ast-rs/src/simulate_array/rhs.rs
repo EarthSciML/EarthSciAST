@@ -285,6 +285,8 @@ pub(super) fn sweep_recurrence<'a>(
         .collect();
     let saved = ctx.recur.take();
     ctx.recur = Some(scope);
+    let outer_gathers = std::mem::take(&mut ctx.invariant_gathers);
+    super::eval::plan_invariant_gathers(body, output_idx_names, ctx);
     let mut full = vec![0i64; output_ranges.len()];
     'sweep: for i in lo..=hi {
         set_bind(&mut ctx.loop_binds, &output_idx_names[axis], i);
@@ -308,6 +310,7 @@ pub(super) fn sweep_recurrence<'a>(
         }
     }
     ctx.recur = saved;
+    ctx.invariant_gathers = outer_gathers;
     scope.finish()
 }
 

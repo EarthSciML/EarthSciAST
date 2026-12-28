@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Assert that a `compiled_rhs` run's binding actually RAN, rather than skipping.
 
-Why this exists. ``tests/conformance/compiled_rhs/manifest.json`` lists julia
-and rust under ``engines.compiled.bindings_optional`` and leaves
+Why this exists. ``tests/conformance/compiled_rhs/manifest.json`` lists every
+binding under ``engines.compiled.bindings_optional`` and leaves
 ``bindings_required`` empty. That is deliberate and correct for the main
-conformance workflow: a checkout with no ``XLA_EXTENSION_DIR`` and no Reactant
+conformance workflow: a checkout with no ``XLA_EXTENSION_DIR``, Reactant or JAX
 must report the compiled engine as ``unavailable``, print the reason, and move
 on — a visible skip, never a silent pass.
 
 The consequence is that ``run-compiled-rhs-conformance.py`` exits 0 on that
-skip. In ``.github/workflows/xla-backends.yml`` the whole point is that the
-compiled engine ran, so the exit code alone would let the workflow go green
-having tested nothing. This reads the report the runner wrote and fails unless
+skip. In ``.github/workflows/xla-backends.yml`` and in ``test-conformance.sh
+--jax-only`` the whole point is that the compiled engine ran, so the exit code
+alone would let the run go green having tested nothing. This reads the report the runner wrote and fails unless
 the named binding's status is literally ``ok``.
 
 The runner has no ``--require-available`` flag, and the manifest and the runner

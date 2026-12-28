@@ -54,8 +54,8 @@ function validate_recurrence_semantics(file::EsmFile; views = nothing, tables = 
         # deliberately not consulted — the reference implementation keys on the
         # shape alone, and a check that is narrower here would accept documents
         # it rejects, which is the parity defect §5.19.5 is about.
-        array_shaped = Set{String}(
-            n for (n, v) in model.variables if _recurrence_is_array_shape(v.shape)
+        array_shaped = Dict{String, Vector{String}}(
+            n => v.shape for (n, v) in model.variables if _recurrence_is_array_shape(v.shape)
         )
         isempty(array_shaped) && continue
         # esm-spec §4.3.1.2: a recurrence group's members count their peers'
@@ -303,46 +303,117 @@ struct _LagDefect
     naxes::Int
 end
 
-"""
-    _recurrence_read_lag(args, idx_names, env; member_sym = nothing) -> Union{_ReadLag, _LagDefect}
+# One axis of the array a recurrence defines, in the terms of the right-hand side:
+# the cell being written is `symbol + shift` along it. `shift` is `nothing` where it
+# is not known, and `even` is false where the cell is no constant shift of the
+# symbol. `loop` is the output index of the equation's frame that writes the axis.
+struct _CellAxis
+    symbol::String
+    loop::String
+    shift::Union{Nothing, Int}
+    even::Bool
+end
+_CellAxis(symbol::String, loop::String = symbol, shift = 0) = _CellAxis(symbol, loop, shift, true)
 
-The lag analysis of one self-read `index(V, args...)` in a frame whose output
-indices are `idx_names`, with symbol bounds `env` (esm-spec §4.3.1.1): every
-index affine in its frame symbol with coefficient 1, offset on at most one
-axis, and never at the cell being written or a later one there. An unprovable
+# The first index a range takes and its step, 0 for a range of one index, or
+# `nothing` when they are not literal.
+function _range_first_step(spec)
+    spec isa IndexSetRef && return isempty(spec.of) ? (1, 1) : nothing
+    (spec isa AbstractVector && length(spec) in (2, 3)) || return nothing
+    step = length(spec) == 3 ? spec[2] : 1
+    (first(spec) isa Integer && step isa Integer) || return nothing
+    one = last(spec) isa Integer && abs(last(spec) - first(spec)) < abs(step)
+    return (Int(first(spec)), one ? 0 : Int(step))
+end
+
+_range_set(spec) = spec isa IndexSetRef && isempty(spec.of) ? spec.from : nothing
+
+"""
+    _cell_axes(lhs, rhs, idx_names, shape) -> Vector{_CellAxis}
+
+The axes of the array an equation defines, in the array's own order, given the
+output indices `idx_names` of its frame and its declared `shape`.
+`faq{k}(w[k + 1]) ~ faq{i}(…)` writes cell `k + 1` from the element of the
+right-hand side that aligns with it (esm-spec §4.3.4), and a self-read names a
+cell of `w`: it is measured from the cell written, not from `k` or `i`. A left-hand
+side that is a bare name, or subscripts with anything but its output indices
+shifted by integers, has its own output indices for axes.
+"""
+function _cell_axes(lhs::ASTExpr, rhs::ASTExpr, idx_names::Vector{String}, shape)::Vector{_CellAxis}
+    own = _CellAxis[_CellAxis(n) for n in idx_names]
+    cells = _lhs_cells(lhs)
+    (cells === nothing || cells.loops != idx_names) && return own
+    written = Any[_offset_subscript(a) for a in cells.subscripts]
+    (any(isnothing, written) || sort!(String[first(w) for w in written]) != sort(idx_names)) && return own
+    axes = _CellAxis[_CellAxis(String(s), String(s), Int(c)) for (s, c) in written]
+    read = rhs isa OpExpr && _is_faq_op(rhs.op) ? something(rhs.output_idx, ()) : ()
+    0 < length(read) <= length(axes) || return axes
+    lhs_ranges = Dict{String, Any}(zip(cells.loops, cells.ranges))
+    rhs_ranges = _ranges_dict(rhs)
+    range(ranges, s) = s isa AbstractString ? get(ranges, String(s), nothing) : nothing
+    # The index set each axis is over: its range's, else the declared one.
+    declared = shape !== nothing && length(shape) == length(axes) ? shape : fill(nothing, length(axes))
+    sets = Any[something(_range_set(lhs_ranges[a.loop]), Some(declared[d])) for (d, a) in enumerate(axes)]
+    named = Any[_range_set(range(rhs_ranges, s)) for s in read]
+    by_name = allunique(named) && all(n -> n !== nothing && count(isequal(n), sets) == 1, named)
+    for (p, s) in enumerate(read)
+        s isa AbstractString || continue
+        d = by_name ? findfirst(isequal(named[p]), sets) : findfirst(a -> a.loop == idx_names[p], axes)
+        loop, offset = axes[d].loop, axes[d].shift
+        w, r = lhs_ranges[loop], range(rhs_ranges, s)
+        axes[d] = if by_name && _range_set(w) === nothing
+            _CellAxis(String(s), loop)   # both are the index set's own coordinate
+        elseif w isa IndexSetRef && r isa IndexSetRef ? (w.from == r.from && w.of == r.of) : isequal(w, r)
+            _CellAxis(String(s), loop, offset)
+        else
+            from, own_from = _range_first_step(w), _range_first_step(r)
+            from === nothing || own_from === nothing ? _CellAxis(String(s), loop, nothing) :
+                _CellAxis(String(s), loop, from[1] + offset - own_from[1], from[2] in (0, own_from[2]))
+        end
+    end
+    return axes
+end
+
+"""
+    _recurrence_read_lag(args, axes, env; member_sym = nothing) -> Union{_ReadLag, _LagDefect}
+
+The lag analysis of one self-read `index(V, args...)` of the array whose axes are
+`axes`, with symbol bounds `env` (esm-spec §4.3.1.1): every index affine in its
+axis' symbol with coefficient 1, offset on at most one axis, and never at the cell being written or a later one there. An unprovable
 constant part is a lag of unknown sign: admitted, but it counts as the axis.
 `member_sym` names the stacked member axis of a recurrence group (esm-spec
 §4.3.1.2), where a read selects a member with an integer constant.
 """
 function _recurrence_read_lag(
-        args, idx_names::Vector{String}, env::Dict{String, Tuple{Int, Int}};
+        args, axes::Vector{_CellAxis}, env::Dict{String, Tuple{Int, Int}};
         member_sym::Union{Nothing, String} = nothing
     )::Union{_ReadLag, _LagDefect}
     defect(kind, d = 0, coef = 0) = _LagDefect(
-        kind, d, d == 0 ? "" : idx_names[d], coef, length(args), length(idx_names)
+        kind, d, d == 0 ? "" : axes[d].symbol, coef, length(args), length(axes)
     )
-    length(args) == length(idx_names) || return defect(:arity)
+    length(args) == length(axes) || return defect(:arity)
     lagged = 0
     lag_hi = 0
     proven = true
     for (d, arg) in enumerate(args)
-        sym = idx_names[d]
+        sym = axes[d].symbol
         if member_sym !== nothing && sym == member_sym
             arg isa IntExpr && continue
             return defect(:member_select, d)
         end
-        aff = _recurrence_affine_in_sym(arg, sym, env)
+        aff = axes[d].even ? _recurrence_affine_in_sym(arg, sym, env) : nothing
         aff === nothing && return defect(:not_affine, d)
         coef, konst = aff
         coef == 1 || return defect(:coefficient, d, coef)
-        if konst === nothing
+        shift = axes[d].shift
+        if konst === nothing || shift === nothing
             lagged == 0 || return defect(:two_axes, d)
             lagged = d
             proven = false
             continue
         end
-        # lag = sym - arg, so the symbol-free part's bounds invert.
-        lo, hi = -konst[2], -konst[1]
+        # lag = cell - arg, so the symbol-free part's bounds invert.
+        lo, hi = shift - konst[2], shift - konst[1]
         (lo == 0 && hi == 0) && continue   # stays on this axis's own cell
         hi <= 0 && return defect(:not_earlier, d)
         lagged == 0 || return defect(:two_axes, d)
@@ -616,10 +687,10 @@ struct _RecurrenceAxis
 end
 
 """
-    _recurrence_reads_verdict(reads, var, idx_names, frame_env; member_sym = nothing)
+    _recurrence_reads_verdict(reads, var, axes, frame_env; member_sym = nothing)
         -> Union{_RecurrenceAxis, _RecurrenceProblem}
 
-The well-foundedness of the definition of `var` over the frame `idx_names`
+The well-foundedness of the definition of `var`, an array of the axes `axes`,
 from its causal reads (`_RecurrenceSelfRead`s, in the order they were found),
 each analysed by `_recurrence_read_lag` against `frame_env` and its own
 in-scope bounds (esm-spec §4.3.1.1, §4.3.1.2): every read well founded, a read
@@ -630,7 +701,7 @@ stacked group's member axis, where a same-cell read selects an earlier member
 (`RECURRENCE_MEMBER_SYM`).
 """
 function _recurrence_reads_verdict(
-        reads, var::AbstractString, idx_names::Vector{String},
+        reads, var::AbstractString, axes::Vector{_CellAxis},
         frame_env::Dict{String, Tuple{Int, Int}};
         member_sym::Union{Nothing, String} = nothing
     )::Union{_RecurrenceAxis, _RecurrenceProblem}
@@ -638,10 +709,11 @@ function _recurrence_reads_verdict(
     max_lag = 0
     lag_proven = true
     same_cell = String[]
+    idx_names = String[a.symbol for a in axes]
     stacked = member_sym !== nothing && member_sym in idx_names
     for read in reads
         lag = _recurrence_read_lag(
-            read.args, idx_names, merge(frame_env, read.env); member_sym = member_sym
+            read.args, axes, merge(frame_env, read.env); member_sym = member_sym
         )
         lag isa _LagDefect &&
             return _RecurrenceProblem(:lag; lag = lag, target = read.target, idx_names = idx_names)
@@ -674,10 +746,13 @@ end
 # What is wrong with the declared `ranges` of a definition that folds along frame
 # axis `axis` (`nothing` or 0 when it folds along none), or `nothing`: every
 # output index declares a range, and the recurrence axis is a unit-step
-# ascending interval that starts at 1. What is not known here — a name no index
+# ascending interval that starts at 1. With `piece`, the ranges are those of an
+# indexed left-hand side, which may write some of the array's cells (esm-spec
+# §6.3.1), so their start and step are not the axis's. What is not known here — a name no index
 # set declares, a bound or step that is not an integer yet — is not judged.
 function _recurrence_range_problem(
-        idx_names::Vector{String}, ranges, axis::Union{Nothing, Int}, index_sets::AbstractDict
+        idx_names::Vector{String}, ranges, axis::Union{Nothing, Int}, index_sets::AbstractDict;
+        piece::Bool = false
     )::Union{Nothing, _RecurrenceProblem}
     spec(d) = ranges === nothing ? nothing : get(ranges, idx_names[d], nothing)
     missing_range = findfirst(d -> spec(d) === nothing, eachindex(idx_names))
@@ -685,7 +760,7 @@ function _recurrence_range_problem(
         return _RecurrenceProblem(:no_range; axis = missing_range, idx_names = idx_names)
     (axis === nothing || axis == 0) && return nothing
     defect = _recurrence_axis_defect(spec(axis), index_sets)
-    defect === nothing && return nothing
+    (defect === nothing || (piece && defect in (:axis_start, :axis_step))) && return nothing
     return _RecurrenceProblem(defect; axis = axis, idx_names = idx_names)
 end
 
@@ -783,13 +858,13 @@ function _recurrence_frame_faq(eq::Equation, lhs_idx, rhs::ASTExpr = eq.rhs)
 end
 
 """
-    _recurrence_equation_frame(eq, i, var, lhs_idx, vars, index_sets)
+    _recurrence_equation_frame(eq, i, var, lhs_idx, vars, index_sets; shape = nothing, templates = nothing)
         -> Union{Nothing, _RecurrenceFrame, _RecurrenceProblem}
 
 The static analysis of equation `i`, `eq`, which defines `var` (with
 `lhs_idx` the indexed-`faq` LHS's indices, or `nothing` for a bare LHS), whose
 causal reads are the `index` reads of the names `vars` — `var` itself, then
-its §4.3.1.2 group peers. `nothing` when the RHS reads none of them, which is
+its §4.3.1.2 group peers. `shape` is the declared one of `var`. `nothing` when the RHS reads none of them, which is
 every equation of a document that does not use the construct; else the
 definition's frame, or the first problem found. With the template table
 `templates`, a template reference in the RHS is read as its expansion, through
@@ -798,7 +873,7 @@ declares the frame its instance body declares.
 """
 function _recurrence_equation_frame(
         eq::Equation, i::Int, var::AbstractString, lhs_idx,
-        vars::Vector{String}, index_sets::AbstractDict; templates = nothing
+        vars::Vector{String}, index_sets::AbstractDict; shape = nothing, templates = nothing
     )::Union{Nothing, _RecurrenceFrame, _RecurrenceProblem}
     env = Pair{String, Tuple{Int, Int}}[]
     reads = _RecurrenceSelfRead[]
@@ -830,16 +905,20 @@ function _recurrence_equation_frame(
             b === nothing || (frame_env[String(sym)] = b)
         end
     end
-    v = _recurrence_reads_verdict(reads, var, idx_names, frame_env)
+    axes = _cell_axes(eq.lhs, rhs, idx_names, shape)
+    v = _recurrence_reads_verdict(reads, var, axes, frame_env)
     v isa _RecurrenceProblem && return v
     # The ranges are the frame-declaring `faq`'s: the indexed-`faq` LHS's own
     # when the LHS is that form, else the RHS aggregate's.
-    bad_range = _recurrence_range_problem(idx_names, frame_agg.ranges, v.axis, index_sets)
+    folded = v.axis == 0 ? 0 : findfirst(isequal(axes[v.axis].loop), idx_names)
+    bad_range = _recurrence_range_problem(
+        idx_names, frame_agg.ranges, folded, index_sets; piece = lhs_idx !== nothing
+    )
     bad_range === nothing || return bad_range
     return _RecurrenceFrame(
         String(var), i, idx_names,
         _recurrence_frame_sig(idx_names, frame_agg.ranges, index_sets),
-        v.axis == 0 ? nothing : v.axis, v.same_cell
+        folded == 0 ? nothing : folded, v.same_cell
     )
 end
 
@@ -921,19 +1000,21 @@ end
 function _check_recurrence_equation!(
         errors::Vector{StructuralError}, file::EsmFile,
         eq::Equation, i::Int, field_path::String,
-        array_shaped::Set{String};
+        array_shaped::Dict{String, Vector{String}};
         group::Union{Nothing, Set{String}} = nothing, templates = nothing
     )
     target = _recurrence_lhs_target(eq.lhs)
     target === nothing && return nothing
     var, lhs_idx = target
-    var in array_shaped || return nothing
+    haskey(array_shaped, var) || return nothing
 
     # The names whose `index` reads are causal reads here: `var`, plus — for a
     # member of a §4.3.1.2 recurrence group — every peer.
     vars = String[var]
     group === nothing || append!(vars, sort!([g for g in group if g != var]))
-    r = _recurrence_equation_frame(eq, i, var, lhs_idx, vars, file.index_sets; templates)
+    r = _recurrence_equation_frame(
+        eq, i, var, lhs_idx, vars, file.index_sets; shape = array_shaped[var], templates
+    )
     if r isa _RecurrenceProblem
         msg, axis = _recurrence_problem_message(r, var, n -> _qualified_name(field_path, n))
         _report!(

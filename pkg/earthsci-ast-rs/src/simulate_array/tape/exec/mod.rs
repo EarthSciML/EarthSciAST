@@ -62,7 +62,7 @@ mod chain;
 mod fused;
 mod interp;
 mod kernels;
-pub(super) use kernels::COUNT_SCAN_MAX;
+pub(super) use kernels::{COUNT_SCAN_MAX, gather_strides};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod body_split_tests;
 mod lane_fold;
@@ -84,8 +84,12 @@ pub(crate) use probe::SelectProbe;
 mod regfile;
 mod resolve;
 mod rows;
+mod short;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
+pub(crate) use short::ShortCode;
+#[cfg(test)]
+pub(super) use short::{take_short_groups, without_short_groups};
 #[cfg(test)]
 mod simd_tests;
 
@@ -216,6 +220,8 @@ pub(crate) fn simd_level() -> SimdLevel {
 /// Per-scratch executor state: the slab and everything preallocated so a
 /// steady-state call performs zero heap allocation.
 pub(crate) struct TapeExec {
+    /// Indexed like prog.forcings, refreshed with each map load.
+    invalid_forcing: Vec<bool>,
     /// Flat `f64` slab backing every storage bucket.
     slab: Vec<f64>,
     /// Per-slot flat offset into the slab (`usize::MAX` for never-defined
@@ -626,6 +632,7 @@ impl TapeExec {
             });
         }
         TapeExec {
+            invalid_forcing: vec![false; prog.forcings.len()],
             slab,
             slot_off: prog.prepared().slot_off.clone(),
             obs,
@@ -772,9 +779,9 @@ struct SegmentStore {
     ranges: Vec<std::ops::Range<usize>>,
     /// The parameter epoch every kept entry was primed under.
     param_epoch: u64,
-    /// `(forcing epoch, its values of `ranges`, concatenated)`, least
+    /// `(forcing epoch, its concatenated ranges, forcing validity)`, least
     /// recently used first; at most [`KEPT_SEGMENTS`].
-    kept: Vec<(u64, Vec<f64>)>,
+    kept: Vec<(u64, Vec<f64>, Vec<bool>)>,
 }
 
 impl SegmentStore {
@@ -814,7 +821,7 @@ impl SegmentStore {
         param_epoch: u64,
         primed: u64,
         forcing_epoch: u64,
-        slab: &mut [f64],
+        exec: &mut TapeExec,
     ) -> bool {
         if self.param_epoch != param_epoch {
             return false;
@@ -822,35 +829,41 @@ impl SegmentStore {
         let Some(k) = self.kept.iter().position(|e| e.0 == forcing_epoch) else {
             return false;
         };
-        let (_, mut vals) = self.kept.remove(k);
+        let (_, mut vals, mut invalid) = self.kept.remove(k);
+        std::mem::swap(&mut invalid, &mut exec.invalid_forcing);
         let mut at = 0;
         for r in &self.ranges {
             let n = r.len();
-            slab[r.clone()].swap_with_slice(&mut vals[at..at + n]);
+            exec.slab[r.clone()].swap_with_slice(&mut vals[at..at + n]);
             at += n;
         }
-        self.kept.push((primed, vals));
+        self.kept.push((primed, vals, invalid));
         true
     }
 
     /// Keep `slab`'s SEGMENT values, primed for `primed` under
     /// `param_epoch`, before the SEGMENT section runs again over them for
     /// another epoch, dropping the least recently used entry when full.
-    fn keep(&mut self, param_epoch: u64, primed: u64, slab: &[f64]) {
+    fn keep(&mut self, param_epoch: u64, primed: u64, exec: &TapeExec) {
         if self.param_epoch != param_epoch {
             self.param_epoch = param_epoch;
             self.kept.clear();
         }
-        let mut vals = if self.kept.len() >= KEPT_SEGMENTS {
-            self.kept.remove(0).1
+        let (_, mut vals, mut invalid) = if self.kept.len() >= KEPT_SEGMENTS {
+            self.kept.remove(0)
         } else {
-            Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum())
+            (
+                0,
+                Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum()),
+                Vec::new(),
+            )
         };
+        invalid.clone_from(&exec.invalid_forcing);
         vals.clear();
         for r in &self.ranges {
-            vals.extend_from_slice(&slab[r.clone()]);
+            vals.extend_from_slice(&exec.slab[r.clone()]);
         }
-        self.kept.push((primed, vals));
+        self.kept.push((primed, vals, invalid));
     }
 }
 
@@ -1015,12 +1028,14 @@ struct Env<'a> {
 /// [`Instr::LoadForcing`]'s element semantics, shared by the fast and the
 /// reference executor: `lookup_variable`'s forcing arm written into `dst`.
 ///
+/// Returns whether the entry exists with the expected shape.
 /// The entry is copied in row-major order whatever its memory layout (an
 /// `ArrayD` iterates logically), and a 0-d entry is rounded to the active
 /// precision as the lookup's scalar arm rounds it; an array entry is not,
 /// because it was rounded where it entered the problem. A missing entry
 /// latches the lookup's own fault, and an entry of another shape the
-/// mismatch fault; both leave `dst` `NaN`.
+/// mismatch fault ([`check_forcing`]); both leave `dst` `NaN`. A `quiet` load
+/// latches neither.
 ///
 /// `reversed` is a column-major program's load ([`TapeProgram::col_major`]):
 /// `dst` is the entry's box axis-reversed, so the entry is copied in the
@@ -1030,18 +1045,16 @@ pub(in crate::simulate_array::tape) fn load_forcing(
     buffer: &HashMap<String, ArrayD<f64>>,
     declared: &HashSet<String>,
     reversed: bool,
+    quiet: bool,
     dst: &mut [f64],
-) {
-    let Some(a) = buffer.get(&fr.name) else {
-        latch_unbound_read(&fr.name, declared);
+) -> bool {
+    let Some(a) = buffer.get(&fr.name).filter(|a| a.shape() == &fr.shape[..]) else {
+        if !quiet {
+            check_forcing(fr, buffer, declared);
+        }
         dst.fill(f64::NAN);
-        return;
+        return false;
     };
-    if a.shape() != &fr.shape[..] {
-        latch_forcing_shape_mismatch(&fr.name, &fr.shape, a.shape());
-        dst.fill(f64::NAN);
-        return;
-    }
     if fr.shape.is_empty() {
         dst[0] = crate::precision::active().round(a[IxDyn(&[])]);
     } else if reversed && !super::layout::order_free(&fr.shape) {
@@ -1054,6 +1067,30 @@ pub(in crate::simulate_array::tape) fn load_forcing(
         for (d, v) in dst.iter_mut().zip(a.iter()) {
             *d = *v;
         }
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FORCING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`Instr::CheckForcing`]: latch the fault for an entry the buffer does not
+/// hold, or holds in another shape than the program was built against.
+pub(in crate::simulate_array::tape) fn check_forcing(
+    fr: &ForcingRef,
+    buffer: &HashMap<String, ArrayD<f64>>,
+    declared: &HashSet<String>,
+) {
+    #[cfg(test)]
+    FORCING_CHECKS.with(|n| n.set(n.get() + 1));
+    match buffer.get(&fr.name) {
+        None => latch_unbound_read(&fr.name, declared),
+        Some(a) if a.shape() != &fr.shape[..] => {
+            latch_forcing_shape_mismatch(&fr.name, &fr.shape, a.shape());
+        }
+        Some(_) => {}
     }
 }
 
@@ -1069,6 +1106,19 @@ pub(in crate::simulate_array) enum ForcingView<'a> {
         bufs: &'a [Arc<[f64]>],
         slot_of: &'a [u32],
     },
+}
+
+impl ForcingView<'_> {
+    /// Whether an [`Instr::CheckForcing`] of `fr` latches nothing.
+    fn holds(&self, fr: &ForcingRef) -> bool {
+        match self {
+            ForcingView::Map(buffer) => buffer
+                .get(&fr.name)
+                .is_some_and(|a| a.shape() == &fr.shape[..]),
+            // A set's slots were checked when the set was made.
+            ForcingView::Slots { .. } => true,
+        }
+    }
 }
 
 /// [`Instr::LoadForcing`] from a forcing set's buffer `src`, column-major over
@@ -1525,9 +1575,9 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         let primed = std::mem::replace(&mut exec.primed_forcing_epoch, forcing_epoch);
         let swapped = match segments {
             Some(store) => {
-                let swapped = store.swap_in(param_epoch, primed, forcing_epoch, &mut exec.slab);
+                let swapped = store.swap_in(param_epoch, primed, forcing_epoch, exec);
                 if !swapped && primed != 0 {
-                    store.keep(param_epoch, primed, &exec.slab);
+                    store.keep(param_epoch, primed, exec);
                 }
                 swapped
             }

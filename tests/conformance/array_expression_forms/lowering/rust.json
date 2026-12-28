@@ -345,6 +345,29 @@
         ]
       }
     ],
+    "compose_translated_definition_with_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 2,
+            "value_numbering": 2
+          },
+          "rules": [
+            "state derivative D(A.v): continuous, taped",
+            "state derivative D(A.w): continuous, taped",
+            "state derivative D(A.z): continuous, taped"
+          ]
+        },
+        "tests": [
+          "tendency"
+        ]
+      }
+    ],
     "computed_array_argument": [
       {
         "lowering": {
@@ -449,6 +472,37 @@
         },
         "tests": [
           "empty_axis"
+        ]
+      }
+    ],
+    "index_of_cell_value": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 13
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 3,
+            "kept_reach": 10,
+            "static_select": 8,
+            "value_numbering": 9
+          },
+          "rules": [
+            "initial condition IndexOfCellValue.u: const, taped",
+            "observed IndexOfCellValue.nb: const, taped",
+            "observed IndexOfCellValue.x: const, taped",
+            "state derivative D(IndexOfCellValue.at_fixed): continuous, taped",
+            "state derivative D(IndexOfCellValue.at_neighbour): continuous, taped",
+            "state derivative D(IndexOfCellValue.by_branch): continuous, taped",
+            "state derivative D(IndexOfCellValue.by_operator): continuous, taped",
+            "state derivative D(IndexOfCellValue.u): continuous, taped",
+            "state derivative D(IndexOfCellValue.with_state): continuous, taped"
+          ]
+        },
+        "tests": [
+          "elements"
         ]
       }
     ],

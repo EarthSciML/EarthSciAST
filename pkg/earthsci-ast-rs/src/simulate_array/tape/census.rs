@@ -865,7 +865,9 @@ impl Counter<'_, '_> {
                     ops.extend(a.parts.iter().map(|(o, _)| o));
                 }
             }
-            Instr::LoadForcing { .. } => d = d.max(CondDepends::Parameter),
+            Instr::LoadForcing { .. } | Instr::CheckForcing { .. } => {
+                d = d.max(CondDepends::Parameter)
+            }
             Instr::Fused { spec } => {
                 let fs = &prog.fused[*spec as usize];
                 ops.extend(&fs.scalars);

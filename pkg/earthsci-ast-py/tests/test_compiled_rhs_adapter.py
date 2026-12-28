@@ -15,8 +15,9 @@ were computed WITHOUT any binding:
     ``total = 4`` drives ``s`` -- so ``du = [2,2,4,4,4]`` at every probe state,
     which is why two probes with different states share one anchor.
 
-Also pinned here: the ``--engine compiled`` answer (Python has no compiled
-backend, so the whole output is the contract's ``unavailable`` form), the
+Also pinned here: the ``--engine compiled`` answer (the ``jax`` compiler's
+right-hand side, its refusal of a fixture, and the contract's whole-output
+``unavailable`` form where the compiler cannot run), the
 ``state_order`` projection, and the module's end-to-end command line.
 """
 
@@ -31,11 +32,9 @@ from pathlib import Path
 import pytest
 from conftest import CONFORMANCE_DIR, REPO_ROOT
 
-from earthsci_ast.cli.compiled_rhs_adapter import (
-    COMPILED_UNAVAILABLE_REASON,
-    run_manifest,
-    tests_dir_for,
-)
+from earthsci_ast.cli import compiled_rhs_adapter
+from earthsci_ast.cli.compiled_rhs_adapter import run_manifest, tests_dir_for
+from earthsci_ast.compiler import CompilerRefusedRuleError
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 
@@ -250,17 +249,41 @@ def test_state_order_projects_away_uncompared_elements(manifest_path: Path):
         assert "u[5]" not in probe
 
 
-def test_compiled_engine_is_unavailable(manifest_path: Path):
-    """Python has no compiled backend: the WHOLE output is the `unavailable`
-    form with a named reason, never a per-fixture skip or a silent pass."""
+def test_compiled_engine_matches_analytic_anchors(manifest_path: Path, jax):
+    """The compiled engine is the ``jax`` compiler, and its right-hand side
+    reproduces the same anchors."""
     payload = run_manifest(MANIFEST, manifest_path, "compiled")
-    assert payload == {
-        "binding": "python",
-        "engine": "compiled",
-        "status": "unavailable",
-        "reason": COMPILED_UNAVAILABLE_REASON,
-    }
-    assert "fixtures" not in payload
+    assert payload["engine"] == "compiled"
+    assert _assert_matches_anchors(payload) == 34
+
+
+def test_compiled_engine_without_64_bit_mode_is_unavailable(manifest_path: Path, jax):
+    """The WHOLE output is the ``unavailable`` form with what is missing named,
+    never a per-fixture skip or a silent pass."""
+    jax.config.update("jax_enable_x64", False)
+    payload = run_manifest(MANIFEST, manifest_path, "compiled")
+    assert set(payload) == {"binding", "engine", "status", "reason"}
+    assert payload["status"] == "unavailable"
+    assert "jax_enable_x64" in payload["reason"]
+
+
+def test_compiled_engine_reports_a_refused_fixture(manifest_path: Path, jax, monkeypatch):
+    """A rule the compiler refuses is that fixture's ``refused`` record, and
+    the other fixtures still answer."""
+    evaluate = compiled_rhs_adapter.evaluate_rhs
+
+    def refuse_the_first(document, *args, **kwargs):
+        if "Diff1D" in document.models:
+            raise CompilerRefusedRuleError("jax", "Diff1D.u", "stands in for a gap")
+        return evaluate(document, *args, **kwargs)
+
+    monkeypatch.setattr(compiled_rhs_adapter, "evaluate_rhs", refuse_the_first)
+    fixtures = run_manifest(MANIFEST, manifest_path, "compiled")["fixtures"]
+    refused = fixtures["diffusion_1d_dirichlet_n4"]
+    assert refused["status"] == "refused"
+    assert refused["rule"] == "Diff1D.u"
+    assert "stands in for a gap" in refused["reason"]
+    assert "rhs" in fixtures["advection_1d_periodic_n4"]
 
 
 def test_missing_probe_element_is_a_named_error(manifest_path: Path):
@@ -282,7 +305,7 @@ def test_tests_dir_resolution_from_the_real_manifest_location():
 
 def test_module_end_to_end(manifest_path: Path, tmp_path: Path):
     """`python3 -m earthsci_ast.cli.compiled_rhs_adapter` -- the invocation the
-    conformance harness uses -- for both engines."""
+    conformance harness uses."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(SRC_DIR), env.get("PYTHONPATH", "")]).rstrip(
         os.pathsep
@@ -299,29 +322,3 @@ def test_module_end_to_end(manifest_path: Path, tmp_path: Path):
     )
     assert proc.returncode == 0, f"adapter failed:\n{proc.stdout}\n{proc.stderr}"
     _assert_matches_anchors(json.loads(out.read_text()))
-
-    compiled_out = tmp_path / "out" / "python_compiled.json"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            module,
-            "--manifest",
-            str(manifest_path),
-            "--output",
-            str(compiled_out),
-            "--engine",
-            "compiled",
-        ],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, f"adapter failed:\n{proc.stdout}\n{proc.stderr}"
-    assert json.loads(compiled_out.read_text()) == {
-        "binding": "python",
-        "engine": "compiled",
-        "status": "unavailable",
-        "reason": COMPILED_UNAVAILABLE_REASON,
-    }

@@ -1172,6 +1172,24 @@ with a pending question among its own clauses.
 - Recommendation: (b). The meaning of the application does not depend on the left-hand side, and today a valid application is refused only because of where it stands. (a) needs no binding change, only a change to Lean.
 - Ruling: Reading (b) (2026-12-23). DONE: §9.6.11 lifts `D(x) = rhs` over the index sets `x` declares. All five bindings and Lean write the lifted equation, byte for byte (`tests/conformance/flatten_wire/fixtures/derivative_application.esm`), and `D(u) ~ linear(table, axis, u, n)` builds (`array_expression_forms/derivative_elementwise_application`).
 
+## Q-170 esm-spec.md §4.3.4: does an array without index sets broadcast when it is a whole right-hand side?
+- Clauses: `spec.4.3.4.whole-rhs-broadcasts-by-position`, `spec.4.3.4.indexed-side-foreign-set-refused`
+- Phase: 3
+- Found by: the comparison of array definitions across the evaluators
+- Problem: Rule 2 says that an operand without index sets broadcasts by position, one-element axes repeated and trailing axes padded. It said nothing of the same array as the whole right-hand side. `w ~ faq{i in [3,3]}(i)` on five cells gave 3 in every cell in Python and 3, 4, 5, 6, 7 in Julia, had no value past the first cell in Rust and was refused by the Lean adapter; under `D(w)` Rust left the other cells at a zero tendency.
+- Readings: (a) the rule applies, so `w ~ X` equals `w ~ 1 * X`; (b) such an equation is `array_shape_mismatch`.
+- Recommendation: (a).
+- Ruling: (a), 2026-12-23. DONE: esm-spec §4.3.4 rule 2 says so, for `w ~ …`, `D(w) ~ …` and the cells an indexed left-hand side writes; Julia, Python and Rust under both compilers and the Lean static adapter (`Esm.Expr.broadcastToDims`, with `broadcastToDims_cell` and `broadcastToDims_misfit`); fixtures `whole_rhs_*` and `indexed_rhs_*` of `tests/conformance/broadcast_alignment/`. A `faq` over an index set the left-hand side's axes are not over is refused by rule 1 there too, whatever its size (`indexed_rhs_foreign_*`).
+
+## Q-171 esm-spec.md §4.9.4, §6.3.1: may an evaluator refuse an array defined in pieces?
+- Clauses: `spec.6.3.1.pieces-run-as-one-array`, `spec.6.3.1.pieces-unsupported-form`, `spec.4.9.4.build-checks-piece-cover`, `spec.4.3.1.1.lag-from-the-cell-written`, `conf.5.36.3.pieces-run-or-refused`, `conf.5.36.3.pieces-self-reads-validated`
+- Phase: 3
+- Found by: the comparison of array definitions across the evaluators
+- Problem: §4.9.4 counts an observed array defined by several equations as balanced when they cover it once, but no evaluator ran one in general, and §6.3.1 did not say what one means.
+- Readings: (a) such a definition runs, as the one array the pieces denote; (b) it is refused, and the author writes one `makearray`.
+- Recommendation: none; (b) needed no new code.
+- Ruling: (a), 2026-12-23. DONE: esm-spec §6.3.1 "Running a definition in pieces" (the left-hand sides a piece may have, what its right-hand side means, pieces that read the array as a recurrence) and §4.9.4 "At build" (the cover checked exactly, stepped ranges included); CONFORMANCE_SPEC §5.36.3; Julia, Python and Rust under both compilers, and the Lean static adapter for state-free pieces, those that read the array included (`Adapter/Pieces.lean`, with the cover decided by `Esm.Flatten.Regions.cover`); fixtures `split_definition_*` of `tests/conformance/broadcast_alignment/`, of which `split_definition_offset_first`, `split_definition_offset_last` and `split_definition_interleaved` used to expect a refusal. A piece that reads the array is judged by the cells it writes and reads (esm-spec §4.3.1.1, "Admitted lag"), so a renamed or shifted left-hand side validates in every binding: `split_definition_recurrence_*`, and the refusals `indexed_lhs_*` of `tests/conformance/recurrence/rejections.json`. The left-hand side's symbols name the cell inside a right-hand array too (esm-spec §4.3: a left-hand `faq` binds them over the whole equation): fixtures `indexed_rhs_reads_cell*`, `split_definition_descending` and `split_definition_recurrence_reads_cell`.
+
 ## Q-172 esm-libraries-spec.md §4.7.1: which per-element left-hand sides besides equal ones can `operator_compose` add?
 - Clauses: `conf.7.1.composed-derivatives-same-elements`
 - Phase: 5
@@ -1274,3 +1292,23 @@ with a pending question among its own clauses.
 - Found by: comparing `tests/closed_functions/datetime/*/expected.json` with the Lean model, when it became their reference (issue #573)
 - Problem: 19 expected values contradicted the text. In each of the nine files, `int32_year_max_last_double` and `int32_year_min_first_instant` (`|t|` about 6.8e16 s) held what the removed 1.x function returned, where §9.8.2 gives NaN. `julian_day`'s `jd_plus_0_7_frac` held 0.7000014234472204, the correctly rounded Julian Date, where the formula of §9.8.2 gives 0.7000014234472205. The files also still said that a function "MUST raise `closed_function_overflow`" (Q-100, Q-101).
 - Ruling: The specification's values (2026-12-25): NaN for the 18, and 0.7000014234472205. The definitions of esm 2.0.0 raise nothing, so Q-100 and Q-101 no longer apply and the files' error scenarios are ordinary scenarios with the value NaN. DONE: the nine files, their generator and the Python, Julia and Rust harnesses, which no longer replace a stored value outside the domain. Lean owns every calendar scenario.
+
+## Q-183 esm-spec.md §9.6.1, §9.6.3 constraint 5: may a call be passed for a parameter that names a scalar field?
+- Clauses: `spec.9.6.3.field-takes-no-call`, `spec.9.6.3.substituted-scalar-admissible`
+- Phase: 5
+- Found by: proving that the order of expansion does not matter (§9.6.4 rule 2)
+- Problem: `total(v, S)` has a `faq` with `ranges: {"k": {"from": "S"}}` as its body, and `which()` has the body `"cells"`. A model calls `total(v = a, S = which())`. §9.6.1 and §9.6.3 constraint 5 say that the value bound to a scalar-field parameter "MUST be a literal", and a call is none. They also say that substitution does not check it and that validity is judged on the expanded form, where the call has become the literal `cells`. The result depends on the order: with `which()` expanded first the range reads `cells`, with `total` expanded first a call stands in a field that holds a name, and nothing expands it there. §9.6.4 rule 2 says that the order does not matter.
+- What the bindings did when the question was asked: Python, Go, TypeScript and Lean accepted the call and summed over `cells`. Rust's validator refused it with an undeclared index set `S`. Julia reported it as valid and then wrote the text of the whole call as the name of the index set.
+- Readings: (a) the expanded form decides, so the call is valid, and an argument is expanded before it is placed in a scalar field; (b) the bound value itself must be a literal, so the call is refused where it stands.
+- Recommendation: (b). It is what "MUST be a literal" says, and the order of expansion then does not matter.
+- Ruling: Ruled 2026-12-26: reading (b). A call bound to a parameter that fills a scalar field, directly or through a nested call, is refused with `operator_field_bound_to_call`. It holds for calls in equations, definition bodies (used or not), subsystems, mounted components, references a rule writes and coupling transforms. Operands and the bounds of a dense range still take calls. Clause `spec.9.6.3.field-takes-no-call`; fixtures in `tests/conformance/expression_templates/call_in_scalar_field/`.
+
+## Q-184 esm-spec.md §9.6.3 constraint 5: may a call pass a variable into a loop of the same name?
+- Clauses: `spec.9.6.3.argument-not-captured`
+- Phase: 5
+- Found by: comparing what an argument reads at the call with what it reads in the expansion, after Q-181
+- Problem: `f(p)` has the body `faq{k}(p * k)`, and a component that declares a variable `k` calls `f(k)`. Constraint 5 makes substitution "purely syntactic", so the expansion is `faq{k}(k * k)`, and `k` is the loop index there (§4.3, "Shadowing"). The author of the call named the variable. This is Q-181 the other way round: there the body names the variable and a loop around the call binds it.
+- What the bindings did when the question was asked: all five and Lean read the loop index, without a warning.
+- Readings: (a) the expansion decides, so the call sums `k * k`; (b) the argument is read where the call stands, and the loop is renamed; (c) the call is refused.
+- Recommendation: (c), as for Q-181.
+- Ruling: Reading (c). A call is refused with `operator_argument_captured` when its argument reads a variable, species or parameter that the component owning the call declares, and the expansion puts that read inside a loop of a called body that binds the name. The index of a loop around the call may be passed (`tests/conformance/static_array_semantics/fixtures/captured_argument.esm`), and so may a name that the call itself gives the loop. Clause `spec.9.6.3.argument-not-captured`; fixtures in `tests/conformance/expression_templates/captured_argument/`.
