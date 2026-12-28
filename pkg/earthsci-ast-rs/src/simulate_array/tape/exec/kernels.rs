@@ -184,9 +184,18 @@ impl<const M: usize> GatherRow<'_, M> {
                 }
                 unsafe { gather_resolved(self.spec, self.src, &v, faulted) }
             };
+            if V == 0 {
+                unsafe { std::slice::from_raw_parts_mut(dst, self.n).fill(y) };
+                return;
+            }
             unsafe { *dst.add(k) = y };
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GATHER_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One element of a [`data_gather`] at subscripts `v` through
@@ -203,6 +212,8 @@ unsafe fn gather_resolved(
     v: &[f64],
     faulted: &mut bool,
 ) -> f64 {
+    #[cfg(test)]
+    GATHER_RESOLUTIONS.set(GATHER_RESOLUTIONS.get() + 1);
     match spec.at(|d| v[d]) {
         DataAt::Elem(p) => unsafe { *src.add(p) },
         DataAt::Ghost => 0.0,
@@ -1517,7 +1528,8 @@ pub(super) unsafe fn data_gather(
     if n == 0 {
         return false;
     }
-    if (1..=4).contains(&m) && m == spec.src_shape.len() {
+    debug_assert_eq!(m, spec.src_shape.len());
+    if (1..=4).contains(&m) {
         unsafe {
             match m {
                 1 => gather_rows::<1>(dst, spec, src.ptr, subs, &mut faulted),
@@ -1834,7 +1846,12 @@ mod tests {
                     })
                     .collect();
                 let mut dst = vec![-1.0; n];
+                GATHER_RESOLUTIONS.set(0);
                 let faulted = unsafe { data_gather(dst.as_mut_ptr(), &spec, &view, &subs) };
+                // A scalar zero subscript broadcasts one boundary lookup across the row.
+                if m == 1 && forms == 0 && shape == [7] {
+                    assert_eq!(GATHER_RESOLUTIONS.get(), 1);
+                }
                 let mut any = false;
                 for (k, got) in dst.iter().enumerate() {
                     let at = spec.at(|d| unsafe { data_gather_sub(&subs[d], &spec.shape, k) });
