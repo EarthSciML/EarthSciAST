@@ -1,0 +1,628 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "BodyArrayAxes",
+    "description": "Which axis of a `faq` an array in its body lies along (esm-spec §4.3.4). Over index sets it lies along those of its names, in any order (`turned`) and repeats along the others (`subset`). Without them it lies along the first axes in `output_idx` order (`first`), and an index the outer `faq` contracts is no axis (`contracted`), not even over the same set as an output index (`same_set`).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "y": {
+      "kind": "interval",
+      "size": 4
+    },
+    "z": {
+      "kind": "interval",
+      "size": 4
+    },
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "BodyArrayAxes": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "m": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "turned": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "subset": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "first": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "contracted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "same_set": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                1,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "m",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    10,
+                    "i"
+                  ]
+                },
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "turned",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g",
+              "j"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "p",
+                    "q"
+                  ],
+                  "ranges": {
+                    "p": {
+                      "from": "x"
+                    },
+                    "q": {
+                      "from": "y"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "m",
+                      "q",
+                      "p"
+                    ]
+                  }
+                },
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "subset",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g",
+              "j"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h"
+                  ],
+                  "ranges": {
+                    "h": {
+                      "from": "x"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      100,
+                      "h"
+                    ]
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "m",
+                    "g",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "first",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g",
+              "j"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h"
+                  ],
+                  "ranges": {
+                    "h": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      100,
+                      "h"
+                    ]
+                  }
+                },
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "contracted",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "m",
+                    "g",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h"
+                  ],
+                  "ranges": {
+                    "h": {
+                      "from": "y"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "a",
+                      "h"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "same_set",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h"
+                  ],
+                  "ranges": {
+                    "h": {
+                      "from": "y"
+                    },
+                    "i": {
+                      "from": "y"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "a",
+                      "i"
+                    ]
+                  },
+                  "filter": {
+                    "op": "<=",
+                    "args": [
+                      "i",
+                      "h"
+                    ]
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "turned[1,1]",
+              "time": 0,
+              "expected": 12
+            },
+            {
+              "variable": "turned[1,2]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "turned[1,3]",
+              "time": 0,
+              "expected": 16
+            },
+            {
+              "variable": "turned[2,1]",
+              "time": 0,
+              "expected": 22
+            },
+            {
+              "variable": "turned[2,2]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "turned[2,3]",
+              "time": 0,
+              "expected": 26
+            },
+            {
+              "variable": "turned[3,1]",
+              "time": 0,
+              "expected": 32
+            },
+            {
+              "variable": "turned[3,2]",
+              "time": 0,
+              "expected": 34
+            },
+            {
+              "variable": "turned[3,3]",
+              "time": 0,
+              "expected": 36
+            },
+            {
+              "variable": "turned[4,1]",
+              "time": 0,
+              "expected": 42
+            },
+            {
+              "variable": "turned[4,2]",
+              "time": 0,
+              "expected": 44
+            },
+            {
+              "variable": "turned[4,3]",
+              "time": 0,
+              "expected": 46
+            },
+            {
+              "variable": "subset[1,1]",
+              "time": 0,
+              "expected": 111
+            },
+            {
+              "variable": "subset[1,2]",
+              "time": 0,
+              "expected": 212
+            },
+            {
+              "variable": "subset[1,3]",
+              "time": 0,
+              "expected": 313
+            },
+            {
+              "variable": "subset[2,1]",
+              "time": 0,
+              "expected": 121
+            },
+            {
+              "variable": "subset[2,2]",
+              "time": 0,
+              "expected": 222
+            },
+            {
+              "variable": "subset[2,3]",
+              "time": 0,
+              "expected": 323
+            },
+            {
+              "variable": "subset[3,1]",
+              "time": 0,
+              "expected": 131
+            },
+            {
+              "variable": "subset[3,2]",
+              "time": 0,
+              "expected": 232
+            },
+            {
+              "variable": "subset[3,3]",
+              "time": 0,
+              "expected": 333
+            },
+            {
+              "variable": "subset[4,1]",
+              "time": 0,
+              "expected": 141
+            },
+            {
+              "variable": "subset[4,2]",
+              "time": 0,
+              "expected": 242
+            },
+            {
+              "variable": "subset[4,3]",
+              "time": 0,
+              "expected": 343
+            },
+            {
+              "variable": "first[1,1]",
+              "time": 0,
+              "expected": 101
+            },
+            {
+              "variable": "first[1,2]",
+              "time": 0,
+              "expected": 102
+            },
+            {
+              "variable": "first[1,3]",
+              "time": 0,
+              "expected": 103
+            },
+            {
+              "variable": "first[2,1]",
+              "time": 0,
+              "expected": 201
+            },
+            {
+              "variable": "first[2,2]",
+              "time": 0,
+              "expected": 202
+            },
+            {
+              "variable": "first[2,3]",
+              "time": 0,
+              "expected": 203
+            },
+            {
+              "variable": "first[3,1]",
+              "time": 0,
+              "expected": 301
+            },
+            {
+              "variable": "first[3,2]",
+              "time": 0,
+              "expected": 302
+            },
+            {
+              "variable": "first[3,3]",
+              "time": 0,
+              "expected": 303
+            },
+            {
+              "variable": "first[4,1]",
+              "time": 0,
+              "expected": 401
+            },
+            {
+              "variable": "first[4,2]",
+              "time": 0,
+              "expected": 402
+            },
+            {
+              "variable": "first[4,3]",
+              "time": 0,
+              "expected": 403
+            },
+            {
+              "variable": "contracted[1]",
+              "time": 0,
+              "expected": 36
+            },
+            {
+              "variable": "contracted[2]",
+              "time": 0,
+              "expected": 132
+            },
+            {
+              "variable": "contracted[3]",
+              "time": 0,
+              "expected": 288
+            },
+            {
+              "variable": "contracted[4]",
+              "time": 0,
+              "expected": 504
+            },
+            {
+              "variable": "same_set[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "same_set[2]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "same_set[3]",
+              "time": 0,
+              "expected": 60
+            },
+            {
+              "variable": "same_set[4]",
+              "time": 0,
+              "expected": 100
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

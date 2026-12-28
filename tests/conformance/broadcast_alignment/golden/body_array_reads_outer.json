@@ -1,0 +1,175 @@
+{
+  "fixture": "body_array_reads_outer",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "scaled[1]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "scaled[2]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "scaled[3]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "scaled[4]",
+      "actual": 17.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "summed[1]",
+      "actual": 35.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "summed[2]",
+      "actual": 130.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "summed[3]",
+      "actual": 285.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "summed[4]",
+      "actual": 500.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "windowed[1]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "windowed[2]",
+      "actual": 7.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "windowed[3]",
+      "actual": 19.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "windowed[4]",
+      "actual": 41.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "contracted[1]",
+      "actual": 74.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "contracted[2]",
+      "actual": 134.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "contracted[3]",
+      "actual": 194.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "contracted[4]",
+      "actual": 254.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "two_levels[1]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "two_levels[2]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "two_levels[3]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "two_levels[4]",
+      "actual": 68.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "three_levels[1]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "three_levels[2]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "three_levels[3]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "three_levels[4]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "rebound[1]",
+      "actual": 11.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "rebound[2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "rebound[3]",
+      "actual": 19.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "rebound[4]",
+      "actual": 26.0
+    }
+  ]
+}

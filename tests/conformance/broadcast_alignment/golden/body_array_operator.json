@@ -1,0 +1,127 @@
+{
+  "fixture": "body_array_operator",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "named[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "named[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "named[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "named[4]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "positional[1]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "positional[2]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "positional[3]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "positional[4]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "held[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "held[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "held[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "held[4]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "bound[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "bound[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "bound[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "bound[4]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "over[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "over[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "over[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "over[4]",
+      "actual": 36.0
+    }
+  ]
+}

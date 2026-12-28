@@ -40,8 +40,7 @@ tree-walk compiler has in `unsupported_construct`.
 | `scalar_observed_cycle` | `E_TREEWALK_OBSERVED_CYCLE` | `observed_cycle` | `observed_cycle` |
 | `array_bool_and_or_contraction_in_derivative` | `E_TREEWALK_ARRAYOP_UNSUPPORTED_SEMIRING` | excluded | excluded |
 | `gather_with_too_many_subscripts` | `E_TREEWALK_INDEX_NDIM` | excluded | excluded (interpreter); excluded (native) |
-| `producer_operands_of_different_extent` | `E_TREEWALK_BROADCAST_SHAPE` | excluded | `E_TREEWALK_NESTED_BOX_MISMATCH` (interpreter); excluded (native) |
-| `contracted_range_makes_producer_axis_ambiguous` | `unevaluable_operator` | excluded | excluded |
+| `producer_operands_of_different_extent` | `array_shape_mismatch` | same | same |
 | `field_ic_reads_coordinate_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | excluded | `E_TREEWALK_MISSING_INITIAL_VALUE` |
 | `missing_initial_value` | `E_TREEWALK_MISSING_INITIAL_VALUE` | same | same |
 | `field_ic_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | `E_TREEWALK_MISSING_INITIAL_VALUE` | `E_TREEWALK_MISSING_INITIAL_VALUE` |
@@ -70,12 +69,9 @@ does instead; the runner holds the compiler to that. The entries are defects or
 missing codes to fix, not licensed differences. They are of three kinds:
 
 * **`"outcome": "evaluated"`: the document is evaluated.** Rust answers
-  `join_key_names_nothing` (the join clause is dropped),
-  `join_keys_of_different_types` (no pair matches) and
-  `contracted_range_makes_producer_axis_ambiguous` (the producer is read at the
-  output index). Its `interpreter` answers `gather_with_too_many_subscripts`
-  (the read is 0). Python `native` answers the ambiguous producer with another
-  number.
+  `join_key_names_nothing` (the join clause is dropped) and
+  `join_keys_of_different_types` (no pair matches). Its `interpreter` answers
+  `gather_with_too_many_subscripts` (the read is 0).
 * **`"outcome": "uncoded_failure"`: every assertion fails with neither a value
   nor a code.** The message that declines the document has no code, or the
   failure comes later from an unrelated check.

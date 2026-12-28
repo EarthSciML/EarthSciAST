@@ -1,0 +1,195 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "BodyArrayOperatorForeignSet",
+    "description": "An applied definition that gives an array over `z` in the body of a `faq` over `y` (esm-spec §4.3.4).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "y": {
+      "kind": "interval",
+      "size": 4
+    },
+    "z": {
+      "kind": "interval",
+      "size": 4
+    },
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "BodyArrayOperatorForeignSet": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        }
+      },
+      "operators": {
+        "tenfold": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "h"
+            ],
+            "ranges": {
+              "h": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                10,
+                {
+                  "op": "index",
+                  "args": [
+                    "b",
+                    "h"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                1,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                1,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "tenfold",
+                  "bindings": {}
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "g"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[2]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[3]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[4]",
+              "time": 0,
+              "expected": 0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

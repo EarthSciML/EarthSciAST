@@ -318,10 +318,7 @@
       "model": "ProducerOperandsOfDifferentExtent",
       "golden": null,
       "expected_fault": {
-        "code": "E_TREEWALK_BROADCAST_SHAPE",
-        "binding_codes": {
-          "rust": "E_TREEWALK_NESTED_BOX_MISMATCH"
-        },
+        "code": "array_shape_mismatch",
         "reason": "A cell's body adds an anonymous producer of three elements to an element of a four-element array: the producer cannot broadcast to the enclosing `faq` (esm-spec §4.3.4)."
       },
       "required": {
@@ -329,91 +326,16 @@
           "interpreter",
           "native"
         ],
-        "python": [],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
         "rust": [
-          "interpreter"
-        ]
-      },
-      "named_exclusions": [
-        {
-          "binding": "python",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "outcome": "uncoded_failure",
-          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the extents nor a code."
-        },
-        {
-          "binding": "rust",
-          "compilers": [
-            "native"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "The build declines the document as a refusal of this compiler that recommends the interpreter, which declines it too."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "jax"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "JAX refuses the expression during lowering because a 'faq' gives an array where one number is needed."
-        }
-      ]
-    },
-    {
-      "id": "contracted_range_makes_producer_axis_ambiguous",
-      "path": "invalid/contracted_range_makes_producer_axis_ambiguous.esm",
-      "model": "ContractedRangeMakesProducerAxisAmbiguous",
-      "golden": null,
-      "expected_fault": {
-        "code": "unevaluable_operator",
-        "reason": "A cell's body multiplies a producer over `lev` by `f[j]`, and both the output index `k` and the contracted index `j` range over `lev`: the document does not say which of the two selects the producer's element (esm-spec §4.3.4)."
-      },
-      "required": {
-        "julia": [
           "interpreter",
           "native"
-        ],
-        "python": [],
-        "rust": []
-      },
-      "named_exclusions": [
-        {
-          "binding": "python",
-          "compilers": [
-            "interpreter"
-          ],
-          "outcome": "uncoded_failure",
-          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the axis nor a code."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "native"
-          ],
-          "outcome": "evaluated",
-          "reason": "The document is evaluated, not declined: the producer is folded over its whole range."
-        },
-        {
-          "binding": "rust",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "outcome": "evaluated",
-          "reason": "The document is evaluated, not declined: the producer is read at the output index."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "jax"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "JAX refuses the expression during lowering because a 'faq' gives an array where one number is needed."
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "field_ic_reads_coordinate_over_empty_set",

@@ -1,0 +1,271 @@
+{
+  "fixture": "body_array_axes",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "turned[1,1]",
+      "actual": 12.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "turned[1,2]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "turned[1,3]",
+      "actual": 16.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "turned[2,1]",
+      "actual": 22.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "turned[2,2]",
+      "actual": 24.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "turned[2,3]",
+      "actual": 26.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "turned[3,1]",
+      "actual": 32.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "turned[3,2]",
+      "actual": 34.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "turned[3,3]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "turned[4,1]",
+      "actual": 42.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "turned[4,2]",
+      "actual": 44.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "turned[4,3]",
+      "actual": 46.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "subset[1,1]",
+      "actual": 111.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "subset[1,2]",
+      "actual": 212.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "subset[1,3]",
+      "actual": 313.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "subset[2,1]",
+      "actual": 121.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "subset[2,2]",
+      "actual": 222.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "subset[2,3]",
+      "actual": 323.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "subset[3,1]",
+      "actual": 131.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "subset[3,2]",
+      "actual": 232.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "subset[3,3]",
+      "actual": 333.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "subset[4,1]",
+      "actual": 141.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "subset[4,2]",
+      "actual": 242.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "subset[4,3]",
+      "actual": 343.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "first[1,1]",
+      "actual": 101.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "first[1,2]",
+      "actual": 102.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "first[1,3]",
+      "actual": 103.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "first[2,1]",
+      "actual": 201.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "first[2,2]",
+      "actual": 202.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "first[2,3]",
+      "actual": 203.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "first[3,1]",
+      "actual": 301.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
+      "variable": "first[3,2]",
+      "actual": 302.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 33,
+      "variable": "first[3,3]",
+      "actual": 303.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 34,
+      "variable": "first[4,1]",
+      "actual": 401.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 35,
+      "variable": "first[4,2]",
+      "actual": 402.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 36,
+      "variable": "first[4,3]",
+      "actual": 403.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 37,
+      "variable": "contracted[1]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 38,
+      "variable": "contracted[2]",
+      "actual": 132.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 39,
+      "variable": "contracted[3]",
+      "actual": 288.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 40,
+      "variable": "contracted[4]",
+      "actual": 504.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 41,
+      "variable": "same_set[1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 42,
+      "variable": "same_set[2]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 43,
+      "variable": "same_set[3]",
+      "actual": 60.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 44,
+      "variable": "same_set[4]",
+      "actual": 100.0
+    }
+  ]
+}

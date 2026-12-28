@@ -1,0 +1,199 @@
+{
+  "fixture": "body_array_same_axis",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "same_symbol[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "same_symbol[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "same_symbol[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "same_symbol[4]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "other_symbol[1]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "other_symbol[2]",
+      "actual": 18.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "other_symbol[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "other_symbol[4]",
+      "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "alone[1]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "alone[2]",
+      "actual": 20.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "alone[3]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "alone[4]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "kept[1]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "kept[2]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "kept[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "kept[4]",
+      "actual": 4.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "chosen[1]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "chosen[2]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "chosen[3]",
+      "actual": 30.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "chosen[4]",
+      "actual": 40.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "repeated[1]",
+      "actual": 29.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "repeated[2]",
+      "actual": 28.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "repeated[3]",
+      "actual": 27.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "repeated[4]",
+      "actual": 26.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "running[1]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "running[2]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "running[3]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "running[4]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "gathered[1]",
+      "actual": 39.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "gathered[2]",
+      "actual": 28.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "gathered[3]",
+      "actual": 17.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
+      "variable": "gathered[4]",
+      "actual": 6.0
+    }
+  ]
+}

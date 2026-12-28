@@ -2444,6 +2444,403 @@
           "native"
         ]
       }
+    },
+    {
+      "id": "body_array_same_axis",
+      "path": "fixtures/body_array_same_axis.esm",
+      "model": "BodyArraySameAxis",
+      "golden": "golden/body_array_same_axis.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free. `a[i] = i`, so every value is a product or sum of small integers.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_reads_outer",
+      "path": "fixtures/body_array_reads_outer.esm",
+      "model": "BodyArrayReadsOuter",
+      "golden": "golden/body_array_reads_outer.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free. `a[i] = i`, `m[i, j] = 10 * i + j`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_axes",
+      "path": "fixtures/body_array_axes.esm",
+      "model": "BodyArrayAxes",
+      "golden": "golden/body_array_axes.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4",
+        "positional"
+      ],
+      "note": "Authored here. State-free. `m[i, j] = 10 * i + j`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_positions",
+      "path": "fixtures/body_array_positions.esm",
+      "model": "BodyArrayPositions",
+      "golden": "golden/body_array_positions.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4",
+        "positional",
+        "shape-ops"
+      ],
+      "note": "Authored here. State-free. `a[i] = b[i] = i`.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_state",
+      "path": "fixtures/body_array_state.esm",
+      "model": "BodyArrayState",
+      "golden": "golden/body_array_state.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4",
+        "derivative"
+      ],
+      "note": "Authored here. The integrated forms; `body_array_same_axis` is the state-free companion.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The authored assertions require an integrated state. Lean scores the state-free companion in this tier."
+        }
+      ]
+    },
+    {
+      "id": "body_array_beside_recurrence",
+      "path": "fixtures/body_array_beside_recurrence.esm",
+      "model": "BodyArrayBesideRecurrence",
+      "golden": "golden/body_array_beside_recurrence.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4",
+        "recurrence"
+      ],
+      "note": "Authored here. State-free: the running sum 1, 3, 6, 10.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_operator",
+      "path": "fixtures/body_array_operator.esm",
+      "model": "BodyArrayOperator",
+      "golden": "golden/body_array_operator.json",
+      "tags": [
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4",
+        "operators"
+      ],
+      "note": "Authored here. State-free. A reference denotes its expansion, so each value is that of the same array written out.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_foreign_set",
+      "path": "fixtures/body_array_foreign_set.esm",
+      "model": "BodyArrayForeignSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The inner `faq` ranges over an index set that is not an output axis of the outer one (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_contracted_set",
+      "path": "fixtures/body_array_contracted_set.esm",
+      "model": "BodyArrayContractedSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The inner `faq` ranges over an index set that the outer one contracts (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_short",
+      "path": "fixtures/body_array_short.esm",
+      "model": "BodyArrayShort",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "Two elements do not fit four cells (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_more_axes",
+      "path": "fixtures/body_array_more_axes.esm",
+      "model": "BodyArrayMoreAxes",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The inner array has two axes and the cell one (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_operator_foreign_set",
+      "path": "fixtures/body_array_operator_foreign_set.esm",
+      "model": "BodyArrayOperatorForeignSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The definition's `faq` ranges over an index set that is not an output axis of the outer one (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "body_array_in_reduction",
+      "path": "fixtures/body_array_in_reduction.esm",
+      "model": "BodyArrayInReduction",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A `faq` without output indices has no axis for the inner array (esm-spec §4.3.4)."
+      },
+      "tags": [
+        "fault",
+        "nested-faq",
+        "esm-spec-4.3.1",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
     }
   ]
 }

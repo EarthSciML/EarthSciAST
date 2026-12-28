@@ -1,0 +1,31 @@
+{
+  "fixture": "body_array_beside_recurrence",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "total[1]",
+      "actual": 1.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "total[2]",
+      "actual": 3.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "total[3]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "total[4]",
+      "actual": 10.0
+    }
+  ]
+}

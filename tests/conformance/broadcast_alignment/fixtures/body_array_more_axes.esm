@@ -1,0 +1,145 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "BodyArrayMoreAxes",
+    "description": "An array of two axes in the body of a `faq` with one output index. A second axis of one element is an axis too (esm-spec §4.3.4).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "y": {
+      "kind": "interval",
+      "size": 4
+    },
+    "z": {
+      "kind": "interval",
+      "size": 4
+    },
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "BodyArrayMoreAxes": {
+      "variables": {
+        "a": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                1,
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h",
+                    1
+                  ],
+                  "ranges": {
+                    "h": [
+                      1,
+                      4
+                    ]
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "a",
+                      "h"
+                    ]
+                  }
+                },
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[2]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[3]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "w[4]",
+              "time": 0,
+              "expected": 0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
