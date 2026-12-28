@@ -41,7 +41,10 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
         ),
         (
             "read axes",
-            super::narrow_work_tests::mixing_doc(),
+            // Dropping a saves 38 * 11 * (11 - 1) = 4180 elements,
+            // just above the default 4096. Only the separate chain
+            // test needs enough cells to drop e from [c, e] as well.
+            super::narrow_work_tests::mixing_doc(38),
             0.5,
             2.0,
         ),
@@ -222,27 +225,24 @@ fn all_backend_on() -> PassSwitches {
 
 #[test]
 fn each_backend_pass_on_keeps_the_oracle_bits() {
-    // A pass off by default is checked switched on, alone and with the
-    // others.
+    // The combined configuration is identical for every pass.
+    let alone = backend_passes().map(|name| {
+        let switches = PassSwitches::new()
+            .all_off(PassLevel::Backend)
+            .with(name, true)
+            .expect("a pass");
+        (name, switches)
+    });
     let mut failed = Vec::new();
-    for name in backend_passes() {
+    for (name, switches) in alone.chain([("all backend passes", all_backend_on())]) {
         for (label, doc, lo, hi) in fixtures() {
-            for alone in [true, false] {
-                let run = std::panic::catch_unwind(|| {
-                    let mut compiled = compile(doc.clone());
-                    compiled.passes = if alone {
-                        PassSwitches::new()
-                            .all_off(PassLevel::Backend)
-                            .with(name, true)
-                            .expect("a pass")
-                    } else {
-                        all_backend_on()
-                    };
-                    harness(&compiled, lo, hi);
-                });
-                if run.is_err() {
-                    failed.push(format!("{name} on (alone: {alone}) on {label}"));
-                }
+            let run = std::panic::catch_unwind(|| {
+                let mut compiled = compile(doc);
+                compiled.passes = switches;
+                harness(&compiled, lo, hi);
+            });
+            if run.is_err() {
+                failed.push(format!("{name} on with {label}"));
             }
         }
     }
