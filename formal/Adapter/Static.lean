@@ -905,10 +905,26 @@ private def evalRequest (model : Model) (tests : Array Json) (request : Json) :
       scalar name cell
   return .str (toString result.toBits)
 
+/-- Parent assertions can read a child's parameters by dotted name. Keep the
+declarations intact for the usual parameter checks and overrides. Child
+equations stay out of the parent scope, so child observations remain unbound. -/
+private def withSubsystemParameters (component : Json) : Except String Json := do
+  let .ok children := component.getObjVal? "subsystems" | return component
+  let mut vars ← (← component.getObjVal? "variables").getObj?
+  for (childName, child) in (← children.getObj?).toArray do
+    for field in ["events", "subsystems"] do
+      if (child.getObjVal? field).isOk then unsupported s!"subsystem {childName} uses {field}"
+    for (name, decl) in (← (← child.getObjVal? "variables").getObj?).toArray do
+      if (decl.getObjValAs? String "type").toOption == some "parameter" then
+        let qualified := childName ++ "." ++ name
+        if vars.contains qualified then unsupported s!"ambiguous parameter {qualified}"
+        vars := vars.insert qualified decl
+  return .obj (((← component.getObj?).erase "subsystems").insert "variables" (.obj vars))
+
 private def evaluateRequests (doc : Json) (name : String) (requests : Json)
     (imports : Option ImportedScope := none) : Except String Json := do
   let component ← (← doc.getObjVal? "models").getObjVal? name
-  let model ← readModel doc component name imports
+  let model ← readModel doc (← withSubsystemParameters component) name imports
   let tests ← (← component.getObjVal? "tests").getArr?
   return .arr (← ((← requests.getArr?).mapM (evalRequest model tests)).run' [])
 
