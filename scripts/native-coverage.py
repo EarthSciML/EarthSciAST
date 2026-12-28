@@ -71,6 +71,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -930,8 +931,51 @@ def _self_test() -> list[str]:
     return fails
 
 
+def _test_julia_manifest() -> list[str]:
+    # Capture what each compiler receives, then stop before the ledger check.
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        # Keep a document after the fixture even if it becomes last under tests/.
+        (out / "model.esm").touch()
+        script = REPO_ROOT / "scripts/native-coverage-census.sh"
+        result = subprocess.run(
+            [
+                "bash", "-c", """
+                julia() {
+                    while [[ $# -gt 0 ]]; do
+                        case "$1" in
+                            --manifest) manifest="$2" ;;
+                            --compiler) compiler="$2" ;;
+                        esac
+                        shift
+                    done
+                    cp "$manifest" "$CAPTURE/$compiler.txt"
+                    return 1
+                }
+                export -f julia
+                export CAPTURE="$2"
+                bash "$1" --bindings julia --earthscimodels "$2" --out "$2"
+                """, "test", str(script), tmp,
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 1 or not (out / "corpus.txt").exists():
+            return [f"Julia manifest setup failed: {result.stderr}"]
+        expected = (out / "corpus.txt").read_text().splitlines()
+        slow = str(REPO_ROOT / "tests/conformance/scaling/fixtures/regrid/regrid_N1000.esm")
+        if slow not in expected:
+            return [f"missing regrid fixture in corpus: {slow}"]
+        expected.remove(slow)
+        expected.append(slow)
+        for compiler in ("native", "interpreter"):
+            manifest = out / f"{compiler}.txt"
+            if not manifest.exists() or manifest.read_text().splitlines() != expected:
+                return [f"Julia {compiler} must move only {slow} to the end of the corpus"]
+    return []
+
+
 def cmd_self_test(args) -> int:
-    fails = _self_test()
+    fails = _self_test() + _test_julia_manifest()
     for binding in BINDINGS:
         path = TIER_DIR / f"{binding}.json"
         try:
