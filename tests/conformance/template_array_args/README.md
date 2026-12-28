@@ -29,8 +29,10 @@ that element's argument as a scalar, at tolerance 0.
 | `written_out_application` | the `flatten_wire` fixture of that name: calls flattening writes out as their expansion, some elementwise and some not |
 | `parameter_named_as_loop` | the `flatten_wire` fixture of that name: parameters that have the name of a loop symbol, of a definition the body references, of the body itself and of the loop around the call. Each is the argument (§9.6.3 constraint 5) |
 | `array_call_beside_application`, `own_array_beside_parameter`, `array_call_spread_over_grid`, `array_faq_argument` | the `flatten_wire` fixtures of those names: calls whose value is an array, definitions that compute one, and an array-valued `faq` as an argument |
+| `union_axis_order` | the `flatten_wire` fixture of that name: the axis order of a result that declares no shape |
+| `interval_faq_beside_application` | array-valued `faq`s over inline intervals where they are legal beside applications: an operand, an array the definition's own body computes, and an argument of a parameter that nothing reads |
 
-Each fixture but `unread_param` and the `flatten_wire` ones is the template form of a document whose 1.x `fn` form
+Each fixture but `unread_param`, `interval_faq_beside_application` and the `flatten_wire` ones is the template form of a document whose 1.x `fn` form
 (`interp.linear`, …) gave the expected values. Every element of every
 application is asserted at `t = 0`. An observed declared without a shape is
 asserted through a shaped `<name>_out` that reads it element by element, since
@@ -73,6 +75,16 @@ value. Each binding refuses them with `array_shape_mismatch`: the array has no
 index sets to say which element a cell reads. A literal array in the definition's
 own body is no argument, and `declared_shape_cover` has it as a legal operand
 (`*_operand_of_definition`).
+
+`refused/interval_faq_*.esm` bind an array-valued `faq` with an output index over
+an inline interval. An interval names no index set, whatever it holds, so the
+array is anonymous like a literal one (esm-spec §4.3.4 rule 2, §9.6.11): over the
+whole extent of `lev` (`whole`), part of it (`part`) or a stepped range
+(`stepped`), beside an output index over an index set (`mixed`), inside a larger
+argument (`in_argument`), computed by the argument's own definition (`computed`)
+or in a definition's body (`passed_on`), in a call that flattening writes out
+(`written_out`), and in a time derivative (`tendency`) and an initial condition
+(`initial`).
 
 ## What is not here
 

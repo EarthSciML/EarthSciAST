@@ -72,7 +72,7 @@ function outputSymbols(node: ExpressionNode): string[] {
 }
 
 export const isReduction = (node: ExpressionNode): boolean =>
-  node.op === 'faq' && outputSymbols(node).length === 0
+  node.op === 'faq' && !(node as { output_idx?: unknown[] }).output_idx?.length
 
 /** A `faq`'s body and filter. */
 function reductionParts(node: ExpressionNode): Expression[] {
@@ -101,22 +101,49 @@ export function producerAxes(node: ExpressionNode): string[] | undefined {
 }
 
 /**
- * The binding `expr` of a reference with each array-valued `faq` on its value
- * path, itself or an operand of its elementwise operators, marked as an
- * argument's ({@link isArgumentArray}); `expr` itself when it has none. `memo`
- * holds the answers so far: bindings share their subtrees.
+ * Whether `node` is an array-valued `faq` with an output index over an inline
+ * interval (dense or stepped, whatever part of an index set it covers) or a
+ * singleton `1`, so that it does not name an index set for each axis (esm-spec
+ * §4.3.4 rule 2).
+ */
+function isIntervalProducer(node: ExpressionNode): boolean {
+  if (node.op !== 'faq' || isReduction(node)) return false
+  const outputs = (node as { output_idx?: unknown[] }).output_idx ?? []
+  return outputs.some((s) => typeof s !== 'string' || Array.isArray(rangesOf(node)[s]))
+}
+
+/**
+ * The binding `expr` of a reference with each array-valued `faq` in one of its
+ * value positions (itself, an operand of its elementwise operators, a subscript
+ * of an `index`, or the body or filter of a reduction) marked as an argument's
+ * ({@link isArgumentArray}); `expr` itself when it has none. `memo` holds the
+ * answers so far: bindings share their subtrees.
  */
 export function markArgumentArrays(expr: Expression, memo: Map<object, Expression>): Expression {
   const node = asNode(expr)
   if (node === undefined) return expr
-  if (producerAxes(node) !== undefined) return markArgumentArray(node)
-  if (!isElementwiseNode(node)) return expr
+  if (node.op === 'faq' && !isReduction(node)) return markArgumentArray(node)
+  if (node.op !== 'faq' && node.op !== 'index' && !isElementwiseNode(node)) return expr
   const known = memo.get(node)
   if (known !== undefined) return known
-  const args = argsOf(node).map((a) => markArgumentArrays(a, memo))
-  const marked = args.every((a, i) => a === argsOf(node)[i])
+  const read = node as { args?: Expression[]; expr?: Expression; filter?: Expression }
+  const parts: typeof read = {}
+  if (node.op === 'faq') {
+    for (const key of ['expr', 'filter'] as const) {
+      if (read[key] !== undefined) parts[key] = markArgumentArrays(read[key], memo)
+    }
+  } else {
+    parts.args = argsOf(node).map((a, i) =>
+      node.op === 'index' && i === 0 ? a : markArgumentArrays(a, memo),
+    )
+  }
+  const unchanged =
+    parts.expr === read.expr &&
+    parts.filter === read.filter &&
+    (parts.args ?? []).every((a, i) => a === argsOf(node)[i])
+  const marked = unchanged
     ? expr
-    : carryTemplateOrigin(node, { ...node, args } as ExpressionNode)
+    : carryTemplateOrigin(node, { ...node, ...parts } as ExpressionNode)
   memo.set(node, marked)
   return marked
 }
@@ -139,7 +166,8 @@ function context(bound: ReadonlySet<string>, depth: number): string {
  * 1 the latter counts as applied only when an argument put it there: one the
  * body computes itself, over an array it reads whole, does not. `onAnonymous` is called for an
  * anonymous array (a `const` array literal, a `reshape` result) in a value
- * position inside an application. An `index` base and every operand an op
+ * position inside an application, and for a `faq` over an inline interval
+ * ({@link isIntervalProducer}) that an argument put there. An `index` base and every operand an op
  * consumes whole are array positions, not visited.
  */
 function visit(
@@ -165,6 +193,8 @@ function visit(
   const produced = producerAxes(node)
   if (produced !== undefined) {
     onRead({ operand: produced, applied: here === 2 || (here === 1 && isArgumentArray(node)) })
+  } else if (isIntervalProducer(node)) {
+    if (here > 0 && isArgumentArray(node)) onAnonymous(node)
   } else if (node.op === 'index') {
     if (here > 0)
       for (const a of argsOf(node).slice(1)) visit(a, onRead, onAnonymous, bound, 2, seen)

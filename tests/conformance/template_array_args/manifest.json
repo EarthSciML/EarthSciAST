@@ -478,6 +478,60 @@
    "named_exclusions": []
   },
   {
+   "id": "union_axis_order",
+   "path": "../flatten_wire/fixtures/union_axis_order.esm",
+   "model": "M",
+   "golden": "golden/union_axis_order.json",
+   "tags": [
+    "expression_templates",
+    "elementwise_application",
+    "faq"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "interval_faq_beside_application",
+   "path": "fixtures/interval_faq_beside_application.esm",
+   "model": "M",
+   "golden": "golden/interval_faq_beside_application.json",
+   "tags": [
+    "expression_templates",
+    "elementwise_application",
+    "faq"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "literal_argument_definition",
    "path": "refused/literal_argument_definition.esm",
    "model": "DefinitionLiteralArgument",
@@ -521,6 +575,347 @@
     "fault",
     "array-level",
     "issue-1184"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "singleton_faq",
+   "path": "refused/singleton_faq.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "A `faq` with only a singleton output axis passed to a scalar-role parameter."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_whole",
+   "path": "refused/interval_faq_whole.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over the interval `[1, 3]`, the extent of `lev`, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_part",
+   "path": "refused/interval_faq_part.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over `[1, 2]`, part of `lev`, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_stepped",
+   "path": "refused/interval_faq_stepped.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over the stepped range `[1, 2, 3]`, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_mixed",
+   "path": "refused/interval_faq_mixed.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` with one output index over the index set `lev` and one over the interval `[1, 2]`, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_in_argument",
+   "path": "refused/interval_faq_in_argument.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval inside a larger argument given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_computed",
+   "path": "refused/interval_faq_computed.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval that the argument's own definition computes, `half(listed(x))`, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_passed_on",
+   "path": "refused/interval_faq_passed_on.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval that a definition's body passes on to another definition given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_written_out",
+   "path": "refused/interval_faq_written_out.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_tendency",
+   "path": "refused/interval_faq_tendency.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval in the right-hand side of a time derivative, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
+   ],
+   "note": "Every required compiler of every executing binding must decline the document.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   }
+  },
+  {
+   "id": "interval_faq_initial",
+   "path": "refused/interval_faq_initial.esm",
+   "model": "M",
+   "golden": null,
+   "expected_fault": {
+    "code": "array_shape_mismatch",
+    "reason": "An array-valued `faq` over an interval in a field initial condition, given to a definition that reads its parameter as a value (esm-spec \u00a79.6.11)."
+   },
+   "tags": [
+    "fault",
+    "elementwise_application",
+    "faq"
    ],
    "note": "Every required compiler of every executing binding must decline the document.",
    "required": {

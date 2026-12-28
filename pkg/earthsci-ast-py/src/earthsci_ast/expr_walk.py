@@ -240,7 +240,7 @@ def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
 
 def is_reduction(node: ExprNode) -> bool:
     """Whether ``node`` is a ``faq`` with no output index."""
-    return node.op == "faq" and not any(isinstance(s, str) for s in (node.output_idx or []))
+    return node.op == "faq" and not node.output_idx
 
 
 def faq_axes(node: ExprNode) -> list[str] | None:
@@ -260,6 +260,20 @@ def faq_output_axes(output_idx: Any, ranges: Any) -> list[str] | None:
             return None
         axes.append(spec["from"])
     return axes
+
+
+def is_anonymous_array(node: ExprNode) -> bool:
+    """Whether ``node`` is an array with no index sets, or not one for each axis: a
+    ``const`` array literal, a ``reshape`` result, or an array-valued ``faq`` with
+    an output index over an inline interval (dense or stepped, whatever part of an
+    index set it covers) or a singleton ``1`` (esm-spec §4.3.4 rule 2)."""
+    if node.op == "faq":
+        ranges = node.ranges or {}
+        return not is_reduction(node) and any(
+            not isinstance(s, str) or isinstance(ranges.get(s), (list, tuple))
+            for s in node.output_idx or []
+        )
+    return node.op == "reshape" or (node.op == "const" and isinstance(node.value, list))
 
 
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:

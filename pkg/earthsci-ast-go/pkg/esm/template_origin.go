@@ -25,7 +25,8 @@ const templateOriginKey = "__esm_template_origin"
 const templateArgumentKey = "__esm_template_argument"
 
 // markArgumentArrays is the binding arg of a reference with each array-valued
-// `faq` on its value path, itself or an operand of its elementwise operators,
+// `faq` in one of its value positions (itself, an operand of its elementwise
+// operators, a subscript of an `index`, or the body or filter of a reduction)
 // marked as an argument's. changed is false when arg has none. memo holds the
 // answers so far: bindings share their subtrees.
 func markArgumentArrays(arg any, memo expandMemo) (marked any, changed bool) {
@@ -40,7 +41,16 @@ func markArgumentArrays(arg any, memo expandMemo) (marked any, changed bool) {
 	defer func() { memo[key] = expandMemoEntry{in: node, out: marked, changed: changed} }()
 	op, _ := node["op"].(string)
 	if outputs, _ := node["output_idx"].([]any); op == "faq" && isReduction(ExprNode{Op: op, OutputIdx: outputs}) {
-		return arg, false
+		out := cloneMapAny(node)
+		for _, part := range []string{"expr", "filter"} {
+			if m, ch := markArgumentArrays(node[part], memo); ch {
+				out[part], changed = m, true
+			}
+		}
+		if !changed {
+			return arg, false
+		}
+		return out, true
 	}
 	if op == "faq" {
 		out := cloneMapAny(node)
@@ -52,11 +62,14 @@ func markArgumentArrays(arg any, memo expandMemo) (marked any, changed bool) {
 		fn = &name
 	}
 	args, _ := node["args"].([]any)
-	if !isElementwiseNode(ExprNode{Op: op, Fn: fn}) || len(args) == 0 {
+	if op != "index" && !isElementwiseNode(ExprNode{Op: op, Fn: fn}) || len(args) == 0 {
 		return arg, false
 	}
 	operands := slices.Clone(args)
 	for i, a := range args {
+		if op == "index" && i == 0 {
+			continue
+		}
 		if m, ch := markArgumentArrays(a, memo); ch {
 			operands[i], changed = m, true
 		}

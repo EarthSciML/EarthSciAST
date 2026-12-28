@@ -153,6 +153,20 @@ def test_an_anonymous_array_argument_is_refused():
         esm_problem(doc, (0.0, 1.0), compiler="interpreter")
 
 
+REFUSED = sorted((COUPLED.parent / "refused").glob("interval_faq_*.esm"))
+REFUSED.append(COUPLED.parent / "refused" / "singleton_faq.esm")
+
+
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+@pytest.mark.parametrize("path", REFUSED, ids=lambda p: p.stem)
+def test_an_anonymous_faq_argument_is_refused_with_the_remedy(path, compiler):
+    with pytest.raises(
+        ElementwiseLiftError,
+        match="array_shape_mismatch: '.*over an inline interval.*over a declared index set",
+    ):
+        esm_problem(str(path), (0.0, 1.0), compiler=compiler)
+
+
 _SQUARE_A = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]
 _SQUARE_B = [[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]]
 

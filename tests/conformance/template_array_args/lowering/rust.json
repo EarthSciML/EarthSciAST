@@ -198,6 +198,34 @@
         ]
       }
     ],
+    "interval_faq_beside_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 5
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 2,
+            "kept_reach": 12,
+            "shared_constants": 6
+          },
+          "rules": [
+            "observed M.alone: const, taped",
+            "observed M.c: const, taped",
+            "observed M.next_to: const, taped",
+            "observed M.own: const, taped",
+            "observed M.unread: const, taped",
+            "observed M.x: const, taped",
+            "state derivative D(M.s): continuous, taped"
+          ]
+        },
+        "tests": [
+          "interval_faq_beside_application_t0"
+        ]
+      }
+    ],
     "lin1d_composite": [
       {
         "lowering": {
@@ -426,6 +454,81 @@
         },
         "tests": [
           "template_array_args_searchsorted_array_t0"
+        ]
+      }
+    ],
+    "union_axis_order": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 37
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 22,
+            "kept_reach": 96,
+            "shared_constants": 40,
+            "state_layout": 1
+          },
+          "rules": [
+            "observed M.beside: const, taped",
+            "observed M.beside_out: const, taped",
+            "observed M.beside_square: const, taped",
+            "observed M.beside_square_out: const, taped",
+            "observed M.c: const, taped",
+            "observed M.e: const, taped",
+            "observed M.first_second: const, taped",
+            "observed M.first_second_out: const, taped",
+            "observed M.first_second_square: const, taped",
+            "observed M.first_second_square_out: const, taped",
+            "observed M.free_name_last: const, taped",
+            "observed M.free_name_last_out: const, taped",
+            "observed M.free_name_last_square: const, taped",
+            "observed M.free_name_last_square_out: const, taped",
+            "observed M.in_a_reduction: const, taped",
+            "observed M.in_a_reduction_out: const, taped",
+            "observed M.in_a_reduction_square: const, taped",
+            "observed M.in_a_reduction_square_out: const, taped",
+            "observed M.inside_an_argument: const, taped",
+            "observed M.inside_an_argument_out: const, taped",
+            "observed M.inside_an_argument_square: const, taped",
+            "observed M.inside_an_argument_square_out: const, taped",
+            "observed M.nested: const, taped",
+            "observed M.nested_out: const, taped",
+            "observed M.nested_square: const, taped",
+            "observed M.nested_square_out: const, taped",
+            "observed M.own_array_first: const, taped",
+            "observed M.own_array_first_out: const, taped",
+            "observed M.own_array_first_square: const, taped",
+            "observed M.own_array_first_square_out: const, taped",
+            "observed M.plain: const, taped",
+            "observed M.plain_out: const, taped",
+            "observed M.plain_square: const, taped",
+            "observed M.plain_square_out: const, taped",
+            "observed M.read_again: const, taped",
+            "observed M.read_again_out: const, taped",
+            "observed M.read_again_square: const, taped",
+            "observed M.read_again_square_out: const, taped",
+            "observed M.second_first: const, taped",
+            "observed M.second_first_out: const, taped",
+            "observed M.second_first_square: const, taped",
+            "observed M.second_first_square_out: const, taped",
+            "observed M.two_arrays: const, taped",
+            "observed M.two_arrays_out: const, taped",
+            "observed M.two_arrays_square: const, taped",
+            "observed M.two_arrays_square_out: const, taped",
+            "observed M.x: const, taped",
+            "observed Spread.c: const, taped",
+            "observed Spread.x: const, taped",
+            "observed SpreadSquare.e: const, taped",
+            "observed SpreadSquare.x: const, taped",
+            "state derivative D(Spread.spread): continuous, taped",
+            "state derivative D(SpreadSquare.spread_square): continuous, taped"
+          ]
+        },
+        "tests": [
+          "union_axis_order_t0"
         ]
       }
     ],

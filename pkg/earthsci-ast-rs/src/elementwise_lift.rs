@@ -122,10 +122,10 @@ type Spans = indexmap::IndexSet<Vec<String>>;
 
 /// What a definition's body reads in value positions, each once: a name it does not
 /// bind (a parameter included), or the index sets of an array-valued `faq` it
-/// computes, as the body names them. Parameters come first and other names next,
-/// each in name order, and then the computed arrays in the order the body has
-/// them; a result that declares no shape takes its axes in this order. The flag is
-/// [`walk`]'s: whether the read makes an application elementwise by itself.
+/// computes, as the body names them. They are in the order the body reads them: a
+/// result that declares no shape takes its axes in order of first appearance
+/// (esm-spec §4.3.4). The flag is [`walk`]'s: whether the read makes an
+/// application elementwise by itself.
 type BodyReads = indexmap::IndexSet<(ValueOperand, bool)>;
 
 /// A definition's parameters and typed body.
@@ -167,11 +167,24 @@ fn reduction_bound(node: &ExpressionNode, bound: &BTreeSet<String>) -> BTreeSet<
     inner
 }
 
-/// A `const` array literal or a `reshape` result: an array with no index
-/// sets.
+/// The `output_idx` entry of an axis of one element that no symbol names.
+const SINGLETON: &str = "1";
+
+/// An array with no index sets, or not one for each axis: a `const` array
+/// literal, a `reshape` result, or an array-valued `faq` with an output index
+/// over an inline interval (dense or stepped, whatever part of an index set it
+/// covers) or a singleton `1` (esm-spec §4.3.4 rule 2).
 fn is_anonymous_array(node: &ExpressionNode) -> bool {
     node.op == "reshape"
         || (node.op == "const" && node.value.as_ref().is_some_and(crate::ConstValue::is_array))
+        || (crate::faq::is_faq_op(&node.op)
+            && node.output_idx.iter().flatten().any(|symbol| {
+                symbol == SINGLETON
+                    || matches!(
+                        node.ranges.as_ref().and_then(|r| r.get(symbol)),
+                        Some(RangeSpec::Interval(_) | RangeSpec::Strided(_))
+                    )
+            }))
 }
 
 /// Per leading axis, the extents other than 1 that the arrays without named axes
@@ -290,11 +303,6 @@ impl<'r> EwContext<'r> {
                     out.insert((operand, applied));
                 },
             );
-            // Stable, so the computed arrays keep their order.
-            out.sort_by_key(|(operand, _)| match operand {
-                ValueOperand::Variable(n) => (u8::from(!t.0.contains(n)), n.clone()),
-                ValueOperand::NamedAxes(_) => (2, String::new()),
-            });
         }
         let out = Rc::new(out);
         self.body_reads.insert(name.to_string(), Rc::clone(&out));
@@ -1107,10 +1115,10 @@ fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(ValueOperand, bool)> {
     out
 }
 
-/// The operator of an anonymous array (a `const` array literal, a `reshape`
-/// result) that `e` binds, itself or in a definition it references, to a
-/// parameter read as a value. With `argument`, `e` is such a binding, and an
-/// anonymous array on its value path counts too, also one a definition computes.
+/// The operator of an anonymous array ([`is_anonymous_array`]) that `e` binds,
+/// itself or in a definition it references, to a parameter read as a value. With
+/// `argument`, `e` is such a binding, and an anonymous array on its value path
+/// counts too, also one a definition computes.
 /// `applied` where `e` is in a definition's body or a binding, whose value
 /// positions are those [`walk`] visits `inside`. Each body is read once.
 fn anonymous_argument(
@@ -1168,8 +1176,8 @@ fn anonymous_argument(
 
 /// `array_shape_mismatch` when a reference in `rhs` reads an anonymous array
 /// in a value position: it has no index sets, so nothing says which element
-/// each cell reads (esm-spec §9.6.11). A literal of the definition's own body
-/// is not an argument.
+/// each cell reads (esm-spec §9.6.11). An anonymous array of the definition's own
+/// body is not an argument.
 fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> Result<(), String> {
     let found = anonymous_argument(ctx, rhs, false, false, &mut HashSet::new());
     let Some(op) = found else {
@@ -1179,11 +1187,19 @@ fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> R
         Expr::Variable(n) => n.clone(),
         other => other.to_string(),
     };
+    let (array, instead) = match op.as_str() {
+        "faq" => (
+            "a `faq` with an output index over an inline interval or a singleton axis",
+            "; range each output index of the `faq` over a declared index set \
+             ({\"from\": <index set>})",
+        ),
+        op => (&*format!("a `{op}` node"), ""),
+    };
     Err(format!(
         "array_shape_mismatch: '{lhs}': a template application reads an anonymous array \
-         (a `{op}` node) where its body reads a scalar; an array argument of an elementwise \
+         ({array}) where its body reads a scalar; an array argument of an elementwise \
          application must be declared over index sets, so each cell knows which element it \
-         reads (esm-spec §9.6.11)"
+         reads (esm-spec §9.6.11){instead}"
     ))
 }
 
@@ -1277,9 +1293,9 @@ pub(crate) struct LiftPlan {
 /// declared without a `shape` has no one shape (its definition reads itself
 /// through a cycle of definitions, or another equation also defines it), when
 /// the index sets a right-hand side is lifted over name one index set twice,
-/// and when a reference of any equation reads an anonymous array (a `const`
-/// array literal, a `reshape` result) in a value position, which has no index
-/// sets to align by.
+/// and when a reference of any equation reads an anonymous array
+/// ([`is_anonymous_array`]) in a value position, which has no index sets to
+/// align by.
 fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftPlan, String> {
     let mut shapes: HashMap<String, Vec<String>> = model
         .variables
