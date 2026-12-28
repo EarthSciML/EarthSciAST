@@ -545,7 +545,7 @@ def readModel (doc component : Json) (modelName : String)
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
-  for field in ["events", "subsystems"] ++ importFields do
+  for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
   let (importedTemplates, importedBodies) := imports.getD ([], [])
   let templates := (← templateScope component) ++ importedTemplates
@@ -558,7 +558,16 @@ def readModel (doc component : Json) (modelName : String)
   let sizes := axes.map fun (name, size, _) => (name, size)
   let intervalAxes := axes.filterMap fun (name, _, isInterval) => if isInterval then some name else none
   let indexBindings ← Templates.raggedSetBindings sets
-  let vars ← (← component.getObjVal? "variables").getObj?
+  let mut vars := (← (← component.getObjVal? "variables").getObj?)
+  -- A parent can read a subsystem parameter by its dotted name. Keep child
+  -- observations out of scope: their equations need their own lexical scope.
+  if let .ok children := component.getObjVal? "subsystems" then
+    for (child, subsystem) in (← children.getObj?).toArray do
+      if (subsystem.getObjVal? "events").isOk then unsupported s!"{child} uses events"
+      if let .ok declarations := subsystem.getObjVal? "variables" then
+        for (name, decl) in (← declarations.getObj?).toArray do
+          if (decl.getObjValAs? String "type").toOption == some "parameter" then
+            vars := vars.insert s!"{child}.{name}" decl
   let mut parameters := []
   let mut shapes := []
   let mut float32 := []
