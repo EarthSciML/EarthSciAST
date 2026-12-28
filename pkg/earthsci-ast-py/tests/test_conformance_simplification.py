@@ -19,6 +19,7 @@ import math
 import random
 import struct
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -489,6 +490,22 @@ def test_lift_skips_gathers_of_states_without_stencils(outside):
     else:
         with pytest.raises(Exception, match="Variable 'op.j' referenced in equation"):
             esm.load_string(json.dumps(doc))
+
+
+def test_typed_equality_walks_distinct_shared_dags_once():
+    tree = simplification._TypedTree()
+    depth = 10
+
+    def squared_branch():
+        expr = "p"
+        for _ in range(depth):
+            expr = tree.make("*", [expr, expr])
+        return expr
+
+    left, right = squared_branch(), squared_branch()
+    with patch.object(simplification, "fields", wraps=simplification.fields) as fields:
+        assert tree.equal(left, right)
+        assert fields.call_count == depth
 
 
 def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):

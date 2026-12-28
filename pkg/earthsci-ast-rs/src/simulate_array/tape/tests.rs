@@ -2939,6 +2939,8 @@ fn ab_small_boxes_run_in_their_own_executor() {
         super::exec::take_short_groups()
     };
     for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
+        // With a varying row, no separate exp group can satisfy the assertion.
+        assert!(run(ni, nj, json!("i")) > 0, "[{ni}, {nj}] is a small box");
         assert!(run(ni, nj, json!(2)) > 0, "[{ni}, {nj}] is a small box");
     }
     assert_eq!(run(70, 80, json!("i")), 0, "[70, 80] is a large box");
