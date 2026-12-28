@@ -882,3 +882,15 @@ end
     end
     @test literal_sites == 0
 end
+
+@testset "Arithmetic nodes reuse the enclosing loop scope" begin
+    E = EarthSciAST
+    walk = E._LandingWalk(E._CapturedArguments(Dict()), "f", Dict{String, String}(), E._Landing())
+    x = Dict{String, Any}("op" => "+", "args" => Any[1, 2])
+    scope = Set{String}()
+    around = E._Around()
+    visit() = EarthSciAST._land!(walk, x, scope, scope, around)
+    visit()
+    # Julia 1.13 allocates 944 bytes here, or 1712 with the empty loop sets.
+    @test (@allocated visit()) < 1400
+end
