@@ -959,16 +959,17 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    // Checked packing returns the fault before execution or device upload.
-    let check_fault = |result: Result<(), CompileRhsError>| {
-        match result {
-            Err(CompileRhsError::Runtime(message)) => assert_eq!(message, want),
-            other => panic!("expected a missing forcing runtime error, got {other:?}"),
-        }
-        assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
+    // Checked packing rejects missing forcing before execution or upload.
+    let Err(CompileRhsError::Runtime(fault)) = program.eval(&u, &param_vec, 0.0) else {
+        panic!("expected a forcing fault during evaluation");
     };
-    check_fault(program.eval(&u, &param_vec, 0.0).map(|_| ()));
-    check_fault(program.on_device(&u, &param_vec).map(|_| ()));
+    assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
+    let Err(CompileRhsError::Runtime(fault)) = program.on_device(&u, &param_vec) else {
+        panic!("expected a forcing fault during upload");
+    };
+    assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
