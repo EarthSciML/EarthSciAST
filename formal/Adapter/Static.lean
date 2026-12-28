@@ -206,6 +206,33 @@ private partial def appliedNames : Json → List String
     else nested
   | _ => []
 
+/-- `json` with each operator call `{op: N, args}` of one of `definitions` written
+as the `apply_operator` reference it stands for (esm-spec §9.6.1), its operands
+bound to the parameters in order. A call with another number of operands is kept,
+and refused where it is evaluated. -/
+private partial def resolveCalls (definitions : List (String × Json)) : Json → Json
+  | .arr items => .arr (items.map (resolveCalls definitions))
+  | node@(.obj fields) =>
+    let resolved := Json.mkObj <| fields.toArray.toList.map fun (key, value) =>
+      (key, resolveCalls definitions value)
+    let reference : Option Json := do
+      let name ← (node.getObjValAs? String "op").toOption
+      let params ← ((← definitions.lookup name).getObjValAs? (List String) "params").toOption
+      let args ← (resolved.getObjVal? "args" >>= (·.getArr?)).toOption
+      guard (params.length == args.size && fields.toArray.all fun (key, _) => ["op", "args"].contains key)
+      return Json.mkObj [("op", "apply_operator"), ("args", .arr #[]), ("name", .str name),
+        ("bindings", Json.mkObj (params.zip args.toList))]
+    reference.getD resolved
+  | value => value
+
+/-- `owner` with the calls of `definitions` resolved in its equations and in the
+bodies of its own definitions. -/
+private def resolveOwnCalls (definitions : List (String × Json)) (owner : Json) : Json :=
+  ["equations", "operators", "expression_templates"].foldl (init := owner) fun owner field =>
+    match owner.getObjVal? field with
+    | .ok value => owner.setObjVal! field (resolveCalls definitions value)
+    | .error _ => owner
+
 private abbrev ImportedScope := TemplateScope × List (String × Json)
 
 /-- The definitions of the libraries a component imports. A library body may
@@ -214,6 +241,7 @@ the names each import admits, and naming another one is refused. -/
 private def importedScope (dir : System.FilePath) (component : Json) :
     ExceptT String IO ImportedScope := do
   let locals ← liftExcept (Templates.definitionEntries component)
+  let locals := locals.map fun (name, entry) => (name, resolveCalls locals entry)
   let mut admitted := locals.map Prod.fst
   let mut imported : List (String × Json) := []
   for (library, only) in ← Templates.importedLibraries dir component do
@@ -221,6 +249,7 @@ private def importedScope (dir : System.FilePath) (component : Json) :
       if (library.getObjVal? field).isOk then
         liftExcept (unsupported "an imported library that imports another")
     let entries ← liftExcept (Templates.definitionEntries library)
+    let entries := entries.map fun (name, entry) => (name, resolveCalls entries entry)
     let selected := only.getD (entries.map Prod.fst)
     admitted := selected ++ admitted
     -- Carry private helpers for expansion, without admitting them at call sites.
@@ -239,11 +268,11 @@ private def importedScope (dir : System.FilePath) (component : Json) :
         unless prior == entry do throw s!"operator_import_name_conflict: {name}"
       else
         imported := (name, entry) :: imported
-  for name in appliedNames (component.getObjValD "equations") do
+  for name in appliedNames (resolveCalls (locals ++ imported) (component.getObjValD "equations")) do
     unless admitted.contains name do
       liftExcept (unsupported s!"operator {name} is not defined or imported")
   let library := Json.mkObj [("operators", Json.mkObj imported)]
-  return (← liftExcept (templateScope library), templateBodies library)
+  return ⟨← liftExcept (templateScope library), imported⟩
 
 /-- A definition as authored, with its template references expanded (§9.6.4). -/
 private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (expression : Json) :
@@ -601,9 +630,10 @@ def readModel (doc component : Json) (modelName : String)
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
   for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
-  let (importedTemplates, importedBodies) := imports.getD ([], [])
+  let (importedTemplates, imported) := imports.getD ([], [])
+  let component := resolveOwnCalls ((← Templates.definitionEntries component) ++ imported) component
   let templates := (← templateScope component) ++ importedTemplates
-  let bodies := templateBodies component ++ importedBodies
+  let bodies := templateBodies component ++ imported.map fun (name, entry) => (name, entry.getObjValD "body")
   let domain := doc.getObjValD "domain"
   if isFloat32 domain then refuseFloat32 "domain.element_type"
   let independent := (domain.getObjValAs? String "independent_variable").toOption.getD "t"

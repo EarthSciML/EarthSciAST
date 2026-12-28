@@ -2769,7 +2769,7 @@ fn lift_equation(
             .cloned()
             .unwrap_or_else(|| Value::Object(ranges.clone()));
         let own = own_loops.iter().map(|l| json!(l)).collect();
-        let idx = (table.place(&key, q.iter().map(|l| json!(l)), own)).map_err(&unsupported)?;
+        let idx = (table.place(&key, q.iter().map(|l| json!(l)), own)).map_err(unsupported)?;
         let cell = index_of(json!(target), idx.clone());
         let new_lhs = json!({
             "op": "faq", "args": [], "output_idx": idx, "ranges": rhs_ranges,

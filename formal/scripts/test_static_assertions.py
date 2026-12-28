@@ -108,6 +108,43 @@ class StaticAssertions(unittest.TestCase):
             second["f"] = identity
             self.assertEqual(json.loads(evaluate().stdout), [str(2**62)])
 
+    def test_operator_calls_by_name(self):
+        """`{op: N, args}` binds the operands to the parameters of `N` in order (esm-spec §9.6.1)."""
+
+        def call(name, *args):
+            return {"op": name, "args": list(args)}
+
+        library = {
+            "minus": {"params": ["a", "b"], "body": call("-", "a", "b")},
+            "swapped": {"params": ["a", "b"], "body": call("minus", "b", "a")},
+        }
+        model = {
+            "operator_imports": [{"ref": "lib.esm", "only": ["swapped"]}],
+            "operators": {"nested": {"params": ["x"], "body": call("swapped", "x", 5)}},
+            "variables": {"result": {"type": "unknown"}},
+            "equations": [{"lhs": "result"}],
+            "tests": [{"id": "probe", "assertions": [{"variable": "result", "time": 0}]}],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "model.esm"
+            (Path(d) / "lib.esm").write_text(json.dumps({"operators": library}))
+
+            def evaluate(rhs):
+                model["equations"][0]["rhs"] = rhs
+                path.write_text(json.dumps({"models": {"M": model}}))
+                return subprocess.run(
+                    [BINARY, "static-assertions", path, "M"],
+                    input=json.dumps([{"test_id": "probe", "assertion_idx": 1}]),
+                    capture_output=True,
+                    text=True,
+                )
+
+            two = [str(0x4000000000000000)]  # 5 - 3
+            self.assertEqual(json.loads(evaluate(call("swapped", 3, 5)).stdout), two)
+            self.assertEqual(json.loads(evaluate(call("nested", 3)).stdout), two)
+            self.assertIn("minus is not defined or imported", evaluate(call("minus", 5, 3)).stderr)
+            self.assertIn("unsupported", evaluate(call("swapped", 3)).stderr)
+
     def test_override_resolution_and_unsupported_scalar_features(self):
         parameter = {"type": "parameter", "default": 90}
         test = {
