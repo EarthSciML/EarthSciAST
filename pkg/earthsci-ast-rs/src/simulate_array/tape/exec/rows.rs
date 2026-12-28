@@ -397,7 +397,11 @@ pub(super) struct RowSweep {
     /// The register of each frame axis's coordinate (1-based, as the scalar
     /// sweep writes its coordinate slots).
     coord_regs: SmallVec<[u16; 4]>,
-    result: u16,
+    /// Per body of the sweep ([`SweepSpec::bodies`]): its operations and the
+    /// register of its result. A recurrence group has one per member, and its
+    /// member axis, the frame's last, is always walked serially: each row
+    /// runs one member's body over the other axes' lanes.
+    bodies: Vec<(std::ops::Range<usize>, u16)>,
     /// The sweep's publish rounding.
     publish: Precision,
     /// Branch nesting depth.
@@ -918,22 +922,6 @@ fn decode(
             body_offs.insert(slot_off[s as usize]);
         }
     }
-    let mut last_read: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut array_reads = Vec::new();
-    for pc in body.clone() {
-        prog.instrs[pc].for_each_read(&tables, |s| {
-            let slot = &prog.tables.slots[s as usize];
-            let off = slot_off[s as usize];
-            if slot.scalar {
-                last_read.insert(off, pc);
-            } else {
-                array_reads.push((off..off + slot.elems(), pc));
-            }
-        });
-    }
-    if let Operand::Slot(s) = sw.result {
-        last_read.insert(slot_off[s as usize], body.end);
-    }
     let active = crate::precision::active();
     let mut d = Decoder {
         prog,
@@ -954,8 +942,8 @@ fn decode(
         depth: 0,
         max_depth: 0,
         seg: Builder::default(),
-        last_read,
-        array_reads,
+        last_read: FxHashMap::default(),
+        array_reads: Vec::new(),
     };
     let mut coord_regs = SmallVec::new();
     for &c in &sw.coords {
@@ -963,9 +951,34 @@ fn decode(
         d.bind.insert(slot_off[c as usize], Bind::Reg(r));
         coord_regs.push(r);
     }
-    d.walk(body.start, body.end)?;
-    d.flush()?;
-    let result = d.operand(&sw.result)?;
+    let coord_bind = d.bind.clone();
+    let mut bodies = Vec::with_capacity(sw.bodies.len());
+    for b in 0..sw.bodies.len() {
+        let (at, result) = sw.body(b);
+        let (lo, hi) = (body.start + at.start, body.start + at.end);
+        d.bind.clone_from(&coord_bind);
+        d.last_read.clear();
+        d.array_reads.clear();
+        for pc in lo..hi {
+            prog.instrs[pc].for_each_read(&tables, |s| {
+                let slot = &prog.tables.slots[s as usize];
+                let off = slot_off[s as usize];
+                if slot.scalar {
+                    d.last_read.insert(off, pc);
+                } else {
+                    d.array_reads.push((off..off + slot.elems(), pc));
+                }
+            });
+        }
+        if let Operand::Slot(s) = result {
+            d.last_read.insert(slot_off[*s as usize], hi);
+        }
+        let first = d.ops.len();
+        d.walk(lo, hi)?;
+        d.flush()?;
+        let result = d.operand(result)?;
+        bodies.push((first..d.ops.len(), result));
+    }
     let axis = sw.axis as usize;
     let nd = sw.shape.len();
     let mut strides: SmallVec<[usize; 4]> = SmallVec::from_elem(1, nd);
@@ -984,13 +997,13 @@ fn decode(
         forcings: d.forcings,
         n_regs: d.regs,
         coord_regs,
-        result,
+        bodies,
         publish: prog.precision.get(spc).copied().unwrap_or(active),
         max_depth: d.max_depth,
         shape: sw.shape.clone(),
         axis,
         strides,
-        n_lane: nonrec.len(),
+        n_lane: nonrec.len() - usize::from(sw.by_member()),
         nonrec,
         serial: SmallVec::new(),
         place: SmallVec::new(),
@@ -1093,7 +1106,8 @@ fn op_regs(rs: &RowSweep, op: &RowOp, mut f: impl FnMut(u16, bool)) {
 /// operation listed that reads it has run: a linear scan over the list
 /// renames the registers onto as many as are live at once. The registers
 /// filled outside the operations (the values from outside the body, the
-/// coordinates) and the result keep registers of their own. No value moves.
+/// coordinates) keep registers of their own, and a body's result keeps its
+/// register to the body's end. No value moves.
 fn compact_registers(rs: &mut RowSweep) {
     let n = rs.n_regs;
     let mut last = vec![usize::MAX; n];
@@ -1121,8 +1135,7 @@ fn compact_registers(rs: &mut RowSweep) {
         .uniforms
         .iter()
         .map(|&(_, r)| r)
-        .chain(rs.coord_regs.iter().copied())
-        .chain(std::iter::once(rs.result));
+        .chain(rs.coord_regs.iter().copied());
     for r in pinned {
         if phys[r as usize] == u16::MAX {
             phys[r as usize] = next;
@@ -1130,6 +1143,15 @@ fn compact_registers(rs: &mut RowSweep) {
         }
         last[r as usize] = usize::MAX - 1; // never freed
     }
+    // A result the operations compute is read after its body's last one.
+    let mut results: SmallVec<[(usize, u16); 1]> = SmallVec::new();
+    for (ops, r) in &rs.bodies {
+        if phys[*r as usize] == u16::MAX {
+            last[*r as usize] = usize::MAX - 1;
+            results.push((ops.end, *r));
+        }
+    }
+    let mut results = results.into_iter().peekable();
     let mut free: Vec<u16> = Vec::new();
     let mut uses: SmallVec<[u16; 8]> = SmallVec::new();
     let mut defs: SmallVec<[u16; 2]> = SmallVec::new();
@@ -1167,6 +1189,11 @@ fn compact_registers(rs: &mut RowSweep) {
                 free.push(phys[r as usize]);
                 // Released once (an operation may read a register twice).
                 last[r as usize] = usize::MAX - 1;
+            }
+        }
+        while let Some((_, r)) = results.next_if(|&(end, _)| end == i + 1) {
+            if n_defs[r as usize] == 1 {
+                free.push(phys[r as usize]);
             }
         }
     }
@@ -1210,7 +1237,9 @@ fn compact_registers(rs: &mut RowSweep) {
     for r in rs.coord_regs.iter_mut() {
         *r = map(*r);
     }
-    rs.result = map(rs.result);
+    for (_, r) in &mut rs.bodies {
+        *r = map(*r);
+    }
     rs.n_regs = next as usize;
 }
 
@@ -1377,6 +1406,16 @@ fn reserve_row_buffer<T>(buf: &mut Vec<T>, len: usize) -> DResult<()> {
 }
 
 impl RowSweep {
+    /// The operations and the result register of the row at serial position
+    /// `sig`: a recurrence group's member axis is the last serial one.
+    fn body(&self, sig: &[usize]) -> (std::ops::Range<usize>, u16) {
+        let (ops, result) = match sig.last() {
+            Some(&m) if self.bodies.len() > 1 => &self.bodies[m],
+            _ => &self.bodies[0],
+        };
+        (ops.clone(), *result)
+    }
+
     /// Lay the lanes out for the first `n_lane` non-recurrence axes.
     fn configure(&mut self) -> DResult<()> {
         let lane_axes = &self.nonrec[..self.n_lane];
@@ -1669,6 +1708,7 @@ impl RowSweep {
     ) -> Result<(), Abort> {
         let prog = env.prog;
         let w = self.w;
+        let (ops, result) = self.body(sig);
         let mut base = 0usize;
         for (i, &k) in self.serial.iter().enumerate() {
             let r = self.coord_regs[k] as usize;
@@ -1695,7 +1735,7 @@ impl RowSweep {
             };
             // SAFETY: the registers and branch lists are this sweep's own
             // buffers, sized by `configure`; the caller's contract for the rest.
-            unsafe { cx.exec(0, self.ops.len(), None, 0) }
+            unsafe { cx.exec(ops.start, ops.end, None, 0) }
         } else {
             bump(|st| {
                 st.splits += 1;
@@ -1705,7 +1745,7 @@ impl RowSweep {
             unsafe { self.row_split(prog, env, slab, sig, funcs, ways) }
         };
         r?;
-        let res = &self.regs[self.result as usize * w..(self.result as usize + 1) * w];
+        let res = &self.regs[result as usize * w..(result as usize + 1) * w];
         for (l, &v) in res.iter().enumerate() {
             // SAFETY: a frame cell's offset lies in the frame's array.
             unsafe { *out.add(base + self.lane_flat[l]) = self.publish.round(v) };
@@ -1729,7 +1769,9 @@ impl RowSweep {
             if super::par::forced() {
                 return budget.min(self.w);
             }
-            let work = self.w.saturating_mul(self.ops.len().max(1));
+            // A row runs one of the bodies.
+            let ops = self.ops.len() / self.bodies.len();
+            let work = self.w.saturating_mul(ops.max(1));
             budget
                 .min(self.w / MIN_ROW_LANES)
                 .min(work / ROW_WORK_PER_SHARE)
@@ -1819,7 +1861,8 @@ impl RowSweep {
                 hi,
             };
             // SAFETY: the shares' lanes are disjoint; the caller's contract.
-            let code = match unsafe { cx.exec(0, sh.rs.ops.len(), None, 0) } {
+            let ops = sh.rs.body(sh.sig).0;
+            let code = match unsafe { cx.exec(ops.start, ops.end, None, 0) } {
                 Ok(()) => 0,
                 Err(Abort::Unavailable) => 1,
                 Err(Abort::Fault) => 2,

@@ -889,12 +889,48 @@ fn a_recurrence_group_walks_its_member_axis() {
     let (native, xla) = programs(doc.clone());
     let seen = agree(&native, &xla, 4, -2.0, 2.0);
     assert_eq!(seen.faults, 0, "{seen:?}");
-    // The member axis in the loop counter beside the recurrence axis.
+    // Asked to unroll nothing, the emitter still unrolls the member axis.
     let was = super::xla_emit::force_no_unroll(true);
     let (native, xla) = programs(doc);
     let seen = agree(&native, &xla, 4, -2.0, 2.0);
     super::xla_emit::force_no_unroll(was);
     assert_eq!(seen.faults, 0, "{seen:?}");
+}
+
+/// A group whose members have unlike bodies: each unrolled position runs its
+/// member's body, unrolled or in the loop along the recurrence axis.
+#[test]
+fn a_recurrence_group_with_unlike_members() {
+    if !available() {
+        return;
+    }
+    check_unlike_members(super::recurrence_group_tests::unlike_members_doc(ix(
+        "u",
+        vec![json!("i")],
+    )));
+}
+
+/// ESM allows a lag only on j. The validator recognizes i+i-i as i, but
+/// the sweep planner cannot prove that identity and keeps i serial.
+#[test]
+fn a_recurrence_group_with_serial_i() {
+    if !available() {
+        return;
+    }
+    let mut doc = super::recurrence_group_tests::unlike_members_doc(ix("u", vec![json!("i")]));
+    let i = minus(plus(json!("i"), json!("i")), json!("i"));
+    doc["models"]["M"]["equations"][3]["rhs"]["expr"] = ix("c", vec![i, json!("j")]);
+    check_unlike_members(doc);
+}
+
+fn check_unlike_members(doc: Value) {
+    for no_unroll in [false, true] {
+        let was = super::xla_emit::force_no_unroll(no_unroll);
+        let (native, xla) = programs(doc.clone());
+        let seen = agree(&native, &xla, 4, -2.0, 2.0);
+        super::xla_emit::force_no_unroll(was);
+        assert_eq!(seen.faults, 0, "{seen:?}");
+    }
 }
 
 /// The tier's two recurrence fixtures, through the `RhsProgram` route.

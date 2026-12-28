@@ -353,8 +353,8 @@ function _cell_axes(lhs::ASTExpr, rhs::ASTExpr, idx_names::Vector{String}, shape
     range(ranges, s) = s isa AbstractString ? get(ranges, String(s), nothing) : nothing
     # The index set each axis is over: its range's, else the declared one.
     declared = shape !== nothing && length(shape) == length(axes) ? shape : fill(nothing, length(axes))
-    sets = Any[something(_range_set(lhs_ranges[a.loop]), Some(declared[d])) for (d, a) in enumerate(axes)]
-    named = Any[_range_set(range(rhs_ranges, s)) for s in read]
+    sets = Any[something(_range_set(lhs_ranges[a.loop]), Some(declared[d])) for (d, a) in enumerate(axes)]::Vector{Any}
+    named = Any[_range_set(range(rhs_ranges, s)) for s in read]::Vector{Any}
     by_name = allunique(named) && all(n -> n !== nothing && count(isequal(n), sets) == 1, named)
     for (p, s) in enumerate(read)
         s isa AbstractString || continue

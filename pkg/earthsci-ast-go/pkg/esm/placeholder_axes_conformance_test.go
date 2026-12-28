@@ -103,14 +103,15 @@ func TestPlaceholderAxesCases(t *testing.T) {
 				name, _ := eq.LHS.(string)
 				if _, check := tc.Reads[name]; check {
 					rhs, _ := asExprNode(eq.RHS)
-					if rhs.Op == "faq" {
+					switch rhs.Op {
+					case "faq":
 						reads[name] = []any{rhs.OutputIdx}
 						walkExprNodes(rhs, func(node ExprNode) {
 							if node.Op == "index" {
 								reads[name] = append(reads[name], node.Args)
 							}
 						})
-					} else if rhs.Op == "*" {
+					case "*":
 						reads[name] = rhs.Args
 					}
 				}

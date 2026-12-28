@@ -79,8 +79,9 @@ fn run_program(
                 unreachable!("an open sweep starts at a Sweep")
             };
             let sw = &prog.tables.sweeps[*spec as usize];
-            if pc == spc + 1 + sw.body_len as usize {
-                let RefVal::Scalar(v) = resolve(prog, &slots, state_arrays, params, t, &sw.result)
+            let (body, result) = sw.body_at(&cell);
+            if pc == spc + 1 + body.end {
+                let RefVal::Scalar(v) = resolve(prog, &slots, state_arrays, params, t, result)
                 else {
                     panic!("a recurrence cell is a scalar");
                 };
@@ -97,10 +98,11 @@ fn run_program(
                     for (&c, &x) in sw.coords.iter().zip(&cell) {
                         slots[c as usize] = Some(RefVal::Scalar((x + 1) as f64));
                     }
-                    pc = spc + 1;
+                    pc = spc + 1 + sw.body_at(&cell).0.start;
                     sweep = Some((spc, cell));
                     continue;
                 }
+                pc = spc + 1 + sw.body_len as usize;
             } else {
                 sweep = Some((spc, cell));
             }

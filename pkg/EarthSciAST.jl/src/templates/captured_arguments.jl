@@ -130,7 +130,7 @@ end
 # and those of the definitions it is passed to.
 function _land!(
         w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS
+        always::Set{String} = _NO_LOOPS, mixed::Set{String} = _NO_LOOPS
     )
     if x isa AbstractString
         name = String(x)
@@ -156,15 +156,19 @@ function _land!(
     ranges = _raw_get(x, "ranges")
     # A `ranges` key is no substitution site (esm-spec §9.6.1).
     keyed = _is_object(ranges) ? _key_names(ranges) : String[]
-    if !isempty(symbols) || !isempty(keyed)
-        own = Set{String}(s for s in symbols if haskey(w.params, s))
-        union!(w.out.loop_params, own)
-        loops = union(Set{String}(get(w.params, s, s) for s in symbols), keyed)
-        always = union(always, loops)
-        bound, indices = union(bound, loops), union(indices, own)
-        around = merge(around, _Around(s => nothing for s in sort!(collect(loops))))
+    if isempty(symbols) && isempty(keyed)
+        return _each_read(v -> _land!(w, v, bound, indices, around, always, mixed), x)
     end
-    _each_read(v -> _land!(w, v, bound, indices, around, always, mixed), x)
+    # The loops of `x` get names of their own: a closure above captures `always`,
+    # which would lose its type if it were reassigned.
+    own = Set{String}(s for s in symbols if haskey(w.params, s))
+    union!(w.out.loop_params, own)
+    loops = union(Set{String}(get(w.params, s, s) for s in symbols), keyed)
+    inner_always = union(always, loops)
+    inner_bound = union(bound, loops)
+    inner_indices = isempty(own) ? indices : union(indices, own)
+    inner_around = merge(around, _Around(s => nothing for s in sort!(collect(loops))))
+    _each_read(v -> _land!(w, v, inner_bound, inner_indices, inner_around, inner_always, mixed), x)
     return
 end
 
@@ -179,7 +183,7 @@ end
 
 function _land_call!(
         w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS
+        always::Set{String} = _NO_LOOPS, mixed::Set{String} = _NO_LOOPS
     )
     callee = _callee_landing(w.arguments, x, w.params)
     foreach(name -> _land_name!(w, name, bound, around), callee.names)

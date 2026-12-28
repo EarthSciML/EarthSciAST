@@ -274,6 +274,7 @@ function _check_cell_repeats!(cw::CellWorkspace, b::_CellBuffer, t, inputs, n)
             throw(ArgumentError("rhs!: repeated cell in the same buffer has different times or parameters"))
         end
     end
+    return
 end
 
 # Scatter the packed lane output only after all chunks have read their inputs.
@@ -284,6 +285,7 @@ function _scatter_cells!(b::_CellBuffer, packed, n)
             b.values[slot + off] = packed[(mv.at.offset + e - 1) * n + l]
         end
     end
+    return
 end
 
 function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs)
@@ -310,8 +312,16 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
     # An output view can overlap a later batch's inputs, including when a
     # cell is repeated and the caller uses its state buffer as output.
     apart(x) = x isa AbstractArray && Base.mightalias(du, x) ? copy(x) : x
-    p, t, cells = apart(p), apart(t), apart(cells)
-    buffers, inputs = apart(buffers), apart(inputs)
+    return _cell_rhs_apart!(
+        du, cp, cw, u, aux, apart(p), apart(t), fs, apart(cells), apart(buffers), apart(inputs), n
+    )
+end
+
+# `_cell_rhs!` with arguments that do not overlap `du`, but for `u` and `aux`. A
+# function of its own because its closures would box arguments that are reassigned,
+# and a call would then allocate.
+function _cell_rhs_apart!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs, n)
+    lp = cp.lanes
     _check_workspace(lp.shared, cw.ws)
     _check_parameters(lp.shared, p, "rhs!")
     t isa Real || _lane_check_times(lp, t, n, n)
@@ -321,13 +331,17 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
     if !isempty(cp.du) && (t isa AbstractVector || inputs !== nothing)
         _check_cell_repeats!(cw, dest, t, inputs, n)
     end
-    overlap = Base.mightalias(du, u) || Base.mightalias(du, aux)
-    out = overlap ? Vector{Float64}(undef, lp.layout.n_u * n) : dest
-    _lane_rhs!(
+    run!(out) = _lane_rhs!(
         out, lp, cw.ws, buf(u, cp.u, cp.n_u), buf(aux, cp.aux, cp.n_aux),
         p, t isa Real ? (_ -> Float64(t)) : (l -> Float64(t[l])), fs, cells, n, n,
         _LaneValues(lp, p, inputs)
     )
-    overlap && _scatter_cells!(dest, out, n)
+    if Base.mightalias(du, u) || Base.mightalias(du, aux)
+        out = Vector{Float64}(undef, lp.layout.n_u * n)
+        run!(out)
+        _scatter_cells!(dest, out, n)
+    else
+        run!(dest)
+    end
     return du
 end

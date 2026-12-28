@@ -108,6 +108,79 @@ class StaticAssertions(unittest.TestCase):
             second["f"] = identity
             self.assertEqual(json.loads(evaluate().stdout), [str(2**62)])
 
+    def test_operator_calls_by_name(self):
+        """`{op: N, args}` binds the operands to the parameters of `N` in order (esm-spec §9.6.1)."""
+
+        def call(name, *args):
+            return {"op": name, "args": list(args)}
+
+        library = {
+            "minus": {"params": ["a", "b"], "body": call("-", "a", "b")},
+            "swapped": {"params": ["a", "b"], "body": call("minus", "b", "a")},
+        }
+        model = {
+            "operator_imports": [{"ref": "lib.esm", "only": ["swapped"]}],
+            "operators": {"nested": {"params": ["x"], "body": call("swapped", "x", 5)}},
+            "variables": {"result": {"type": "unknown"}},
+            "equations": [{"lhs": "result"}],
+            "tests": [{"id": "probe", "assertions": [{"variable": "result", "time": 0}]}],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "model.esm"
+            (Path(d) / "lib.esm").write_text(json.dumps({"operators": library}))
+
+            def evaluate(rhs):
+                model["equations"][0]["rhs"] = rhs
+                path.write_text(json.dumps({"models": {"M": model}}))
+                return subprocess.run(
+                    [BINARY, "static-assertions", path, "M"],
+                    input=json.dumps([{"test_id": "probe", "assertion_idx": 1}]),
+                    capture_output=True,
+                    text=True,
+                )
+
+            two = [str(0x4000000000000000)]  # 5 - 3
+            self.assertEqual(json.loads(evaluate(call("swapped", 3, 5)).stdout), two)
+            self.assertEqual(json.loads(evaluate(call("nested", 3)).stdout), two)
+            self.assertIn("minus is not defined or imported", evaluate(call("minus", 5, 3)).stderr)
+            self.assertIn("unsupported", evaluate(call("swapped", 3)).stderr)
+
+            model["operators"]["nested"]["body"] = call("minus", "x", 5)
+            self.assertIn("minus is not defined or imported", evaluate(call("nested", 3)).stderr)
+
+            model["operator_imports"][0]["only"].append("minus")
+            model["operators"]["swapped"] = library["swapped"]
+            self.assertEqual(json.loads(evaluate(call("swapped", 3, 5)).stdout), two)
+
+    def test_operator_resolution_scaling(self):
+        def evaluate(size):
+            model = {
+                "operators": {
+                    f"f{i}": {"params": ["x"], "body": {"op": "+", "args": ["x", 1]}}
+                    for i in range(size)
+                },
+                "variables": {"result": {"type": "unknown"}},
+                "equations": [{"lhs": "result", "rhs": {"op": f"f{size - 1}", "args": [1]}}],
+                "tests": [{"id": "probe", "assertions": [{"variable": "result", "time": 0}]}],
+            }
+            requests = [{"test_id": "probe", "assertion_idx": 1}]
+            doc = {"models": {"M": model}}
+            payload = json.dumps({"document": doc, "requests": requests}) + "\n"
+            start = time.monotonic()
+            proc = subprocess.run(
+                [BINARY, "static-assertions-jsonl", "M"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            elapsed = time.monotonic() - start
+            self.assertEqual(json.loads(proc.stdout), {"values": [str(2**62)]})
+            return elapsed
+
+        small = evaluate(2048)
+        self.assertLess(evaluate(16384), 32 * small)
+
     def test_override_resolution_and_unsupported_scalar_features(self):
         parameter = {"type": "parameter", "default": 90}
         test = {

@@ -960,16 +960,16 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    let refusal = |r: Result<(), CompileRhsError>| match r {
-        Err(CompileRhsError::Runtime(m)) => m,
-        other => panic!("the missing entry must be an error, got {other:?}"),
+    // Checked packing rejects missing forcing before execution or upload.
+    let Err(CompileRhsError::Runtime(fault)) = program.eval(&u, &param_vec, 0.0) else {
+        panic!("expected a forcing fault during evaluation");
     };
-    let eval = program.eval(&u, &param_vec, 0.0).map(drop);
-    assert_eq!(refusal(eval), want);
-    let upload = program.on_device(&u, &param_vec).map(drop);
-    assert_eq!(refusal(upload), want);
-    // An error is the whole report: nothing is left latched for a later call.
-    assert_eq!(earthsci_ast::simulate_array::take_const_array_oob(), None);
+    assert_eq!(fault, want);
+    let Err(CompileRhsError::Runtime(fault)) = program.on_device(&u, &param_vec) else {
+        panic!("expected a forcing fault during upload");
+    };
+    assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
 
     // A fault already pending in the caller survives each pack.
     let latch_missing = || {

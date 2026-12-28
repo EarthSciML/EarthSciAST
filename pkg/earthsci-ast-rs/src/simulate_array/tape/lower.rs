@@ -48,6 +48,7 @@ use super::ir::*;
 use crate::passes::{Pass, PassCounts, PassSwitches};
 use crate::precision::Precision;
 use crate::simulate_array::eval::const_oob_message;
+use crate::simulate_array::recurrence_group::MEMBER_SYM;
 use crate::types::ExpressionNode;
 use crate::value_invention::BoundaryKind;
 use indexmap::{Equivalent, IndexMap};
@@ -2997,6 +2998,9 @@ impl<'m> TapeBuilder<'m> {
                 self.emit_bin(code, a, b)
             }
             VecOp::Ifelse => self.lower_ifelse(node, bx),
+            // Lowered member by member where the group's sweep opens
+            // ([`Self::lower_recurrence`]); it has no value anywhere else.
+            VecOp::MemberBody => bail_tape!("op: a recurrence group's bodies outside its sweep"),
             VecOp::Unary(code) => {
                 if node.args.len() != 1 {
                     bail_tape!("op: unary `{}` with arity {}", node.op, node.args.len());
@@ -4362,7 +4366,7 @@ impl<'m> TapeBuilder<'m> {
             axis: u8::try_from(axis)
                 .map_err(|_| Bail::new(format!("observed: recurrence axis {axis} out of range")))?,
             body_len: 0,
-            result: Operand::Lit(f64::NAN),
+            bodies: SmallVec::new(),
         });
         let mut body_slots = rustc_hash::FxHashSet::default();
         body_slots.insert(out);
@@ -4380,20 +4384,43 @@ impl<'m> TapeBuilder<'m> {
             body: Vec::new(),
         });
         let cell = LBox::new(&[], DimI::new(), DimU::new());
-        self.push_scope();
-        let v = self.lower_expr(body, &cell);
-        self.pop_scope();
-        let sw = self.rule.sweep.take().expect("recurrence body open");
-        let v = v?;
-        if self.lv_box(&v).is_some() {
-            // The oracle reads an array-valued cell as `NaN`.
-            bail_tape!("observed: recurrence cell body of `{var}` is array-valued");
+        // A recurrence group's body holds one per member, each lowered in a
+        // scope of its own: a cell runs its member's alone.
+        let members = match body {
+            Expr::Operator(n) if vec_op_code(&n.op) == VecOp::MemberBody => &n.args[..],
+            _ => std::slice::from_ref(body),
+        };
+        if members.len() > 1
+            && (idx_names.last().map(String::as_str) != Some(MEMBER_SYM)
+                || ranges.last().map(|r| r.1) != Some(members.len() as i64)
+                || axis + 1 == ranges.len())
+        {
+            bail_tape!("observed: the frame of `{var}` does not end in its members' axis");
         }
-        let result = self.op_of(&v);
-        let body_len = tape_index(sw.body.len(), "instructions in one recurrence body")?;
+        let mut bodies: SmallVec<[SweepBody; 1]> = SmallVec::new();
+        for member in members {
+            self.push_scope();
+            let v = self.lower_expr(member, &cell);
+            self.pop_scope();
+            let v = match v {
+                Ok(v) if self.lv_box(&v).is_none() => v,
+                other => {
+                    self.rule.sweep = None;
+                    other?;
+                    // The oracle reads an array-valued cell as `NaN`.
+                    bail_tape!("observed: recurrence cell body of `{var}` is array-valued");
+                }
+            };
+            let len = self.rule.sweep.as_ref().map_or(0, |sw| sw.body.len());
+            bodies.push(SweepBody {
+                end: tape_index(len, "instructions in one recurrence body")?,
+                result: self.op_of(&v),
+            });
+        }
+        let sw = self.rule.sweep.take().expect("recurrence body open");
         let entry = &mut self.tables.sweeps[spec as usize];
-        entry.body_len = body_len;
-        entry.result = result;
+        entry.body_len = bodies.last().map_or(0, |b| b.end);
+        entry.bodies = bodies;
         self.push_stream(Instr::Sweep { spec }, crate::precision::active(), home);
         for (i, p) in sw.body {
             self.push_stream(i, p, home);
