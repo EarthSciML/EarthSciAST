@@ -51,9 +51,13 @@ class RustWorkflows(unittest.TestCase):
                 self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
 
     def test_rust_compiler_cache_preservation_and_scaling_isolation(self):
-        job = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())["jobs"]["rust-tests"]
+        job = yaml.safe_load((WORKFLOWS / "conformance-testing.yml").read_text())["jobs"][
+            "rust-tests"
+        ]
         matrix = job["strategy"]["matrix"]
-        self.assertEqual([row["rust"] for row in matrix["include"] if row.get("scaling")], ["1.89.0"])
+        self.assertEqual(
+            [row["rust"] for row in matrix["include"] if row.get("scaling")], ["1.89.0"]
+        )
         steps = job["steps"]
         restore = self.step(steps, "Restore Rust compiler cache")
         preserve = self.step(steps, "Preserve restored Rust compiler entries")
