@@ -145,6 +145,42 @@ class StaticAssertions(unittest.TestCase):
             self.assertIn("minus is not defined or imported", evaluate(call("minus", 5, 3)).stderr)
             self.assertIn("unsupported", evaluate(call("swapped", 3)).stderr)
 
+            model["operators"]["nested"]["body"] = call("minus", "x", 5)
+            self.assertIn("minus is not defined or imported", evaluate(call("nested", 3)).stderr)
+
+            model["operator_imports"][0]["only"].append("minus")
+            model["operators"]["swapped"] = library["swapped"]
+            self.assertEqual(json.loads(evaluate(call("swapped", 3, 5)).stdout), two)
+
+    def test_operator_resolution_scaling(self):
+        def evaluate(size):
+            model = {
+                "operators": {
+                    f"f{i}": {"params": ["x"], "body": {"op": "+", "args": ["x", 1]}}
+                    for i in range(size)
+                },
+                "variables": {"result": {"type": "unknown"}},
+                "equations": [{"lhs": "result", "rhs": {"op": f"f{size - 1}", "args": [1]}}],
+                "tests": [{"id": "probe", "assertions": [{"variable": "result", "time": 0}]}],
+            }
+            requests = [{"test_id": "probe", "assertion_idx": 1}]
+            doc = {"models": {"M": model}}
+            payload = json.dumps({"document": doc, "requests": requests}) + "\n"
+            start = time.monotonic()
+            proc = subprocess.run(
+                [BINARY, "static-assertions-jsonl", "M"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            elapsed = time.monotonic() - start
+            self.assertEqual(json.loads(proc.stdout), {"values": [str(2**62)]})
+            return elapsed
+
+        small = evaluate(2048)
+        self.assertLess(evaluate(16384), 32 * small)
+
     def test_override_resolution_and_unsupported_scalar_features(self):
         parameter = {"type": "parameter", "default": 90}
         test = {
