@@ -130,7 +130,7 @@ end
 # and those of the definitions it is passed to.
 function _land!(
         w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS
+        always::Set{String} = _NO_LOOPS, mixed::Set{String} = _NO_LOOPS
     )
     if x isa AbstractString
         name = String(x)
@@ -164,7 +164,10 @@ function _land!(
         bound, indices = union(bound, loops), union(indices, own)
         around = merge(around, _Around(s => nothing for s in sort!(collect(loops))))
     end
-    _each_read(v -> _land!(w, v, bound, indices, around, always, mixed), x)
+    # A closure over the reassigned names would leave their types unknown.
+    let bound = bound, indices = indices, around = around, always = always
+        _each_read(v -> _land!(w, v, bound, indices, around, always, mixed), x)
+    end
     return
 end
 
@@ -179,7 +182,7 @@ end
 
 function _land_call!(
         w::_LandingWalk, x, bound::Set{String}, indices::Set{String}, around::_Around,
-        always = _NO_LOOPS, mixed = _NO_LOOPS
+        always::Set{String} = _NO_LOOPS, mixed::Set{String} = _NO_LOOPS
     )
     callee = _callee_landing(w.arguments, x, w.params)
     foreach(name -> _land_name!(w, name, bound, around), callee.names)

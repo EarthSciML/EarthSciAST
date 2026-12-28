@@ -19,6 +19,7 @@ import math
 import random
 import struct
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -491,6 +492,22 @@ def test_lift_skips_gathers_of_states_without_stencils(outside):
             esm.load_string(json.dumps(doc))
 
 
+def test_typed_equality_walks_distinct_shared_dags_once():
+    tree = simplification._TypedTree()
+    depth = 10
+
+    def squared_branch():
+        expr = "p"
+        for _ in range(depth):
+            expr = tree.make("*", [expr, expr])
+        return expr
+
+    left, right = squared_branch(), squared_branch()
+    with patch.object(simplification, "fields", wraps=simplification.fields) as fields:
+        assert tree.equal(left, right)
+        assert fields.call_count == depth
+
+
 def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     depth = 10
 
@@ -506,6 +523,7 @@ def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     doc["models"]["op"]["variables"]["p"] = {"type": "parameter", "default": 1.0}
 
     # Count field walks in typed equality so the regression is independent of timing.
+    # Branches that are already one shared object need none.
     fields = simplification.fields
     comparisons = 0
 
@@ -519,6 +537,6 @@ def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     counts = {r.name: r.fired for r in problem.compiler_report.passes}
     assert counts["power_lowering"] == 2 * depth
     assert counts["simplification"] == 1
-    assert comparisons == depth
+    assert comparisons <= depth
     evaluate, state, _ = _rhs_of(problem)
     assert np.array_equal(evaluate(0.0, state), state + 1)
