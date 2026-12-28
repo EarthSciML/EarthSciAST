@@ -102,6 +102,8 @@ mod passes_tests;
 mod prepared;
 mod prune;
 #[cfg(test)]
+mod recurrence_group_tests;
+#[cfg(test)]
 mod refexec;
 #[cfg(test)]
 mod repeat_reads_tests;

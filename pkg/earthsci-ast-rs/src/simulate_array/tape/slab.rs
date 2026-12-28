@@ -46,8 +46,10 @@ pub(super) fn color_slab(prog: &mut TapeProgram) {
         let mut keep: SmallVec<[SlotId; 8]> = SmallVec::new();
         keep.push(sw.out);
         keep.extend(sw.coords.iter().copied());
-        if let Operand::Slot(r) = sw.result {
-            keep.push(r);
+        for b in &sw.bodies {
+            if let Operand::Slot(r) = b.result {
+                keep.push(r);
+            }
         }
         for j in body.clone() {
             prog.instrs[j].for_each_read(&tables, |s| {

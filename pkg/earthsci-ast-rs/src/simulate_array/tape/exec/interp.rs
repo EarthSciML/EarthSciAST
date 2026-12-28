@@ -116,8 +116,9 @@ pub(super) fn run_range(
             };
             let sw = &prog.tables.sweeps[*spec as usize];
             let body = *spc + 1;
-            if pc == body + sw.body_len as usize {
-                let v = resolve_scalar(&sw.result, env, slab);
+            let (at, result) = sw.body_at(cell);
+            if pc == body + at.end {
+                let v = resolve_scalar(result, env, slab);
                 let prec = prog
                     .precision
                     .get(*spc)
@@ -156,12 +157,13 @@ pub(super) fn run_range(
                     }
                     if !sweep_done {
                         unsafe { write_coords(sw, cell, slab) };
-                        pc = body;
+                        pc = body + sw.body_at(cell).0.start;
                         continue;
                     }
                 } else {
                     sweep_done = true;
                 }
+                pc = body + sw.body_len as usize;
             }
         }
         if sweep_done {
@@ -175,11 +177,11 @@ pub(super) fn run_range(
         // or, inside a recurrence body, the body's end, where the step above
         // publishes the cell.
         let limit = match &sweep {
-            Some((spc, _)) => {
+            Some((spc, cell)) => {
                 let Instr::Sweep { spec } = &prog.instrs[*spc] else {
                     unreachable!("an open sweep starts at a Sweep")
                 };
-                spc + 1 + prog.tables.sweeps[*spec as usize].body_len as usize
+                spc + 1 + prog.tables.sweeps[*spec as usize].body_at(cell).0.end
             }
             None => range.end,
         };

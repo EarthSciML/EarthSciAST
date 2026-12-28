@@ -62,7 +62,7 @@ _CalledBodies(named::AbstractDict, owner; fields_only = false) =
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
     fields = _CalledBodies(c.named, c.owner; fields_only = true)
-    return foreach(name -> _body_reads(fields, string(name)), _dynamic(keys, c.named))
+    return foreach(name -> _body_reads(fields, name), _key_names(c.named))
 end
 
 """
@@ -191,17 +191,18 @@ function _raw_free_leaves!(out::Set{String}, x, bound::Set{String})
 end
 
 # Call `f` on each expression the raw node `x` holds, and on each name its `join`
-# clauses read.
+# clauses read. The loops over values of unknown type are dynamic calls: a package
+# that adds a `foreach` method would invalidate every caller.
 function _each_read(f, x)
     for (k, v) in _dynamic(pairs, x)
         key = string(k)
         if _is_operand_field(x, key)
-            _is_array(v) ? foreach(f, v) : f(v)
+            _is_array(v) ? _dynamic(foreach, f, v) : f(v)
         elseif key == "bindings" && _is_object(v)
-            foreach(f, values(v))
+            _dynamic(foreach, f, _dynamic(values, v))
         elseif key == "ranges" && _is_object(v)
             # An entry is an index-set reference (no reads) or a list of bounds.
-            foreach(r -> _is_array(r) && foreach(f, r), values(v))
+            _dynamic(foreach, r -> _is_array(r) && _dynamic(foreach, f, r), _dynamic(values, v))
         elseif key == "join" && _is_array(v)
             foreach(f, _raw_join_names(v))
         end
@@ -216,7 +217,7 @@ function _raw_join_names(clauses)
     for clause in clauses
         _is_object(clause) || continue
         on = _raw_get(clause, "on")
-        _is_array(on) && foreach(add!, on)
+        _is_array(on) && _dynamic(foreach, add!, on)
         overlap = _raw_get(clause, "overlap")
         _is_object(overlap) && foreach(k -> add!(_raw_get(overlap, k)), ("src_env", "tgt_env"))
     end
@@ -228,7 +229,7 @@ function _declared_names(comp)
     out = Set{String}()
     for block in ("variables", "species", "parameters")
         entries = _raw_get(comp, block)
-        _is_object(entries) && foreach(k -> push!(out, string(k)), _dynamic(keys, entries))
+        _is_object(entries) && union!(out, _key_names(entries))
     end
     return out
 end
