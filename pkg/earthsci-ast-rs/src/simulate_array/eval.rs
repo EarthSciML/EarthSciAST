@@ -2069,9 +2069,8 @@ impl FaultScope {
 
     /// The fault the evaluation latched, if any; the caller's latch is
     /// restored.
-    pub(crate) fn finish(mut self) -> Option<Fault> {
-        let prev = self.prev.take();
-        CONST_OOB.with(|c| std::mem::replace(&mut *c.borrow_mut(), prev).map(|l| l.fault))
+    pub(crate) fn finish(self) -> Option<Fault> {
+        self.take()
     }
 }
 
