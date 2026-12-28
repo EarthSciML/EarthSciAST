@@ -330,3 +330,35 @@ end
         @test out[y.offset .+ (0:(_CG_N - 1))] == want
     end
 end
+
+@testset "an outside gather still evaluates its subscript ($c)" for c in (:interpreter, :native)
+    sub = _cg_ix("nb", _cg("+", "i", 1))
+    file = _cg_file(_cg_over("i", _cg_ix(_cg("*", 2, "x"), sub)))
+    file["models"]["M"]["variables"]["nb"]["default"] = fill(_CG_N + 1, _CG_N)
+    @test_throws "E_TREEWALK_CONSTARRAY_OOB" _cg_rhs(file, c)
+end
+
+@testset "a nested call sees the enclosing template's loop ($c)" for c in (:interpreter, :native)
+    arr = _cg_faq(["k"], ["k" => [1, 2]], "k")
+    ops = Dict{String, Any}(
+        "inner" => Dict("params" => ["at"], "body" => _cg_ix(arr, "at")),
+        "outer" => Dict("params" => ["p"], "body" => _cg_faq([], ["j" => [1, 2]], "p"))
+    )
+    inner = _cg("apply_operator"; name = "inner", bindings = Dict("at" => "j"))
+    outer = _cg("apply_operator"; name = "outer", bindings = Dict("p" => inner))
+    rhs = _cg_over("i", _cg_faq([], ["j" => [3, 4]], outer))
+    got, _ = _cg_rhs(_cg_file(rhs; operators = ops), c)
+    @test got == fill(6.0, _CG_N)
+end
+
+@testset "shared conditional branches reuse guard visits" begin
+    g = EarthSciAST._ReadGuards(nothing, nothing, nothing; named = Dict("x" => Any[2]))
+    e = EarthSciAST.expression_from_json(_cg_ix("x", "i"))
+    op(name, args...) = EarthSciAST.OpExpr(name, EarthSciAST.ASTExpr[args...])
+    one = EarthSciAST.NumExpr(1.0)
+    for k in 1:12
+        e = op("ifelse", EarthSciAST.VarExpr("flag$k"), op("+", e, one), op("-", e, one))
+    end
+    EarthSciAST._guard_computed_reads(g, e)
+    @test sum(length, values(g.memo)) == 3 * 12 + 1
+end

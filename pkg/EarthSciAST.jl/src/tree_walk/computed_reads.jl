@@ -34,8 +34,7 @@
 
 # What is known where an expression stands: the integers each loop symbol
 # takes, the range it runs over, and the bounds `lo <= e < hi` that the
-# enclosing conditions put on other expressions. One object per scope, so it
-# is the memo key.
+# enclosing conditions put on other expressions. Scopes are immutable once used as memo keys.
 mutable struct _ReadScope
     const cells::Dict{String, UnitRange{Int}}
     const ranges::Dict{String, Any}
@@ -43,6 +42,10 @@ mutable struct _ReadScope
     # In a template body, the names the arguments of each parameter mention.
     const mentions::Dict{String, Set{String}}
 end
+Base.isequal(a::_ReadScope, b::_ReadScope) =
+    a.mentions === b.mentions && isequal(a.cells, b.cells) && isequal(a.ranges, b.ranges) && isequal(a.bounds, b.bounds)
+Base.hash(s::_ReadScope, h::UInt) = hash((objectid(s.mentions), s.cells, s.ranges, s.bounds), h)
+
 _ReadScope(mentions = Dict{String, Set{String}}()) =
     _ReadScope(Dict{String, UnitRange{Int}}(), Dict{String, Any}(), Tuple{ASTExpr, Float64, Float64}[], mentions)
 _sub_scope(s::_ReadScope) = _ReadScope(copy(s.cells), copy(s.ranges), copy(s.bounds), s.mentions)
@@ -64,7 +67,7 @@ struct _ReadGuards
     observed::Dict{String, Vector{Int}}
     extrema::Dict{String, Any}
     holds::IdDict{OpExpr, Bool}
-    memo::IdDict{_ReadScope, IdDict{OpExpr, ASTExpr}}
+    memo::Dict{_ReadScope, IdDict{OpExpr, ASTExpr}}
 end
 _ReadGuards(
     tt, index_sets, vi_extents; axes = () -> nothing, table = _ -> nothing,
@@ -72,7 +75,7 @@ _ReadGuards(
 ) = _ReadGuards(
     tt, something(index_sets, Dict{String, IndexSet}()), something(vi_extents, _EMPTY_DERIVED_EXTENTS),
     axes, table, named, observed, Dict{String, Any}(), IdDict{OpExpr, Bool}(),
-    IdDict{_ReadScope, IdDict{OpExpr, ASTExpr}}()
+    Dict{_ReadScope, IdDict{OpExpr, ASTExpr}}()
 )
 # For a template body, or an expansion of one.
 _ReadGuards(tt::_TplTable; kw...) = _ReadGuards(
@@ -228,10 +231,15 @@ function _proved_inside(g::_ReadGuards, s::_ReadScope, e::ASTExpr, r, limit)
     return (lo, hi)
 end
 
+# Table extrema bound successful reads only. Folding discards every
+# subscript, so require integer bounds independent of any table lookup.
+_foldable_subscripts(s, subs) = all(e -> _lane_subscript_bounds(e, s.cells, _NO_INTS, _NO_INTS) !== nothing, subs)
+
 # Whether some subscript of `read` is outside `dims` wherever it is read.
 _all_outside(g, s, read, ::Nothing) = false
 function _all_outside(g::_ReadGuards, s::_ReadScope, read::OpExpr, dims::Vector{Int})
     length(dims) == length(read.args) - 1 || return false
+    _foldable_subscripts(s, @view read.args[2:end]) || return false
     return any(eachindex(dims)) do d
         _outside(_subscript_span(g, s, read.args[d + 1]), dims[d] + 0.5)
     end
@@ -247,7 +255,7 @@ const _NEGATED = Dict("<" => ">=", "<=" => ">", ">" => "<=", ">=" => "<")
 function _under_condition(g::_ReadGuards, s::_ReadScope, c, holds::Bool)
     out = _sub_scope(s)
     _narrow!(g, out, c, holds)
-    return out
+    return isequal(out, s) ? s : out
 end
 function _narrow!(g::_ReadGuards, s::_ReadScope, c, holds::Bool)
     c isa OpExpr || return
@@ -283,7 +291,7 @@ function _narrow_side!(g::_ReadGuards, s::_ReadScope, e::ASTExpr, op::String, ot
         s.cells[e.name] = first_:max(last_, first_ - 1)
     elseif holds
         # A comparison that fails says nothing about a NaN.
-        push!(s.bounds, (e, lo, hi))
+        (e, lo, hi) in s.bounds || push!(s.bounds, (e, lo, hi))
     end
     return
 end
@@ -387,7 +395,8 @@ function _guard_read(g::_ReadGuards, read::OpExpr, base::ASTExpr, s::_ReadScope)
         axes[d] === nothing && continue
         limit = _axis_limit(g, axes[d])
         limit === nothing && continue
-        if limit isa Float64 && _outside(_subscript_span(g, s, subs[d]), limit)
+        if limit isa Float64 && _outside(_subscript_span(g, s, subs[d]), limit) &&
+                _foldable_subscripts(s, subs)
             _count!(:computed_reads_guarded)
             return NumExpr(0.0)
         end
@@ -493,9 +502,21 @@ function _argument_ints(tt::_TplTable, sites)
     foreach(((e, _),) -> reach(e), sites)
     given = Dict{String, _Arguments}()
     isempty(order) && return given
+    # Closing a template would re-enter argument inference. Collect possible
+    # captures from the raw bodies, including calls they forward arguments to.
+    captures = Dict{String, Set{String}}()
+    for n in order
+        names = captures[n] = Set{String}()
+        foreach_subexpr_once(bodies[n]) do x
+            x isa OpExpr || return
+            union!(names, _bound_symbols(x))
+            child = callee(x)
+            child === nothing || union!(names, captures[child])
+        end
+    end
     calls = IdDict{OpExpr, Bool}()
     holds(e) = e isa OpExpr && get!(() -> _tpl_is_call(e) || any(holds, child_exprs(e)), calls, e)
-    seen = IdDict{_ReadScope, IdDict{OpExpr, Nothing}}()
+    seen = Dict{_ReadScope, IdDict{OpExpr, Nothing}}()
     function visit(e, s::_ReadScope)
         holds(e) || return
         here = get!(() -> IdDict{OpExpr, Nothing}(), seen, s)
@@ -515,6 +536,8 @@ function _argument_ints(tt::_TplTable, sites)
                     union!(m, get(s.mentions, x, ()))
                 end
             end
+            names = captures[n]
+            isempty(names) || (s = _forget!(_sub_scope(s), names))
         end
         _each_in_scope(visit, g, e, s)
         return
