@@ -274,6 +274,7 @@ function _check_cell_repeats!(cw::CellWorkspace, b::_CellBuffer, t, inputs, n)
             throw(ArgumentError("rhs!: repeated cell in the same buffer has different times or parameters"))
         end
     end
+    return
 end
 
 # Scatter the packed lane output only after all chunks have read their inputs.
@@ -284,6 +285,7 @@ function _scatter_cells!(b::_CellBuffer, packed, n)
             b.values[slot + off] = packed[(mv.at.offset + e - 1) * n + l]
         end
     end
+    return
 end
 
 function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs)

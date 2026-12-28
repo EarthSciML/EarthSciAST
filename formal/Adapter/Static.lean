@@ -377,7 +377,7 @@ private def denotedOutputs (entries : List (String × Json)) : (fuel : Nat) → 
       let params ← (Templates.templateParams entry).toOption
       let args := (node.getObjValD "args").getArr?.toOption.getD #[]
       guard (params.length == args.size)
-      return Json.mkObj (params.zip args.toList)
+      pure <| Json.mkObj (params.zip args.toList)
     return (← denotedOutputs entries fuel (entry.getObjValD "body")).map fun symbol =>
       (bindings.getObjValAs? String symbol).toOption.getD symbol
 
