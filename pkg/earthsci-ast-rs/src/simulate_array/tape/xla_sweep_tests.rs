@@ -172,6 +172,76 @@ fn forcing_read_only_in_the_base_case() {
     }
 }
 
+/// The same outside a recurrence: a choice by one condition for the whole
+/// rule, whose branches alone read the supplied values, as a column model's
+/// `theta = ifelse(is_moist > 0.5, theta_m, theta_m / (1 + r * qv))` is.
+#[test]
+fn forcing_read_only_in_a_branch_of_a_whole_rule() {
+    if !available() {
+        return;
+    }
+    let supplied = |name: &str, shape: Value| {
+        json!({"type": "parameter", "units": "1", "shape": shape, "default": 0.0,
+            "update": {"kind": "data", "source": "met", "from": {"file_variable": name}}})
+    };
+    let at = |name: &str| ix(name, vec![json!("i")]);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "Choice"},
+        "index_sets": {"i": {"kind": "interval", "size": 3}},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["i"], "default": 1.0},
+                "theta": {"type": "unknown", "units": "1", "shape": ["i"]},
+                "theta_m": supplied("theta_m", json!(["i"])),
+                "qv": supplied("qv", json!(["i"])),
+                "rv": supplied("rv", json!([]))
+            },
+            "equations": [
+                {"lhs": "theta", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "ranges": {"i": [1, 3]},
+                    "expr": op("ifelse", vec![
+                        op(">", vec![json!("t"), json!(0.5)]),
+                        at("theta_m"),
+                        op("/", vec![at("theta_m"),
+                            op("+", vec![json!(1.0), op("*", vec![json!("rv"), at("qv")])])]),
+                    ])}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "expr": {"op": "D", "args": [at("u")], "wrt": "t"},
+                    "ranges": {"i": [1, 3]}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "ranges": {"i": [1, 3]},
+                    "expr": op("-", vec![at("theta"), at("u")])}}
+            ]
+        }}
+    });
+    let (native, xla) = programs(doc);
+    let state = [0.5, 1.5, 2.5];
+    // Each branch taken in turn.
+    for t in [0.0, 1.0] {
+        let run = |p: &RhsProgram| {
+            let mut forcing = p.default_forcing();
+            for (k, name) in p.forcing_slots().iter().map(|s| s.name.clone()).enumerate() {
+                let values: Vec<f64> = match name.as_str() {
+                    "M.theta_m" => vec![290.0, 300.5, 311.25],
+                    "M.qv" => vec![0.01, 0.002, 0.0],
+                    "M.rv" => vec![1.6],
+                    other => panic!("unexpected forcing {other}"),
+                };
+                forcing = forcing.replace(k, values.into()).unwrap();
+            }
+            eval_with_forcing(p, &state, t, &forcing).unwrap()
+        };
+        assert_eq!(native.forcing_slots().len(), 3);
+        let want = run(&native);
+        assert!(want.iter().all(|v| v.is_finite() && *v > 200.0), "{want:?}");
+        for (g, w) in run(&xla).iter().zip(&want) {
+            assert!((g - w).abs() <= 1e-12 * w.abs(), "t {t}: {g} against {w}");
+        }
+    }
+}
+
 #[test]
 fn scalar_callee_gathers_at_a_sweep_coordinate() {
     if !available() {
