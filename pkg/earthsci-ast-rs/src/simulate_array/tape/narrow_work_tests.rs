@@ -121,6 +121,38 @@ fn read_axes_moves_the_same_values_without_fusion() {
     super::passes_tests::harness(&compiled, -2.0, 2.0);
 }
 
+#[test]
+fn unfused_readers_share_one_full_box_broadcast() {
+    let factor = op("/", vec![at("x", &["c", "e"]), at("s", &["c"])]);
+    let m = at("m", &["a", "e"]);
+    let product = op("*", vec![factor.clone(), m.clone()]);
+    let difference = op("-", vec![factor, m]);
+    let mut compiled = compile(doc(sum_e(op("+", vec![product, difference]))));
+    compiled.passes.set("fuse", false).unwrap();
+    let (prog, _) = taped(compiled.build_tape(&HashSet::new()));
+    let division = prog
+        .instrs
+        .iter()
+        .find_map(|ins| match ins {
+            Instr::Bin {
+                op: BinCode::Div,
+                out,
+                ..
+            } => Some(*out),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(prog.tables.slots[division as usize].elems(), NC * NE);
+    let broadcasts = prog.instrs.iter().filter(|ins| {
+        matches!(ins,
+            Instr::Gather { src: SrcRef::Slot(s), out, .. }
+                if *s == division && prog.tables.slots[*out as usize].elems() == NC * NE * NE
+        )
+    });
+    assert_eq!(broadcasts.count(), 1);
+    super::passes_tests::harness(&compiled, -2.0, 2.0);
+}
+
 /// The pass's setting: a move saving fewer elements than it asks is not made.
 #[test]
 fn a_move_must_save_what_the_setting_asks() {

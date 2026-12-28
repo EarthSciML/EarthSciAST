@@ -367,7 +367,11 @@ pub(super) fn finish_program(
     // value.
     if passes.on(Pass::ReadAxes) {
         let min_saved = passes.read_axes_min_saved() as usize;
-        let n = super::super::narrow_work::compute_over_read_axes(prog, min_saved);
+        let n = super::super::narrow_work::compute_over_read_axes(
+            prog,
+            min_saved,
+            passes.on(Pass::Fuse),
+        );
         counts.note(Pass::ReadAxes, n);
     }
     if passes.on(Pass::SharedConstants) {

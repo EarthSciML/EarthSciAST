@@ -18,9 +18,9 @@
 //!   varies over, and the difference is at least the pass's setting
 //!   ([`crate::passes::PassSwitches::read_axes_min_saved`]): a moved value
 //!   costs an instruction of its own in every call;
-//! - every reader is itself moved, or is arithmetic over the box that fusion
-//!   folds a broadcast into ([`super::fuse::arith_reader_fuses`]): no box is
-//!   written that was not written before;
+//! - every reader is itself moved, or is arithmetic over the box that can
+//!   fold a broadcast into a fused group ([`super::fuse::arith_reader_fuses`]).
+//!   Without fusion the readers share one materialized broadcast;
 //! - it does not read, through values over its box, a reduction of that same
 //!   box: fusion folds such a reduction and its readers in one walk
 //!   (`FusedSpec::pre`), which a separate walk would end.
@@ -276,7 +276,11 @@ fn drop_unprofitable(prog: &TapeProgram, moves: &mut [Option<u32>], du: &DefUse)
 
 /// Move every value the module docs name. Runs on the unfused program after
 /// [`super::narrow`]. Returns how many instructions it moved.
-pub(super) fn compute_over_read_axes(prog: &mut TapeProgram, min_saved: usize) -> usize {
+pub(super) fn compute_over_read_axes(
+    prog: &mut TapeProgram,
+    min_saved: usize,
+    fuse: bool,
+) -> usize {
     let masks = variation_masks(prog, prog.instrs.len());
     let du = DefUse::of(prog);
     let mut moves = movable(prog, &masks, &du, min_saved);
@@ -297,6 +301,9 @@ pub(super) fn compute_over_read_axes(prog: &mut TapeProgram, min_saved: usize) -
         }
     }
     let mut edits: Vec<(std::ops::Range<usize>, Vec<(Instr, usize)>)> = Vec::new();
+    // Full-box readers are unguarded and agree on shape and precision
+    // (movable). Fusion needs a separate gather to fold into each reader.
+    let mut broadcasts = FxHashMap::default();
     for pc in cont.clone() {
         let ins = prog.instrs[pc].clone();
         let Some(out) = ins.out() else { continue };
@@ -320,6 +327,11 @@ pub(super) fn compute_over_read_axes(prog: &mut TapeProgram, min_saved: usize) -
                 }
                 let (src, plan, tag) = match o {
                     Operand::Slot(s) if to.contains_key(&s) => {
+                        if !fuse && mask.is_none() {
+                            if let Some(&g) = broadcasts.get(&s) {
+                                return Operand::Slot(g);
+                            }
+                        }
                         let n = to[&s];
                         let from = prog.tables.slots[n as usize].shape.clone();
                         if from == want {
@@ -356,6 +368,11 @@ pub(super) fn compute_over_read_axes(prog: &mut TapeProgram, min_saved: usize) -
                 let g = push_slot(prog, &want, &d.origin, d.cadence);
                 let plan = push_plan(prog, plan);
                 body.push((Instr::Gather { src, plan, out: g }, tag));
+                if !fuse && mask.is_none() {
+                    if let Operand::Slot(s) = o {
+                        broadcasts.insert(s, g);
+                    }
+                }
                 done.push((o, Operand::Slot(g)));
                 Operand::Slot(g)
             })
