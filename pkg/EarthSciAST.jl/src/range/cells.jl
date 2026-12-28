@@ -312,8 +312,16 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
     # An output view can overlap a later batch's inputs, including when a
     # cell is repeated and the caller uses its state buffer as output.
     apart(x) = x isa AbstractArray && Base.mightalias(du, x) ? copy(x) : x
-    p, t, cells = apart(p), apart(t), apart(cells)
-    buffers, inputs = apart(buffers), apart(inputs)
+    return _cell_rhs_apart!(
+        du, cp, cw, u, aux, apart(p), apart(t), fs, apart(cells), apart(buffers), apart(inputs), n
+    )
+end
+
+# `_cell_rhs!` with arguments that do not overlap `du`, but for `u` and `aux`. A
+# function of its own because its closures would box arguments that are reassigned,
+# and a call would then allocate.
+function _cell_rhs_apart!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs, n)
+    lp = cp.lanes
     _check_workspace(lp.shared, cw.ws)
     _check_parameters(lp.shared, p, "rhs!")
     t isa Real || _lane_check_times(lp, t, n, n)

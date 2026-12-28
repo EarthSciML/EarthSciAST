@@ -504,13 +504,14 @@ def _count_field_walks(monkeypatch):
     return walked
 
 
-def test_equality_compares_shared_nodes_once(monkeypatch):
+@pytest.mark.parametrize("make", [esm.ExprNode, simplification._TypedTree().make])
+def test_equality_compares_shared_nodes_once(monkeypatch, make):
     depth = 10
 
     def doubled():
         expr = "p"
         for _ in range(depth):
-            expr = esm.ExprNode(op="*", args=[expr, expr])
+            expr = make(op="*", args=[expr, expr])
         return expr
 
     compared = _count_field_walks(monkeypatch)

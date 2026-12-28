@@ -144,7 +144,7 @@ end
 # The extents of an array written out in place, a `makearray` (esm-spec §4.3.2) or
 # a literal array: it covers `1:n` on each axis. `nothing` for any other node, a
 # scalar literal, and extents that are not known yet.
-function _assembled_extents(e::ASTExpr)
+function _assembled_extents(e::ASTExpr)::Union{Nothing, Vector{Int}}
     e isa OpExpr || return nothing
     extents = e.op == "makearray" ? _makearray_extents(e) :
         e.op == "const" ? _literal_extents(e.value) : nothing
@@ -152,7 +152,7 @@ function _assembled_extents(e::ASTExpr)
 end
 
 # The extents of a literal array's nested lists, `nothing` when ragged.
-function _literal_extents(value)
+function _literal_extents(value)::Union{Nothing, Vector{Int}}
     value isa AbstractArray || return Int[]
     ndims(value) == 1 || return collect(Int, size(value))
     inner = [_literal_extents(item) for item in value]
