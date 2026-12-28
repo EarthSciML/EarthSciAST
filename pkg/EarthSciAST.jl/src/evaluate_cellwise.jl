@@ -466,6 +466,8 @@ function evaluate_cellwise(
         t::Float64 = 0.0
     )::Vector{Float64}
     isempty(cells) && return Float64[]
+    # A gather of a computed array past its extent is 0 (computed_reads.jl).
+    expr = _guard_field_reads(expr, const_arrays)
     # OPT-IN BLAS accelerator: when `blas_accel=true` and the
     # observed is (or elementwise-wraps) the linear sum-product mat-vec
     # `conc[out…] = Σ_c A[c,out…]·E[c]` over const arrays, evaluate the WHOLE field

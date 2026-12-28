@@ -418,7 +418,7 @@ end
 function _ws_fresh(x::_CallTarget, c)
     y = _CallTarget(
         x.name, x.key, x.slots, x.arrslots, x.arrkinds, x.arrdims, x.body, _ArgStack(), 0,
-        x.nodes, _ArrArg[], x.passed, x.baseidx, x.blocks
+        x.nodes, _ArrArg[], x.passed, x.baseidx, x.blocks, x.refreshed
     )
     c.memo[x] = y
     y.body = _inst(x.body, c)

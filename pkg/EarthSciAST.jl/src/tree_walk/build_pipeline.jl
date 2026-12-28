@@ -406,6 +406,9 @@ function _build_partition_and_materialize(
             end
         end
         equations = kept
+        # An observed gather reads 0 outside the extent (CONFORMANCE_SPEC
+        # §5.5.5), from its buffer too.
+        equations, discrete_defs = _guard_cache_reads(equations, discrete_defs, _build_templates(), index_sets, derived_extents)
     end
 
     # ---- Fold `ic(var) = <initial value>` equations into u0 (esm-spec §11.4) ----
@@ -1483,6 +1486,19 @@ function _build_evaluator_impl_inner(
     # A parameter recomputed by a symbolic update is an event in all but name.
     symbolic = _first_symbolic_update(model)
     symbolic === nothing || throw(_symbolic_update_refusal(symbolic...))
+    # ---- esm-spec §4.3.3: a gather of a computed array past its extent ----
+    # Reads 0. Decided before any pass pushes a gather onto the operands of its
+    # base (computed_reads.jl).
+    refreshed = _refreshed_fields(
+        model, const_arrays, param_arrays, parameter_overrides, _runtime_array_parameters
+    )
+    guard_computed_reads(m, tt) = _guard_model_reads(
+        m, index_sets, _vi_extents; tt, named = refreshed,
+        sizes = m -> _undeclared_sizes(m, index_sets, _vi_extents, initial_conditions, const_arrays, param_arrays),
+        table = _known_integer_tables(
+            m, const_arrays, param_arrays, parameter_overrides, _runtime_array_parameters, _live_fed_parameters
+        )
+    )
     # ---- Template references: compiled as calls (tree_walk/call.jl) ----
     # No reference is expanded: each stays a reference and compiles as a call;
     # an array-valued or aggregate one read whole (or an element of an
@@ -1495,10 +1511,16 @@ function _build_evaluator_impl_inner(
         # Structural instances and view parts are registered in the template
         # table's own copy of the registry, never in the caller's (frames.jl
         # `_TplTable`).
-        model, calls = _tpl_prepare_model!(model, _template_reg, index_sets, _vi_extents)
+        model, calls = _tpl_prepare_model!(
+            model, _template_reg, index_sets, _vi_extents; guard = guard_computed_reads
+        )
+        calls.tt.root_memos[:refreshed] = Set{String}(keys(refreshed))
         # A computed array bound to an array parameter becomes the build's own
         # array observed, passed by name (call.jl `_hoist_array_arguments`).
         model, index_sets = _hoist_array_arguments(model, index_sets, calls.tt)
+        # The reads preparation made: a call's array read made by its caller
+        # (call.jl `_tpl_with_lanes`), a view read at an element.
+        model = guard_computed_reads(model, calls.tt)
         _expand_cache = nothing
     elseif _model_has_surviving_refs(model)
         # A surviving reference with no registry in reach would compile into an
@@ -1515,6 +1537,8 @@ function _build_evaluator_impl_inner(
                     "an EsmFile/document front-door (esm-spec §9.6.4 Option B)"
             )
         )
+    else
+        model = guard_computed_reads(model, nothing)
     end
     # ---- esm-spec §4.3.1 / §4.3.4: array producers in a `faq` body ----
     # An array `faq` in an elementwise position of a `faq`'s body (or of the
@@ -1523,6 +1547,8 @@ function _build_evaluator_impl_inner(
     # or a reference's view put it there; any other is refused, never folded
     # (cell_read.jl).
     model = _read_body_producers_at_cells(model, index_sets, _vi_extents, _vi_vars)
+    # The reads that made: outside the producer they are 0 too (§4.3.3).
+    model = guard_computed_reads(model, _template_reg === nothing ? nothing : calls.tt)
     # ---- esm-spec §4.3.1 `faq_bare_array_operand` ----
     # `validate` (and the front door's reference-integrity refusal) cannot see a
     # bare shaped name a template binding delivers into a `faq` filter; the

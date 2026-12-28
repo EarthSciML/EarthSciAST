@@ -1786,7 +1786,8 @@ end
 # reads replaced by their values at the cell, through `_eval_node` itself, so
 # the decision is the one the kernel would make.
 
-_is_const_oob(err) = err isa TreeWalkError && err.code == "E_TREEWALK_CONSTARRAY_OOB"
+_is_const_oob(err) = err isa TreeWalkError &&
+    (err.code == "E_TREEWALK_CONSTARRAY_OOB" || err.code == "E_TREEWALK_PGATHER_OOB")
 
 # Every guard path each lane sentinel of `tmpl` is read under (`ifelse`
 # branches, the short-circuited operands of `and` / `or`). A lane with no
@@ -1904,15 +1905,16 @@ end
 # `_materialize_const_box` / `_materialize_state_tbl` build, whose entries at
 # the cells that never read the lane are fillers — a const lane's first
 # in-range value (so a lane uniform where it is read still folds to a
-# literal), a state lane's ghost slot 0. Over the cells `run` a program runs,
-# as `_box_table` builds it.
+# literal), a state lane's ghost slot 0, a live buffer's first element. Over
+# the cells `run` a program runs, as `_box_table` builds it.
 function _guarded_lane_repl(
         rec::_LaneRecipe, paths::Vector{_GuardPath}, recipes,
         idx_names, box, D, var_map, const_arrays, run = box
     )
     s, off, len = _box_table_addr(box, run, D)
     state = rec.kind == LANE_STATE
-    tbl = state ? zeros(Int, len) : zeros(Float64, len)
+    live = rec.kind == LANE_PGATHER
+    tbl = state || live ? zeros(Int, len) : zeros(Float64, len)
     unread = falses(len)
     le = _lane_evaluator(rec, collect(String, idx_names), var_map, const_arrays)
     env = Dict{String, Int}()
@@ -1946,6 +1948,10 @@ function _guarded_lane_repl(
     if state
         tbl[unread] .= 0
         return _AccRepl(_AccStateTblBox(tbl, s, off))
+    end
+    if live
+        tbl[unread] .= 1
+        return _AccRepl(_AccArrTblBox((rec.arr::_PGatherArray).flat, tbl, s, off))
     end
     first_read = findfirst(!, unread)
     tbl[unread] .= first_read === nothing ? 0.0 : tbl[first_read]
@@ -2181,7 +2187,7 @@ function _process_affine_box!(kernels, eq::_AffineEq, box, cbox, region_cands)
                 !any(nonaff[k]); le = evs[k], run = run
             )
         catch err
-            (_is_const_oob(err) && recipes[k].kind in (LANE_CONST, LANE_STATE)) || rethrow()
+            (_is_const_oob(err) && recipes[k].kind in (LANE_CONST, LANE_STATE, LANE_PGATHER)) || rethrow()
             paths = get!(
                 () -> _lane_guard_paths(tmpl, length(recipes)),
                 eq.lane_guards, bkey

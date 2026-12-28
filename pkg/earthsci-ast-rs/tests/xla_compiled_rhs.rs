@@ -961,8 +961,9 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
     // Checked packing rejects missing forcing before execution or upload.
-    let Err(CompileRhsError::Runtime(fault)) = program.eval(&u, &param_vec, 0.0) else {
-        panic!("expected a forcing fault during evaluation");
+    let err = program.eval(&u, &param_vec, 0.0).unwrap_err();
+    let CompileRhsError::Runtime(fault) = err else {
+        panic!("expected a missing forcing runtime error, got {err:?}");
     };
     assert_eq!(fault, want);
     assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
