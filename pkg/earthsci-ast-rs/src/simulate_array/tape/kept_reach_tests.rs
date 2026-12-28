@@ -95,7 +95,7 @@ fn now() -> ((u64, u64), (u64, u64)) {
 
 /// One warm scratch per switch setting, called in turn with each parameter
 /// map; returns, per call, what the pass-on scratch ran again.
-fn calls(
+pub(super) fn calls(
     compiled: &mut ArrayCompiled,
     maps: &[HashMap<String, f64>],
     fuse: bool,
@@ -115,7 +115,7 @@ fn calls(
         assert_eq!(prog.kept_reach.is_some(), reach);
         scratches.push(scratch_with(compiled, prog));
     }
-    let state = seeded_state(N as usize, 3, -1.0, 1.0);
+    let state = seeded_state(compiled.state_variable_names().len(), 3, -1.0, 1.0);
     let mut out = Vec::new();
     let mut last: Option<Vec<f64>> = None;
     for (m, map) in maps.iter().enumerate() {
