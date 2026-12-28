@@ -299,6 +299,7 @@ end
 
 # An argument passed to several written-out calls is marked once, so it stays
 # one node and a chain of calls does not double at each level.
+# The body reads the variable `q` beside a loop over `q`, so the calls are written out.
 @testset "written-out calls share their marked arguments" begin
     op(o, args...) = Dict("op" => o, "args" => Any[args...])
     call(name, w) = Dict(
@@ -308,7 +309,7 @@ end
     two = op(
         "*", "p", Dict(
             "op" => "faq", "args" => Any[], "output_idx" => Any[],
-            "ranges" => Dict("q" => Dict("from" => "lev")), "expr" => "p"
+            "ranges" => Dict("q" => Dict("from" => "lev")), "expr" => "q"
         )
     )
     fan(w) = merge(call("fan", w), Dict("bindings" => Dict("p" => "p", "w" => w)))

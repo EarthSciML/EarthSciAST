@@ -506,6 +506,7 @@ def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     doc["models"]["op"]["variables"]["p"] = {"type": "parameter", "default": 1.0}
 
     # Count field walks in typed equality so the regression is independent of timing.
+    # Branches that are already one shared object need none.
     fields = simplification.fields
     comparisons = 0
 
@@ -519,6 +520,6 @@ def test_lifted_equal_branches_compare_shared_power_nodes_once(monkeypatch):
     counts = {r.name: r.fired for r in problem.compiler_report.passes}
     assert counts["power_lowering"] == 2 * depth
     assert counts["simplification"] == 1
-    assert comparisons == depth
+    assert comparisons <= depth
     evaluate, state, _ = _rhs_of(problem)
     assert np.array_equal(evaluate(0.0, state), state + 1)

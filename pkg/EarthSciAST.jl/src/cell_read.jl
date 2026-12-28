@@ -437,7 +437,7 @@ const _KnownExtents = @NamedTuple{extents::Vector{Int}, sets::Vector{String}}
 # The extents of `e`, an operand of a `transpose` or `concat` (esm-spec §4.3.5) or one
 # itself, `nothing` where they are not known here or do not fit together. A shared node
 # is read once.
-function _operand_extents(e::ASTExpr, operands, index_sets, derived_extents, memo)
+function _operand_extents(e::ASTExpr, operands, index_sets, derived_extents, memo)::Union{Nothing, _KnownExtents}
     known(extents, sets = String[]) = extents === nothing ? nothing : _KnownExtents((extents, sets))
     function over(sets)
         ranges = [_cell_static_range(IndexSetRef(String(s)), index_sets, derived_extents) for s in sets]
@@ -459,8 +459,12 @@ function _operand_extents(e::ASTExpr, operands, index_sets, derived_extents, mem
         (combines || e.op == "index") || return known(_array_node_extents(e, operands, index_sets, derived_extents))
         isempty(e.args) && return nothing
         read = combines ? e.args : view(e.args, 1:1)
-        args = [_operand_extents(a, operands, index_sets, derived_extents, memo) for a in read]
-        any(isnothing, args) && return nothing
+        args = _KnownExtents[]
+        for a in read
+            extents = _operand_extents(a, operands, index_sets, derived_extents, memo)
+            extents === nothing && return nothing
+            push!(args, extents)
+        end
         e.op == "index" && return known(args[1].extents[length(e.args):end])
         if e.op == "transpose"
             return length(args) == 1 ?

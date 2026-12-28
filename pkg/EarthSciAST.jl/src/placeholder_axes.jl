@@ -201,12 +201,12 @@ function _placeholder_use(ops::_OperatorModels, st, b)
     end
 end
 
-function _authored_array_rank(e)
+function _authored_array_rank(e)::Int
     op = _lift_op(e)
     op == "faq" && return length(_lift_output_slots(e))
-    op == "makearray" && return maximum(length, e["regions"]; init = 0)
+    op == "makearray" && return maximum(length, _as_type(Vector{Any}, e["regions"]); init = 0)
     (op == "broadcast" || !isempty(op) && _is_scalar_op(op)) || return 0
-    return maximum(_authored_array_rank, _raw_get(e, "args", ()); init = 0)
+    return maximum(_authored_array_rank, _as_type(Vector{Any}, _raw_get(e, "args", Any[])); init = 0)
 end
 
 # The axes of a state of shape `shape` that `b` does not use: none when `b` gives

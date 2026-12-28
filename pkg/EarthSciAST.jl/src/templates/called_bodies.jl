@@ -193,7 +193,7 @@ end
 # Call `f` on each expression the raw node `x` holds, and on each name its `join`
 # clauses read.
 function _each_read(f, x)
-    for (k, v) in pairs(x)
+    for (k, v) in _dynamic(pairs, x)
         key = string(k)
         if _is_operand_field(x, key)
             _is_array(v) ? foreach(f, v) : f(v)
