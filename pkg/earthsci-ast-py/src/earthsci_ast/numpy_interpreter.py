@@ -1836,7 +1836,9 @@ class _LoopGather:
         if found is None:
             if len(self.found) >= _LOOP_GATHER_CAP:
                 self.found.clear()
-            found = self.found[key] = _gather_positions(self.subscripts, arr.shape, name, boundaries)
+            found = self.found[key] = _gather_positions(
+                self.subscripts, arr.shape, name, boundaries
+            )
         positions, outside = found
         if outside is None:
             return arr[positions]
