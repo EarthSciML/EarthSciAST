@@ -3461,22 +3461,27 @@ impl DataGatherSpec {
         let mut flat = 0usize;
         let mut inside = true;
         for d in 0..M {
-            let x = v[d];
-            // In range first (false for NaN), so the conversion is exact and
-            // needs no saturation; then a whole number.
-            let ok = x >= 1.0 && x <= ext[d] as f64;
-            let i = if ok {
-                // SAFETY: `x` is finite and inside `1 ..= ext[d]`.
-                unsafe { x.to_int_unchecked::<i64>() }
-            } else {
-                1
-            };
-            inside &= ok && i as f64 == x;
-            flat = flat
-                .wrapping_mul(ext[d])
-                .wrapping_add((i as usize).wrapping_sub(1));
+            let (ok, i) = Self::whole_offset(ext[d], v[d]);
+            inside &= ok;
+            flat = flat.wrapping_mul(ext[d]).wrapping_add(i);
         }
         inside.then_some(flat)
+    }
+
+    /// Whether subscript `x` is a whole number inside `1 ..= n`, and if so its
+    /// 0-based position (otherwise any number).
+    #[inline(always)]
+    pub(crate) fn whole_offset(n: usize, x: f64) -> (bool, usize) {
+        // In range first (false for NaN), so the conversion is exact and
+        // needs no saturation; then a whole number.
+        let ok = x >= 1.0 && x <= n as f64;
+        let i = if ok {
+            // SAFETY: `x` is finite and inside `1 ..= n`.
+            unsafe { x.to_int_unchecked::<i64>() }
+        } else {
+            1
+        };
+        (ok && i as f64 == x, (i as usize).wrapping_sub(1))
     }
 
     /// The message of a fault [`Self::at`] reports on LOGICAL axis `d`.
