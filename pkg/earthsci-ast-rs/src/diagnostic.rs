@@ -165,6 +165,9 @@ diagnostic_code_registry! {
     /// A loop around a call binds the name of a declared variable that the
     /// definition's body spells (esm-spec §9.6.3 constraint 5).
     OPERATOR_FREE_NAME_CAPTURED = "operator_free_name_captured";
+    /// A call passes a declared variable for a parameter that the definition's
+    /// body reads inside a loop of that name (esm-spec §9.6.3 constraint 5).
+    OPERATOR_ARGUMENT_CAPTURED = "operator_argument_captured";
     /// A call is passed for a parameter that fills a scalar field of the
     /// definition's body (esm-spec §9.6.3 constraint 5).
     OPERATOR_FIELD_BOUND_TO_CALL = "operator_field_bound_to_call";
@@ -438,6 +441,18 @@ diagnostic_code_registry! {
     /// `makearray` nested inside an expression, an array default over a lift
     /// axis whose size does not fold, a reaction system.
     LIFT_OVER_UNSUPPORTED = "lift_over_unsupported";
+    /// An operator model with an intermediate that depends on `_var` has a
+    /// subsystem whose key is the first segment of a matched state's name
+    /// (esm-spec §6.4 "Intermediate equations"). Raised at flatten.
+    PLACEHOLDER_SCOPE_NAME_TAKEN = "placeholder_scope_name_taken";
+    /// A reference gives the authored name of an intermediate that has several
+    /// instances (esm-spec §6.4). Raised at flatten.
+    PLACEHOLDER_INSTANCE_AMBIGUOUS = "placeholder_instance_ambiguous";
+    /// An operator model composed onto several states has an unknown that
+    /// depends on `_var` and is no observed, or an event or update handler that
+    /// names an intermediate with several instances (esm-spec §6.4). Raised at
+    /// flatten.
+    PLACEHOLDER_UNKNOWN_NOT_REPEATED = "placeholder_unknown_not_repeated";
     /// A §4.7 `{ref}` mount at a form a binding does not implement. Every
     /// binding mounts both top-level forms, `models.<k>` and
     /// `reaction_systems.<k>` (§4.7 "Two mount forms, one mechanism"), so this
@@ -1032,6 +1047,7 @@ mod error_code_tests {
             "mount_form_unsupported",
             "null_reaction",
             "observed_cycle",
+            "operator_argument_captured",
             "operator_arity_mismatch",
             "operator_bindings_mismatch",
             "operator_body_expansion_too_deep",
@@ -1064,6 +1080,9 @@ mod error_code_tests {
             "operator_variable_missing",
             "operator_version_too_old",
             "parse_error",
+            "placeholder_instance_ambiguous",
+            "placeholder_scope_name_taken",
+            "placeholder_unknown_not_repeated",
             "precision_choice_conflict",
             "pushdown_computed_cell_position",
             "ragged_values_not_gathered",

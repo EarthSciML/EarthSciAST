@@ -13,8 +13,9 @@
 # over exactly the cell sets is one element per lane, a state over more a
 # column per lane; a state that does not carry every cell set is left out when
 # the program neither reads it nor writes it anything but zero, and a call
-# does not write it. A call gathers the cells from the whole-domain inputs into
-# the lane layout, evaluates them, and scatters the lanes back.
+# does not write it. A call copies the cells from the whole-domain inputs into
+# the lane program's workspace, evaluates them, and copies the written states
+# back.
 
 # Where a lane block's values sit in the whole-domain layout: per element of
 # its column (in the lane layout's element order) the whole-domain slot at the
@@ -62,6 +63,76 @@ end
     return o
 end
 
+# A lane block's values between the whole-domain layout and the lane program's
+# workspace: `slot1` and `lstride` are the internal slots of the elements of
+# `at.column` (`_LaneCopy`).
+struct _CellMove
+    at::_CellCopy
+    slot1::Vector{Int}
+    lstride::Int
+end
+function _CellMove(c::_CellCopy, pl::_LaneCopy)
+    (c.offset == pl.offset && length(c.column) == length(pl.slot1)) ||
+        error("internal error: cell_program: a block and its lane copy plan differ")
+    return _CellMove(c, pl.slot1, pl.lstride)
+end
+
+# A whole-domain buffer at a list of cells, as a lane program's input or
+# output: lane `l` is the cell in column `l` of `cells`. `buffers` is `nothing`,
+# or the column of `values` that lane `l` reads and writes, a whole-domain buffer
+# of `len` elements each.
+struct _CellBuffer{B <: AbstractVecOrMat, C <: AbstractMatrix, I <: Union{Nothing, AbstractVector{<:Integer}}}
+    values::B
+    moves::Vector{_CellMove}
+    cells::C
+    buffers::I
+    len::Int
+end
+_CellBuffer(values::AbstractVector, moves, cells) = _CellBuffer(values, moves, cells, nothing, length(values))
+
+# Lane `l`'s offset in `b.values` (a test of `buffers`' type, not of a value).
+@inline function _cell_offset(b::_CellBuffer, mv::_CellMove, l::Int)
+    off = _cell_offset(mv.at, b.cells, l)
+    b.buffers === nothing && return off
+    return off + (Int(b.buffers[l]) - 1) * b.len
+end
+
+function _lane_load!(U, ::Vector{_LaneCopy}, b::_CellBuffer, L::Int, s0::Int, m::Int, w::Int)
+    vals = b.values
+    for mv in b.moves
+        column, slot1 = mv.at.column, mv.slot1
+        for c in 1:m
+            off = _cell_offset(b, mv, s0 + c)
+            to = (c - 1) * mv.lstride
+            @inbounds for e in eachindex(column)
+                U[slot1[e] + to] = vals[column[e] + off]
+            end
+        end
+        for c in (m + 1):w
+            to = (c - 1) * mv.lstride
+            @inbounds for slot in slot1
+                U[slot + to] = U[slot]
+            end
+        end
+    end
+    return nothing
+end
+
+function _lane_store!(b::_CellBuffer, ::Vector{_LaneCopy}, D, L::Int, s0::Int, m::Int)
+    vals = b.values
+    for mv in b.moves
+        column, slot1 = mv.at.column, mv.slot1
+        for c in 1:m
+            off = _cell_offset(b, mv, s0 + c)
+            from = (c - 1) * mv.lstride
+            @inbounds for e in eachindex(column)
+                vals[column[e] + off] = D[slot1[e] + from]
+            end
+        end
+    end
+    return nothing
+end
+
 """
     CellProgram
 
@@ -74,9 +145,9 @@ struct CellProgram{P}
     lanes::P
     sets::Vector{String}
     exts::Vector{Int}
-    u::Vector{_CellCopy}
-    aux::Vector{_CellCopy}
-    du::Vector{_CellCopy}
+    u::Vector{_CellMove}
+    aux::Vector{_CellMove}
+    du::Vector{_CellMove}
     n_u::Int
     n_aux::Int
 end
@@ -84,31 +155,30 @@ end
 """
     CellWorkspace
 
-Buffers for one [`CellProgram`](@ref) call: the lane program's workspace and
-the lane buffers of a batch.
+The buffers of one [`CellProgram`](@ref) call: the lane program's workspace.
 """
 mutable struct CellWorkspace{W}
-    ws::W
-    u::Vector{Float64}
-    aux::Vector{Float64}
-    du::Vector{Float64}
+    const ws::W
+    seen::Dict{Int, Int}
 end
+CellWorkspace(ws) = CellWorkspace(ws, Dict{Int, Int}())
 
 """
-    cell_program(op::RhsProgram, sets; chunk = 64) -> CellProgram
+    cell_program(op::RhsProgram, sets; chunk = 64, inputs = String[]) -> CellProgram
 
 The program `op` at a run-time list of cells of the index sets `sets` (API_SPEC
 §5.8, "Evaluation at cells"), evaluated `chunk` cells at a time. A rule that
 reads another cell of a state along a cell set raises `compiler_refused_rule`;
 a set that is not an index set of the program, or a state that lacks a cell
 set and that the program reads or writes rows other than zero,
-`range_box_invalid`.
+`range_box_invalid`. `inputs` names scalar parameters each cell of a call may
+have its own value of, as in [`lanes`](@ref).
 """
-Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), sets; chunk::Int = _LANE_CHUNK)
+Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), sets; chunk::Int = _LANE_CHUNK, inputs = String[])
     S = String[String(s) for s in sets]
     isempty(S) && throw(_box_invalid("", "cell_program: at least one cell set is needed"))
     chunk > 0 || throw(_box_invalid(join(S, ", "), "cell_program: chunk must be positive"))
-    lp = lanes(op, :columns, S; chunk = chunk)
+    lp = lanes(op, :columns, S; chunk, inputs)
     whole = tile_layout(op)
     lay = lane_layout(lp)
     find(n) = begin
@@ -118,40 +188,113 @@ Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), set
         )
         vcat(whole.u, whole.aux)[k]
     end
-    u = _CellCopy[_CellCopy(find(b.name), b.offset, S, "state") for b in lay.u]
-    aux = _CellCopy[_CellCopy(find(b.name), b.offset, S, "auxiliary") for b in lay.aux]
+    # The lane program holds one copy plan per block, in the layout's order.
+    all_u = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "state"), pl) for (b, pl) in zip(lay.u, lp.ucopy)]
+    # Gather only read states, but scatter every written state.
+    u = _CellMove[c for (b, c) in zip(lay.u, all_u) if b.name in op.reads]
+    aux = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "auxiliary"), pl) for (b, pl) in zip(lay.aux, lp.acopy)]
     writes = Set{String}(op.writes)
-    du = _CellCopy[c for (b, c) in zip(lay.u, u) if b.name in writes]
+    du = _CellMove[c for (b, c) in zip(lay.u, all_u) if b.name in writes]
     return CellProgram(lp, S, copy(lp.exts), u, aux, du, whole.n_u, whole.n_aux)
 end
 
 pass_records(cp::CellProgram) = pass_records(cp.lanes)
 
-rhs_workspace(cp::CellProgram) =
-    CellWorkspace(rhs_workspace(cp.lanes), Float64[], Float64[], Float64[])
+rhs_workspace(cp::CellProgram) = CellWorkspace(rhs_workspace(cp.lanes))
 
 """
-    rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs, cells) -> du
+    rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs, cells; inputs = nothing) -> du
 
 Evaluate `cp` at `cells` (an integer `[D, n]` matrix, column `c` cell `c`'s
 1-based index on each cell set, rows in [`cell_program`](@ref)'s set order),
 `u`, `aux` and `du` in the program's whole-domain [`tile_layout`](@ref). For
 each listed cell, every element of every written state on that cell is set to
 the whole-domain evaluation's value, bit for bit; every other element of `du`
-is left as it was. A cell listed twice is evaluated twice, to the same value.
+is left as it was. Repeated cells in the same buffer must have identical times
+and parameter values or the call raises an `ArgumentError`.
+
+`t` is one time, or a vector with the time of each cell. `inputs` gives each
+cell its own values of the parameters the program was built with as `inputs`: a
+row per name and a column per cell; without it every cell has the values of
+`p`. A cell then equals the whole-domain evaluation at its own time and values.
+An observed of either that has no per-lane form refuses cells that differ in it
+(an `ArgumentError`), as in a lane program's call.
 """
 function rhs!(
         du::AbstractVector, cp::CellProgram, cw::CellWorkspace, u::AbstractVector,
-        aux::AbstractVector, p, t::Real, fs::ForcingSet, cells::AbstractMatrix
+        aux::AbstractVector, p, t::Union{Real, AbstractVector{<:Real}}, fs::ForcingSet,
+        cells::AbstractMatrix; inputs = nothing
     )
-    length(u) == cp.n_u || throw(
-        DimensionMismatch("rhs!: `u` has $(length(u)) elements; the layout has $(cp.n_u)")
+    return _cell_rhs!(du, cp, cw, u, aux, p, t, fs, cells, nothing, inputs)
+end
+
+"""
+    rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs, cells, buffers; inputs = nothing) -> du
+
+The call at cells that take their inputs from different states: `u`, `aux` and
+`du` are matrices whose columns are whole-domain buffers, and cell `c` reads and
+writes column `buffers[c]` of each. The same cell may so be evaluated at several
+states in one call. Within a column, repeated cells must agree on time and parameters.
+"""
+function rhs!(
+        du::AbstractMatrix, cp::CellProgram, cw::CellWorkspace, u::AbstractMatrix,
+        aux::AbstractMatrix, p, t::Union{Real, AbstractVector{<:Real}}, fs::ForcingSet,
+        cells::AbstractMatrix, buffers::AbstractVector{<:Integer}; inputs = nothing
     )
-    length(aux) == cp.n_aux || throw(
-        DimensionMismatch("rhs!: `aux` has $(length(aux)) elements; the layout has $(cp.n_aux)")
+    n, K = size(cells, 2), size(u, 2)
+    (size(du, 2) == K && size(aux, 2) == K) || throw(
+        DimensionMismatch(
+            "rhs!: `u`, `aux` and `du` have $K, $(size(aux, 2)) and $(size(du, 2)) buffers"
+        )
     )
-    length(du) == cp.n_u || throw(
-        DimensionMismatch("rhs!: `du` has $(length(du)) elements; the layout has $(cp.n_u)")
+    length(buffers) == n || throw(
+        DimensionMismatch("rhs!: $(length(buffers)) buffer numbers for $n cells")
+    )
+    all(b -> 1 <= b <= K, buffers) ||
+        throw(ArgumentError("rhs!: a cell's buffer is outside 1:$K"))
+    return _cell_rhs!(du, cp, cw, u, aux, p, t, fs, cells, buffers, inputs)
+end
+
+# One block carrying all cell sets gives a unique offset per cell and buffer.
+function _check_cell_repeats!(cw::CellWorkspace, b::_CellBuffer, t, inputs, n)
+    # empty! scans every slot, even after a batch with few distinct cells.
+    # Keep room for normal Dict growth but discard oversized tables untouched.
+    if length(cw.seen.slots) > 16n
+        cw.seen = Dict{Int, Int}()
+    else
+        empty!(cw.seen)
+    end
+    seen = cw.seen
+    mv = first(b.moves)
+    for l in 1:n
+        prev = get!(seen, _cell_offset(b, mv, l), l)
+        prev == l && continue
+        if (t isa AbstractVector && Float64(t[l]) !== Float64(t[prev])) ||
+                (inputs !== nothing && any(k -> Float64(inputs[k, l]) !== Float64(inputs[k, prev]), axes(inputs, 1)))
+            throw(ArgumentError("rhs!: repeated cell in the same buffer has different times or parameters"))
+        end
+    end
+end
+
+# Scatter the packed lane output only after all chunks have read their inputs.
+function _scatter_cells!(b::_CellBuffer, packed, n)
+    for mv in b.moves, l in 1:n
+        off = _cell_offset(b, mv, l)
+        for (e, slot) in enumerate(mv.at.column)
+            b.values[slot + off] = packed[(mv.at.offset + e - 1) * n + l]
+        end
+    end
+end
+
+function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::ForcingSet, cells, buffers, inputs)
+    size(u, 1) == cp.n_u || throw(
+        DimensionMismatch("rhs!: `u` has $(size(u, 1)) elements; the layout has $(cp.n_u)")
+    )
+    size(aux, 1) == cp.n_aux || throw(
+        DimensionMismatch("rhs!: `aux` has $(size(aux, 1)) elements; the layout has $(cp.n_aux)")
+    )
+    size(du, 1) == cp.n_u || throw(
+        DimensionMismatch("rhs!: `du` has $(size(du, 1)) elements; the layout has $(cp.n_u)")
     )
     size(cells, 1) == length(cp.sets) || throw(
         DimensionMismatch(
@@ -159,40 +302,32 @@ function rhs!(
         )
     )
     n = size(cells, 2)
+    lp = cp.lanes
+    t isa Real || length(t) == n ||
+        throw(DimensionMismatch("rhs!: $(length(t)) times for $n cells"))
     n == 0 && return du
-    _lane_check_cells(cp.lanes, cells, n, "rhs!")
+    _lane_check_cells(lp, cells, n, "rhs!")
     # An output view can overlap a later batch's inputs, including when a
     # cell is repeated and the caller uses its state buffer as output.
-    u = Base.mightalias(du, u) ? copy(u) : u
-    aux = Base.mightalias(du, aux) ? copy(aux) : aux
-    p = p isa AbstractArray && Base.mightalias(du, p) ? copy(p) : p
-    cells = Base.mightalias(du, cells) ? copy(cells) : cells
-    lay = lane_layout(cp.lanes)
-    chunk = min(cp.lanes.C, n)
-    resize!(cw.u, lay.n_u * chunk)
-    resize!(cw.aux, lay.n_aux * chunk)
-    resize!(cw.du, lay.n_u * chunk)
-    for first in 1:chunk:n
-        batch = @view cells[:, first:min(first + chunk - 1, n)]
-        m = size(batch, 2)
-        for (copies, src, dst) in ((cp.u, u, cw.u), (cp.aux, aux, cw.aux))
-            for c in copies, l in 1:m
-                off = _cell_offset(c, batch, l)
-                @inbounds for (e, slot) in enumerate(c.column)
-                    dst[(c.offset + e - 1) * m + l] = src[slot + off]
-                end
-            end
-        end
-        bu = @view cw.u[1:(lay.n_u * m)]
-        baux = @view cw.aux[1:(lay.n_aux * m)]
-        bdu = @view cw.du[1:(lay.n_u * m)]
-        rhs!(bdu, cp.lanes, cw.ws, bu, baux, p, t, fs, batch, m)
-        for c in cp.du, l in 1:m
-            off = _cell_offset(c, batch, l)
-            @inbounds for (e, slot) in enumerate(c.column)
-                du[slot + off] = cw.du[(c.offset + e - 1) * m + l]
-            end
-        end
+    apart(x) = x isa AbstractArray && Base.mightalias(du, x) ? copy(x) : x
+    p, t, cells = apart(p), apart(t), apart(cells)
+    buffers, inputs = apart(buffers), apart(inputs)
+    _check_workspace(lp.shared, cw.ws)
+    _check_parameters(lp.shared, p, "rhs!")
+    t isa Real || _lane_check_times(lp, t, n, n)
+    _lane_check_inputs(lp, p, inputs, n)
+    buf(x, moves, len) = _CellBuffer(x, moves, cells, buffers, len)
+    dest = buf(du, cp.du, cp.n_u)
+    if !isempty(cp.du) && (t isa AbstractVector || inputs !== nothing)
+        _check_cell_repeats!(cw, dest, t, inputs, n)
     end
+    overlap = Base.mightalias(du, u) || Base.mightalias(du, aux)
+    out = overlap ? Vector{Float64}(undef, lp.layout.n_u * n) : dest
+    _lane_rhs!(
+        out, lp, cw.ws, buf(u, cp.u, cp.n_u), buf(aux, cp.aux, cp.n_aux),
+        p, t isa Real ? (_ -> Float64(t)) : (l -> Float64(t[l])), fs, cells, n, n,
+        _LaneValues(lp, p, inputs)
+    )
+    overlap && _scatter_cells!(dest, out, n)
     return du
 end

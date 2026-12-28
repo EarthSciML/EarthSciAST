@@ -118,6 +118,7 @@ include("enum_lowering.jl")
 include("ref_location.jl")
 include("templates/declarations.jl")
 include("templates/rewrite.jl")
+include("templates/captured_arguments.jl")
 include("templates/called_bodies.jl")
 include("templates/instances.jl")
 include("templates/metaparameters.jl")
@@ -134,6 +135,7 @@ include("term_provenance.jl")
 include("expr_axes.jl")
 include("namespacing.jl")
 include("coupling_apply.jl")
+include("placeholder_instances.jl")
 include("cell_read.jl")
 include("elementwise_refs.jl")
 include("pointwise_lift.jl")
@@ -291,7 +293,7 @@ export
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
     default_forcing_set, replace_forcing, forcing_epoch, parameter_vector, n_states,
-    state_layout, forcing_from_sample,
+    state_layout, state_reads, forcing_from_sample,
     StrippedConstructs, stripped, is_stripped, compile_kernels, Kernel, KernelSet,
     KernelBlock, KernelWorkspace, kernel!, kernel_layout, kernel_workspace, z_layout,
     operator_ir, OperatorIR, RhsSelection, Whole, Tile, Lanes, KernelOutputs,
@@ -304,6 +306,8 @@ export
     DomainExtentMismatchError, SliceOutOfDomainError, CyclicPromotionError,
     OperatorComposeNoMergeError, OperatorComposeRequireMatchError,
     OperatorComposeAmbiguousBareNameError,
+    PlaceholderScopeNameTakenError, PlaceholderInstanceAmbiguousError,
+    PlaceholderUnknownNotRepeatedError,
     Domain, Reference, Metadata, EsmFile,
     # Load and emit. `to_json` is listed with the graph exports below.
     load_path, load_string, load_document,

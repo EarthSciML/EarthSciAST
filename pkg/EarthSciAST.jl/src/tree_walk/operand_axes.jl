@@ -97,6 +97,26 @@ function _name_operand_axes(w::_AxisScope, name::String)
     return w.memo[name] = axes
 end
 
+# What is known of the axes of each variable of `model` before its shapes are final, by
+# name: the index sets they are over, none for a scalar, and `nothing` where neither the
+# declaration nor the definition in `equations` settles them (esm-spec §4.3.4).
+function _operand_shapes(equations, model::Model, index_sets, derived_extents)
+    scope = _AxisScope(model, Dict{String, ASTExpr}(_bare_definitions(equations)); index_sets, derived_extents)
+    integrated = Set{String}(
+        eq.lhs.args[1].name for eq in equations
+            if eq.lhs isa OpExpr && eq.lhs.op == "D" && first(eq.lhs.args) isa VarExpr
+    )
+    for (name, v) in model.variables
+        settled = v.type == ParameterVariable ? !(v.default isa Union{AbstractArray, _RaggedInlineArray}) :
+            haskey(scope.defs, name) || name in integrated
+        settled || (scope.memo[name] = nothing)
+    end
+    return function (name)
+        axes = _name_operand_axes(scope, name)
+        return axes === nothing || !all(a -> a isa String, axes) ? nothing : String[a for a in axes]
+    end
+end
+
 function _faq_operand_axes(o::OpExpr)
     ranges = _ranges_dict(o)
     axes = _Axis[]

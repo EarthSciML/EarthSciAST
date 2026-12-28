@@ -184,8 +184,7 @@ def test_inline_test_documents_agree_with_native(tier: str, manifest, fixture: d
 
 
 def test_run_time_subscripts_round_half_away_from_zero() -> None:
-    """Against the golden values, since ``native`` rounds a half to even. Every
-    value is a copy of an element, so it is exact."""
+    """Against the golden values: every one is a copy of an element, so it is exact."""
     tier = CONFORMANCE_DIR / "runtime_gather_rounding"
     built = esm_problem(
         str(tier / "fixtures" / "runtime_gather_rounding.esm"), (0.0, 1.0), compiler="jax"

@@ -7302,7 +7302,7 @@ runs through the ordinary binding adapters with the same golden.
 | `faq_stepped_ranges` | a `faq` range written `[start, step, stop]` (esm-spec §4.3.1): the values its symbol takes in the body, a filter, a gather, a nested `faq`, a join key and a derivative's indexed left-hand side, and the `1..n` numbering of an output axis over it |
 | `recurrence` | a causal self-reference along one index axis (esm-spec §4.3.1.1): the ordered sweep's values at zero tolerance, under every compiler each fixture's `required` map names (§5.19) |
 | `value_invention_geometry` | build-time value invention (a `distinct` producer over a ragged set, an `argmin` definition assignment, a bin-key candidate set) and polygon overlap areas (the `lib/geometry.esm` overlap-area definitions over unequal rings) feeding a right-hand side, every producer input a constant factor held in the document (esm-spec §4.2) |
-| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, a §6.3.1 arrayed definition of an observed whose shape was never declared, and the §4.3.2 `makearray` extent (`1 … max stop` over the non-empty regions: a first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's bound does not grow the array) |
+| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, a §6.3.1 arrayed definition of an observed whose shape was never declared, and the §4.3.2 `makearray` extent (`1 … max stop` over the non-empty regions: a first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's bound does not grow the array), and the zero a state or a computed array reads outside its extent (§5.5.5) |
 | `bool_and_or_reductions` | §5.6.1 scalar (rank-0) `bool_and_or` reductions: a crisp OR over the admitted terms, 0 when none is non-zero, under every compiler |
 | `runtime_gather_rounding` | a gather at a subscript known only at run time (esm-spec §4.3.3): the nearest integer with a half rounded away from zero (Rust's `f64::round`), and a non-finite subscript outside the array, where a state gather reads its zero ghost |
 | `native_model_shapes` | the shapes the downstream models need from `native`: computed and data-dependent subscripts, reversed / offset / clamped / mod-floor subscripts into const arrays, a rank-0 `faq` nested in an array `faq`, an `ifelse` with a scalar condition and branches of different shapes, an out-of-range const subscript no cell takes, an initial condition gathered from a const array, a `join` keyed on a computed observed (§5.5.8), an overlap-gated `faq`, and `polygon_intersection_area` in a `faq`; each as a state-free document and as one a right-hand side reads |
@@ -8296,6 +8296,9 @@ control; the const and discrete providers are each keyed both ways (full and
 bare names), and `exact_key_shadows_bare_key` passes both spellings at once;
 the discrete cases deliver `base + slope * t`, so they also pin
 the time each is sampled at (`tspan[0]`, or an explicit `sample_time`).
+`reads_outside_extent`, on a document of its own, pins the Problem's right-hand
+side alone, under every compiler it lists: a field refreshed during the run reads
+0 outside its extent (§5.5.5).
 
 **Adapters.** Julia `pkg/EarthSciAST.jl/test/conformance_provider_forcing_test.jl`
 and Rust `pkg/earthsci-ast-rs/tests/provider_forcing_conformance.rs`, under
@@ -8649,6 +8652,54 @@ holds a referenced rule with a `where` and a compound rule keyed `exp` rooted at
 byte (emit → load → emit is exact). `constrained_match_scope` is no longer exempt from the
 emit-idempotency property of §9.6.7.
 
+### 5.63 Intermediate Equations of an Operator Model (normative)
+
+`tests/conformance/placeholder_instances/` pins esm-spec §6.4, "Intermediate
+equations": an observed unknown of an operator model that depends on `_var`
+exists once per state `operator_compose` matches, in the instance scope of that
+state (`Advection.Chemistry.O3.flux`).
+
+`manifest.json` has two lists. Every entry of `cases` flattens, and gives the
+names of its states and of its observeds, in order, and both sides of every
+equation, in order, with references expanded; `comparison` says how a binding
+reads each. `merged_variable_renames` is that field of the flattened metadata:
+the authored name of an intermediate maps onto its instance while it has one,
+so a test or a caller that holds the authored name reads it (§5.35), and is
+absent when it has several. `placeholder_instances` is the metadata's record of
+every such intermediate, by its authored name, with its instances in the order of
+the matched states: one, several, or none. `warning` is the code of the only
+warning flatten may report, and `warning_names` the unmatched variables it names:
+no instance is ever among them. `validate()` reports no error for a case. Every entry of `refusals` is
+refused by flatten with `code`, and the message contains each of
+`message_names`. Refusals are required of flatten only: what `validate()`
+reports for one is not compared, so a binding whose `validate()` defers a deep
+reference to flatten conforms.
+
+The expected systems are written by hand, not recorded from a binding. Pairs
+that differ in one thing keep a binding from passing by accident: one state and
+several give the same names; `require_match_satisfied` and
+`no_partial_merge_warning` hold only when instances are left out of the count;
+`authored_name_one_state` and `ambiguous_in_equation` read the same reference;
+`state_merged_away_*` and `bare_name_other_entry_*` differ in the order of their
+entries only.
+
+`no_state_left`, `no_state_left_reader` and `no_state_left_no_merge` give the
+operator model a target whose only state was merged away: nothing written on
+`_var` is left, a reader of an intermediate is refused, and the entry is reported
+as one that merged nothing unless it says `require_match: false`.
+`operator_onto_operator` keeps a binding from removing such equations too early:
+there they are still to be matched.
+
+`species_without_an_equation` has a species in no reaction, which is matched, and
+one held fixed, which is not. It follows from §6.4 that a species a constraint
+equation defines is not matched either, but no case pins it: where the flattened
+system lists such a species is open (how a reaction system's
+`constraint_equations` join the derived model, esm-libraries-spec), and the
+bindings differ. Rust lists it with the observed unknowns, Python, TypeScript and
+Go with the states, and Julia's flattened system has no constraint equation.
+
+**All five bindings** are in scope, because the expansion is a rewrite.
+
 ## 6. CI Integration
 
 ### 6.1 GitHub Actions Workflow
@@ -8778,7 +8829,7 @@ ever emitted it, and the code had zero real coverage.
 | `E_TREEWALK_RECUR_UNAVAILABLE` | Runtime | A causal self-read (esm-spec §4.3.1.1) named a position outside the recurrence axis, or a cell the sweep has not published yet. Fail-closed: never the §5.5.5 zero ghost, and never a bare NaN (a `max(x, 0)` in the body would launder one). See §5.19.4. |
 | `E_TREEWALK_UNBOUND_NAME` | Runtime | An expression referenced a name bound in NO resolution scope — not the independent variable, a loop binder, a state, an observed, a parameter or a forcing channel. Fail-closed: never a NaN sentinel, which `max(x, floor)` or any comparison launders by DROPPING the operand rather than propagating it. The general case of the previous row. See §5.23. |
 | `E_TREEWALK_UNRESOLVED_ORDER` | Runtime | An expression referenced a name the model DOES declare — a state, a parameter or an observed — for which no value existed at the point of evaluation. For an observed that means its defining rule had not run: the materialization order stalled, which is what an `observed_cycle` (esm-spec §4.9.6) looks like from inside the evaluator. Split out of `E_TREEWALK_UNBOUND_NAME` because reporting a DECLARED name as bound-by-nothing is a false statement about the document, and the name it lands on is whichever the walk reached first — routinely an innocent one (issue #181). A binding whose evaluator cannot tell whether the missing name is declared MUST NOT report `E_TREEWALK_UNBOUND_NAME` for it; reporting `E_TREEWALK_UNRESOLVED_ORDER`, or another runtime error that names the variable, is conforming. |
-| `E_TREEWALK_INDEX_ON_SCALAR` | Runtime | A subscript was applied to a value with NO axes: `index(x, i, …)` where `x` is 0-D (esm-spec §4.3.4 — a scalar declares no index sets, so there is no axis for `i` to range over). Fail-closed: never the §5.5.5 zero ghost, which is the boundary convention for a gather that HAS an axis to fall outside of, and never a bare NaN, which `max(x, 0)` or any comparison launders into a plausible number. `index(x)` with no subscript is the identity and is NOT this condition — it is how a body reads an unshaped quantity through the gather spelling. Python raises `index applied to scalar value` for the same input. |
+| `E_TREEWALK_INDEX_ON_SCALAR` | Runtime | A subscript was applied to a value with NO axes: `index(x, i, …)` where `x` is 0-D (esm-spec §4.3.4 — a scalar declares no index sets, so there is no axis for `i` to range over). Fail-closed: never the §5.5.5 zero ghost, which is the boundary convention for a gather that HAS an axis to fall outside of, and never a bare NaN, which `max(x, 0)` or any comparison launders into a plausible number. `index(x)` with no subscript is the identity and is NOT this condition — it is how a body reads an unshaped quantity through the gather spelling. A scalar at each cell has no axes even when a whole-box evaluator stores its varying values in an array: `index(index(x, i), i)` and `index(i, i)` are this condition (`tests/conformance/build_refusals/`). |
 | `E_NONTRIVIAL_DAE` | DAE | Binding with trivial-DAE-only strategy (Go, Rust) found algebraic equations that could not be factored symbolically — cyclic observed equations, implicit residuals, or genuine algebraic constraints remain after observed-style `y ~ f(...)` substitution (RFC §12, `docs/rfcs/dae-binding-strategies.md`). The error message must name each residual equation path and point the user at a full-DAE-capable binding (Julia). |
 
 #### 7.1.0 List-valued diagnostic details are sorted

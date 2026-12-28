@@ -1,0 +1,83 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "in_an_expression",
+    "description": "The variable `k` is one name of the argument (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "f",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      2,
+                      "k"
+                    ]
+                  },
+                  "s"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

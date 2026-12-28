@@ -349,11 +349,11 @@ def test_compile_box_body_propagates_unexpected_compile_errors(monkeypatch, erro
         NC.compile_box_body("u", {})
 
 
-def test_gather_hoisted_matches_gather_index_errors() -> None:
-    """`_gather_hoisted` reproduces `_gather_index`'s vectorized-branch errors
+def test_loop_gather_matches_gather_index_errors() -> None:
+    """`_LoopGather` reproduces `_gather_index`'s vectorized-branch errors
     verbatim (scalar array value; rank mismatch)."""
-    zi = (np.asarray([0, 1], dtype=np.intp),)
+    gather = NI._LoopGather([np.array([1.0, 2.0])])
     with pytest.raises(NI.NumpyInterpreterError, match="index applied to scalar value"):
-        NC._gather_hoisted(3.0, zi)
+        gather.read(3.0, "u", None)
     with pytest.raises(NI.NumpyInterpreterError, match="index got 1 indices"):
-        NC._gather_hoisted(np.zeros((2, 2)), zi)
+        gather.read(np.zeros((2, 2)), "u", None)

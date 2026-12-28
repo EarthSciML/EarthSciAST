@@ -1694,6 +1694,16 @@ whatever `esm` they declare. Each topic below is its own list.
   component has that name.
 - To migrate: rename the loop index, or pass the variable as a parameter.
 
+**Variables passed into a loop of the same name** (esm-spec §9.6.3 constraint 5):
+
+- `format`: a call is refused with `operator_argument_captured` when it passes a
+  variable of the component for a parameter that the definition's body reads
+  inside a loop whose index has the variable's name. The body used to read the
+  loop index there, in most cases without a warning. With a variable `k` and
+  `f(p)` the sum of `p * k` over `k`, the call `f(k)` is one.
+- The index of a loop around the call may still be passed.
+- To migrate: rename the loop index or the variable.
+
 **Calls passed for a scalar field** (esm-spec §9.6.3 constraint 5):
 
 - `format`: a call is refused with `operator_field_bound_to_call` when it is
@@ -2033,6 +2043,29 @@ new `to ~ e` for an unknown with none (which makes it an observed).
   in two valid documents were removed. A `translate` value object must use
   the schema's `var` key; Rust no longer reads `to` or `target` there.
 - **Pinned by** `tests/coupling/compose_translate_endpoint_unresolved.esm`.
+
+### An operator model's intermediate equations have one instance per state
+
+- **What changes.** An observed unknown of an operator model that depends on
+  `_var` now exists once per state `operator_compose` matches (esm-spec §6.4).
+  With several states such a document was refused, because the variable was
+  written several times. With exactly one state it already flattened, and there
+  the flattened name changes: `Advection.flux` becomes
+  `Advection.Chemistry.O3.flux`. The equations' values do not change.
+- **What to write instead.** Nothing in the document: with one state the
+  authored name still names the instance. Code that looks a flattened variable
+  up by name needs the new name.
+- **Now refused.** An operator model with such an unknown and a subsystem whose
+  key is the first segment of a matched state's name
+  (`placeholder_scope_name_taken`); a `translate` key or value that names such an
+  unknown (`unresolved_scoped_ref`).
+- **Wrong values repaired.** An intermediate with the local name of a matched
+  state was added to that state's tendency by the bare-name fallback, without an
+  error. And `_var` stood, in some bindings, for more than §6.4 says: for an
+  algebraic unknown, which was then refused as written twice, and for an arrayed
+  observed, which silently became a state. It stands for the target's ODE states
+  and for a reaction-system species that no equation determines.
+- **Pinned by** `tests/conformance/placeholder_instances/`.
 
 ## Where the contract lives
 

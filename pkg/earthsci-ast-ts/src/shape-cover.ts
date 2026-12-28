@@ -11,13 +11,14 @@
  * `shape_cover`.
  */
 
+import { updateRules } from './classification.js'
 import { carryTemplateOrigin } from './template-origin.js'
 import { forEachChild, isExprNode } from './expression.js'
 import type { Expr } from './expression.js'
 import { isFloatLit, numericValue } from './numeric-literal.js'
 import { isElementwiseNode } from './op-registry.js'
 import { integerLiteral, shiftedIndex, stripD } from './region-cover.js'
-import type { Expression, ExpressionNode } from './types.js'
+import type { Expression, ExpressionNode, ModelVariable } from './types.js'
 
 /**
  * What a right-hand side gives values to: every element of the unknown (a
@@ -342,6 +343,84 @@ function assembledExtents(node: ExpressionNode): number[] | undefined {
   return extents === undefined || extents.length === 0 ? undefined : extents
 }
 
+/** Only parameters with a scalar declaration and no incoming data have a
+ * known scalar shape here. An unshaped observed name can hold an array. */
+export function scalarParameter(
+  v: Pick<ModelVariable, 'shape' | 'default' | 'update'> | undefined,
+): boolean {
+  return (
+    v !== undefined &&
+    (!Array.isArray(v.shape) || v.shape.length === 0) &&
+    !Array.isArray(v.default) &&
+    !updateRules(v.update).some((rule) => rule.kind === 'data' && rule.from != null)
+  )
+}
+
+/** Positional operands of concat and transpose (§4.3.4–5). Keep unknown
+ * extents distinct from scalars ([]), and read shared subexpressions once. */
+function rearrangedExtents(
+  root: ExpressionNode,
+  scalar: (name: string) => boolean,
+): number[] | undefined {
+  const seen = new Map<ExpressionNode, number[] | undefined>()
+  function read(e: Expression): number[] | undefined {
+    if (typeof e === 'string') return scalar(e) ? [] : undefined
+    if (!isExprNode(e)) return []
+    if (!seen.has(e)) seen.set(e, dimensions(e))
+    return seen.get(e)
+  }
+  function dimensions(node: ExpressionNode): number[] | undefined {
+    if (node.op === 'const') return literalExtents(node.value)
+    if (node.op !== 'concat' && node.op !== 'transpose' && !isElementwiseNode(node)) {
+      return assembledExtents(node)
+    }
+    const parts: number[][] = []
+    for (const arg of node.args ?? []) {
+      const shape = read(arg)
+      if (!shape) return undefined
+      parts.push(shape)
+    }
+    const first = parts[0]
+    if (!first) return undefined
+    if (node.op === 'transpose') {
+      if (parts.length !== 1) return undefined
+      if (!node.perm) return [...first].reverse()
+      const perm = node.perm
+      if (
+        perm.length !== first.length ||
+        new Set(perm).size !== first.length ||
+        perm.some((d) => first[d] === undefined)
+      )
+        return undefined
+      return perm.map((d) => first[d]!)
+    }
+    if (node.op === 'concat') {
+      const axis = node.axis ?? 0
+      const joined = first.length ? [...first] : [1]
+      if (joined[axis] === undefined) return undefined
+      joined[axis] = 0
+      for (const shape of parts) {
+        const part = shape.length ? shape : [1]
+        if (part.length !== joined.length || part.some((n, d) => d !== axis && n !== joined[d]))
+          return undefined
+        joined[axis] = joined[axis]! + part[axis]!
+      }
+      return joined
+    }
+    // Anonymous axes align from the left, with trailing singleton axes.
+    const out: number[] = []
+    for (const part of parts) {
+      for (const [d, n] of part.entries()) {
+        const current = out[d] ?? 1
+        if (current !== 1 && n !== 1 && current !== n) return undefined
+        out[d] = current === 1 ? n : current
+      }
+    }
+    return out
+  }
+  return read(root)
+}
+
 /** The spans of an aggregation placed by position, or `undefined` for one that is not. */
 function aggregationSpans(
   node: Faq,
@@ -382,6 +461,7 @@ export function shapeMismatch(
   rhs: Expression,
   frame: ValueFrame,
   extents: Extents,
+  scalar: (name: string) => boolean,
 ): ShapeMismatch | undefined {
   const rank = frame.sets.length
   if (rank === 0) return undefined
@@ -394,7 +474,8 @@ export function shapeMismatch(
   }
   for (const e of valuePathArrays(rhs)) {
     const byPosition = e !== rhs || frame.target !== 'initial'
-    const assembled = assembledExtents(e)
+    const assembled =
+      e.op === 'concat' || e.op === 'transpose' ? rearrangedExtents(e, scalar) : assembledExtents(e)
     const spans =
       assembled?.map((n): Span => [1, n]) ??
       (e.op === 'faq' ? aggregationSpans(e as Faq, frame.sets, extents, !byPosition) : undefined)

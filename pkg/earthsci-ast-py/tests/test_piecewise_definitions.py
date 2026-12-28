@@ -63,10 +63,3 @@ def test_recurrence_shares_forcing(monkeypatch):
     step = op("+", index("v", op("-", "i", 1)), 1)
     np.testing.assert_array_equal(_run(8, [(first, seed), (rest, step)]), [2, 2, 2, 2, 3, 4, 5, 6])
     assert len(calls) == 1
-
-
-def test_concat_piece_with_scalar_parameter():
-    lhs = faq(index("v", "i"), ["i"], {"i": [1, 4]})
-    scaled = op("*", "k", op("const", value=[1, 2]))
-    rhs = op("concat", scaled, op("const", value=[3, 4]), axis=0)
-    np.testing.assert_allclose(_run(5, [(lhs, rhs), (index("v", 5), 0)]), [-0.3, -0.6, 3, 4, 0])

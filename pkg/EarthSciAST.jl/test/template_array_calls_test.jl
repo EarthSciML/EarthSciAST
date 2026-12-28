@@ -839,13 +839,19 @@ end
             model["variables"]["kr"]["default"] = 2.0
             ops = Dict{String, Any}()
             params = ["K", "a", "b", "c", "runtime"]
-            ops["leaf"] = Dict("params" => params, "body" => _ta_op("+",
-                ix("K", "a", "b"), ix("K", "b", "c"), ix("K", "c", "runtime")))
+            ops["leaf"] = Dict(
+                "params" => params, "body" => _ta_op(
+                    "+",
+                    ix("K", "a", "b"), ix("K", "b", "c"), ix("K", "c", "runtime")
+                )
+            )
             target = "leaf"
             for arg in ("a", "b", "c")
                 forward = Dict(p => p for p in params)
-                body = _ta_op("+", _ta_ref(target, forward),
-                    _ta_ref(target, merge(forward, Dict(arg => "runtime"))))
+                body = _ta_op(
+                    "+", _ta_ref(target, forward),
+                    _ta_ref(target, merge(forward, Dict(arg => "runtime")))
+                )
                 target = "wrap_" * arg
                 ops[target] = Dict("params" => params, "body" => body)
             end

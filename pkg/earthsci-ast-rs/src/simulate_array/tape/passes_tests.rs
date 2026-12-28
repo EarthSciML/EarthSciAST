@@ -40,6 +40,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "read axes",
+            super::narrow_work_tests::mixing_doc(),
+            0.5,
+            2.0,
+        ),
+        (
             "scan",
             super::tests::makearray_scan_doc(7, 3, "from_bottom"),
             -2.0,

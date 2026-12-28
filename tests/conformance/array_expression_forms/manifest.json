@@ -1152,6 +1152,82 @@
      "reason": "The authored assertions require an integrated state. Lean scores the merged equations in the flatten corpus."
     }
    ]
+  },
+  {
+   "id": "index_of_cell_value",
+   "path": "fixtures/index_of_cell_value.esm",
+   "model": "IndexOfCellValue",
+   "golden": "golden/index_of_cell_value.json",
+   "tags": [
+    "index",
+    "faq",
+    "esm-spec-4.3.3"
+   ],
+   "note": "Authored here: a gather of an array expression that also reads a loop symbol takes the element from the arrays and every number from the reading cell.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
+  },
+  {
+   "id": "reads_outside_extent",
+   "path": "fixtures/reads_outside_extent.esm",
+   "model": "M",
+   "golden": "golden/reads_outside_extent.json",
+   "tags": [
+    "index",
+    "faq",
+    "zero ghost",
+    "esm-spec-4.3.3",
+    "conformance-5.5.5"
+   ],
+   "note": "Authored here: a state and a computed array read 0 outside their extent, on every route by which a binding reads them. Python read the far end of the array below 1 and failed past the end.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
   }
  ]
 }

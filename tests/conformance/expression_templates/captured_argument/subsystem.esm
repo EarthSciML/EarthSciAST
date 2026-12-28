@@ -1,0 +1,78 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "subsystem",
+    "description": "`f` is a definition of M. Its inline subsystem S declares `k` and passes it to `f`; M declares no `k` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "A scalar"
+        }
+      },
+      "equations": [],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        }
+      },
+      "subsystems": {
+        "S": {
+          "variables": {
+            "k": {
+              "type": "parameter",
+              "units": "1",
+              "default": 10.0,
+              "description": "A scalar with the name of a loop"
+            },
+            "u": {
+              "type": "unknown",
+              "units": "1",
+              "description": "The result"
+            }
+          },
+          "equations": [
+            {
+              "lhs": "u",
+              "rhs": {
+                "op": "f",
+                "args": [
+                  "k"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

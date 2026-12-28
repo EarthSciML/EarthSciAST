@@ -359,7 +359,7 @@ func (s *structuralScan) validateVariableBounds(resolutionOnly bool) {
 				fieldPath := varPath + "/" + which
 				for _, ref := range boundReferences(b) {
 					full := ix.resolve(prefix, ref)
-					if !ix.declared[full] {
+					if !ix.declares(full) {
 						if b.Expr != nil && implicit[ref] {
 							continue
 						}

@@ -40,6 +40,18 @@ class StaticArrayAssertions(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def test_inline_subsystem_parameter(self):
+        model = {
+            "variables": {"k": {"type": "parameter", "default": 2}, "y": {"type": "unknown"}},
+            "subsystems": {"S": {"variables": {"k": {"type": "parameter", "default": 7}}}},
+            "equations": [{"lhs": "y", "rhs": {"op": "*", "args": ["k", "S.k"]}}],
+            "tests": [
+                {"id": "probe", "assertions": [{"variable": "y", "time": 0, "expected": 14}]}
+            ],
+        }
+        (result,) = self.request_static("M", [{"models": {"M": model}}])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 14)
+
     def test_subsystem_parameter_in_loop(self):
         model = {
             "variables": {

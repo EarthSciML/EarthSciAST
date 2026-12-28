@@ -823,6 +823,9 @@ impl Instr {
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
+                    if let Some(s) = c.read {
+                        op(&Operand::Slot(s));
+                    }
                 }
             }
             Instr::Export { slot, .. } => f(*slot),
@@ -912,6 +915,9 @@ impl Instr {
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
+                    if let Some(s) = c.read {
+                        op(&Operand::Slot(s));
+                    }
                 }
             }
             Instr::Fused { spec } => {
@@ -1066,6 +1072,9 @@ impl Instr {
                             }
                         }
                     }
+                    if let Some(s) = &mut c.read {
+                        f(s);
+                    }
                 }
             }
             Instr::Export { slot, .. } => f(slot),
@@ -1201,6 +1210,9 @@ impl Instr {
                                 op(o, f);
                             }
                         }
+                    }
+                    if let Some(s) = &mut c.read {
+                        f(ReadRef::Raw(*s));
                     }
                 }
             }
@@ -2649,6 +2661,10 @@ pub(crate) struct FaultCand {
     /// What leads the oracle to the read, outermost first.
     pub path: Vec<PathCond>,
     pub what: FaultWhat,
+    /// The slot an [`Instr::DataGather`] over the candidate's box wrote,
+    /// `NaN` wherever a subscript fell outside its source: a cell where it
+    /// holds a number does not fault, whatever its conditions.
+    pub read: Option<SlotId>,
 }
 
 /// A parent whose per-cell conditions control the entire nested evaluation.
@@ -2809,11 +2825,13 @@ impl FaultCand {
     /// visiting order that faults and that every condition on `path` admits.
     /// `cond(op, at)` reads a condition operand: with `at = (shape, cell)`,
     /// the element at the 0-based logical `cell` of a slot over the logical
-    /// box `shape` (see [`slab_flat`]); otherwise the scalar.
+    /// box `shape` (see [`slab_flat`]); otherwise the scalar. `missed(slot)`
+    /// says whether [`Self::read`] holds a `NaN` anywhere.
     fn first(
         &self,
         faults: &[String],
         cond: &mut impl FnMut(&Operand, Option<(&[usize], &[usize])>) -> f64,
+        missed: &mut impl FnMut(SlotId) -> bool,
     ) -> Option<(FaultOrderKey, String)> {
         // Scalars first, outermost first: an inner condition may sit in a
         // branch an outer scalar one skipped, and is read only past it.
@@ -2821,6 +2839,10 @@ impl FaultCand {
             if (cond(&pc.op, None) != 0.0) != pc.want {
                 return None;
             }
+        }
+        // A skipped scalar branch may never have written the gather slot.
+        if self.read.is_some_and(|s| !missed(s)) {
+            return None;
         }
         // A nested whole evaluation is the same at every reached cell of
         // its parent. Place its faults at the first cell that admits it.
@@ -2939,10 +2961,11 @@ impl FaultScanSpec {
         &self,
         faults: &[String],
         mut cond: impl FnMut(&Operand, Option<(&[usize], &[usize])>) -> f64,
+        mut missed: impl FnMut(SlotId) -> bool,
     ) -> Option<(FaultOrderKey, String)> {
         self.cands
             .iter()
-            .filter_map(|c| c.first(faults, &mut cond))
+            .filter_map(|c| c.first(faults, &mut cond, &mut missed))
             .min_by(|a, b| a.0.cmp(&b.0))
     }
 }
@@ -3461,22 +3484,27 @@ impl DataGatherSpec {
         let mut flat = 0usize;
         let mut inside = true;
         for d in 0..M {
-            let x = v[d];
-            // In range first (false for NaN), so the conversion is exact and
-            // needs no saturation; then a whole number.
-            let ok = x >= 1.0 && x <= ext[d] as f64;
-            let i = if ok {
-                // SAFETY: `x` is finite and inside `1 ..= ext[d]`.
-                unsafe { x.to_int_unchecked::<i64>() }
-            } else {
-                1
-            };
-            inside &= ok && i as f64 == x;
-            flat = flat
-                .wrapping_mul(ext[d])
-                .wrapping_add((i as usize).wrapping_sub(1));
+            let (ok, i) = Self::whole_offset(ext[d], v[d]);
+            inside &= ok;
+            flat = flat.wrapping_mul(ext[d]).wrapping_add(i);
         }
         inside.then_some(flat)
+    }
+
+    /// Whether subscript `x` is a whole number inside `1 ..= n`, and if so its
+    /// 0-based position (otherwise any number).
+    #[inline(always)]
+    pub(crate) fn whole_offset(n: usize, x: f64) -> (bool, usize) {
+        // In range first (false for NaN), so the conversion is exact and
+        // needs no saturation; then a whole number.
+        let ok = x >= 1.0 && x <= n as f64;
+        let i = if ok {
+            // SAFETY: `x` is finite and inside `1 ..= n`.
+            unsafe { x.to_int_unchecked::<i64>() }
+        } else {
+            1
+        };
+        (ok && i as f64 == x, (i as usize).wrapping_sub(1))
     }
 
     /// The message of a fault [`Self::at`] reports on LOGICAL axis `d`.

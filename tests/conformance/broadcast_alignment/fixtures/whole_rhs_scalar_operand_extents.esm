@@ -1,0 +1,115 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "WholeRhsScalarOperandExtents",
+    "description": "A definition that joins two elements computed from a scalar without a declared `shape` to three literals, for a variable of four cells (esm-spec §4.3.4 rule 2). Its extents are known, so it is refused.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    },
+    "z": {
+      "kind": "interval",
+      "size": 4
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    },
+    "c": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "WholeRhsScalarOperandExtents": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "concat",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "a",
+                  {
+                    "op": "const",
+                    "args": [],
+                    "value": [
+                      1,
+                      2
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  3,
+                  4,
+                  5
+                ]
+              }
+            ],
+            "axis": 0
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "w[1]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "w[2]",
+              "time": 0,
+              "expected": 20
+            },
+            {
+              "variable": "w[3]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "w[4]",
+              "time": 0,
+              "expected": 4
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

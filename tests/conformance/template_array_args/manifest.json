@@ -317,6 +317,32 @@
    "named_exclusions": []
   },
   {
+   "id": "parameter_named_as_loop",
+   "path": "../flatten_wire/fixtures/parameter_named_as_loop.esm",
+   "model": "M",
+   "golden": "golden/parameter_named_as_loop.json",
+   "tags": [
+    "expression_templates",
+    "faq"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
    "id": "written_out_application",
    "path": "../flatten_wire/fixtures/written_out_application.esm",
    "model": "M",

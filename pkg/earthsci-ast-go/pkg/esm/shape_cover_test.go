@@ -60,7 +60,9 @@ func runShapeCoverCorpus(t *testing.T, name string) {
 				t.Fatal(err)
 			}
 			flat, err := Flatten(file)
-			if fixture.ExpectedFault != nil {
+			// An executing binding may refuse to build a structurally valid
+			// split definition. Go still validates and flattens it below.
+			if fixture.ExpectedFault != nil && fixture.ExpectedFault.Code != "unsupported_construct" {
 				var coded *ExpressionTemplateError
 				var conflict *ConflictingDerivativeError
 				code := ""
@@ -149,4 +151,24 @@ func TestProducerSpansReportRangesAsWritten(t *testing.T) {
 			t.Errorf("range %v: spans %+v, want %v", c.rng, spans, c.want)
 		}
 	}
+}
+
+func TestJoinedArrayShapeDiagnostics(t *testing.T) {
+	file, err := LoadPath(filepath.Join("..", "..", "..", "..", "tests", "conformance",
+		"broadcast_alignment", "fixtures", "whole_rhs_scalar_operand_extents.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Flatten(file)
+	var coded *ExpressionTemplateError
+	if !errors.As(err, &coded) || coded.Code != CodeArrayShapeMismatch {
+		t.Errorf("flatten: got %v, want array_shape_mismatch", err)
+	}
+	diagnostics := Validate(file).StructuralErrors
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Code == CodeArrayShapeMismatch {
+			return
+		}
+	}
+	t.Fatalf("missing joined array shape diagnostic in %v", diagnostics)
 }

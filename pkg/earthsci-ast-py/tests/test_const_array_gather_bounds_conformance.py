@@ -20,12 +20,13 @@ import pytest
 
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.inline_tests import run_inline_tests
-from earthsci_ast.numpy_codegen import _gather_hoisted, compile_box_body
+from earthsci_ast.numpy_codegen import compile_box_body
 from earthsci_ast.numpy_interpreter import (
     ConstArrayOutOfRangeError,
     EvalContext,
     NumpyInterpreterError,
     _compile_expr,
+    _LoopGather,
     eval_expr,
 )
 from earthsci_ast.parse import load_string
@@ -99,13 +100,15 @@ def test_fixed_problem_inputs_get_const_bounds(source: str) -> None:
         esm_problem(file, (0.0, 1.0), **kwargs)
 
 
-def test_refreshed_problem_input_is_not_const() -> None:
+def test_refreshed_problem_input_reads_zero_outside() -> None:
     pytest.importorskip("scipy")
     file = _supplied_column_problem()
     problem = esm_problem(file, (0.0, 1.0), providers={"M.p": _RefreshedColumn()})
     result = solve(problem, alg="RK45")
-    assert result.retcode is ReturnCode.Failure
-    assert "E_TREEWALK_CONSTARRAY_OOB" not in result.message
+    assert result.retcode is ReturnCode.Success, result.message
+    final = {name: series[-1] for name, series in zip(result.vars, result.y)}
+    # D(u[i]) = p[i + 1], where every refresh gives p = 2.
+    np.testing.assert_allclose([final[f"M.u[{i}]"] for i in range(1, 5)], [2.0, 2.0, 2.0, 0.0])
 
 
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])
@@ -172,16 +175,16 @@ def test_both_evaluators_raise_per_axis(base: str, idx: tuple[int, int]) -> None
 
 def test_a_named_array_that_is_not_const_is_not_checked() -> None:
     """The rule follows the base: the same array under a name the context does not
-    list as const keeps the existing gather."""
-    node = ExprNode(op="index", args=["tbl", 3, 2])
-    assert eval_expr(node, _ctx()) == 6.0
+    list as const reads 0 outside its extent."""
+    for row, value in ((3, 6.0), (4, 0.0), (0, 0.0)):
+        assert eval_expr(ExprNode(op="index", args=["tbl", row, 2]), _ctx()) == value
 
 
 def test_hoisted_gather_checks_per_axis() -> None:
-    arr = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
-    zi = (np.array([0, 3]), np.array([0, 0]))  # 1-based rows 1 and 4
+    ctx = _ctx(frozenset({"tbl"}))
+    gather = _LoopGather([np.array([1.0, 4.0]), np.array([1.0, 1.0])])
     with pytest.raises(NumpyInterpreterError, match="E_TREEWALK_CONSTARRAY_OOB"):
-        _gather_hoisted(arr, zi, "tbl")
+        gather.read(ctx.derived_rings["tbl"], "tbl", ctx)
 
 
 def test_full_elementwise_gather_compiles_only_the_selected_arm() -> None:

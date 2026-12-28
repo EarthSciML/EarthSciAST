@@ -468,6 +468,26 @@ private partial def inferShapes (declared : Shapes) (definitions : List (String 
   let inferred := ((definitions.toList.forM fun (name, _) => visit name).run {}).2
   inferred.toList.filter (!·.2.isEmpty)
 
+/-- `dims` with each variable known to be a scalar although it declares no `shape`:
+`names`, and the unknowns whose whole `definitions` give one (esm-spec §4.3.4). -/
+private partial def withScalars (dims : Env Float) (names : List String)
+    (definitions : List (String × Ast)) : Env Float :=
+  let bodies := Std.HashMap.ofList definitions
+  let scalar (name : String) : String × Val Float := (shapeKey name, .shaped [] [])
+  let rec operands : Ast → List String
+    | .var name => [name]
+    | .node _ args | .array _ args => args.flatMap operands
+    | _ => []
+  let rec visit (name : String) : StateM (Env Float × Std.HashSet String) Unit := do
+    let (known, seen) ← get
+    if seen.contains name || (variableDims known name).isSome then return
+    let some rhs := bodies[name]? | return
+    set (known, seen.insert name)
+    (operands rhs).forM visit
+    modify fun (known, seen) =>
+      (if (expressionDims rhs known).toOption.join == some [] then scalar name :: known else known, seen)
+  ((definitions.forM fun (name, _) => visit name).run (dims ++ names.map scalar, {})).2.1
+
 private def recurrenceDefinitions (shapes : Shapes) (equations : List (String × Except String Ast)) :
     List Recurrence.Definition :=
   equations.filterMap fun (name, rhs) =>
@@ -538,12 +558,46 @@ structure Model where
   float32 : List String
   deriving Inhabited
 
+private partial def localizeParameters (aliases : Std.HashMap String String) : Json → Json
+  | .str name => .str (aliases.getD name name)
+  | .arr items => .arr (items.map (localizeParameters aliases))
+  | .obj fields => Json.mkObj (fields.toArray.toList.map fun (key, value) =>
+      (key, localizeParameters aliases value))
+  | value => value
+
+/-- A parent can read inline subsystem parameters by their dotted names.
+Keep child equations out of the parent's template scope. An observation that
+needs a child equation still has no static definition. -/
+private def withSubsystemParameters (modelName : String) (component : Json) : Except String Json := do
+  let .ok children := component.getObjVal? "subsystems" | return component
+  let mut vars ← (← component.getObjVal? "variables").getObj?
+  let children ← children.getObj?
+  -- A local subsystem takes precedence over the top-level model (§4.8.4).
+  let qualified := !children.contains modelName
+  let mut aliases : Std.HashMap String String := {}
+  for (childName, child) in children.toArray do
+    for field in ["ref", "events", "subsystems", "index_set_rename"] do
+      if (child.getObjVal? field).isOk then unsupported s!"subsystem {childName} uses {field}"
+    for (name, decl) in (← (← child.getObjVal? "variables").getObj?).toArray do
+      if (decl.getObjValAs? String "type").toOption == some "parameter" then
+        let key := childName ++ "." ++ name
+        if vars.contains key then throw s!"duplicate variable {key}"
+        vars := vars.insert key decl
+        if qualified then aliases := aliases.insert (modelName ++ "." ++ key) key
+  let mut fields := (← component.getObj?).erase "subsystems"
+  unless aliases.isEmpty do
+    for field in ["equations", "operators"] do
+      if let .ok value := component.getObjVal? field then
+        fields := fields.insert field (localizeParameters aliases value)
+  return .obj (fields.insert "variables" (.obj vars))
+
 /-- Read one model. `imports` holds the definitions of its libraries
 (`importedScope`); without it a model that imports any is refused. -/
 def readModel (doc component : Json) (modelName : String)
     (imports : Option ImportedScope := none) : Except String Model := do
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
+  let component ← withSubsystemParameters modelName component
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
   for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
@@ -558,16 +612,7 @@ def readModel (doc component : Json) (modelName : String)
   let sizes := axes.map fun (name, size, _) => (name, size)
   let intervalAxes := axes.filterMap fun (name, _, isInterval) => if isInterval then some name else none
   let indexBindings ← Templates.raggedSetBindings sets
-  let mut vars := (← (← component.getObjVal? "variables").getObj?)
-  -- A parent can read a subsystem parameter by its dotted name. Keep child
-  -- observations out of scope: their equations need their own lexical scope.
-  if let .ok children := component.getObjVal? "subsystems" then
-    for (child, subsystem) in (← children.getObj?).toArray do
-      if (subsystem.getObjVal? "events").isOk then unsupported s!"{child} uses events"
-      if let .ok declarations := subsystem.getObjVal? "variables" then
-        for (name, decl) in (← declarations.getObj?).toArray do
-          if (decl.getObjValAs? String "type").toOption == some "parameter" then
-            vars := vars.insert s!"{child}.{name}" decl
+  let vars ← (← component.getObjVal? "variables").getObj?
   let mut parameters := []
   let mut shapes := []
   let mut float32 := []
@@ -633,13 +678,15 @@ def readModel (doc component : Json) (modelName : String)
   let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates
   let equations := written.map fun (name, several) =>
     (name, several.map fun (position, lhs, rhs) => (⟨position, lhs, rhs, readRhs rhs⟩ : Equation))
-  let spans := inferShapes shapes (equations.filterMap fun
+  let whole := equations.filterMap fun
     | (name, [equation]) => if equation.isWhole then equation.value.toOption.map (name, ·) else none
-    | _ => none) ++ shapes
+    | _ => none
+  let spans := inferShapes shapes whole ++ shapes
   let dims := spans.filterMap fun (name, axes) => (dimensions axes sizes).toOption.map fun dims =>
     (shapeKey name, .shaped dims [])
-  let scope : Pieces.Scope := ⟨spans, sizes, dims ++ sizes.map fun (name, size) =>
-    (setKey name, .num (Float.ofNat size))⟩
+  let dims := dims ++ sizes.map fun (name, size) => (setKey name, .num (Float.ofNat size))
+  let scope : Pieces.Scope :=
+    ⟨spans, sizes, withScalars dims (independent :: parameters.map Prod.fst) whole⟩
   -- An undeclared unknown is an array if its cells or its definition say so.
   let undeclared := equations.filterMap fun (name, several) => do
     guard (several.any fun equation => !equation.lhs.getStr?.isOk ||

@@ -553,14 +553,14 @@ def _refuse_unalignable_arrays(
     shape: tuple[int, ...] | None,
     index_sets: dict[str, Any],
     sizes: dict[str, int],
-    var_axes: dict[str, tuple[str, ...]],
+    operands: Mapping[str, Sequence[str]],
 ) -> None:
     """Refuse an equation for ``name`` whose right-hand side is, or combines
     elementwise, an anonymous array that does not fit the cells it writes."""
     extents = written_extents(lhs, shape, index_sets)
     if extents is None:
         return
-    mismatch = anonymous_extent_mismatch(name, extents, rhs, sizes, var_axes)
+    mismatch = anonymous_extent_mismatch(name, extents, rhs, sizes, operands)
     if mismatch is not None:
         raise SimulationError(mismatch)
 
@@ -905,6 +905,16 @@ def _detect_value_invention_states(flat: FlattenedSystem) -> set[str]:
     return vi_var_names
 
 
+def _const_array_observed_names(ordered_observed: list[tuple[str, Expr]]) -> frozenset[str]:
+    """The observeds defined by a ``const`` array: an ``index`` on one is a
+    const-array gather (esm-spec §4.3.3, ``EvalContext.const_array_names``)."""
+    return frozenset(
+        name
+        for name, rhs in ordered_observed
+        if isinstance(rhs, ExprNode) and rhs.op == "const" and isinstance(rhs.value, (list, tuple))
+    )
+
+
 def _binning_coord_arrays(
     ordered_observed: list[tuple[str, Expr]],
     index_sets: dict[str, Any],
@@ -916,6 +926,8 @@ def _binning_coord_arrays(
     producer_seed_nodes: list[ExprNode] | None = None,
     input_arrays: dict[str, np.ndarray] | None = None,
     element_types: Mapping[str, str] | None = None,
+    const_input_names: Iterable[str] = (),
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, np.ndarray]:
     """Materialize the JOIN-FREE observeds a ``distinct`` producer reads, ONCE at
     setup, and return them as a name → array registry (RFC §5.3).
@@ -950,6 +962,8 @@ def _binning_coord_arrays(
         input_arrays=dict(input_arrays or {}),
         factor_scope=dict(factor_scope or {}),
         element_types=dict(element_types or {}),
+        const_array_names=_const_array_observed_names(ordered_observed).union(const_input_names),
+        const_array_boundaries=const_array_boundaries or {},
     )
     join_free = [
         (name, rhs)
@@ -1046,6 +1060,7 @@ def _frontdoor_extents_and_members(
     loader_arrays: dict[str, np.ndarray],
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     element_types: Mapping[str, str] | None = None,
+    const_input_names: Iterable[str] = (),
 ) -> tuple[dict[str, int], dict[str, list]]:
     """Run the value-invention front-door ONCE at setup and return the
     derived-index-set extents AND the derived-set MEMBERS (RFC §5.3 / §6.1;
@@ -1084,6 +1099,8 @@ def _frontdoor_extents_and_members(
             producer_seed_nodes=producer_seed_nodes,
             input_arrays=loader_arrays,
             element_types=element_types,
+            const_input_names=const_input_names,
+            const_array_boundaries=_const_input_boundaries(const_array_boundaries, loader_arrays),
         ).items()
     }
     for k, v in (loader_arrays or {}).items():
@@ -1565,6 +1582,7 @@ def _align_named_operands(
     ordered_observed: list[tuple[str, Expr]],
     var_axes: dict[str, tuple[str, ...]],
     sizes: dict[str, int],
+    operands: Mapping[str, Sequence[str]],
 ) -> tuple[list[FlattenedEquation], list[tuple[str, Expr]]]:
     """Put every named array-level operand into its result's index-set frame.
 
@@ -1585,6 +1603,7 @@ def _align_named_operands(
 
     An ``faq``-LHS equation is deliberately NOT rewritten: it already
     states its own index frame explicitly via ``output_idx``/``ranges``.
+    ``operands`` is :func:`~.shape_cover.operand_shapes`.
     """
     if not var_axes:
         return driver_equations, ordered_observed
@@ -1592,7 +1611,8 @@ def _align_named_operands(
     for name, rhs in ordered_observed:
         _refuse_unalignable_operand(name, rhs, var_axes)
     ordered_observed = [
-        (name, _repeat_singletons(rhs, var_axes.get(name))) for name, rhs in ordered_observed
+        (name, _repeat_singletons(rhs, var_axes.get(name), sizes, operands))
+        for name, rhs in ordered_observed
     ]
     aligned_observed = [
         (name, align_expression(rhs, var_axes.get(name), var_axes, sizes))
@@ -1613,19 +1633,28 @@ def _align_named_operands(
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
         new_rhs = eq.rhs
         if target:
-            new_rhs = align_expression(_repeat_singletons(eq.rhs, target), target, var_axes, sizes)
+            new_rhs = align_expression(
+                _repeat_singletons(eq.rhs, target, sizes, operands), target, var_axes, sizes
+            )
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
 
 
-def _repeat_singletons(rhs: Expr, axes: tuple[str, ...] | None) -> Expr:
+def _repeat_singletons(
+    rhs: Expr,
+    axes: tuple[str, ...] | None,
+    sizes: dict[str, int],
+    operands: Mapping[str, Sequence[str]],
+) -> Expr:
     """``rhs`` with each singleton output index of an aggregation on its value
     path repeated along the result's axis (esm-spec §4.3.1), and an array without
     named axes along the trailing axes it leaves out (§4.3.4 rule 2)."""
     if not axes:
         return rhs
-    whole = with_trailing_axes(rhs, len(axes)) if isinstance(rhs, ExprNode) else rhs
-    return place_in_frame(whole, list(axes), by_name=False)
+    whole = rhs
+    if isinstance(rhs, ExprNode):
+        whole = with_trailing_axes(rhs, len(axes), sizes, operands)
+    return place_in_frame(whole, list(axes), by_name=False, sizes=sizes, shapes=operands)
 
 
 def _refuse_unalignable_operand(

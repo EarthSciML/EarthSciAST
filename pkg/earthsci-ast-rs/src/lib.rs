@@ -129,6 +129,7 @@ pub(crate) mod migration;
 pub(crate) mod observed_cone;
 pub(crate) mod op_registry;
 pub mod operator_refs;
+pub(crate) mod param_names;
 pub(crate) mod parse;
 pub(crate) mod piecewise_definitions;
 /// The evaluator's working precision — `domain.element_type` (esm-spec

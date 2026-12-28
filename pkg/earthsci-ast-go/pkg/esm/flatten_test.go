@@ -929,7 +929,7 @@ func TestFlattenCouple_UsesTendencyBeforeBareDefinition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
+			if _, err := applyCouplings(file, components, order, &FlattenMetadata{}, coupling); err != nil {
 				t.Fatalf("applyCouplings: %v", err)
 			}
 			var sawTendency, sawAlgebraic bool

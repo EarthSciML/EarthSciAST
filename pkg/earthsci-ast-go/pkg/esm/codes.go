@@ -151,6 +151,11 @@ const (
 	// constraint 5). Load error, or a flatten error for the transform of a
 	// coupling library.
 	codeOperatorFreeNameCaptured = "operator_free_name_captured"
+	// codeOperatorArgumentCaptured: a call passes a declared variable for a
+	// parameter that the definition's body reads inside a loop of that name
+	// (esm-spec §9.6.3 constraint 5). Load error, or a flatten error for the
+	// transform of a coupling library.
+	codeOperatorArgumentCaptured = "operator_argument_captured"
 	// codeOperatorFieldBoundToCall: a call is passed for a parameter that fills a
 	// scalar field of the definition's body (esm-spec §9.6.3 constraint 5). Load
 	// error, or a flatten error for the transform of a coupling library.
@@ -329,6 +334,15 @@ const (
 	// flipping an entry's `systems` order came to change the answer. A match
 	// where only ONE side is a state is not ambiguous: the state owns it.
 	CodeOperatorComposeAmbiguousBareName = "operator_compose_ambiguous_bare_name"
+
+	// The intermediates of an operator model that depend on `_var`, one instance
+	// per matched state (esm-spec §6.4, "Intermediate equations"): a reference
+	// gives the authored name of one with several instances; the instances'
+	// scope is a subsystem's; an unknown that is no observed, or an event or
+	// update handler, would have to be repeated.
+	CodePlaceholderInstanceAmbiguous  = "placeholder_instance_ambiguous"
+	CodePlaceholderScopeNameTaken     = "placeholder_scope_name_taken"
+	CodePlaceholderUnknownNotRepeated = "placeholder_unknown_not_repeated"
 
 	// CodeVariableMapTransformMissingFrom: a `variable_map` expression
 	// transform does not reference the entry's `from` variable, the data-flow
@@ -830,7 +844,9 @@ const (
 // (EvaluationError, ExpressionTemplateError, RuleEngineError, EnumLoweringError,
 // CoupleMultiplicativeNoTendencyError, CoupleAdditiveNoTendencyError,
 // CoupleReplacementNotAlgebraicError, OperatorComposeNoMergeError,
-// OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError). It
+// OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError,
+// PlaceholderInstanceAmbiguousError, PlaceholderScopeNameTakenError,
+// PlaceholderUnknownNotRepeatedError). It
 // lets a caller recover the stable diagnostic code from any of them uniformly —
 // errors.As(err, &de) then de.DiagnosticCode() — without switching over the
 // concrete types. Each renders Error() in the shared "[code] message" form.
@@ -852,6 +868,9 @@ var (
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)
+	_ DiagnosticError = (*PlaceholderInstanceAmbiguousError)(nil)
+	_ DiagnosticError = (*PlaceholderScopeNameTakenError)(nil)
+	_ DiagnosticError = (*PlaceholderUnknownNotRepeatedError)(nil)
 	_ DiagnosticError = (*variableMapTransformError)(nil)
 )
 

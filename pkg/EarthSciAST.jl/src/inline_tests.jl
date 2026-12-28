@@ -226,7 +226,8 @@ end
 
 # The component a dotted component PATH names, or `nothing` (esm-spec §4.6): the
 # first segment is a top-level `models` / `reaction_systems` key and each later
-# one a key of its parent's `subsystems`. An unresolved `SubsystemRef` is not a
+# one a key of its parent's `subsystems`; or an instance scope of an operator
+# model, as a model of its unknowns (`_instance_scope`). An unresolved `SubsystemRef` is not a
 # component and ends the walk. Identical to the Python `_component_at` and the
 # Rust `component_at`.
 function _component_at(file::EsmFile, path::AbstractString)
@@ -238,7 +239,8 @@ function _component_at(file::EsmFile, path::AbstractString)
     end
     for seg in segs[2:end]
         (comp isa Model || comp isa ReactionSystem) || return nothing
-        comp = get(comp.subsystems, String(seg), nothing)
+        haskey(comp.subsystems, String(seg)) || return _instance_scope(file, path)
+        comp = comp.subsystems[String(seg)]
     end
     return (comp isa Model || comp isa ReactionSystem) ? comp : nothing
 end
@@ -680,7 +682,9 @@ function _evaluate_assertion(
     state = sim.u[ti]
     # A scoped `variable` reads the component it names (schema
     # `Assertion.variable`); every lookup below runs against that owner.
-    owner, loc = _resolve_asserted_name(eval_file, mname, String(a.variable))
+    owner, loc = _asserted_instance(
+        eval_file, problem, _resolve_asserted_name(eval_file, mname, String(a.variable))...
+    )
     # A scoped name is read ONLY under the name its owner holds; the bare-name
     # fallbacks that serve an unscoped assertion would reach a same-named row
     # of another component.

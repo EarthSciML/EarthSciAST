@@ -787,7 +787,7 @@ func checkRecurrenceReadsGroup(modelName, varName string, axes []cellAxis, frame
 			// the read names no position relative to the cell being written, so
 			// neither the axis nor the direction of the fold is decidable.
 			// The cell on a fixed axis is a literal, so there the coefficient is 0.
-			if affine.coef != 1 && !(axes[d].fixed && affine.coef == 0) {
+			if affine.coef != 1 && (!axes[d].fixed || affine.coef != 0) {
 				return -1, nil, &recurrenceFinding{
 					code: codeRecurrenceNotWellfounded,
 					message: fmt.Sprintf("index %d of a causal self-read of '%s' carries its frame "+

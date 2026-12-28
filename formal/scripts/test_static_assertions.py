@@ -15,6 +15,33 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StaticAssertions(unittest.TestCase):
+    def test_inline_parameter_spellings(self):
+        fixture = ROOT / "tests/conformance/expression_templates/captured_argument/legal_arguments.esm"
+        doc = json.loads(fixture.read_text())
+        model = doc["models"]["M"]
+        test = model["tests"][0]
+        index = next(i for i, a in enumerate(test["assertions"], 1) if a["variable"] == "dotted")
+        requests = [{"test_id": test["id"], "assertion_idx": index}]
+        rhs = next(eq["rhs"] for eq in model["equations"] if eq["lhs"] == "dotted")
+
+        def evaluate(reference):
+            rhs["args"] = [reference]
+            proc = subprocess.run(
+                [BINARY, "static-assertions-jsonl", "M"],
+                input=json.dumps({"document": doc, "requests": requests}) + "\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return json.loads(proc.stdout)
+
+        expected = {"values": [str(0x4045000000000000)]}  # 42.0
+        self.assertEqual(evaluate("S.k"), expected)
+        self.assertEqual(evaluate("M.S.k"), expected)
+        model["subsystems"]["M"] = {"variables": {}, "equations": []}
+        self.assertEqual(evaluate("S.k"), expected)
+        self.assertIn("error", evaluate("M.S.k"))
+
     def test_complete_array_gathers_scale_linearly(self):
         def gather(size):
             assertions = [{"variable": f"x[{i}]", "time": 0} for i in range(1, size + 1)]
@@ -128,6 +155,14 @@ class StaticAssertions(unittest.TestCase):
         del parameter["units"]
         equation["rhs"]["args"] = [{"op": "const", "args": [], "value": 90, "units": "deg"}]
         self.assertIn("unsupported_construct: angle units deg", evaluate()["error"])
+
+        # An inline parameter is distinct from the parent's overridden theta.
+        child = {"type": "parameter", "default": 7}
+        model["subsystems"] = {"S": {"variables": {"theta": child}, "equations": []}}
+        equation["rhs"] = "S.theta"
+        self.assertEqual(evaluate(), {"values": [str(0x401C000000000000)]})
+        child["element_type"] = "Float32"
+        self.assertIn("float32_unsupported: variable S.theta", evaluate()["error"])
 
     def test_scalar_boolean_faqs_in_template_mode(self):
         fixture = ROOT / "tests/conformance/bool_and_or_reductions/fixtures/scalar_bool_and_or.esm"
