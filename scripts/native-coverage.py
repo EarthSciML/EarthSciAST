@@ -940,7 +940,9 @@ def _test_julia_manifest() -> list[str]:
         script = REPO_ROOT / "scripts/native-coverage-census.sh"
         result = subprocess.run(
             [
-                "bash", "-c", """
+                "bash",
+                "-c",
+                """
                 julia() {
                     while [[ $# -gt 0 ]]; do
                         case "$1" in
@@ -955,9 +957,13 @@ def _test_julia_manifest() -> list[str]:
                 export -f julia
                 export CAPTURE="$2"
                 bash "$1" --bindings julia --earthscimodels "$2" --out "$2"
-                """, "test", str(script), tmp,
+                """,
+                "test",
+                str(script),
+                tmp,
             ],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
         )
         if result.returncode != 1 or not (out / "corpus.txt").exists():
             return [f"Julia manifest setup failed: {result.stderr}"]
