@@ -129,6 +129,14 @@ class StaticAssertions(unittest.TestCase):
         equation["rhs"]["args"] = [{"op": "const", "args": [], "value": 90, "units": "deg"}]
         self.assertIn("unsupported_construct: angle units deg", evaluate()["error"])
 
+        # An inline parameter is distinct from the parent's overridden theta.
+        child = {"type": "parameter", "default": 7}
+        model["subsystems"] = {"S": {"variables": {"theta": child}, "equations": []}}
+        equation["rhs"] = "S.theta"
+        self.assertEqual(evaluate(), {"values": [str(0x401C000000000000)]})
+        child["element_type"] = "Float32"
+        self.assertIn("float32_unsupported: variable S.theta", evaluate()["error"])
+
     def test_scalar_boolean_faqs_in_template_mode(self):
         fixture = ROOT / "tests/conformance/bool_and_or_reductions/fixtures/scalar_bool_and_or.esm"
         doc = json.loads(fixture.read_text())
