@@ -1,6 +1,6 @@
 /**
  * What the body of a called definition does with the call (esm-spec §9.6.3
- * constraint 5): the two uses that are refused.
+ * constraint 5): the three uses that are refused.
  *
  * "Captured names". A name a body spells that is neither a parameter nor a loop
  * symbol the body binds is read in the component where the call stands. When
@@ -10,12 +10,19 @@
  * free name that is not declared is the loop index of the caller, which a body
  * may read.
  *
+ * "Captured arguments". The reverse: a call passes a variable of its component
+ * for a parameter that the body reads inside a loop of that name, so the
+ * expansion would read the loop index where the call names the variable. Such a
+ * document is refused with `operator_argument_captured`. A name that a loop
+ * around the call binds is that loop's index, which a call may pass.
+ *
  * "Calls in scalar fields". A parameter fills a scalar field when the body
  * spells it there, or passes it on to a parameter that does. A call bound to it
  * is refused with `operator_field_bound_to_call`: the field takes a literal, and
  * a call is none, even one whose body is just a name.
  */
 
+import { CapturedArguments } from './captured-arguments.js'
 import { ERROR_CODES } from './errors.js'
 import { freeLeaves } from './flatten-template-registry.js'
 import { compareUtf8 } from './json-rewrite.js'
@@ -35,18 +42,23 @@ interface CalledReads {
   captured: Map<string, { loop: string | undefined; name: string; definition: string }>
   /** The parameters of the body the tree is that fill a scalar field. */
   fields: Set<string>
+  /** The references of the tree, each with the loop symbols around it. */
+  calls: { call: Record<string, unknown>; bound: ReadonlySet<string> }[]
 }
 
 /** Checks the calls that `definitions`, the registry of the component `owner`, resolve. */
 export class CalledBodies {
   /** What each definition's body reads, computed once. */
   private readonly bodies = new Map<string, CalledReads>()
+  private readonly arguments: CapturedArguments
 
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
     private readonly fieldsOnly = false,
-  ) {}
+  ) {
+    this.arguments = new CapturedArguments(definitions)
+  }
 
   /**
    * Refuse a call in the body of any definition, called or not, that is bound to
@@ -61,21 +73,35 @@ export class CalledBodies {
 
   /**
    * Refuse `tree`, an expression or a field of a component that declares
-   * `declared`, when a loop captures a declared name, or when a call is bound to
-   * a parameter which fills a scalar field.
+   * `declared`, when a loop captures a declared name, whether the body or the
+   * call spells it, or when a call is bound to a parameter which fills a scalar
+   * field.
    */
   check(tree: unknown, declared: ReadonlySet<string>, scope: string): void {
-    const [hit] = [...this.scan(tree, new Set(), scope).captured.values()]
+    const reads = this.scan(tree, new Set(), scope)
+    const [hit] = [...reads.captured.values()]
       .filter(({ loop, name }) => loop === undefined && declared.has(name))
       .sort((a, b) => compareUtf8(a.name, b.name))
-    if (hit === undefined) return
-    const { name, definition } = hit
-    throw new EsmMachineryError(
-      ERROR_CODES.OPERATOR_FREE_NAME_CAPTURED,
-      `${scope}: the body of definition '${definition}' reads the variable '${name}', and a loop ` +
-        `over '${name}' is around the call, so the body would read the loop index. Rename the ` +
-        `loop, or pass the variable as a parameter (esm-spec §9.6.3 constraint 5)`,
-    )
+    if (hit !== undefined) {
+      const { name, definition } = hit
+      throw new EsmMachineryError(
+        ERROR_CODES.OPERATOR_FREE_NAME_CAPTURED,
+        `${scope}: the body of definition '${definition}' reads the variable '${name}', and a loop ` +
+          `over '${name}' is around the call, so the body would read the loop index. Rename the ` +
+          `loop, or pass the variable as a parameter (esm-spec §9.6.3 constraint 5)`,
+      )
+    }
+    for (const { call, bound } of reads.calls) {
+      const captured = this.arguments.find(call, bound, declared)
+      if (captured === undefined) continue
+      const { name, definition, param } = captured
+      throw new EsmMachineryError(
+        ERROR_CODES.OPERATOR_ARGUMENT_CAPTURED,
+        `${scope}: the variable '${name}' is passed for the parameter '${param}' of definition ` +
+          `'${definition}', whose body reads '${param}' inside a loop over '${name}', so the body ` +
+          `would read the loop index. Rename the loop or the variable (esm-spec §9.6.3 constraint 5)`,
+      )
+    }
   }
 
   private body(name: string, decl: Record<string, unknown>): CalledReads {
@@ -98,7 +124,7 @@ export class CalledBodies {
    * read through the definitions they name. `scope` names the tree in a refusal.
    */
   private scan(tree: unknown, params: Set<string>, scope: string): CalledReads {
-    const out: CalledReads = { free: new Map(), captured: new Map(), fields: new Set() }
+    const out: CalledReads = { free: new Map(), captured: new Map(), fields: new Set(), calls: [] }
     const capture = (loop: string | undefined, name: string, definition: string): void => {
       const key = JSON.stringify([loop, name])
       if (!out.captured.has(key)) out.captured.set(key, { loop, name, definition })
@@ -108,6 +134,7 @@ export class CalledBodies {
       if (n.op !== 'apply_operator' || typeof n.name !== 'string') return
       const decl = Object.hasOwn(this.definitions, n.name) ? this.definitions[n.name] : undefined
       if (!isObject(decl)) return
+      out.calls.push({ call: n, bound })
       const inner = this.body(n.name, decl)
       const bindings = isObject(n.bindings) ? n.bindings : {}
       for (const [param, given] of Object.entries(bindings)) {

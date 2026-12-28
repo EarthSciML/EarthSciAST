@@ -48,7 +48,7 @@ pub(super) struct LoopScopes {
 impl LoopScopes {
     pub(super) fn of(tree: &Sv, bv: Option<&BodyView>) -> Self {
         let mut scopes = Self::default();
-        visit_nodes_in_loops(tree, &LoopSymbols::default(), bv, &mut |node, _, bound| {
+        visit_in_loops(tree, bv, &mut |node, _, bound| {
             if !bound.is_empty() {
                 scopes.below.insert(node, bound.clone());
             }
@@ -61,19 +61,14 @@ impl LoopScopes {
     }
 }
 
-/// Call `f` on the fields of each object of `tree` with the loop symbols in
-/// scope there.
+/// Call `f` on each object of `tree`, its fields, and the loop symbols in scope
+/// there.
 pub(super) fn visit_in_loops(
     tree: &Sv,
     bv: Option<&BodyView>,
-    f: &mut impl FnMut(&[(String, Sv)], &LoopSymbols),
+    f: &mut impl FnMut(&Sv, &[(String, Sv)], &LoopSymbols),
 ) {
-    visit_nodes_in_loops(
-        tree,
-        &LoopSymbols::default(),
-        bv,
-        &mut |_, fields, bound| f(fields, bound),
-    );
+    visit_nodes_in_loops(tree, &LoopSymbols::default(), bv, f);
 }
 
 fn visit_nodes_in_loops(

@@ -1694,6 +1694,16 @@ whatever `esm` they declare. Each topic below is its own list.
   component has that name.
 - To migrate: rename the loop index, or pass the variable as a parameter.
 
+**Variables passed into a loop of the same name** (esm-spec §9.6.3 constraint 5):
+
+- `format`: a call is refused with `operator_argument_captured` when it passes a
+  variable of the component for a parameter that the definition's body reads
+  inside a loop whose index has the variable's name. The body used to read the
+  loop index there, in most cases without a warning. With a variable `k` and
+  `f(p)` the sum of `p * k` over `k`, the call `f(k)` is one.
+- The index of a loop around the call may still be passed.
+- To migrate: rename the loop index or the variable.
+
 **Calls passed for a scalar field** (esm-spec §9.6.3 constraint 5):
 
 - `format`: a call is refused with `operator_field_bound_to_call` when it is

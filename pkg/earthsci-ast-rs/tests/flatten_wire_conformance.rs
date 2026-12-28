@@ -409,9 +409,11 @@ fn the_written_out_system_builds_as_the_original() {
 }
 
 /// Whether a call flattening writes out as its expansion is elementwise is
-/// decided as on the reference (esm-spec §9.6.11). Each body is called twice:
-/// with `s` for `p`, where the call stays a reference, and with `q`, a loop
-/// symbol of the body too, where it is written out. The two lift alike,
+/// decided as on the reference (esm-spec §9.6.11). Each body stands in two
+/// documents and is called with the variable `q`. It reads the index of its own
+/// loop over `q`: as `q` in the one, where the call stays a reference, and in
+/// the other as its parameter, which names that loop and is read outside it
+/// too, so the call is written out. The two have one expansion and lift alike,
 /// whatever is passed for `w` and however deep the arrays stand.
 #[test]
 fn a_written_out_call_is_lifted_as_its_reference_is() {
@@ -421,73 +423,76 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
     };
     let op = |op: &str, args: Value| json!({"op": op, "args": args});
     let call = |name: &str, bindings: Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": bindings});
-    // `p` as a value and as the loop index: two roles where `p` is `q`.
-    let two = op(
-        "*",
-        json!(["p", {"op": "faq", "args": [], "output_idx": [],
-        "ranges": {"q": {"from": "lev"}}, "expr": "p"}]),
-    );
     let pass = |w: Value| call("sum", json!({"p": "p", "w": w}));
-    let bodies = [
-        ("own", op("*", json!([two, faq("v")]))),
-        ("sum", op("+", json!([two, "w"]))),
-        ("own_and_sum", op("+", json!([two, faq("v"), "w"]))),
-        (
-            "reduced",
-            op(
-                "+",
-                json!([two, {"op": "faq", "args": [], "output_idx": [],
+    // `p` as a value, beside the loop over `q` whose index is spelled `symbol`.
+    let bodies_with = |symbol: &str| {
+        let two = op(
+            "*",
+            json!(["p", {"op": "index", "args": [
+                {"op": "faq", "args": [], "output_idx": [symbol],
+                    "ranges": {"q": {"from": "lev"}}, "expr": symbol}, 2]}]),
+        );
+        [
+            ("own", op("*", json!([two, faq("v")]))),
+            ("sum", op("+", json!([two, "w"]))),
+            ("own_and_sum", op("+", json!([two, faq("v"), "w"]))),
+            (
+                "reduced",
+                op(
+                    "+",
+                    json!([two, {"op": "faq", "args": [], "output_idx": [],
             "ranges": {"m": {"from": "lev"}}, "expr": op("*", json!(["w", "m"]))}]),
+                ),
             ),
-        ),
-        (
-            "whole",
-            op(
-                "*",
-                json!([two, {"op": "faq", "args": [], "output_idx": ["m"],
+            (
+                "whole",
+                op(
+                    "*",
+                    json!([two, {"op": "faq", "args": [], "output_idx": ["m"],
             "ranges": {"m": {"from": "lev"}}, "expr": {"op": "index", "args": ["w", "m"]}}]),
+                ),
             ),
-        ),
-        ("passes_own", op("*", json!([two, pass(faq("v"))]))),
-        (
-            "passes_literal",
-            op(
-                "*",
-                json!([
-                    two,
-                    pass(json!({"op": "reshape", "args": [faq("v")], "shape": [3]}))
-                ]),
+            ("passes_own", op("*", json!([two, pass(faq("v"))]))),
+            (
+                "passes_literal",
+                op(
+                    "*",
+                    json!([
+                        two,
+                        pass(json!({"op": "reshape", "args": [faq("v")], "shape": [3]}))
+                    ]),
+                ),
             ),
-        ),
-        (
-            "passes_on",
-            op("*", json!([two, pass(op("*", json!([2, "w"])))])),
-        ),
-        (
-            "passes_both",
-            op("*", json!([two, pass(op("*", json!([faq("v"), "w"])))])),
-        ),
-        ("is_a_call", pass(faq("v"))),
-        (
-            "root_literal",
-            pass(json!({"op": "reshape", "args": ["x"], "shape": [3]})),
-        ),
-        (
-            "root_identity",
-            call(
-                "identity",
-                json!({"a": op("+", json!([two, {"op": "reshape", "args": ["x"], "shape": [3]}]))}),
+            (
+                "passes_on",
+                op("*", json!([two, pass(op("*", json!([2, "w"])))])),
             ),
-        ),
-        ("is_a_call_of_w", pass(json!("w"))),
-        (
-            "twice",
-            op(
-                "+",
-                json!([two, pass(pass(json!("w"))), pass(pass(faq("v")))]),
+            (
+                "passes_both",
+                op("*", json!([two, pass(op("*", json!([faq("v"), "w"])))])),
             ),
-        ),
-    ];
+            ("is_a_call", pass(faq("v"))),
+            (
+                "root_literal",
+                pass(json!({"op": "reshape", "args": ["x"], "shape": [3]})),
+            ),
+            (
+                "root_identity",
+                call(
+                    "identity",
+                    json!({"a": op("+", json!([two, {"op": "reshape", "args": ["x"], "shape": [3]}]))}),
+                ),
+            ),
+            ("is_a_call_of_w", pass(json!("w"))),
+            (
+                "twice",
+                op(
+                    "+",
+                    json!([two, pass(pass(json!("w"))), pass(pass(faq("v")))]),
+                ),
+            ),
+        ]
+    };
     let reshaped = json!({"op": "reshape", "args": [faq("x")], "shape": [3]});
     let arguments = [
         json!("s"),
@@ -502,23 +507,26 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
         call("sum", json!({"p": "q", "w": faq("x")})),
         reshaped,
     ];
-    let mut operators = serde_json::Map::new();
-    for (name, body) in &bodies {
+    let operators_with = |symbol: &str| {
+        let mut operators = serde_json::Map::new();
+        for (name, body) in bodies_with(symbol) {
+            operators.insert(
+                name.to_string(),
+                json!({"params": ["p", "w"], "body": body}),
+            );
+        }
+        operators.insert("identity".into(), json!({"params": ["a"], "body": "a"}));
         operators.insert(
-            name.to_string(),
-            json!({"params": ["p", "w"], "body": body}),
-        );
-    }
-    operators.insert("identity".into(), json!({"params": ["a"], "body": "a"}));
-    operators.insert(
-        "double".into(),
-        json!({"params": ["a"], "body": {
+            "double".into(),
+            json!({"params": ["a"], "body": {
         "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "lev"}},
         "expr": {"op": "*", "args": [2, {"op": "index", "args": ["a", "i"]}]}}}),
-    );
+        );
+        operators
+    };
     let array = json!({"type": "parameter", "shape": ["lev"], "default": [1.5, 2.5, 3.5]});
     let scalar = json!({"type": "parameter", "default": 2.0});
-    let flat = |rhs: Value| {
+    let flat = |operators: &serde_json::Map<String, Value>, rhs: &Value| {
         let doc = json!({
             "esm": "2.6.0", "metadata": {"name": "both"},
             "index_sets": {"lev": {"kind": "interval", "size": 3}},
@@ -536,11 +544,14 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
         let rhs = serde_json::to_value(&flat.equations[0].rhs).unwrap();
         (rhs["output_idx"] == json!(["_p0"]), refused, rhs)
     };
+    let (keeping, writing) = (operators_with("q"), operators_with("p"));
+    let names = bodies_with("q").map(|(name, _)| name);
     let mut lifted = 0;
-    for (name, _) in &bodies {
+    for name in names {
         for w in &arguments {
-            let (kept, kept_refused, _) = flat(call(name, json!({"p": "s", "w": w})));
-            let (written, refused, rhs) = flat(call(name, json!({"p": "q", "w": w})));
+            let rhs = call(name, json!({"p": "q", "w": w}));
+            let (kept, kept_refused, _) = flat(&keeping, &rhs);
+            let (written, refused, rhs) = flat(&writing, &rhs);
             assert!(
                 !rhs.to_string().contains(&format!("\"name\":\"{name}\"")),
                 "{name}: {rhs}"
@@ -554,7 +565,7 @@ fn a_written_out_call_is_lifted_as_its_reference_is() {
         }
     }
     assert!(
-        0 < lifted && lifted < bodies.len() * arguments.len(),
+        0 < lifted && lifted < names.len() * arguments.len(),
         "{lifted}"
     );
 }

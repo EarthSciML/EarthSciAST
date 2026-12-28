@@ -1,0 +1,88 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "nested_in_outer_loop",
+    "description": "The loop is in the body of `outer`, around its call of `twice`, which has none (esm-spec §9.6.3 constraint 5). MUST be refused with operator_argument_captured."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "s": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "A scalar"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "outer",
+            "args": [
+              "k"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "twice": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "p"
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "twice",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    "q",
+                    1
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

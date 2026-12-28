@@ -1,0 +1,85 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "receiver",
+    "description": "Declares `k` and the definition `outer`, which passes it to `f`; mounted by transform_mounted.esm and transform_library.esm."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Sink": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "f_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.0,
+          "description": "Receives"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": "f_in"
+        }
+      ],
+      "operators": {
+        "f": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                "k"
+              ]
+            }
+          }
+        },
+        "outer": {
+          "params": [
+            "q"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "q",
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "f",
+                "bindings": {
+                  "p": "k"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

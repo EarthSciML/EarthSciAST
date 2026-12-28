@@ -1303,6 +1303,16 @@ with a pending question among its own clauses.
 - Recommendation: (b). It is what "MUST be a literal" says, and the order of expansion then does not matter.
 - Ruling: Ruled 2026-12-26: reading (b). A call bound to a parameter that fills a scalar field, directly or through a nested call, is refused with `operator_field_bound_to_call`. It holds for calls in equations, definition bodies (used or not), subsystems, mounted components, references a rule writes and coupling transforms. Operands and the bounds of a dense range still take calls. Clause `spec.9.6.3.field-takes-no-call`; fixtures in `tests/conformance/expression_templates/call_in_scalar_field/`.
 
+## Q-184 esm-spec.md §9.6.3 constraint 5: may a call pass a variable into a loop of the same name?
+- Clauses: `spec.9.6.3.argument-not-captured`
+- Phase: 5
+- Found by: comparing what an argument reads at the call with what it reads in the expansion, after Q-181
+- Problem: `f(p)` has the body `faq{k}(p * k)`, and a component that declares a variable `k` calls `f(k)`. Constraint 5 makes substitution "purely syntactic", so the expansion is `faq{k}(k * k)`, and `k` is the loop index there (§4.3, "Shadowing"). The author of the call named the variable. This is Q-181 the other way round: there the body names the variable and a loop around the call binds it.
+- What the bindings did when the question was asked: all five and Lean read the loop index, without a warning.
+- Readings: (a) the expansion decides, so the call sums `k * k`; (b) the argument is read where the call stands, and the loop is renamed; (c) the call is refused.
+- Recommendation: (c), as for Q-181.
+- Ruling: Reading (c). A call is refused with `operator_argument_captured` when its argument reads a variable, species or parameter that the component owning the call declares, and the expansion puts that read inside a loop of a called body that binds the name. The index of a loop around the call may be passed (`tests/conformance/static_array_semantics/fixtures/captured_argument.esm`), and so may a name that the call itself gives the loop. Clause `spec.9.6.3.argument-not-captured`; fixtures in `tests/conformance/expression_templates/captured_argument/`.
+
 ## Q-185 esm-spec.md §4.3.1, §4.3.4: what does an array `faq` mean in the body of another `faq`?
 - Clauses: `spec.4.3.4.body-array-read-at-cell`
 - Phase: 3
