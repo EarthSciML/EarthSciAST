@@ -655,7 +655,7 @@
     {
       "id": "spec.4.3.4.body-array-read-at-cell",
       "section": "4.3.4",
-      "quote": "Which element follows from the two rules, with the output axes of the enclosing `faq`, in `output_idx` order, in the place of the result's axes.",
+      "quote": "Every other array MUST be refused with `array_shape_mismatch`: one over an index set that is not among the output axes, whatever its size, one whose extents do not fit, and one with more axes.",
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
