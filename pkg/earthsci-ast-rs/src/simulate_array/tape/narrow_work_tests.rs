@@ -103,13 +103,22 @@ fn a_factor_is_computed_without_the_output_axis() {
     ab_check(d, -2.0, 2.0);
 }
 
+/// The pass has its own switch: with `fuse` off it moves the same values, and
+/// every result keeps its bits.
 #[test]
-fn read_axes_requires_fusion() {
+fn read_axes_moves_the_same_values_without_fusion() {
+    let fired = |fuse: bool| {
+        let mut compiled = compile(mixing_doc());
+        compiled.passes.set("fuse", fuse).unwrap();
+        let (_, report) = compiled.build_tape(&HashSet::new());
+        let r = report.passes.iter().find(|r| r.name == "read_axes");
+        r.map_or(0, |r| r.fired)
+    };
+    assert!(fired(true) > 0);
+    assert_eq!(fired(false), fired(true));
     let mut compiled = compile(mixing_doc());
     compiled.passes.set("fuse", false).unwrap();
-    let (_, report) = compiled.build_tape(&HashSet::new());
-    let fired = report.passes.iter().find(|r| r.name == "read_axes");
-    assert_eq!(fired.map_or(0, |r| r.fired), 0);
+    super::passes_tests::harness(&compiled, -2.0, 2.0);
 }
 
 /// The pass's setting: a move saving fewer elements than it asks is not made.

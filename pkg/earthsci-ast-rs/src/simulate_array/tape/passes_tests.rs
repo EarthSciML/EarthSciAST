@@ -78,7 +78,7 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
     ]
 }
 
-fn harness(compiled: &ArrayCompiled, lo: f64, hi: f64) {
+pub(super) fn harness(compiled: &ArrayCompiled, lo: f64, hi: f64) {
     let opts = AbOptions {
         params: &no_params(),
         seeds: 3,
@@ -205,6 +205,39 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The passes that act on what another pass makes and so do not run without
+/// it, each with that pass; its summary in the registry says so.
+const NEEDS: [(&str, &str); 1] = [("taken_branch", "fuse")];
+
+#[test]
+fn a_pass_switched_off_leaves_every_other_pass_running() {
+    for (needing, needed) in NEEDS {
+        let p = optimization_passes().iter().find(|p| p.name == needing);
+        let says = format!("needs `{needed}`");
+        assert!(p.is_some_and(|p| p.summary.contains(&says)), "{needing}");
+    }
+    for (label, doc, _, _) in fixtures() {
+        let mut compiled = compile(doc);
+        for base in [PassSwitches::new(), all_backend_on()] {
+            compiled.passes = base;
+            let with_all = records(&compiled, true);
+            for off in backend_passes() {
+                compiled.passes = base.with(off, false).expect("a pass");
+                for (a, b) in with_all.iter().zip(&records(&compiled, true)) {
+                    assert_eq!(a.name, b.name);
+                    let without = b.name == off || NEEDS.contains(&(b.name, off));
+                    assert_eq!(
+                        b.ran,
+                        a.ran && !without,
+                        "{label}: {} with {off} off",
+                        b.name
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Every backend pass switched on, those off by default included.
