@@ -37,6 +37,7 @@ from .expr_walk import (
     loop_symbols,
     map_children,
     mentions_free,
+    renamed_range,
     walk_once,
 )
 from .expression import UnsupportedConstructError
@@ -454,8 +455,16 @@ class _CellReader:
                 position = self.position(d, cell[d])
                 values[symbol] = _node("+", read.first - read.step, _node("*", read.step, position))
         kept = {s: r for s, r in ranges.items() if s not in own}
-        if any(isinstance(r, dict) and r.get("of") for r in kept.values()):
+        parents = {
+            p
+            for r in kept.values()
+            if isinstance(r, dict)
+            for p in r.get("of") or ()
+            if p in values
+        }
+        if not all(isinstance(values[p], str) for p in parents):
             return None
+        kept = {s: renamed_range(r, {p: values[p] for p in parents}) for s, r in kept.items()}
         body = substitute(array.expr, values)
         if not kept and array.filter is None:
             return body
@@ -991,8 +1000,8 @@ def _read_body(
     fresh: dict[str, Expr] = {}
     if varying:
         # The names of the cell must occur nowhere in what is inlined.
-        if node.join or _names_parent(node, outputs):
-            raise refusal("that depends on the cell beside a join or a ragged range")
+        if node.join:
+            raise refusal("that depends on the cell beside a join")
         names = [a.symbol for a in loops if a.symbol is not None]
         fresh = dict(zip(names, fresh_loops([node], len(names))))
         cell = [z if a.symbol is None else fresh[a.symbol] for a, z in zip(loops, cell)]
@@ -1013,7 +1022,7 @@ def _read_body(
     return replace(
         node,
         output_idx=[fresh.get(s, s) for s in node.output_idx or []],
-        ranges={fresh.get(s, s): r for s, r in ranges.items()},
+        ranges={fresh.get(s, s): renamed_range(r, fresh) for s, r in ranges.items()},
         expr=read(node.expr),
         filter=None if node.filter is None else read(node.filter),
         share_operands=True,
@@ -1021,13 +1030,21 @@ def _read_body(
 
 
 def _names_parent(expr: Expr, names: set[str] | frozenset[str]) -> bool:
-    """Whether a ragged range in ``expr`` has a symbol of ``names`` for its parent."""
-    return any(
-        isinstance(r, dict) and not names.isdisjoint(r.get("of") or ())
-        for node in walk_once(expr)
-        if isinstance(node, ExprNode)
-        for r in (node.ranges or {}).values()
-    )
+    """Whether a ragged range in ``expr`` has a symbol of ``names``, bound outside
+    ``expr``, for its parent."""
+    seen: set[tuple[int, frozenset[str]]] = set()
+
+    def held(e: Expr, names: frozenset[str]) -> bool:
+        if not isinstance(e, ExprNode) or (id(e), names) in seen:
+            return False
+        seen.add((id(e), names))
+        ranges = e.ranges or {}
+        names -= {*ranges, *map(str, e.output_idx or ())}
+        return any(
+            isinstance(r, dict) and not names.isdisjoint(r.get("of") or ()) for r in ranges.values()
+        ) or any(held(child, names) for child in iter_children(e))
+
+    return held(expr, frozenset(names))
 
 
 def _reads_loop(array: ExprNode, scope: frozenset[str]) -> bool:

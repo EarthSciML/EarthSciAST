@@ -12,7 +12,7 @@ from .esm_types import (
     Expr,
     ExprNode,
 )
-from .expr_walk import any_child, map_children
+from .expr_walk import any_child, map_children, renamed_range
 from .json_walk import replace_child_values
 
 
@@ -119,7 +119,18 @@ def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
         # its ``value`` and the discretized document failed schema validation
         # with an empty ``{"op": "const", "args": []}`` node.
         inner = _unshadowed(expr, bindings)
-        return map_children(expr, lambda child: substitute(child, inner))
+        out = map_children(expr, lambda child: substitute(child, inner))
+        # A ragged range names its parent loops, which a rename of those reaches.
+        parents = {
+            p
+            for r in (expr.ranges or {}).values()
+            if isinstance(r, dict)
+            for p in r.get("of") or ()
+        }
+        names = {p: inner[p] for p in parents & inner.keys() if isinstance(inner[p], str)}
+        if not names:
+            return out
+        return replace(out, ranges={s: renamed_range(r, names) for s, r in expr.ranges.items()})
     if isinstance(expr, dict):
         # A dict-form expression node (e.g. {"op": "+", "args": ["x", "y"]}):
         # every key is kept and only the Expression children are rewritten.

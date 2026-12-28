@@ -296,19 +296,23 @@ fn reads_symbol_in(array: &Arc<ExpressionNode>, piece: &Piece<'_>) -> bool {
     let array = Expr::Operator(array.clone());
     let free = crate::binders::free_names(&array, Binders::SCOPE);
     let mut symbols = piece.symbols().map(|(s, _)| s).chain(&piece.scope);
-    symbols.any(|s| free.contains(s) || names_parent(&array, s))
+    symbols.any(|s| free.contains(s) || names_parent(&array, s, &mut HashSet::new()))
 }
 
-/// Whether a ragged range in `e` has `s` for its parent.
-fn names_parent(e: &Expr, s: &String) -> bool {
-    let mut found = false;
-    crate::binders::for_each_distinct_expr(e, &mut |e| {
-        let Expr::Operator(node) = e else { return };
-        found |= node.ranges.iter().flat_map(|r| r.values()).any(
-            |range| matches!(range, RangeSpec::IndexSetRef { of: Some(of), .. } if of.contains(s)),
-        );
-    });
-    found
+/// Whether a ragged range in `e` has `s` for its parent, where `e` does not bind `s`.
+fn names_parent(e: &Expr, s: &String, seen: &mut HashSet<*const ExpressionNode>) -> bool {
+    let Expr::Operator(node) = e else {
+        return false;
+    };
+    if !seen.insert(Arc::as_ptr(node)) {
+        return false;
+    }
+    let mut bound = false;
+    node.for_each_binder(Binders::SCOPE, |b| bound |= b == s);
+    let ragged = |range: &RangeSpec| matches!(range, RangeSpec::IndexSetRef { of: Some(of), .. } if of.contains(s));
+    !bound
+        && (node.ranges.iter().flat_map(|r| r.values()).any(ragged)
+            || node.any_child(&mut |child| names_parent(child, s, seen)))
 }
 
 fn mismatch(name: &str, detail: &str) -> CompileError {
@@ -414,11 +418,9 @@ impl Reader<'_, '_, '_> {
         if named.is_empty() && !unnamed {
             return !stepped || !self.reads_symbol(piece);
         }
-        if unnamed && !self.over_own_box(piece, &piece.rhs, &bound, &mut HashSet::new()) {
+        // An array is read at the cell, not evaluated there.
+        if unnamed || !arrays(&piece.rhs).is_empty() {
             return false;
-        }
-        if named.is_empty() {
-            return piece.in_order();
         }
         let sets = piece.sets.iter().map(Option::as_ref);
         piece.is_identity()
@@ -427,40 +429,6 @@ impl Reader<'_, '_, '_> {
                 let size = set.as_deref().and_then(self.set_size);
                 size.is_none_or(|n| n == piece.count(d))
             })
-    }
-
-    /// Whether every array without named axes that `e` combines is a `faq` over
-    /// the bounds of the loops of `piece`, and so has its value at the cell.
-    fn over_own_box(
-        &mut self,
-        piece: &Piece<'_>,
-        e: &Expr,
-        bound: &BTreeSet<String>,
-        seen: &mut HashSet<*const ExpressionNode>,
-    ) -> bool {
-        let Expr::Operator(node) = e else {
-            return true;
-        };
-        if !seen.insert(Arc::as_ptr(node)) {
-            return true;
-        }
-        if is_faq_op(&node.op) && producer_index_sets(node).is_none() {
-            let range = |s: &String| node.ranges.as_ref()?.get(s)?.bounds();
-            let own =
-                (piece.axes.iter()).map(|a| (a.axis.step == 1).then_some([a.axis.lo, a.axis.hi]));
-            let outputs = node.output_idx.as_deref().unwrap_or_default();
-            return outputs.is_empty()
-                || outputs.len() == piece.axes.len()
-                    && outputs
-                        .iter()
-                        .map(range)
-                        .zip(own)
-                        .all(|(r, own)| r.is_some() && r == own);
-        }
-        if crate::op_registry::is_elementwise_node(node) {
-            return (node.args.iter()).all(|arg| self.over_own_box(piece, arg, bound, seen));
-        }
-        !self.ctx.arrays_combined(e, bound, self.shapes).1
     }
 
     /// Whether an array the right-hand side combines reads a symbol of the
@@ -911,11 +879,7 @@ impl Reader<'_, '_, '_> {
             if joined && self.varies_with_cell(&piece) {
                 return Err(refusal("that depends on the cell, and has a join"));
             }
-            let value = match joined {
-                true => self.combined(name, &piece, &loops),
-                false => self.value(name, &piece, &loops),
-            };
-            Ok(Some(Box::new(value?)))
+            Ok(Some(Box::new(self.combined(name, &piece, &loops)?)))
         };
         let (expr, filter) = (read(&node.expr)?, read(&node.filter)?);
         let named = |s: &String| match outputs.iter().position(|o| o == s) {

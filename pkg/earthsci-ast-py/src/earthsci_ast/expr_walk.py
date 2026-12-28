@@ -20,7 +20,7 @@ variable names decide how to treat bound symbols.
 
 from __future__ import annotations
 
-from collections.abc import Container, Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -53,6 +53,13 @@ _CHILD_SPEC = EXPR_CHILD_SPEC
 # Preserved as a named constant for the historical reference in
 # ``structural_checks`` (the one true single-child-field set).
 _SINGLE_CHILD_FIELDS = tuple(name for name, kind in _CHILD_SPEC if kind == "expr")
+
+
+def renamed_range(spec: Any, names: Mapping[str, str]) -> Any:
+    """The range ``spec`` with the parent loops of a ragged one renamed."""
+    if isinstance(spec, dict) and spec.get("of"):
+        return {**spec, "of": [names.get(s, s) for s in spec["of"]]}
+    return spec
 
 
 def iter_children(node: ExprNode) -> Iterator[Expr]:

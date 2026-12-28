@@ -23,7 +23,7 @@ from typing import Any
 
 from .classification import _args, _field, _is_time_derivative, _op, _slot
 from .esm_types import ExprNode
-from .expr_walk import walk_once
+from .expr_walk import renamed_range, walk_once
 from .substitute import substitute
 
 #: The indices ``lo, lo + step, …, hi`` along one axis: ``hi`` is one of them,
@@ -215,7 +215,7 @@ def same_cells(a: Any, b: Any, shape: list[str] | None, index_sets: dict[str, An
     ):
         return False
     return all(
-        _same_range(cells_a.ranges[s], _renamed_range(cells_b.ranges[t], paired), axis, index_sets)
+        _same_range(cells_a.ranges[s], renamed_range(cells_b.ranges[t], paired), axis, index_sets)
         for t, s in paired.items()
         for axis in [_axis_set(cells_a, s, shape)]
     )
@@ -282,12 +282,6 @@ def _axis_set(cells: _Cells, loop: str, shape: list[str] | None) -> str | None:
 def _same_subscript(a: Any, b: Any) -> bool:
     shifted = _shifted_index(a)
     return a == b or (shifted is not None and shifted == _shifted_index(b))
-
-
-def _renamed_range(spec: Any, names: dict[str, str]) -> Any:
-    if isinstance(spec, dict) and spec.get("of"):
-        return {**spec, "of": [names.get(s, s) for s in spec["of"]]}
-    return spec
 
 
 def _set_name(spec: Any) -> str | None:
