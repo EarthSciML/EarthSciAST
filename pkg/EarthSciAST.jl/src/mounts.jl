@@ -991,7 +991,7 @@ function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, edge::_M
     )
     origins = Dict{String, Vector{_AxisOrigin}}(
         String(n) => [_AxisOrigin(ref, get(authored, n, n), get(nested_axes, n, nothing))]
-            for n in keys(decls)
+            for n in _dynamic(keys, decls)
     )
     _merge_raw_index_sets!(staged.decls, decls, origins)
     for (n, contributions) in origins
