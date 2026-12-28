@@ -20,6 +20,10 @@ fn at(v: &str, subs: &[&str]) -> Value {
 /// `D(u[c, a]) = rhs` over `[c, a]`, with states `x[c, e]`, `m[a, e]` and
 /// `s[c]`.
 fn doc(rhs: Value) -> Value {
+    doc_with_cells(NC, rhs)
+}
+
+fn doc_with_cells(nc: usize, rhs: Value) -> Value {
     json!({
         "esm": "2.0.0",
         "metadata": {"name": "read_axes"},
@@ -31,10 +35,10 @@ fn doc(rhs: Value) -> Value {
                 "s": {"type": "unknown", "shape": ["c"]}
             },
             "equations": [
-                d_eq_over("x", &["c", "e"], json!({"c": [1, NC], "e": [1, NE]}), json!(0)),
+                d_eq_over("x", &["c", "e"], json!({"c": [1, nc], "e": [1, NE]}), json!(0)),
                 d_eq_over("m", &["a", "e"], json!({"a": [1, NE], "e": [1, NE]}), json!(0)),
-                d_eq_over("s", &["c"], json!({"c": [1, NC]}), json!(0)),
-                d_eq_over("u", &["c", "a"], json!({"c": [1, NC], "a": [1, NE]}), rhs)
+                d_eq_over("s", &["c"], json!({"c": [1, nc]}), json!(0)),
+                d_eq_over("u", &["c", "a"], json!({"c": [1, nc], "a": [1, NE]}), rhs)
             ]
         }}
     })
@@ -85,7 +89,7 @@ fn division_sizes(doc: Value) -> Vec<usize> {
 
 /// The mixing sum of the module docs: the factor `x[c, e] * 0.3 / s[c]` does
 /// not read `a`.
-pub(super) fn mixing_doc() -> Value {
+pub(super) fn mixing_doc(nc: usize) -> Value {
     let f = op(
         "/",
         vec![
@@ -93,19 +97,19 @@ pub(super) fn mixing_doc() -> Value {
             at("s", &["c"]),
         ],
     );
-    doc(sum_e(op("*", vec![f, at("m", &["a", "e"])])))
+    doc_with_cells(nc, sum_e(op("*", vec![f, at("m", &["a", "e"])])))
 }
 
 #[test]
 fn a_factor_is_computed_without_the_output_axis() {
-    let d = mixing_doc();
+    let d = mixing_doc(NC);
     assert_eq!(division_sizes(d.clone()), [NC * NE]);
     ab_check(d, -2.0, 2.0);
 }
 
 #[test]
 fn read_axes_requires_fusion() {
-    let mut compiled = compile(mixing_doc());
+    let mut compiled = compile(mixing_doc(NC));
     compiled.passes.set("fuse", false).unwrap();
     let (_, report) = compiled.build_tape(&HashSet::new());
     let fired = report.passes.iter().find(|r| r.name == "read_axes");
@@ -117,7 +121,7 @@ fn read_axes_requires_fusion() {
 fn a_move_must_save_what_the_setting_asks() {
     let saved = (NC * NE * NE - NC * NE) as u32;
     for (least, moves) in [(saved, true), (saved + 1, false)] {
-        let mut compiled = compile(mixing_doc());
+        let mut compiled = compile(mixing_doc(NC));
         compiled.passes = compiled.passes.with_read_axes_min_saved(least);
         let (_, report) = compiled.build_tape(&HashSet::new());
         let fired = report.passes.iter().find(|r| r.name == "read_axes");
