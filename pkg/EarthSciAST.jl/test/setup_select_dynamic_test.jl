@@ -328,6 +328,12 @@ end
         if compiler === :native
             @test du(; cells = true) == du()
             @test_throws "'M.dt'" du(; cells = true, dt = 2.0)
+            # Nor may cells of one call differ in it; they may in the others.
+            @test_throws "'M.dt', but the build read its value" cell_program(prog, ["recs"]; inputs = ["M.dt"])
+            cp = cell_program(prog, ["recs"]; chunk = 2, inputs = ["M.k"])
+            p = Float64[s.name == "M.k" ? NaN : s.default for s in parameters(prog)]
+            own = rhs!(zeros(2), cp, rhs_workspace(cp), [1.0, 1.0], Float64[], p, 0.0, fs, Int32[1 2]; inputs = [3.0 6.0])
+            @test own == du() .* [1.0, 2.0]
         end
         again = rhs_program(esm_problem(doc, (0.0, 1.0); compiler, p = Dict("M.dt" => 2.0)))
         p = Float64[s.name == "M.dt" ? 2.0 : s.default for s in parameters(again)]
