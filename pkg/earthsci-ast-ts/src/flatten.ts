@@ -167,6 +167,13 @@ import {
   namesRead,
   placeholderDependents,
 } from './validate/placeholder-instances.js'
+import {
+  StateFrame,
+  declaredAxes,
+  inferredShapes,
+  loopAxes,
+  placeholderRank,
+} from './placeholder-axes.js'
 import type { StructuralError } from './validate/types.js'
 import { inlineModelAt, validateDataSourceExpressions } from './validate/coupling-checks.js'
 import {
@@ -373,6 +380,22 @@ export class PlaceholderInstanceAmbiguousError extends FlattenError {
   constructor(message: string) {
     super(message, ERROR_CODES.PLACEHOLDER_INSTANCE_AMBIGUOUS)
     this.name = 'PlaceholderInstanceAmbiguousError'
+  }
+}
+
+/**
+ * A state an operator model is composed onto lacks an index set that the model's
+ * `placeholder` declares (esm-spec §6.4, "Axes of `_var`").
+ */
+export class PlaceholderAxisMissingError extends FlattenError {
+  constructor(operator: string, state: string, shape: readonly string[], missing: string) {
+    super(
+      `${ERROR_CODES.PLACEHOLDER_AXIS_MISSING}: the operator model '${operator}' declares ` +
+        `\`_var\` over the index set '${missing}', which the state '${state}' of shape ` +
+        `[${shape.join(', ')}] does not have (esm-spec §6.4).`,
+      ERROR_CODES.PLACEHOLDER_AXIS_MISSING,
+    )
+    this.name = 'PlaceholderAxisMissingError'
   }
 }
 
@@ -1946,19 +1969,267 @@ function composedPair(
  * The unknowns of the operator model `b` that depend on `_var` (esm-spec §6.4),
  * in document order. An initialization equation defines no unknown.
  */
-function placeholderUnknowns(b: ComponentSystem): string[] {
+function placeholderUnknowns(b: ComponentSystem, others: readonly string[] = []): string[] {
   const equations = b.equations
     .filter((eq) => !isInitializationEquation(eq))
     .map(({ lhs, rhs }) => ({ defines: lhsDependentVar(lhs), names: namesRead(lhs, rhs) }))
-  if (!equations.some(({ names }) => names.has(PLACEHOLDER_VAR))) return []
+  const seeds = [PLACEHOLDER_VAR, ...others]
+  if (!equations.some(({ names }) => seeds.some((name) => names.has(name)))) return []
   const unknowns = b.declaredUnknowns.filter(
     (n) => Object.hasOwn(b.stateVars, n) || Object.hasOwn(b.observed, n),
   )
-  return placeholderDependents(unknowns, equations)
+  return placeholderDependents(unknowns, equations, others)
+}
+
+/** A scalar state, and the index sets its operator model declares for `_var`. */
+interface ScalarState {
+  operator: string
+  state: string
+  axes: string[]
+}
+
+/**
+ * The operator models of a document's `operator_compose` entries, and what
+ * esm-spec §6.4 says of them before any instance is made.
+ */
+class OperatorModels {
+  /** The systems each operator model is composed onto. */
+  readonly targets = new Map<string, Set<string>>()
+  /** The unknowns that depend on `_var`, by operator model. */
+  dependent = new Map<string, readonly string[]>()
+  /** Those that have one instance per state. */
+  repeated = new Set<string>()
+  /** The states whose grid is known only after the pointwise lift. */
+  readonly scalarStates: ScalarState[] = []
+  private readonly indexSets: Record<string, unknown>
+  /** The declared shape of `_var`, by the path of a model or subsystem. */
+  private readonly declared = new Map<string, string[]>()
+  private readonly used = new Map<string, Set<string>>()
+  /** Without a declaration, the most axes the equations give `_var`. */
+  private readonly rank = new Map<string, number>()
+  /** The declared shape and the definition of each dependent unknown, as authored. */
+  private readonly shapes = new Map<string, string[] | undefined>()
+  private readonly definitions = new Map<string, Expression>()
+
+  constructor(
+    readonly file: EsmFile,
+    readonly components: Record<string, ComponentSystem>,
+    entries: readonly CouplingEntry[],
+  ) {
+    this.indexSets = (file.index_sets ?? {}) as Record<string, unknown>
+    for (const entry of entries) {
+      const [a, b] = composedPair(components, entry) ?? []
+      if (a === undefined || b === undefined) continue
+      const targets = this.targets.get(b.name) ?? new Set()
+      this.targets.set(b.name, targets.add(a.name))
+    }
+    for (const name of this.targets.keys()) {
+      const b = components[name]!
+      const declared = declaredAxes(file.models?.[name] as Model | undefined, name)
+      for (const [path, shape] of declared) this.declared.set(path, shape)
+      this.rank.set(name, declared.size > 0 ? 0 : placeholderRank(b.equations))
+      const used = loopAxes(b.equations, this.indexSets)
+      const shapes = [b.stateVars, b.parameters, b.observed].flatMap((table) =>
+        Object.values(table).map((v) => v.shape ?? []),
+      )
+      for (const axis of [...declared.values(), ...shapes].flat()) used.add(axis)
+      this.used.set(name, used)
+    }
+    this.findDependent()
+  }
+
+  /** The other operator models composed onto a system `name` is composed onto. */
+  peers(name: string): string[] {
+    const mine = this.targets.get(name) ?? new Set()
+    return [...this.targets]
+      .filter(([other, targets]) => other !== name && [...targets].some((a) => mine.has(a)))
+      .map(([other]) => other)
+  }
+
+  /**
+   * Find the unknowns that depend on `_var`. One of an operator model does too
+   * when it reads one of another model composed onto the same system.
+   */
+  findDependent(): void {
+    let found = new Map<string, readonly string[]>()
+    for (let size = -1; ;) {
+      const now = new Map(
+        [...this.targets.keys()].map((name) => {
+          const others = this.peers(name).flatMap((other) => found.get(other) ?? [])
+          return [name, placeholderUnknowns(this.components[name]!, others)] as const
+        }),
+      )
+      const total = [...now.values()].flat().length
+      found = now
+      if (total === size) break
+      size = total
+    }
+    this.dependent = new Map([...found].filter(([, names]) => names.length > 0))
+    this.repeated = new Set()
+    for (const [operator, names] of this.dependent) {
+      const b = this.components[operator]!
+      for (const name of names) {
+        if (Object.hasOwn(b.observed, name)) this.repeated.add(name)
+        this.shapes.set(name, (b.observed[name] ?? b.stateVars[name])?.shape)
+      }
+      for (const { lhs, rhs } of b.equations) {
+        if (typeof lhs === 'string' && names.includes(lhs)) this.definitions.set(lhs, rhs)
+      }
+    }
+  }
+
+  /**
+   * Whether `entry` feeds a parameter of an operator model from an intermediate
+   * of another one composed onto the same system.
+   */
+  joins(entry: CouplingEntry): boolean {
+    const {
+      from,
+      to = '',
+      transform,
+    } = entry as { from?: string; to?: string; transform?: unknown }
+    const target = to.split('.', 1)[0]!
+    if (!this.targets.has(target)) return false
+    if (!Object.hasOwn(this.components[target]!.parameters, to)) return false
+    const names = namesRead(
+      from,
+      isNamedTransform(entry, transform) ? undefined : (transform as Expression | undefined),
+    )
+    return this.peers(target).some((o) => this.dependent.get(o)?.some((name) => names.has(name)))
+  }
+
+  /**
+   * The axes of a state of `shape` that `operator` does not use: none when it is
+   * written for more axes than it names.
+   */
+  private added(operator: string, shape: readonly string[]): string[] {
+    const added = shape.filter((axis) => !this.used.get(operator)!.has(axis))
+    return this.rank.get(operator)! <= shape.length - added.length ? added : []
+  }
+
+  private declaredIn(operator: string): string[][] {
+    return [...this.declared]
+      .filter(([path]) => path === operator || path.startsWith(`${operator}.`))
+      .map(([, shape]) => shape)
+  }
+
+  /** The declared shape of `_var` in the model or subsystem at `path`. */
+  declaredAt(path: string): string[] | undefined {
+    for (let at = path; at !== ''; at = at.slice(0, Math.max(0, at.lastIndexOf('.')))) {
+      const shape = this.declared.get(at)
+      if (shape !== undefined) return shape
+    }
+    return undefined
+  }
+
+  /**
+   * How the equations of `b` are read for `state`, a state of `a`; `undefined`
+   * when they are read as authored. Refuses a state that lacks a declared axis.
+   */
+  frame(a: ComponentSystem, b: ComponentSystem, state: string): StateFrame | undefined {
+    const shape = a.stateVars[state]!.shape ?? []
+    const declared = this.declaredIn(b.name)
+    if (shape.length === 0) {
+      const axes = [...new Set(declared.flat())]
+      if (axes.length > 0) this.scalarStates.push({ operator: b.name, state, axes })
+      return undefined
+    }
+    const missing = declared.flat().find((axis) => !shape.includes(axis))
+    if (missing !== undefined) {
+      throw new PlaceholderAxisMissingError(b.name, state, shape, missing)
+    }
+    const added = this.added(b.name, shape)
+    if (
+      added.length === 0 &&
+      declared.every((p) => p.length === shape.length && p.every((axis, i) => axis === shape[i]))
+    ) {
+      return undefined
+    }
+
+    const gained = new Map<string, string[]>()
+    const stored = new Map<string, string[]>([[PLACEHOLDER_VAR, shape]])
+    const definitions = new Map<string, Expression>()
+    for (const operator of [b.name, ...this.peers(b.name)]) {
+      for (const name of this.dependent.get(operator) ?? []) {
+        const axes = this.added(operator, shape)
+        gained.set(name, axes)
+        const own = this.shapes.get(name)
+        if (own !== undefined) stored.set(name, [...own, ...axes])
+        else if (this.definitions.has(name)) definitions.set(name, this.definitions.get(name)!)
+      }
+    }
+    const shapes = new Map<string, string[]>()
+    for (const comp of Object.values(this.components)) {
+      for (const table of [comp.stateVars, comp.parameters, comp.observed]) {
+        for (const [name, v] of Object.entries(table)) {
+          if (gained.has(name) || (v.shape == null && table === comp.observed)) continue
+          shapes.set(name, v.shape ?? [])
+        }
+      }
+      for (const { lhs, rhs } of comp.equations) {
+        if (typeof lhs !== 'string' || gained.has(lhs)) continue
+        if (Object.hasOwn(comp.observed, lhs) && comp.observed[lhs]!.shape == null) {
+          definitions.set(lhs, rhs)
+        }
+      }
+    }
+    const spans =
+      definitions.size > 0
+        ? inferredShapes(new Map([...shapes, ...stored]), definitions, this.indexSets)
+        : new Map<string, string[]>()
+    for (const name of definitions.keys()) {
+      if (!gained.has(name)) shapes.set(name, spans.get(name) ?? [])
+    }
+    for (const [name, axes] of gained) {
+      if (stored.has(name)) continue
+      const own = (spans.get(name) ?? []).filter((axis) => !axes.includes(axis))
+      stored.set(name, [...own, ...axes])
+    }
+    return new StateFrame(added, stored, shapes, this.indexSets)
+  }
+}
+
+/**
+ * Count the parameter `name` of `comp`, which an Expression transform turned
+ * into an observed, among the declared unknowns, at its place in the document.
+ */
+function declareObserved(file: EsmFile, comp: ComponentSystem, name: string): void {
+  if (!Object.hasOwn(comp.observed, name)) return
+  const order: string[] = []
+  const collect = (model: Model, path: string): void => {
+    order.push(...Object.keys(model.variables ?? {}).map((key) => `${path}.${key}`))
+    for (const [key, sub] of Object.entries(model.subsystems ?? {})) {
+      collect(sub as Model, `${path}.${key}`)
+    }
+  }
+  collect(file.models![comp.name] as Model, comp.name)
+  const inOrder = (names: Iterable<string>): string[] => {
+    const held = new Set(names)
+    return [...new Set([...order.filter((n) => held.has(n)), ...held])]
+  }
+  comp.declaredUnknowns = inOrder([...comp.declaredUnknowns, name])
+  comp.observed = Object.fromEntries(
+    inOrder(Object.keys(comp.observed)).map((n) => [n, comp.observed[n]!]),
+  )
+}
+
+/**
+ * Refuse a scalar state that is lifted onto a grid without an index set its
+ * operator model declares for `_var` (esm-spec §6.4, "Axes of `_var`").
+ */
+function checkLiftedAxes(flat: FlattenedSystem, scalarStates: readonly ScalarState[]): void {
+  for (const { operator, state: authored, axes } of scalarStates) {
+    const state = renamed(flat.metadata.mergedVariableRenames, authored)
+    const shape = flat.stateVariables[state]?.shape ?? []
+    const missing = shape.length > 0 ? axes.find((axis) => !shape.includes(axis)) : undefined
+    if (missing !== undefined)
+      throw new PlaceholderAxisMissingError(operator, state, shape, missing)
+  }
 }
 
 /** The intermediates of the operator models of a document, as authored. */
 interface Intermediates {
+  operators: OperatorModels
   /** The unknowns that depend on `_var`, by operator model. */
   dependent: ReadonlyMap<string, readonly string[]>
   /**
@@ -1974,17 +2245,8 @@ function subsystemKeys(file: EsmFile, name: string): string[] {
   return Object.keys(component?.subsystems ?? {})
 }
 
-function intermediatesOf(
-  file: EsmFile,
-  components: Record<string, ComponentSystem>,
-  composes: readonly CouplingEntry[],
-): Intermediates {
-  const dependent = new Map<string, readonly string[]>()
-  for (const entry of composes) {
-    const [, b] = composedPair(components, entry) ?? []
-    const names = b === undefined ? [] : placeholderUnknowns(b)
-    if (names.length > 0) dependent.set(b!.name, names)
-  }
+function intermediatesOf(operators: OperatorModels): Intermediates {
+  const { file, components, dependent } = operators
   const inInstanceScope = (name: string): boolean => {
     const [operator, head, ...rest] = name.split('.') as [string, string?, ...string[]]
     return (
@@ -1995,7 +2257,7 @@ function intermediatesOf(
       !subsystemKeys(file, operator).includes(head)
     )
   }
-  return { dependent, inInstanceScope }
+  return { operators, dependent, inInstanceScope }
 }
 
 /**
@@ -2053,17 +2315,16 @@ function refuseTranslatedUnknown(entry: CouplingEntry, { dependent }: Intermedia
  * "Intermediate equations"). Returns the instances by authored name.
  */
 function expandOperatorComposePlaceholders(
-  file: EsmFile,
-  components: Record<string, ComponentSystem>,
+  operators: OperatorModels,
   entry: CouplingEntry,
   expanded: Set<string>,
 ): Record<string, string[]> {
-  const [a, b] = composedPair(components, entry) ?? []
+  const [a, b] = composedPair(operators.components, entry) ?? []
   if (a === undefined || b === undefined) return {}
-  const states = placeholderTargets(components, a)
+  const states = placeholderTargets(operators.components, a)
   if (states.length === 0) return {}
   expanded.add(b.name)
-  return expandOntoStates(file, a, b, states)
+  return expandOntoStates(operators, a, b, states)
 }
 
 /**
@@ -2071,12 +2332,16 @@ function expandOperatorComposePlaceholders(
  * equations on `_var` and its intermediates are removed.
  */
 function expandOntoStates(
-  file: EsmFile,
+  operators: OperatorModels,
   a: ComponentSystem,
   b: ComponentSystem,
   states: readonly string[],
 ): Record<string, string[]> {
-  const dependent = placeholderUnknowns(b)
+  // An earlier expansion may already have replaced the authored names.
+  const dependent = (operators.dependent.get(b.name) ?? []).filter(
+    (name) => Object.hasOwn(b.observed, name) || Object.hasOwn(b.stateVars, name),
+  )
+  const { file } = operators
   if (dependent.length > 0) {
     for (const x of states) refuseTakenScopeName(file, b.name, x.split('.', 1)[0]!, dependent[0]!)
   }
@@ -2093,21 +2358,66 @@ function expandOntoStates(
       .filter((name) => !single.includes(name))
       .map((name) => [name, states.map((x) => instanceName(name, b.name, x))]),
   )
-  // For each state, what stands for `_var` and for each repeated unknown.
+  // For each state, what stands for `_var` and for each repeated unknown, of B
+  // and of the other operator models of its system.
+  const read = operators
+    .peers(b.name)
+    .flatMap((other) =>
+      (operators.dependent.get(other) ?? [])
+        .filter((name) => operators.repeated.has(name))
+        .map((name) => [name, other] as const),
+    )
+  const composes = b.equations.some(({ lhs, rhs }) => namesRead(lhs, rhs).has(PLACEHOLDER_VAR))
+  const byShape = new Map<string, StateFrame | undefined>()
+  const frames = states.map((x) => {
+    if (!composes) return undefined
+    const shape = a.stateVars[x]!.shape
+    // Scalar states each register their own deferred axis check.
+    if (!shape?.length) return operators.frame(a, b, x)
+    const key = JSON.stringify(shape)
+    if (!byShape.has(key)) byShape.set(key, operators.frame(a, b, x))
+    return byShape.get(key)
+  })
+  const where = (k: number): string =>
+    `operator_compose(${a.name} + ${b.name}), the state '${states[k]}' of shape [${a.stateVars[states[k]!]!.shape!.join(', ')}]`
   const bindings = states.map((x, k) => ({
     [PLACEHOLDER_VAR]: x,
+    ...Object.fromEntries(read.map(([name, other]) => [name, instanceName(name, other, x)])),
     ...Object.fromEntries([...made].map(([name, names]) => [name, names[k]!])),
   }))
 
   b.equations = b.equations.flatMap((eq) => {
+    const names = namesRead(eq.lhs, eq.rhs)
     const repeated =
-      made.has(lhsDependentVar(eq.lhs) ?? '') || namesRead(eq.lhs, eq.rhs).has(PLACEHOLDER_VAR)
+      made.has(lhsDependentVar(eq.lhs) ?? '') ||
+      names.has(PLACEHOLDER_VAR) ||
+      read.some(([name]) => names.has(name))
     if (!repeated) return [eq]
+    const placeholder = operators.declaredAt(eq.sourceSystem)
     // Each clone keeps B's contributions, and so B's component as their origin.
-    return bindings.map((renames) =>
-      mapContributions(eq, (e) => renameNames(e, renames), renameNames(eq.lhs, renames)),
-    )
+    return bindings.map((renames, k) => {
+      const frame = frames[k]
+      const read = (rhs: Expression): { lhs: Expression; rhs: Expression } =>
+        frame?.lift({ lhs: eq.lhs, rhs }, placeholder, where(k)) ?? { lhs: eq.lhs, rhs }
+      return mapContributions(
+        eq,
+        (e) => renameNames(read(e).rhs, renames),
+        renameNames(read(eq.rhs).lhs, renames),
+      )
+    })
   })
+  const withAddedAxes = (name: string, v: FlattenedVariable, k: number): FlattenedVariable => {
+    const frame = frames[k]
+    if (frame === undefined || frame.added.length === 0) return v
+    const out = { ...v, shape: [...frame.stored.get(name)!] }
+    if (v.default !== undefined) {
+      out.default = frame.liftDefault(name, v.default, where(k)) as FlattenedVariable['default']
+    }
+    return out
+  }
+  if (frames[0] !== undefined) {
+    for (const name of single) b.stateVars[name] = withAddedAxes(name, b.stateVars[name]!, 0)
+  }
   if (made.size === 0) return {}
   const expanded = (table: FlattenedVariableMap): FlattenedVariableMap =>
     Object.fromEntries(
@@ -2117,7 +2427,9 @@ function expandOntoStates(
             .get(name)
             ?.map((instance, k) => [
               instance,
-              mapVariableBounds({ ...v, name: instance }, (e) => renameNames(e, bindings[k]!)),
+              mapVariableBounds({ ...withAddedAxes(name, v, k), name: instance }, (e) =>
+                renameNames(e, bindings[k]!),
+              ),
             ]) ?? [[name, v]],
       ),
     )
@@ -2160,12 +2472,23 @@ function renameInstances(
  * then the same definition, and the first stands for both.
  */
 function renameInstanceScopes(
-  file: EsmFile,
-  components: Record<string, ComponentSystem>,
+  operators: OperatorModels,
   instances: Record<string, string[]>,
   merged: Record<string, string>,
 ): Record<string, string> {
+  const { file, components } = operators
   const moved: Record<string, string> = {}
+  if (Object.keys(merged).length === 0) return moved
+  // Another operator model may already read an instance that is not made yet.
+  const pending: Record<string, string> = {}
+  for (const name of operators.repeated) {
+    if (Object.hasOwn(instances, name)) continue
+    const operator = name.split('.', 1)[0]!
+    for (const [state, survivor] of Object.entries(merged)) {
+      pending[instanceName(name, operator, state)] = instanceName(name, operator, survivor)
+    }
+  }
+  renameInstances(components, pending)
   for (const [name, names] of Object.entries(instances)) {
     const operator = name.split('.', 1)[0]!
     const tail = name.slice(operator.length)
@@ -2271,6 +2594,7 @@ function refuseUnknownInstance(
 function checkInstanceReferences(
   components: Record<string, ComponentSystem>,
   entries: readonly CouplingEntry[],
+  applied: ReadonlySet<CouplingEntry>,
   metadata: FlattenMetadata,
   intermediates: Intermediates,
 ): void {
@@ -2307,6 +2631,7 @@ function checkInstanceReferences(
     }
   }
   entries.forEach((entry, index) => {
+    if (applied.has(entry)) return // read per state
     const names = new Set<string>()
     const add = (...exprs: unknown[]): void => {
       namesRead(...(exprs as Expression[])).forEach((name) => names.add(name))
@@ -3512,13 +3837,34 @@ function applyCouplings(
   // Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
   // `translate` merge (§10.2) legitimately consumes one of two spellings of a
   // quantity, so checking after it ran would flag a well-formed endpoint.
-  const intermediates = intermediatesOf(file, components, composes)
+  const operators = new OperatorModels(file, components, composes)
+  let intermediates = intermediatesOf(operators)
   checkVariableMapEndpoints(
     components,
     varMaps.map(([, vm]) => vm),
     intermediates.inInstanceScope,
   )
   checkTranslateEndpoints(components, composes)
+
+  // An edge from one operator model's intermediate into a parameter of another
+  // composed onto the same system is read per state, like a read by name
+  // (esm-spec §6.4), so it is applied before there are instances.
+  const independent = file.domain?.independent_variable ?? 't'
+  const shapeless = dataFedWithoutShape(file)
+  const replaced = new Map<string, VariableMapBinding>()
+  const applied = new Set<CouplingEntry>()
+  for (;;) {
+    const joined = varMaps.filter(([, vm]) => !applied.has(vm) && operators.joins(vm))
+    if (joined.length === 0) break
+    for (const [index, vm] of joined) {
+      applyVariableMap(components, vm, index, shapeless, replaced, independent)
+      applied.add(vm)
+      const { to = '' } = vm as { to?: string }
+      declareObserved(file, components[to.split('.', 1)[0]!]!, to)
+    }
+    operators.findDependent()
+  }
+  intermediates = intermediatesOf(operators)
 
   // The document-wide merge map: every state spelling an `operator_compose`
   // renaming match has DELETED, mapped onto the survivor (issue #230). It
@@ -3537,12 +3883,12 @@ function applyCouplings(
   for (const oc of composes) refuseTranslatedUnknown(oc, intermediates)
   const expanded = new Set<string>()
   for (const oc of composes) {
-    const made = expandOperatorComposePlaceholders(file, components, oc, expanded)
+    const made = expandOperatorComposePlaceholders(operators, oc, expanded)
     Object.assign(instances, made)
     Object.values(made).forEach((names) => names.forEach((name) => unmatched.add(name)))
     const merged = applyOperatorCompose(components, oc, mergedRenames, indexSets, unmatched)
     composeRenames(mergedRenames, merged)
-    const moved = renameInstanceScopes(file, components, instances, merged)
+    const moved = renameInstanceScopes(operators, instances, merged)
     Object.values(moved).forEach((name) => unmatched.add(name))
     composeRenames(mergedRenames, moved)
   }
@@ -3553,7 +3899,7 @@ function applyCouplings(
     const [a, b] = composedPair(components, oc) ?? []
     if (a !== undefined && b !== undefined && !expanded.has(b.name)) {
       expanded.add(b.name)
-      Object.assign(instances, expandOntoStates(file, a, b, []))
+      Object.assign(instances, expandOntoStates(operators, a, b, []))
     }
   }
   // The authored name names the instance when there is exactly one.
@@ -3565,16 +3911,14 @@ function applyCouplings(
   renameInstances(components, only)
   composeRenames(mergedRenames, only)
   Object.assign(metadata.mergedVariableRenames, mergedRenames)
-  checkInstanceReferences(components, entries, metadata, intermediates)
+  checkInstanceReferences(components, entries, applied, metadata, intermediates)
 
-  const independent = file.domain?.independent_variable ?? 't'
   for (const [index, cp] of couples) {
     applyCouple(components, retargetPendingEntry(cp, mergedRenames), index, independent)
   }
 
-  const shapeless = dataFedWithoutShape(file)
-  const replaced = new Map<string, VariableMapBinding>()
   for (const [index, vm] of varMaps) {
+    if (applied.has(vm)) continue
     const resolved = retargetPendingEntry(vm, mergedRenames)
     applyVariableMap(components, resolved, index, shapeless, replaced, independent)
   }
@@ -4988,6 +5332,7 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
 
   // 4b. Pointwise spatial lift (esm-spec §10.5) over the expanded couplings.
   applyPointwiseLift(flat, couplingEntries)
+  checkLiftedAxes(flat, intermediates.operators.scalarStates)
 
   // 4c. esm-libraries-spec §4.7.5 step 3a: resolve every right-hand-side
   //     structural `D` to the tendency the system defines (esm-spec §4.2). After

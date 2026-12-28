@@ -453,6 +453,12 @@ diagnostic_code_registry! {
     /// names an intermediate with several instances (esm-spec §6.4). Raised at
     /// flatten.
     PLACEHOLDER_UNKNOWN_NOT_REPEATED = "placeholder_unknown_not_repeated";
+    /// A shaped state that an operator model is composed onto lacks an index set
+    /// that the model's `placeholder` declares (esm-spec §6.4, "Axes of
+    /// `_var`"). Raised at flatten.
+    PLACEHOLDER_AXIS_MISSING = "placeholder_axis_missing";
+    /// A model's `placeholder` in a file declaring `esm` < 2.8.0 (esm-spec §6.4).
+    PLACEHOLDER_VERSION_TOO_OLD = "placeholder_version_too_old";
     /// A §4.7 `{ref}` mount at a form a binding does not implement. Every
     /// binding mounts both top-level forms, `models.<k>` and
     /// `reaction_systems.<k>` (§4.7 "Two mount forms, one mechanism"), so this
@@ -1080,9 +1086,11 @@ mod error_code_tests {
             "operator_variable_missing",
             "operator_version_too_old",
             "parse_error",
+            "placeholder_axis_missing",
             "placeholder_instance_ambiguous",
             "placeholder_scope_name_taken",
             "placeholder_unknown_not_repeated",
+            "placeholder_version_too_old",
             "precision_choice_conflict",
             "pushdown_computed_cell_position",
             "ragged_values_not_gathered",

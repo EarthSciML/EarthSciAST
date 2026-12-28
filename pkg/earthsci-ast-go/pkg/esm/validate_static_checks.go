@@ -132,6 +132,18 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 			break
 		}
 	}
+	if model.Placeholder != nil && s.file != nil && len(s.file.IndexSets) > 0 {
+		for _, name := range model.Placeholder.Shape {
+			if _, declared := s.file.IndexSets[name]; !declared {
+				s.addErr(StructuralError{
+					Path:    basePath + "/placeholder/shape",
+					Code:    CodeUndefinedIndexSet,
+					Message: fmt.Sprintf("`placeholder` references undeclared index set '%s'", name),
+					Details: map[string]any{"index_set": name, "model": modelName},
+				})
+			}
+		}
+	}
 	checkField := func(fieldPath string, expr Expression) {
 		walkOperatorNodes(expr, func(node ExprNode) {
 			if node.Op != opAggregate {

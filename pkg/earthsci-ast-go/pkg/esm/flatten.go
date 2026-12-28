@@ -3688,6 +3688,9 @@ func FlattenWithOptions(file *ESMFile, opts CouplingImportOptions) (*FlattenedSy
 	if err := applyPointwiseLift(flat, coupling); err != nil {
 		return nil, err
 	}
+	if err := im.checkLiftedAxes(flat); err != nil {
+		return nil, err
+	}
 	// esm-libraries-spec §4.7.5 step 3a: resolve every right-hand-side structural
 	// `D` to the tendency the system defines (esm-spec §4.2). After the coupling
 	// rules and the lift, so a merged state yields its WHOLE tendency.
@@ -3948,7 +3951,7 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 			composes = append(composes, c)
 		}
 	}
-	im := intermediatesOf(file, components, composes)
+	im := intermediates{operatorModels: operatorModelsOf(file, components, composes), applied: map[int]bool{}}
 	// Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
 	// `translate` merge (§10.2) legitimately consumes one of two spellings of a
 	// quantity, so checking after it ran would flag a well-formed endpoint.
@@ -3992,6 +3995,31 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	// accumulates across the `operator_compose` pass and is applied to the
 	// by-name endpoints of every entry that has not run yet, so an entry naming
 	// a merged-away spelling resolves to the survivor instead of dangling.
+	independent := fileIndepVar(file)
+	shapeless := dataFedWithoutShape(file)
+	replaced := map[string]variableMapBinding{}
+	// An edge from one operator model's intermediate into a parameter of another
+	// composed onto the same system is read per state, like a read by name
+	// (esm-spec §6.4), so it is applied before there are instances.
+	for {
+		var joined []indexedVariableMap
+		for _, vm := range varMaps {
+			if !im.applied[vm.index] && im.joins(vm.entry) {
+				joined = append(joined, vm)
+			}
+		}
+		if len(joined) == 0 {
+			break
+		}
+		for _, vm := range joined {
+			if err := applyVariableMap(components, order, vm.entry, vm.index, shapeless, replaced, independent); err != nil {
+				return im, err
+			}
+			im.applied[vm.index] = true
+			im.declareObserved(vm.entry.To)
+		}
+		im.findDependent()
+	}
 	mergedRenames, instances, err := im.apply(composes, intervalSizes(file.IndexSets))
 	if err != nil {
 		return im, err
@@ -4011,15 +4039,15 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	if err := im.checkReferences(order, coupling, metadata); err != nil {
 		return im, err
 	}
-	independent := fileIndepVar(file)
 	for _, cp := range couples {
 		if err := applyCouple(components, order, retargetPendingCouple(cp.entry, mergedRenames), cp.index, independent); err != nil {
 			return im, err
 		}
 	}
-	shapeless := dataFedWithoutShape(file)
-	replaced := map[string]variableMapBinding{}
 	for _, vm := range varMaps {
+		if im.applied[vm.index] {
+			continue
+		}
 		resolved := retargetPendingVariableMap(vm.entry, mergedRenames)
 		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced, independent); err != nil {
 			return im, err

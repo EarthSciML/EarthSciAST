@@ -1980,6 +1980,9 @@ pub(crate) struct AuthoredFacts {
     /// Looked for only when the document declares esm below 2.7.0; `None`
     /// otherwise.
     pub(crate) expression_bound: Option<String>,
+    /// The pointer of the first model's `placeholder`. Looked for only when the
+    /// document declares esm below 2.8.0; `None` otherwise.
+    pub(crate) placeholder: Option<String>,
 }
 
 /// [`prepare_document_ops`], returning the [`AuthoredFacts`] its walk noted.
@@ -1991,7 +1994,7 @@ pub(crate) fn prepare_document_ops_scanned(
     // (looked for only when the declared version is below 1.1.0, the one case
     // the gate can fire), in pre-order.
     use crate::version_gates::{
-        EXPRESSION_BOUNDS, FAQ, SPECIAL_FUNCTIONS, VARIABLE_BOUNDS, VERSIONED,
+        EXPRESSION_BOUNDS, FAQ, PLACEHOLDER, SPECIAL_FUNCTIONS, VARIABLE_BOUNDS, VERSIONED,
     };
     let faq_too_old = VERSIONED[FAQ].predates(value);
     let special_too_old = VERSIONED[SPECIAL_FUNCTIONS].predates(value);
@@ -2028,6 +2031,10 @@ pub(crate) fn prepare_document_ops_scanned(
         } else {
             None
         },
+        placeholder: VERSIONED[PLACEHOLDER]
+            .predates(value)
+            .then(|| crate::version_gates::first_placeholder_pointer(value))
+            .flatten(),
     };
     // 1. A removed op or block — rejected by name, before anything else.
     if let Some(removed) = scan.removed {

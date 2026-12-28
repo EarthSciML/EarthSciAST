@@ -1519,6 +1519,16 @@ export function validateAggregateIndexSets(
   const errors: StructuralError[] = []
   const declared = new Set(Object.keys(esmFile.index_sets || {}))
   if (declared.size === 0) return errors
+  // The declared axes of `_var` (esm-spec §6.4).
+  for (const setName of new Set(model.placeholder?.shape)) {
+    if (declared.has(setName)) continue
+    errors.push({
+      path: `${modelPath}/placeholder/shape`,
+      code: ERROR_CODES.UNDEFINED_INDEX_SET,
+      message: `\`placeholder\` names index set "${setName}", which is not declared in the document index_sets registry`,
+      details: { index_set: setName, declared: [...declared] },
+    })
+  }
   forEachExpressionScope(model, modelPath, (scope) => {
     for (const site of scope) {
       for (const agg of collectAggregates(site.expr)) {

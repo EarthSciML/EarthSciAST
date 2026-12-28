@@ -132,8 +132,9 @@ func scopeRoot(name string) string {
 // placeholderUnknowns is the unknowns of the operator model b that depend on
 // `_var` (esm-spec §6.4), in document order: an equation that defines one reads
 // `_var`, or reads another such unknown. An implicit constraint defines the
-// algebraic unknowns it holds; an initialization equation defines none.
-func placeholderUnknowns(b *componentSystem) []string {
+// algebraic unknowns it holds; an initialization equation defines none. others
+// are unknowns of other operator models composed onto the same system that do.
+func placeholderUnknowns(b *componentSystem, others []string) []string {
 	type equation struct {
 		defines string
 		names   map[string]bool
@@ -141,6 +142,7 @@ func placeholderUnknowns(b *componentSystem) []string {
 	var equations []equation
 	defined := map[string]bool{}
 	mentioned := false
+	seeds := append([]string{operatorPlaceholderVar}, others...)
 	for _, eq := range b.equations {
 		if isInitializationEquation(eq.LHS, eq.RHS) {
 			continue
@@ -148,7 +150,7 @@ func placeholderUnknowns(b *componentSystem) []string {
 		e := equation{lhsDependentVar(eq.LHS), namesRead(eq.LHS, eq.RHS)}
 		equations = append(equations, e)
 		defined[e.defines] = true
-		mentioned = mentioned || e.names[operatorPlaceholderVar]
+		mentioned = mentioned || slices.ContainsFunc(seeds, func(name string) bool { return e.names[name] })
 	}
 	if !mentioned {
 		return nil
@@ -174,7 +176,10 @@ func placeholderUnknowns(b *componentSystem) []string {
 			}
 		}
 	}
-	found := map[string]bool{operatorPlaceholderVar: true}
+	found := map[string]bool{}
+	for _, name := range seeds {
+		found[name] = true
+	}
 	for grew := true; grew; {
 		grew = false
 		for name, names := range reads {
@@ -195,23 +200,10 @@ func placeholderUnknowns(b *componentSystem) []string {
 // intermediates is what a document's operator models author that depends on
 // `_var`.
 type intermediates struct {
-	file       *ESMFile
-	components map[string]*componentSystem
-	// dependent is the unknowns that depend on `_var`, by operator model.
-	dependent map[string][]string
-	absent    map[string]bool
-}
-
-func intermediatesOf(file *ESMFile, components map[string]*componentSystem, composes []OperatorComposeCoupling) intermediates {
-	im := intermediates{file: file, components: components, dependent: map[string][]string{}}
-	for _, entry := range composes {
-		if b, ok := components[entry.Systems[1]]; ok {
-			if names := placeholderUnknowns(b); len(names) > 0 {
-				im.dependent[b.name] = names
-			}
-		}
-	}
-	return im
+	operatorModels
+	absent map[string]bool
+	// applied is the coupling entries, by position, that were read per state.
+	applied map[int]bool
 }
 
 func (im intermediates) hasSubsystem(operator, key string) bool {
@@ -294,7 +286,10 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 	var made []PlaceholderInstances
 	instances := map[string][]string{}
 	var single []string
-	for _, name := range placeholderUnknowns(b) {
+	for _, name := range im.dependent[b.name] {
+		if !b.observed.has(name) && !b.stateVars.has(name) {
+			continue // an earlier expansion replaced it
+		}
 		if len(states) > 0 {
 			if err := im.refuseTakenScopeName(b.name, a.name, name); err != nil {
 				return nil, err
@@ -318,10 +313,31 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 			a.name, b.name, strings.Join(single, ", "), len(states), a.name)}
 	}
 
-	// For each state, what stands for `_var` and for each repeated unknown.
-	walks := make([]nameRenamer, len(states))
+	// For each state, what stands for `_var` and for each repeated unknown, of b
+	// and of the other operator models of its system.
+	read := map[string]string{}
+	for _, other := range im.peers(b.name) {
+		for _, name := range im.dependent[other] {
+			if im.repeated[name] {
+				read[name] = other
+			}
+		}
+	}
+	composes := slices.ContainsFunc(b.equations, func(eq FlattenedEquation) bool {
+		return exprHasVarPlaceholder(eq.LHS) || exprHasVarPlaceholder(eq.RHS)
+	})
+	walks, frames := make([]nameRenamer, len(states)), make([]*stateFrame, len(states))
 	for k, x := range states {
+		if composes {
+			var err error
+			if frames[k], err = im.frame(a, b, x); err != nil {
+				return nil, err
+			}
+		}
 		renames := map[string]string{operatorPlaceholderVar: x}
+		for name, other := range read {
+			renames[name] = instanceName(name, other, x)
+		}
 		for name, names := range instances {
 			renames[name] = names[k]
 		}
@@ -329,19 +345,49 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 	}
 	var out []FlattenedEquation
 	for _, eq := range b.equations {
-		if instances[lhsDependentVar(eq.LHS)] == nil && !exprHasVarPlaceholder(eq.LHS) && !exprHasVarPlaceholder(eq.RHS) {
+		repeated := instances[lhsDependentVar(eq.LHS)] != nil || exprHasVarPlaceholder(eq.LHS) || exprHasVarPlaceholder(eq.RHS)
+		if !repeated && len(read) > 0 {
+			for name := range namesRead(eq.LHS, eq.RHS) {
+				repeated = repeated || read[name] != ""
+			}
+		}
+		if !repeated {
 			out = append(out, eq)
 			continue
 		}
 		// Each clone keeps B's contributions, and so B's component as their origin.
-		for _, walk := range walks {
-			out = append(out, mapContributions(eq, walk.apply, walk.apply(eq.LHS)))
+		placeholder := im.declaredAt(eq.SourceSystem)
+		for k, walk := range walks {
+			lhs, _, err := frames[k].lift(eq.LHS, eq.RHS, placeholder)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, mapContributions(eq, func(expr Expression) Expression {
+				_, rhs, failed := frames[k].lift(eq.LHS, expr, placeholder)
+				if failed != nil {
+					err = failed
+				}
+				return walk.apply(rhs)
+			}, walk.apply(lhs)))
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	b.equations = out
+	if len(states) == 1 {
+		for _, name := range single {
+			declared, err := frames[0].declaration(b.stateVars.m[name])
+			if err != nil {
+				return nil, err
+			}
+			b.stateVars.m[name] = declared
+		}
+	}
 	if len(made) == 0 {
 		return nil, nil
 	}
+	var failed error
 	expanded := func(table *varTable) *varTable {
 		next := newVarTable()
 		for _, v := range table.slice() {
@@ -350,7 +396,10 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 				next.set(v)
 			}
 			for k, name := range names {
-				instance := v
+				instance, err := frames[k].declaration(v)
+				if err != nil {
+					failed = err
+				}
 				instance.Name = name
 				instance.LB, instance.UB = walks[k].apply(v.LB), walks[k].apply(v.UB)
 				next.set(instance)
@@ -359,6 +408,9 @@ func (im intermediates) expandOntoStates(a, b *componentSystem, states []string)
 		return next
 	}
 	b.stateVars, b.observed = expanded(b.stateVars), expanded(b.observed)
+	if failed != nil {
+		return nil, failed
+	}
 	var declared []string
 	for _, name := range b.declaredUnknowns {
 		if names := instances[name]; names != nil {
@@ -412,6 +464,21 @@ func renameInstances(components map[string]*componentSystem, renames map[string]
 // then the same definition, and the first stands for both.
 func (im intermediates) renameInstanceScopes(made []PlaceholderInstances, merged map[string]string) (map[string]string, error) {
 	moved := map[string]string{}
+	if len(merged) == 0 {
+		return moved, nil
+	}
+	// Another operator model may already read an instance that is not made yet.
+	pending := map[string]string{}
+	for name := range im.repeated {
+		if slices.ContainsFunc(made, func(p PlaceholderInstances) bool { return p.Name == name }) {
+			continue
+		}
+		operator := scopeRoot(name)
+		for state, survivor := range merged {
+			pending[instanceName(name, operator, state)] = instanceName(name, operator, survivor)
+		}
+	}
+	renameInstances(im.components, pending)
 	for i, intermediate := range made {
 		operator := scopeRoot(intermediate.Name)
 		tail := strings.TrimPrefix(intermediate.Name, operator)
@@ -630,6 +697,9 @@ func (im intermediates) checkReferences(order []string, coupling []CouplingEntry
 		}
 	}
 	for i, entry := range coupling {
+		if im.applied[i] {
+			continue
+		}
 		var names map[string]bool
 		reader := fmt.Sprintf("coupling[%d]", i)
 		switch c := entry.(type) {
@@ -696,8 +766,10 @@ func instanceDeclaration(file *ESMFile, ref string) string {
 		coupling = file.Coupling // the check of the import itself reports it
 	}
 	applied, composed := false, false
+	var composes []OperatorComposeCoupling
 	for _, entry := range coupling {
 		if c, ok := entry.(OperatorComposeCoupling); ok {
+			composes = append(composes, c)
 			applied = applied || c.Systems[1] == operator
 			composed = composed || slices.Contains(c.Systems[:], head)
 		}
@@ -711,7 +783,7 @@ func instanceDeclaration(file *ESMFile, ref string) string {
 	}
 	states := placeholderTargets(components, components[head])
 	b := components[operator]
-	for _, name := range placeholderUnknowns(b) {
+	for _, name := range operatorModelsOf(file, components, composes).dependent[operator] {
 		for _, x := range states {
 			if b.observed.has(name) && instanceName(name, operator, x) == ref {
 				return name

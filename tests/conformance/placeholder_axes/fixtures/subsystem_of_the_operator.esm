@@ -1,0 +1,403 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "subsystem_of_the_operator",
+    "description": "`scheme_on_the_placeholder` with the flux in a subsystem of the operator model, which declares no `placeholder` of its own.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "x_stag": {
+      "kind": "interval",
+      "size": 4
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "g": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            1.0,
+            2.0,
+            4.0
+          ],
+          "shape": [
+            "x"
+          ]
+        },
+        "n": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              1.0,
+              10.0
+            ],
+            [
+              2.0,
+              20.0
+            ],
+            [
+              4.0,
+              40.0
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "g"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "g"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "n"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "n"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "description": "Computed by hand.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "Adv.Chem.g.Faces.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x_stag": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.Faces.flux",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x_stag": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.Faces.flux",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x_stag": 3
+              }
+            },
+            {
+              "variable": "Adv.Chem.g.Faces.flux",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x_stag": 4
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x_stag": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x_stag": 1,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x_stag": 2,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "x_stag": 2,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x_stag": 3,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "x_stag": 3,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x_stag": 4,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Adv.Chem.n.Faces.flux",
+              "time": 0.0,
+              "expected": 20.0,
+              "coords": {
+                "x_stag": 4,
+                "bin": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Adv": {
+      "placeholder": {
+        "shape": [
+          "x"
+        ],
+        "description": "The transported field."
+      },
+      "variables": {},
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "Faces.flux",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "Faces.flux",
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "subsystems": {
+        "Faces": {
+          "variables": {
+            "u": {
+              "type": "parameter",
+              "units": "1/s",
+              "default": 0.5
+            },
+            "flux": {
+              "type": "unknown",
+              "units": "1/s",
+              "shape": [
+                "x_stag"
+              ]
+            }
+          },
+          "equations": [
+            {
+              "lhs": "flux",
+              "rhs": {
+                "op": "*",
+                "args": [
+                  "u",
+                  {
+                    "op": "face",
+                    "args": [
+                      "_var"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "operators": {
+            "face": {
+              "params": [
+                "f"
+              ],
+              "match": {
+                "op": "face",
+                "args": [
+                  "f"
+                ]
+              },
+              "where": {
+                "f": {
+                  "shape": [
+                    "x"
+                  ]
+                }
+              },
+              "body": {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      4
+                    ]
+                  ]
+                ],
+                "values": [
+                  0.0,
+                  {
+                    "op": "faq",
+                    "args": [
+                      "f"
+                    ],
+                    "output_idx": [
+                      "i"
+                    ],
+                    "ranges": {
+                      "i": [
+                        2,
+                        4
+                      ]
+                    },
+                    "expr": {
+                      "op": "index",
+                      "args": [
+                        "f",
+                        {
+                          "op": "-",
+                          "args": [
+                            "i",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Adv"
+      ]
+    }
+  ]
+}

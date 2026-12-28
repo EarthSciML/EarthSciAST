@@ -10,10 +10,13 @@
 //! resolved ([`Names::resolve_blocks`]). What stands before the entries in the
 //! flatten, and `validate`, take the names from a trial run ([`preview`]).
 
+use super::placeholder_axes::{OperatorModels, StateFrame};
 use super::{
-    CouplingEntry, EsmFile, Expr, FlatEq, FlattenError, IndexMap, ModelVariable, SystemBlock,
-    VAR_PLACEHOLDER, apply_coupling_entries, collect_component_systems, compose_dependent,
-    composed_pair, extract_ic_target, rename_names, retarget_connector, retarget_merged_names,
+    CouplingEntry, Equation, EsmFile, Expr, FlatEq, FlattenError, IndexMap, ModelVariable,
+    ParameterSource, SystemBlock, TermOrigin, VAR_PLACEHOLDER, apply_coupling_entries,
+    apply_variable_map, check_expression_transform, collect_component_systems, compose_dependent,
+    composed_pair, extract_ic_target, rename_names, resolve_named_parameter_sources,
+    retarget_connector, retarget_merged_names, scaled_name, transform_target,
     without_coupling_warnings,
 };
 use crate::classification::{LhsFormRef, lhs_form_ref};
@@ -23,6 +26,7 @@ use crate::types::{
     ContinuousEvent, DiscreteEvent, DiscreteEventTrigger, HasSubsystems, VariableMapTransform,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// One operator model with unknowns that depend on `_var`, and the states it
 /// is composed onto.
@@ -63,7 +67,7 @@ impl Expansion {
 }
 
 /// The name of the instance for `state` of `unknown`, an unknown of `operator`.
-fn instance_name(operator: &str, unknown: &str, state: &str) -> String {
+pub(super) fn instance_name(operator: &str, unknown: &str, state: &str) -> String {
     format!("{operator}.{state}.{}", &unknown[operator.len() + 1..])
 }
 
@@ -188,7 +192,7 @@ fn collect_names(
     }
 }
 
-fn names_of<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> HashSet<String> {
+pub(super) fn names_of<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> HashSet<String> {
     let (mut seen, mut names) = (HashSet::new(), HashSet::new());
     for expr in exprs {
         collect_names(expr, &mut seen, &mut names);
@@ -209,7 +213,7 @@ fn derivative_target(lhs: &Expr) -> Option<&str> {
 /// it and no algebraic constraint reads it. The chemistry says nothing about
 /// such a species, so what an operator model gives it is its whole tendency
 /// (esm-libraries-spec §4.6.1).
-fn differentiated(blocks: &[SystemBlock]) -> HashSet<String> {
+pub(super) fn differentiated(blocks: &[SystemBlock]) -> HashSet<String> {
     let mut states = HashSet::new();
     let mut determined = HashSet::new();
     for FlatEq { eq, .. } in blocks.iter().flat_map(|block| &block.equations) {
@@ -237,16 +241,13 @@ fn ode_states(block: &SystemBlock, differentiated: &HashSet<String>) -> Vec<Stri
         .collect()
 }
 
-/// The ODE states of block `a` as the blocks stand now.
-pub(super) fn current_ode_states(blocks: &[SystemBlock], a: usize) -> Vec<String> {
-    ode_states(&blocks[a], &differentiated(blocks))
-}
-
-/// The unknowns of `block` that depend on `_var`: those with a defining
-/// equation that reads `_var` or another such unknown.
-fn dependent_unknowns(
+/// The unknowns of `block` that depend on `_var`, in declaration order, each with
+/// whether it is an observed: those with a defining equation that reads `_var` or
+/// another such unknown, of `block` or among `others`.
+pub(super) fn dependent_unknowns(
     block: &SystemBlock,
     differentiated: &HashSet<String>,
+    others: &HashSet<String>,
 ) -> IndexMap<String, bool> {
     let states: HashSet<String> = ode_states(block, differentiated).into_iter().collect();
     let observed = |name: &str| block.observed_vars.contains_key(name) && !states.contains(name);
@@ -277,7 +278,8 @@ fn dependent_unknowns(
     loop {
         let before = dependent.len();
         for (defined, reads) in &equations {
-            if reads.contains(VAR_PLACEHOLDER) || reads.iter().any(|n| dependent.contains(n)) {
+            let depends = |n: &String| dependent.contains(n) || others.contains(n);
+            if reads.contains(VAR_PLACEHOLDER) || reads.iter().any(depends) {
                 dependent.extend(defined.iter().cloned());
             }
         }
@@ -294,7 +296,7 @@ fn dependent_unknowns(
 }
 
 /// Whether an equation of `block` reads `_var`.
-pub(super) fn reads_placeholder(block: &SystemBlock) -> bool {
+fn reads_placeholder(block: &SystemBlock) -> bool {
     names_of(
         block
             .equations
@@ -304,38 +306,136 @@ pub(super) fn reads_placeholder(block: &SystemBlock) -> bool {
     .contains(VAR_PLACEHOLDER)
 }
 
-/// Note in every block that an `operator_compose` entry has as its second
-/// system the unknowns that will have instances: no entry matches them,
-/// wherever it stands. Returns every unknown of those blocks that depends on
-/// `_var`.
-pub(super) fn mark_intermediates(
-    coupling: &[CouplingEntry],
-    blocks: &mut [SystemBlock],
-) -> Vec<String> {
-    let operators: HashSet<&String> = coupling
-        .iter()
-        .filter_map(|entry| match entry {
-            CouplingEntry::OperatorCompose { systems, .. } => systems.get(1),
-            _ => None,
-        })
-        .collect();
-    let marked: Vec<usize> = (0..blocks.len())
-        .filter(|&i| operators.contains(&blocks[i].name) && reads_placeholder(&blocks[i]))
-        .collect();
-    if marked.is_empty() {
-        return Vec::new();
-    }
-    let differentiated = differentiated(blocks);
-    let mut dependent = Vec::new();
-    for i in marked {
-        for (name, observed) in dependent_unknowns(&blocks[i], &differentiated) {
-            if observed {
-                blocks[i].intermediates.insert(name.clone());
-            }
-            dependent.push(name);
+/// Note in every block of an operator model the unknowns that will have
+/// instances: no entry matches them, wherever it stands.
+pub(super) fn mark_intermediates(models: &OperatorModels, blocks: &mut [SystemBlock]) {
+    for (operator, unknowns) in models.dependent() {
+        for block in blocks.iter_mut().filter(|block| block.name == *operator) {
+            let observed = unknowns.iter().filter(|name| models.is_repeated(name));
+            block.intermediates.extend(observed.cloned());
         }
     }
-    dependent
+}
+
+/// The `variable_map` entries that feed a parameter of an operator model from an
+/// intermediate of a peer. They are applied before there are instances, so that
+/// the parameter is read per state, like a read by name (esm-spec §6.4).
+#[derive(Default)]
+pub(super) struct Joined {
+    pub(super) entries: HashSet<usize>,
+    /// Every parameter of the document, those that the entries removed included.
+    pub(super) parameters: HashSet<String>,
+    /// What replaces each parameter that a named transform maps.
+    sources: IndexMap<String, ParameterSource>,
+}
+
+/// Apply those entries to the blocks as collected, and give the operator models
+/// that stand then.
+pub(super) fn join_operators(
+    file: &EsmFile,
+    blocks: &mut [SystemBlock],
+) -> Result<(OperatorModels, Joined), FlattenError> {
+    let mut models = OperatorModels::of(file, blocks);
+    let mut joined = Joined {
+        parameters: (blocks.iter())
+            .flat_map(|block| block.parameters.keys().cloned())
+            .collect(),
+        ..Joined::default()
+    };
+    let entries = file.coupling.as_deref().unwrap_or_default();
+    if models.dependent().next().is_none() {
+        return Ok((models, joined));
+    }
+    joined.sources = resolve_named_parameter_sources(entries, |n| joined.parameters.contains(n))?;
+    let independent = crate::structural::independent_variable(file);
+    // What a named transform put in place of a parameter that is gone.
+    let mut replaced: (HashMap<String, Expr>, IndexMap<String, String>) = Default::default();
+    loop {
+        let mut applied = false;
+        for (index, entry) in entries.iter().enumerate() {
+            let CouplingEntry::VariableMap {
+                from,
+                to,
+                transform,
+                factor,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            let source = joined.sources.get(from);
+            let from_name = source.map_or(from, |source| &source.name);
+            let mut names = HashSet::from([from_name.clone()]);
+            if let VariableMapTransform::Expression(node) = transform {
+                let expr = rename_names(&Expr::operator(node.clone()), &replaced.0, &replaced.1);
+                names.extend(names_of([&expr]));
+            }
+            let Some(b) = (blocks.iter()).position(|block| block.parameters.contains_key(to))
+            else {
+                continue;
+            };
+            if joined.entries.contains(&index) || from == to || !models.joins(&names, to) {
+                continue;
+            }
+            match transform {
+                VariableMapTransform::Named(_) => {
+                    let scales = source.into_iter().flat_map(|s| s.scales.iter().copied());
+                    let value = scaled_name(from_name, scales.chain(*factor));
+                    apply_variable_map(from_name, to, value.clone(), blocks);
+                    blocks[b].parameters.shift_remove(to);
+                    replaced.0.insert(to.clone(), value);
+                    replaced.1.insert(to.clone(), from_name.clone());
+                }
+                VariableMapTransform::Expression(node) => {
+                    if factor.is_some() {
+                        return Err(FlattenError::VariableMapFactorWithExpression {
+                            from: from.clone(),
+                            to: to.clone(),
+                        });
+                    }
+                    check_expression_transform(node, from, to, index, &independent)?;
+                    let rhs = rename_names(&Expr::operator(node.clone()), &replaced.0, &replaced.1);
+                    declare_observed(file, &mut blocks[b], to);
+                    blocks[b].equations.push(FlatEq::authored(
+                        Equation {
+                            comment: None,
+                            lhs: Expr::Variable(to.clone()),
+                            rhs,
+                        },
+                        TermOrigin::Coupling { coupling: index },
+                    ));
+                }
+            }
+            joined.entries.insert(index);
+            applied = true;
+        }
+        if !applied {
+            return Ok((models, joined));
+        }
+        models = OperatorModels::of(file, blocks);
+    }
+}
+
+/// Make the parameter `name` of `block` an observed, at its place in the
+/// document: an expression transform defines it (esm-spec §10.4).
+fn declare_observed(file: &EsmFile, block: &mut SystemBlock, name: &str) {
+    fn declared(model: &crate::Model, scope: &str, out: &mut Vec<String>) {
+        out.extend(model.variables.keys().map(|n| format!("{scope}.{n}")));
+        for (key, sub) in model.inline_subsystems() {
+            declared(sub, &format!("{scope}.{key}"), out);
+        }
+    }
+    let mut order = Vec::new();
+    if let Some(model) = (file.models.as_ref()).and_then(|models| models.get(&block.name)) {
+        declared(model, &block.name, &mut order);
+    }
+    let var = transform_target(block.parameters.shift_remove(name));
+    block.observed_vars.insert(name.to_string(), var);
+    block.declared_unknowns.insert(name.to_string());
+    let place = |n: &String| order.iter().position(|o| o == n);
+    block.declared_unknowns.sort_by_cached_key(place);
+    let unknowns = &block.declared_unknowns;
+    (block.observed_vars).sort_by_cached_key(|n, _| unknowns.get_index_of(n));
 }
 
 /// Whether some equation of `model` or its subsystems reads `_var` and is not
@@ -353,20 +453,21 @@ fn has_intermediate(model: &crate::Model) -> bool {
 }
 
 /// The names the intermediates of `blocks` have once every `operator_compose`
-/// entry has run, from a trial run of those entries on a copy. `blocks` stand as
-/// collected; `None` when no unknown depends on `_var`.
+/// entry has run, from a trial run of those entries on a copy. `None` when no
+/// unknown depends on `_var`.
 pub(super) fn preview(
     file: &EsmFile,
     blocks: &[SystemBlock],
     operators: &Instances,
+    models: &OperatorModels,
 ) -> Result<Option<Names>, FlattenError> {
     let Some(coupling) = &file.coupling else {
         return Ok(None);
     };
-    let mut trial = blocks.to_vec();
-    if mark_intermediates(coupling, &mut trial).is_empty() {
+    if models.dependent().next().is_none() {
         return Ok(None);
     }
+    let mut trial = blocks.to_vec();
     let mut file = file.clone();
     file.coupling = Some(
         coupling
@@ -376,7 +477,14 @@ pub(super) fn preview(
             .collect(),
     );
     let outcome = without_coupling_warnings(|| {
-        apply_coupling_entries(&file, &mut trial, &IndexMap::new(), operators)
+        apply_coupling_entries(
+            &file,
+            &mut trial,
+            &IndexMap::new(),
+            operators,
+            models.clone(),
+            &HashSet::new(),
+        )
     })?;
     Ok(Some(outcome.intermediates))
 }
@@ -410,44 +518,90 @@ pub(crate) fn document_intermediates(file: &EsmFile) -> DocumentIntermediates {
         return out;
     };
     let operators = Instances::new(OperatorRegistry::from_json(registry.registry.iter()));
-    if let Ok(Some(names)) = preview(file, &blocks, &operators) {
+    let Ok((models, _)) = join_operators(file, &mut blocks) else {
+        return out;
+    };
+    if let Ok(Some(names)) = preview(file, &blocks, &operators, &models) {
         out.names = names;
     }
-    out.dependent = mark_intermediates(coupling, &mut blocks);
+    out.dependent = (models.dependent())
+        .flat_map(|(_, unknowns)| unknowns.iter().cloned())
+        .collect();
     out
 }
 
 /// Apply the expansion of the entry that puts block `b` onto block `a`: give
 /// every intermediate of `b` that depends on `_var` one instance per ODE state
-/// of `a`, and write the clones of `b`'s other `_var` equations, which read
-/// them. `None` when `b` has no unknown that depends on `_var`, or `a` no state.
+/// of `a`, and write the clones of `b`'s other equations that read `_var` or an
+/// intermediate of a peer. `None` when `b` has no unknown that depends on `_var`,
+/// or `a` no state.
 pub(super) fn expand_entry(
     a: usize,
     b: usize,
     blocks: &mut [SystemBlock],
+    models: &mut OperatorModels,
+    operators: &Instances,
 ) -> Result<Option<Expansion>, FlattenError> {
-    if !reads_placeholder(&blocks[b]) {
+    if !reads_per_state(&blocks[b], models) {
         return Ok(None);
     }
+    // The ODE states alone, never an observed or algebraic unknown.
     let differentiated = differentiated(blocks);
     let states = ode_states(&blocks[a], &differentiated);
-    let unknowns = dependent_unknowns(&blocks[b], &differentiated);
-    if states.is_empty() || unknowns.is_empty() {
+    if states.is_empty() {
         return Ok(None);
     }
     let expansion = Expansion {
         operator: blocks[b].name.clone(),
         states,
-        unknowns,
+        unknowns: present_unknowns(&blocks[b], &differentiated, models),
     };
-    for state in &expansion.states {
-        check_scope(&expansion.operator, state, &blocks[b])?;
+    if !expansion.unknowns.is_empty() {
+        for state in &expansion.states {
+            check_scope(&expansion.operator, state, &blocks[b])?;
+        }
+        if expansion.states.len() > 1 {
+            check_repeatable(&expansion, &blocks[b])?;
+        }
     }
-    if expansion.states.len() > 1 {
-        check_repeatable(&expansion, &blocks[b])?;
+    let frames = if reads_placeholder(&blocks[b]) {
+        models.frames(a, b, &expansion.states, blocks, operators)?
+    } else {
+        vec![None; expansion.states.len()]
+    };
+    expand_block(&expansion, &mut blocks[b], &frames, models)?;
+    Ok((!expansion.unknowns.is_empty()).then_some(expansion))
+}
+
+/// Whether `block` has an equation that is read for each state.
+fn reads_per_state(block: &SystemBlock, models: &OperatorModels) -> bool {
+    if reads_placeholder(block) {
+        return true;
     }
-    expand_block(&expansion, &mut blocks[b]);
-    Ok(Some(expansion))
+    let peers = models.read_of_peers(&block.name);
+    !peers.is_empty()
+        && (block.equations.iter()).any(|fe| {
+            let names = names_of([&fe.eq.lhs, &fe.eq.rhs]);
+            peers.keys().any(|name| names.contains(*name))
+        })
+}
+
+/// The unknowns of `block` that depend on `_var` and that no earlier entry gave
+/// instances.
+fn present_unknowns(
+    block: &SystemBlock,
+    differentiated: &HashSet<String>,
+    models: &OperatorModels,
+) -> IndexMap<String, bool> {
+    models
+        .dependent_of(&block.name)
+        .iter()
+        .filter(|name| block.declared_unknowns.contains(*name))
+        .map(|name| {
+            let observed = block.observed_vars.contains_key(name) && !differentiated.contains(name);
+            (name.clone(), observed)
+        })
+        .collect()
 }
 
 /// Remove what no `operator_compose` entry found a state for: the equations on
@@ -457,7 +611,8 @@ pub(super) fn expand_entry(
 pub(super) fn drop_unmatched(
     entries: &[CouplingEntry],
     blocks: &mut [SystemBlock],
-) -> Vec<Expansion> {
+    models: &mut OperatorModels,
+) -> Result<Vec<Expansion>, FlattenError> {
     let mut expansions = Vec::new();
     for entry in entries {
         let CouplingEntry::OperatorCompose { systems, .. } = entry else {
@@ -466,27 +621,30 @@ pub(super) fn drop_unmatched(
         let Some((_, b)) = composed_pair(systems, blocks) else {
             continue;
         };
-        if !reads_placeholder(&blocks[b]) {
+        if !reads_per_state(&blocks[b], models) {
             continue;
         }
         let expansion = Expansion {
             operator: blocks[b].name.clone(),
             states: Vec::new(),
-            unknowns: dependent_unknowns(&blocks[b], &differentiated(blocks)),
+            unknowns: present_unknowns(&blocks[b], &differentiated(blocks), models),
         };
-        expand_block(&expansion, &mut blocks[b]);
+        expand_block(&expansion, &mut blocks[b], &[], models)?;
         expansions.push(expansion);
     }
-    expansions
+    Ok(expansions)
 }
 
 /// Rename the instances of every state the last entry merged away (`made`)
 /// with their state, and return those renames.
 pub(super) fn follow_merges(
     expansions: &mut [Expansion],
+    models: &mut OperatorModels,
     made: &IndexMap<String, String>,
     blocks: &mut [SystemBlock],
 ) -> Result<IndexMap<String, String>, FlattenError> {
+    // Another operator model may already read an instance that is not made yet.
+    let read = models.follow(made);
     let mut renames = IndexMap::new();
     if made.is_empty() {
         return Ok(renames);
@@ -536,6 +694,9 @@ pub(super) fn follow_merges(
             });
         }
     }
+    let mut pending = read;
+    pending.retain(|name, _| !renames.contains_key(name));
+    retarget_merged_names(blocks, &pending);
     if renames.is_empty() {
         return Ok(renames);
     }
@@ -658,9 +819,31 @@ fn update_names(parameter: &str, var: &ModelVariable) -> HashSet<String> {
     names
 }
 
-fn expand_block(expansion: &Expansion, block: &mut SystemBlock) {
-    // Per state: `_var` and every intermediate, onto the state and its
-    // instances.
+/// Write what `block` has per state of `expansion`, each read as `frames` say.
+fn expand_block(
+    expansion: &Expansion,
+    block: &mut SystemBlock,
+    frames: &[Option<Rc<StateFrame>>],
+    models: &mut OperatorModels,
+) -> Result<(), FlattenError> {
+    let operator = &expansion.operator;
+    let peers: HashMap<String, String> = {
+        let mut read = HashSet::new();
+        for fe in &block.equations {
+            read.extend(names_of([&fe.eq.lhs, &fe.eq.rhs]));
+        }
+        (models.read_of_peers(operator).into_iter())
+            .filter(|(name, _)| read.contains(*name))
+            .map(|(name, peer)| (name.clone(), peer.clone()))
+            .collect()
+    };
+    let mut read_for = |state: &String| -> Vec<(String, String)> {
+        (peers.iter())
+            .map(|(name, peer)| (name.clone(), models.read(name, peer, state, operator)))
+            .collect()
+    };
+    // Per state: `_var`, every intermediate and every one read of a peer, onto
+    // the state and its instances.
     let per_state: Vec<(IndexMap<String, String>, HashMap<String, Expr>)> = expansion
         .states
         .iter()
@@ -669,6 +852,7 @@ fn expand_block(expansion: &Expansion, block: &mut SystemBlock) {
                 .observed()
                 .map(|name| (name.clone(), expansion.instance(name, state)))
                 .chain([(VAR_PLACEHOLDER.to_string(), state.clone())])
+                .chain(read_for(state))
                 .collect();
             let subs = renames
                 .iter()
@@ -677,7 +861,24 @@ fn expand_block(expansion: &Expansion, block: &mut SystemBlock) {
             (renames, subs)
         })
         .collect();
+    let models = &*models;
     let rewrite = |expr: &Expr, k: usize| rename_names(expr, &per_state[k].1, &per_state[k].0);
+    let declared = |name: &str, var: &ModelVariable, k: usize| match &frames[k] {
+        Some(frame) => frame.declaration(models, name, var),
+        None => Ok(var.clone()),
+    };
+    // An unknown that is no observed keeps its name, for the one state it has.
+    if expansion.states.len() == 1 {
+        for (name, _) in expansion
+            .unknowns
+            .iter()
+            .filter(|(_, observed)| !**observed)
+        {
+            if let Some(var) = block.state_vars.get_mut(name) {
+                *var = declared(name, var, 0)?;
+            }
+        }
+    }
 
     for table in [&mut block.state_vars, &mut block.observed_vars] {
         if !table.keys().any(|name| expansion.has_instances(name)) {
@@ -689,7 +890,7 @@ fn expand_block(expansion: &Expansion, block: &mut SystemBlock) {
                 continue;
             }
             for (k, state) in expansion.states.iter().enumerate() {
-                let mut var = var.clone();
+                let mut var = declared(&name, &var, k)?;
                 var.map_bound_references(&mut |expr| rewrite(expr, k));
                 table.insert(expansion.instance(&name, state), var);
             }
@@ -713,23 +914,38 @@ fn expand_block(expansion: &Expansion, block: &mut SystemBlock) {
         }
     }
     let equations = std::mem::take(&mut block.equations);
-    for fe in equations {
+    for (i, fe) in equations.into_iter().enumerate() {
         let intermediate =
             compose_dependent(&fe.eq.lhs).is_some_and(|name| expansion.has_instances(name));
-        if !intermediate && !names_of([&fe.eq.lhs, &fe.eq.rhs]).contains(VAR_PLACEHOLDER) {
+        let names = names_of([&fe.eq.lhs, &fe.eq.rhs]);
+        if !intermediate
+            && !names.contains(VAR_PLACEHOLDER)
+            && !peers.keys().any(|name| names.contains(name))
+        {
             block.equations.push(fe);
             continue;
         }
-        for k in 0..expansion.states.len() {
+        for (k, frame) in frames.iter().enumerate() {
+            // Each clone keeps B's contributions, and so B's component as their
+            // origin.
             let mut clone = fe.clone();
-            clone.eq.lhs = rewrite(&fe.eq.lhs, k);
-            clone.map_contributions(|expr| rewrite(expr, k));
+            if let Some((lhs, contributions)) = frame.as_ref().and_then(|f| f.equation(i)) {
+                let mut contributions = contributions.iter();
+                clone.eq.lhs = rewrite(lhs, k);
+                clone.map_contributions(|_| {
+                    rewrite(contributions.next().expect("one for each contribution"), k)
+                });
+            } else {
+                clone.eq.lhs = rewrite(&fe.eq.lhs, k);
+                clone.map_contributions(|expr| rewrite(expr, k));
+            }
             block.equations.push(clone);
         }
     }
     for name in expansion.observed() {
         block.intermediates.extend(expansion.instances(name));
     }
+    Ok(())
 }
 
 /// Refuse an authored name with several instances anywhere in `block`.
@@ -772,6 +988,7 @@ fn check_block(names: &Names, block: &SystemBlock) -> Result<(), FlattenError> {
 pub(super) fn resolve_coupling(
     file: &EsmFile,
     names: &Names,
+    joined: &Joined,
 ) -> Result<Option<EsmFile>, FlattenError> {
     let Some(coupling) = file
         .coupling
@@ -800,7 +1017,13 @@ pub(super) fn resolve_coupling(
                 transform,
                 ..
             } => {
-                names.check([&*from, &*to], &place)?;
+                if !joined.entries.contains(&i) {
+                    names.check([&*from, &*to], &place)?;
+                    // A parameter that a joined entry fed has its source's name.
+                    if let Some(source) = joined.sources.get(from) {
+                        names.check([&source.name], &place)?;
+                    }
+                }
                 for name in [from, to] {
                     if let Some(instance) = renames.get(name) {
                         *name = instance.clone();
@@ -808,7 +1031,9 @@ pub(super) fn resolve_coupling(
                 }
                 if let VariableMapTransform::Expression(node) = transform {
                     let expr = Expr::operator(node.clone());
-                    names.check(&names_of([&expr]), &place)?;
+                    if !joined.entries.contains(&i) {
+                        names.check(&names_of([&expr]), &place)?;
+                    }
                     if let Expr::Operator(node_out) = rename_names(&expr, &subs, &renames) {
                         *node = crate::ExpressionNode::clone(&node_out);
                     }
@@ -851,7 +1076,13 @@ fn follow_merges_skips_unaffected_blocks() {
         IndexMap::from([("B₊y".into(), "A₊x".into())]),
     ] {
         // No block lookup is needed unless a state in this expansion changes.
-        let renames = follow_merges(&mut expansions, &made, &mut []).unwrap();
+        let renames = follow_merges(
+            &mut expansions,
+            &mut OperatorModels::default(),
+            &made,
+            &mut [],
+        )
+        .unwrap();
         assert!(renames.is_empty());
         assert_eq!(expansions[0].states, ["A₊x"]);
     }

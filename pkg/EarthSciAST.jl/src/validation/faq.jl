@@ -33,6 +33,9 @@ function validate_aggregate_semantics(file::EsmFile; views = nothing, tables = n
                 errors, file, model,
                 _pointer("", "models", model_name), registry
             )
+            _foreach_component(model, _pointer("", "models", model_name)) do component, path, _
+                _check_placeholder_index_sets!(errors, component, path, registry)
+            end
             # A template parameter may stand for a range's `from` (esm-spec §9.6.1),
             # so the index-set name a call binds is checked in each template
             # instance's body, read through its frame (never expanded); the
@@ -369,6 +372,19 @@ function _check_undefined_index_set!(
             "aggregate range '$sym' references index set '$from', which is not " *
                 "declared in the document `index_sets` registry",
             Dict{String, Any}("index_set" => from, "range" => sym)
+        )
+    end
+    return errors
+end
+
+# The same for the declared shape of `_var` (esm-spec §6.4, "Axes of `_var`").
+function _check_placeholder_index_sets!(errors, model::Model, path, registry)
+    (model.placeholder === nothing || isempty(registry)) && return errors
+    for axis in model.placeholder.shape
+        axis in registry || _report!(
+            errors, ERROR_CODES.UNDEFINED_INDEX_SET, _pointer(path, "placeholder", "shape"),
+            "`placeholder` names index set '$axis', which is not declared in the document `index_sets` registry",
+            Dict{String, Any}("index_set" => axis)
         )
     end
     return errors

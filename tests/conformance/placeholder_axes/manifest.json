@@ -1,0 +1,552 @@
+{
+  "category": "placeholder_axes",
+  "version": "1.0.0",
+  "spec": "esm-spec §6.4, \"Another operator model's intermediate\" and \"Axes of `_var`\"",
+  "description": "What an operator model written on `_var` gives a state with more axes than it uses, and what it reads of another operator model. Every case gives names, shapes and, in the tests of its fixture, values computed by hand. Refusals are required of flatten, except the two that load gives.",
+  "bindings_required": [
+    "julia",
+    "python",
+    "rust",
+    "go",
+    "typescript"
+  ],
+  "comparison": {
+    "state_variables": "as in placeholder_instances",
+    "observed_variables": "the names of the observed unknowns, in order",
+    "shapes": "the declared shape of the named flattened variables",
+    "warning": "the code of the only warning flatten reports, or null",
+    "values": "a binding with an evaluator runs the inline tests of the fixture",
+    "references": "in a binding whose flattened system holds references: no equation contains an operator of `only_in_definitions`, the definitions hold each of them, and the right sides of the equations of each list in `same_definitions` reference the same definitions, at least one",
+    "reads": "Go and TypeScript compare the output indices and all gather arguments of selected FAQ right sides, or the arguments of a direct product."
+  },
+  "cases": [
+    {
+      "id": "gains_the_axes_of_the_state",
+      "path": "fixtures/gains_the_axes_of_the_state.esm",
+      "note": "`flux` gains `bin`, and `bin` and `comp`, after its own axis. `half` does not depend on `_var` and keeps its shape.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n",
+        "Chem.p"
+      ],
+      "observed_variables": [
+        "Adv.half",
+        "Adv.Chem.g.flux",
+        "Adv.Chem.n.flux",
+        "Adv.Chem.p.flux"
+      ],
+      "shapes": {
+        "Adv.half": [
+          "x"
+        ],
+        "Adv.Chem.g.flux": [
+          "x"
+        ],
+        "Adv.Chem.n.flux": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.p.flux": [
+          "x",
+          "bin",
+          "comp"
+        ],
+        "Chem.p": [
+          "x",
+          "bin",
+          "comp"
+        ]
+      },
+      "warning": "operator_compose_partial_merge"
+    },
+    {
+      "id": "scheme_on_the_placeholder",
+      "path": "fixtures/scheme_on_the_placeholder.esm",
+      "note": "The rule is chosen by the declared shape of `_var`, so the size axis of `n` plays no part in it. The flux keeps `x_stag` and gains `bin`.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.flux",
+        "Adv.Chem.n.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.g.flux": [
+          "x_stag"
+        ],
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Chem.n": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "keeps_references",
+      "path": "fixtures/keeps_references.esm",
+      "note": "A definition is read for the added axis once, and the equations of both states reference it. One of its arguments is a computed array.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n",
+        "Chem.m"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.flux",
+        "Adv.Chem.n.flux",
+        "Adv.Chem.m.flux",
+        "Adv.Chem.g.part",
+        "Adv.Chem.n.part",
+        "Adv.Chem.m.part",
+        "Adv.Chem.g.size",
+        "Adv.Chem.n.size",
+        "Adv.Chem.m.size"
+      ],
+      "shapes": {
+        "Adv.Chem.g.flux": [
+          "x_stag"
+        ],
+        "Adv.Chem.g.part": [
+          "x"
+        ],
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.n.part": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.m.part": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.g.size": [
+          "x"
+        ],
+        "Adv.Chem.n.size": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.size": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null,
+      "references": {
+        "only_in_definitions": [
+          "max",
+          "abs"
+        ],
+        "same_definitions": [
+          [
+            "Adv.Chem.n.flux",
+            "Adv.Chem.m.flux"
+          ],
+          [
+            "Adv.Chem.n.part",
+            "Adv.Chem.m.part"
+          ],
+          [
+            "Adv.Chem.n.size",
+            "Adv.Chem.m.size"
+          ],
+          [
+            "Chem.n",
+            "Chem.m"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "state_with_its_axes_in_another_order",
+      "path": "fixtures/state_with_its_axes_in_another_order.esm",
+      "note": "The axes of `_var` are found in the state by name. The instance is on `[x_stag, bin]` whatever the order of the state.",
+      "state_variables": [
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Adv.Chem.n.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Chem.n": [
+          "bin",
+          "x"
+        ]
+      },
+      "warning": null,
+      "reads": {
+        "Adv.Chem.n.flux": [
+          [
+            "_p1",
+            "_p0"
+          ],
+          [
+            "Chem.n",
+            "_p0",
+            {
+              "op": "-",
+              "args": [
+                "_p1",
+                1
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "id": "axis_the_operator_uses",
+      "path": "fixtures/axis_the_operator_uses.esm",
+      "note": "`bin` is in the shape of `v`, so it is no added axis, and `loss` has it once.",
+      "state_variables": [
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Fall.Chem.n.loss"
+      ],
+      "shapes": {
+        "Fall.Chem.n.loss": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "reads_another_operator",
+      "path": "fixtures/reads_another_operator.esm",
+      "note": "Each instance of `Lim.part` reads the instance of `Mix.tend` for its own state.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Mix.Chem.g.tend",
+        "Mix.Chem.n.tend",
+        "Lim.Chem.g.part",
+        "Lim.Chem.n.part"
+      ],
+      "shapes": {
+        "Mix.Chem.g.tend": [
+          "x"
+        ],
+        "Mix.Chem.n.tend": [
+          "x",
+          "bin"
+        ],
+        "Lim.Chem.g.part": [
+          "x"
+        ],
+        "Lim.Chem.n.part": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null,
+      "reads": {
+        "Lim.Chem.g.part": [
+          0.5,
+          "Mix.Chem.g.tend"
+        ],
+        "Lim.Chem.n.part": [
+          [
+            "_p1",
+            "_p0"
+          ],
+          [
+            "Mix.Chem.n.tend",
+            "_p1",
+            "_p0"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "reads_another_operator_through_a_parameter",
+      "path": "fixtures/reads_another_operator_through_a_parameter.esm",
+      "note": "`Lim.part` depends on `_var` only once the parameter is replaced.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Mix.Chem.g.tend",
+        "Mix.Chem.n.tend",
+        "Lim.Chem.g.part",
+        "Lim.Chem.n.part"
+      ],
+      "shapes": {
+        "Mix.Chem.g.tend": [
+          "x"
+        ],
+        "Mix.Chem.n.tend": [
+          "x",
+          "bin"
+        ],
+        "Lim.Chem.g.part": [
+          "x"
+        ],
+        "Lim.Chem.n.part": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "reads_another_operator_through_a_transform",
+      "path": "fixtures/reads_another_operator_through_a_transform.esm",
+      "note": "The parameter becomes an observed that depends on `_var`, and so an intermediate of `Lim` with its own instances.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Mix.Chem.g.tend",
+        "Mix.Chem.n.tend",
+        "Lim.Chem.g.mixing",
+        "Lim.Chem.n.mixing",
+        "Lim.Chem.g.part",
+        "Lim.Chem.n.part"
+      ],
+      "shapes": {
+        "Mix.Chem.g.tend": [
+          "x"
+        ],
+        "Mix.Chem.n.tend": [
+          "x",
+          "bin"
+        ],
+        "Lim.Chem.g.part": [
+          "x"
+        ],
+        "Lim.Chem.n.part": [
+          "x",
+          "bin"
+        ],
+        "Lim.Chem.g.mixing": [
+          "x"
+        ],
+        "Lim.Chem.n.mixing": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "reads_whole_arrays_of_another_component",
+      "path": "fixtures/reads_whole_arrays_of_another_component.esm",
+      "note": "`bin` is an added axis of both states and an axis of `Met.v`, so each size gets its own `v`. Flatten has the declaration of `Met.v`, so its bare name is not refused.",
+      "state_variables": [
+        "Chem.n",
+        "Chem.m"
+      ],
+      "observed_variables": [
+        "Adv.Chem.n.loss",
+        "Adv.Chem.m.loss",
+        "Adv.Chem.n.flux",
+        "Adv.Chem.m.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.n.loss": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.m.loss": [
+          "x",
+          "bin"
+        ],
+        "Adv.Chem.n.flux": [
+          "x_stag",
+          "bin"
+        ],
+        "Adv.Chem.m.flux": [
+          "x_stag",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "operator_that_names_no_axis",
+      "path": "fixtures/operator_that_names_no_axis.esm",
+      "note": "`_var` is gathered with one subscript, and no index set of `Chem.g` is used, so `x` is no added axis. The equations stand as authored.",
+      "state_variables": [
+        "Chem.g"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.g.flux": [
+          "x_stag"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "subsystem_of_the_operator",
+      "path": "fixtures/subsystem_of_the_operator.esm",
+      "note": "The rule applies in the subsystem because `_var` has there the shape that the model around it declares.",
+      "state_variables": [
+        "Chem.g",
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Adv.Chem.g.Faces.flux",
+        "Adv.Chem.n.Faces.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.g.Faces.flux": [
+          "x_stag"
+        ],
+        "Adv.Chem.n.Faces.flux": [
+          "x_stag",
+          "bin"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "operator_mounted_with_lift_over",
+      "path": "fixtures/operator_mounted_with_lift_over.esm",
+      "note": "The mount puts `bin` in front of every shape, that of the `placeholder` included. `comp` is an added axis of `p`, and comes last.",
+      "state_variables": [
+        "Chem.n",
+        "Chem.p"
+      ],
+      "observed_variables": [
+        "Adv.Chem.n.flux",
+        "Adv.Chem.p.flux"
+      ],
+      "shapes": {
+        "Adv.Chem.n.flux": [
+          "bin",
+          "x_stag"
+        ],
+        "Adv.Chem.p.flux": [
+          "bin",
+          "x_stag",
+          "comp"
+        ]
+      },
+      "warning": null
+    },
+    {
+      "id": "parameter_axis_outside_placeholder",
+      "path": "fixtures/parameter_axis_outside_placeholder.esm",
+      "note": "The placeholder declares x and the settling speed uses bin. Both axes belong to the state output.",
+      "state_variables": [
+        "Chem.n"
+      ],
+      "observed_variables": [
+        "Fall.Chem.n.loss",
+        "Fall.Chem.n.sample"
+      ],
+      "shapes": {
+        "Fall.Chem.n.loss": [
+          "x",
+          "bin"
+        ],
+        "Fall.Chem.n.sample": [
+          "x",
+          "bin"
+        ]
+      },
+      "warning": null,
+      "reads": {
+        "Fall.Chem.n.sample": [
+          [
+            "i",
+            "j"
+          ],
+          [
+            "Chem.n",
+            {
+              "op": "-",
+              "args": [
+                4,
+                "i"
+              ]
+            },
+            "j"
+          ]
+        ]
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "id": "lifted_state_lacks_a_declared_axis",
+      "path": "fixtures/lifted_state_lacks_a_declared_axis.esm",
+      "code": "placeholder_axis_missing",
+      "message_names": [
+        "Chem.s",
+        "bin"
+      ],
+      "note": "The grid is the one the array operand `rate` gives (esm-spec §10.5), not the declared one."
+    },
+    {
+      "id": "state_lacks_a_declared_axis",
+      "path": "fixtures/state_lacks_a_declared_axis.esm",
+      "code": "placeholder_axis_missing",
+      "message_names": [
+        "Chem.s",
+        "x"
+      ],
+      "note": "The message names the state and the index set."
+    },
+    {
+      "id": "other_operator_has_no_instance",
+      "path": "fixtures/other_operator_has_no_instance.esm",
+      "code": "unresolved_scoped_ref",
+      "message_names": [
+        "Mix.Other.y.tend"
+      ],
+      "note": "`Mix` has no instance for a state that `Lim` is composed onto."
+    },
+    {
+      "id": "another_reader_stays_ambiguous",
+      "path": "fixtures/another_reader_stays_ambiguous.esm",
+      "code": "placeholder_instance_ambiguous",
+      "message_names": [
+        "Mix.Chem.g.tend",
+        "Mix.Chem.n.tend"
+      ],
+      "note": "Only an operator model composed onto the same system reads the authored name per state."
+    },
+    {
+      "id": "placeholder_version",
+      "path": "fixtures/placeholder_version.esm",
+      "code": "placeholder_version_too_old",
+      "message_names": [
+        "placeholder"
+      ],
+      "note": "Refused at load."
+    },
+    {
+      "id": "placeholder_undefined_index_set",
+      "path": "fixtures/placeholder_undefined_index_set.esm",
+      "code": "undefined_index_set",
+      "message_names": [
+        "z"
+      ],
+      "note": "As for the shape of any variable."
+    }
+  ]
+}

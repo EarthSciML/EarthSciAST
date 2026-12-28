@@ -301,8 +301,8 @@ func fileVersionGates(view map[string]any, text string) error {
 // mountedContentVersionGates is the part of fileVersionGates a MOUNTED leaf is
 // held to, against the leaf's own `esm`: apply_operator (0.4.0),
 // the §9.7 template constructs (0.8.0), the top-level `solver` block (1.1.0),
-// unit-bearing expression nodes (1.2.0) and variable bounds (2.1.0, the
-// expression form 2.7.0). The `solver.external` and
+// unit-bearing expression nodes (1.2.0), variable bounds (2.1.0, the
+// expression form 2.7.0) and a model's `placeholder` (2.8.0). The `solver.external` and
 // `solver.time_span` gates are the root's alone: those fields do not cross
 // the mount (esm-spec §2.2.6 "Mounting";
 // tests/conformance/solver_external/fixtures/mount_leaf_v120.esm). text is the
@@ -318,7 +318,10 @@ func mountedContentVersionGates(view map[string]any, text string) error {
 			return err
 		}
 	}
-	return rejectVariableBoundsByVersion(view, text)
+	if err := rejectVariableBoundsByVersion(view, text); err != nil {
+		return err
+	}
+	return rejectPlaceholderByVersion(view, text)
 }
 
 // LoadDocument parses an ESM document that is ALREADY decoded into a Go map

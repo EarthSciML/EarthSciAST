@@ -1,0 +1,56 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "save_floor_placeholder_leaf",
+    "description": "An operator model that declares the axes of `_var`, which esm 2.8.0 added (esm-spec §6.4).",
+    "authors": [
+      "EarthSciAST"
+    ]
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Decay": {
+      "placeholder": {
+        "shape": [
+          "cells"
+        ],
+        "description": "The decaying field."
+      },
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "_var"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

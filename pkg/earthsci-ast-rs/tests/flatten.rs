@@ -281,6 +281,7 @@ fn flatten_mixed_model_and_reaction_system() {
     models.insert(
         "dyn".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -462,6 +463,7 @@ fn flatten_conflicting_derivative_raises_error() {
     models.insert(
         "tendency".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -586,6 +588,7 @@ fn flatten_operator_compose_sums_matched_rhses() {
     models.insert(
         "A".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -609,6 +612,7 @@ fn flatten_operator_compose_sums_matched_rhses() {
     models.insert(
         "B".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -748,6 +752,7 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
     models.insert(
         "M".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -771,6 +776,7 @@ fn flatten_variable_map_param_to_var_substitutes_and_removes_parameter() {
     models.insert(
         "S".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -864,6 +870,7 @@ fn flatten_couple_includes_connector_equations() {
     models.insert(
         "A".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -948,6 +955,7 @@ fn flatten_model_wraps_and_namespaces_under_declared_name() {
         },
     );
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         name: Some("Nested".to_string()),
@@ -1008,6 +1016,7 @@ fn flatten_derives_spatial_independent_variable_from_grad() {
     models.insert(
         "transport".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,
@@ -1098,6 +1107,7 @@ fn flatten_derives_spatial_independent_variable_from_non_time_derivative() {
     models.insert(
         "pde".to_string(),
         Model {
+            placeholder: None,
             analyses: None,
             subsystems: None,
             name: None,

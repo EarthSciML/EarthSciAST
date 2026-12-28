@@ -343,6 +343,11 @@ const (
 	CodePlaceholderInstanceAmbiguous  = "placeholder_instance_ambiguous"
 	CodePlaceholderScopeNameTaken     = "placeholder_scope_name_taken"
 	CodePlaceholderUnknownNotRepeated = "placeholder_unknown_not_repeated"
+	// CodePlaceholderAxisMissing: a matched state lacks an index set that the
+	// operator model's `placeholder` declares; CodePlaceholderVersionTooOld: the
+	// field in a file declaring esm < 2.8.0 (esm-spec §6.4, "Axes of `_var`").
+	CodePlaceholderAxisMissing   = "placeholder_axis_missing"
+	CodePlaceholderVersionTooOld = "placeholder_version_too_old"
 
 	// CodeVariableMapTransformMissingFrom: a `variable_map` expression
 	// transform does not reference the entry's `from` variable, the data-flow
@@ -871,6 +876,7 @@ var (
 	_ DiagnosticError = (*PlaceholderInstanceAmbiguousError)(nil)
 	_ DiagnosticError = (*PlaceholderScopeNameTakenError)(nil)
 	_ DiagnosticError = (*PlaceholderUnknownNotRepeatedError)(nil)
+	_ DiagnosticError = (*PlaceholderAxisMissingError)(nil)
 	_ DiagnosticError = (*variableMapTransformError)(nil)
 )
 

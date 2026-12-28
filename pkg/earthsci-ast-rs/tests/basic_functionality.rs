@@ -81,6 +81,7 @@ fn test_structural_validation() {
     // Create a model with equations but no variables (should fail structural validation)
     let variables = IndexMap::new();
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -246,6 +247,7 @@ fn test_component_graph() {
     };
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -288,6 +290,7 @@ fn test_component_graph() {
 #[test]
 fn test_editing() {
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,

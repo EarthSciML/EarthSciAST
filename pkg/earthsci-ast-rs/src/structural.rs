@@ -2963,6 +2963,19 @@ fn validate_aggregate_constraints(
     errors: &mut Vec<StructuralError>,
 ) {
     let named = |name: &str| message_name(esm_file, component, name);
+    // The declared axes of `_var` (esm-spec §6.4), judged as a `ranges` name is:
+    // only where the document declares a registry.
+    let registry = esm_file.index_sets.as_ref().filter(|sets| !sets.is_empty());
+    for name in model.placeholder.iter().flat_map(|p| &p.shape) {
+        if registry.is_some_and(|sets| !sets.contains_key(name)) {
+            errors.push(StructuralError {
+                path: format!("{model_path}/placeholder/shape"),
+                code: StructuralErrorCode::UndefinedIndexSet,
+                message: format!("`placeholder` names undeclared index set '{name}'"),
+                details: serde_json::json!({ "undeclared_index_sets": [name] }),
+            });
+        }
+    }
     // A join key may name a DATA COLUMN, whose range symbol comes from its
     // declared 1-D shape — so the side checks below need the model's shapes.
     let var_shapes = crate::join::declared_var_shapes(model);

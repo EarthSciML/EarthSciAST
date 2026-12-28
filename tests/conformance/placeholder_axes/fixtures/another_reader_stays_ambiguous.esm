@@ -1,0 +1,218 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "another_reader_stays_ambiguous",
+    "description": "`Diag` is no operator model, and reads an intermediate that has two instances.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Chem": {
+      "variables": {
+        "g": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            1.0,
+            2.0,
+            4.0
+          ],
+          "shape": [
+            "x"
+          ]
+        },
+        "n": {
+          "type": "unknown",
+          "units": "1",
+          "default": [
+            [
+              1.0,
+              10.0
+            ],
+            [
+              2.0,
+              20.0
+            ],
+            [
+              4.0,
+              40.0
+            ]
+          ],
+          "shape": [
+            "x",
+            "bin"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "g"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "g"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "n"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "k"
+                ]
+              },
+              "n"
+            ]
+          }
+        }
+      ]
+    },
+    "Mix": {
+      "variables": {
+        "km": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.3
+        },
+        "tend": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "tend"
+        },
+        {
+          "lhs": "tend",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "km",
+              "_var"
+            ]
+          }
+        }
+      ]
+    },
+    "Lim": {
+      "variables": {
+        "part": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "_var"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "part"
+            ]
+          }
+        },
+        {
+          "lhs": "part",
+          "rhs": {
+            "op": "*",
+            "args": [
+              0.5,
+              "Mix.tend"
+            ]
+          }
+        }
+      ]
+    },
+    "Diag": {
+      "variables": {
+        "seen": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "seen",
+          "rhs": "Mix.tend"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Mix"
+      ]
+    },
+    {
+      "type": "operator_compose",
+      "systems": [
+        "Chem",
+        "Lim"
+      ]
+    }
+  ]
+}

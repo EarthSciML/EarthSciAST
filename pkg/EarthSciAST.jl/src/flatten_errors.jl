@@ -314,6 +314,33 @@ PlaceholderUnknownNotRepeatedError(details) = PlaceholderUnknownNotRepeatedError
 _flatten_message(io::IO, e::PlaceholderUnknownNotRepeatedError) = print(io, "[$(e.code)] ", e.details)
 
 """
+    PlaceholderAxisMissingError
+
+Raised when a state that an operator model is composed onto lacks an index set
+that the model's `placeholder` declares for `_var` (esm-spec §6.4, "Axes of
+`_var`").
+
+Fields:
+- `operator::String`, `state::String`: the operator model and the state.
+- `shape::Vector{String}`: the shape of the state.
+- `missing_axis::String`: the index set it lacks.
+"""
+struct PlaceholderAxisMissingError <: FlattenError
+    code::String
+    operator::String
+    state::String
+    shape::Vector{String}
+    missing_axis::String
+end
+PlaceholderAxisMissingError(operator, state, shape, missing_axis) =
+    PlaceholderAxisMissingError(ERROR_CODES.PLACEHOLDER_AXIS_MISSING, operator, state, shape, missing_axis)
+_flatten_message(io::IO, e::PlaceholderAxisMissingError) = print(
+    io, "[$(e.code)] the operator model '$(e.operator)' declares `_var` over the index set " *
+        "'$(e.missing_axis)', which the state '$(e.state)' of shape [$(join(e.shape, ", "))] does not have " *
+        "(esm-spec §6.4)."
+)
+
+"""
     VariableMapUnresolvedEndpointError
 
 Raised when a `variable_map` endpoint names nothing the flattened system

@@ -66,11 +66,13 @@ export interface EquationNames {
 /**
  * Those of `unknowns` that depend on `_var` (esm-spec §6.4), in their order: an
  * equation that defines one reads `_var`, or reads another such unknown. An
- * implicit constraint defines the algebraic unknowns it holds.
+ * implicit constraint defines the algebraic unknowns it holds. `others` are
+ * unknowns of other operator models composed onto the same system that do.
  */
 export function placeholderDependents(
   unknowns: readonly string[],
   equations: readonly EquationNames[],
+  others: readonly string[] = [],
 ): string[] {
   const defined = new Set(equations.map((eq) => eq.defines))
   const algebraic = unknowns.filter((name) => !defined.has(name))
@@ -79,7 +81,7 @@ export function placeholderDependents(
     const targets = defines === undefined ? algebraic.filter((n) => names.has(n)) : [defines]
     for (const target of targets) names.forEach((name) => reads.get(target)?.add(name))
   }
-  const found = new Set([PLACEHOLDER_VAR])
+  const found = new Set([PLACEHOLDER_VAR, ...others])
   for (let size = 0; size !== found.size;) {
     size = found.size
     for (const [name, names] of reads) {

@@ -2067,6 +2067,24 @@ new `to ~ e` for an unknown with none (which makes it an observed).
   and for a reaction-system species that no equation determines.
 - **Pinned by** `tests/conformance/placeholder_instances/`.
 
+### An operator model applies to a state with more axes, and reads another one per species
+
+- **What changes.** An operator model written on `[x, y, lev]` may be composed
+  onto a state on `[x, y, lev, bin]`: its intermediates gain `bin` after their
+  own axes (esm-spec §6.4, "Axes of `_var`"). Such a document was refused with
+  `array_shape_mismatch`, except where the intermediates declared no shape. And
+  an operator model may read an intermediate of another one composed onto the same
+  system by its authored name, which was refused as ambiguous when there were
+  several states: it now reads the instance for the same state.
+- **New optional field** `placeholder` on a model (`esm: 2.8.0`):
+  `{"shape": [...]}` declares the axes of `_var`. A discretization rule then applies to `partial(_var)` itself.
+- **What to write instead.** Nothing has to change. A model that carries a
+  variable only to give `_var` a shape (`q = _var`) can declare the axes and drop
+  it.
+- **Now refused.** A shaped state that lacks a declared axis
+  (`placeholder_axis_missing`), only in a model that carries the new field.
+- **Pinned by** `tests/conformance/placeholder_axes/`.
+
 ## Where the contract lives
 
 - `API_SPEC.md` §8 — the reconciliation ledger;

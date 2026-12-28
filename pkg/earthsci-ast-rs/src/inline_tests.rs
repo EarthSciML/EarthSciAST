@@ -1037,7 +1037,8 @@ fn scalar_observed(
     through_binding: bool,
 ) -> Option<f64> {
     let file = view.file;
-    if declared_shape(file, model_name, variable)
+    if view
+        .declared(model_name, variable)
         .flatten()
         .is_some_and(|s| !s.is_empty())
     {
@@ -1131,6 +1132,16 @@ impl<'a> BuildView<'a> {
         })
     }
 
+    /// [`declared_shape`], and for an instance of an operator model's
+    /// intermediate (esm-spec §6.4), which no component declares, the axes it has
+    /// in the built system.
+    pub(crate) fn declared(&self, owner: &str, variable: &str) -> Option<Option<Vec<String>>> {
+        declared_shape(self.file, owner, variable).or_else(|| {
+            let axes = self.prob?.built_variables().axes(variable)?;
+            variable.contains('.').then(|| Some(axes.to_vec()))
+        })
+    }
+
     /// The non-empty axes the build gave `variable` of the component at
     /// `owner`; `None` when the build made it a scalar or never built it.
     fn built(&self, owner: &str, variable: &str) -> Option<Vec<String>> {
@@ -1144,7 +1155,7 @@ impl<'a> BuildView<'a> {
     /// `shape` — a field only because the build lifted it; `None` for any
     /// other declaration, and for a name the component does not declare.
     fn lifted(&self, owner: &str, variable: &str) -> Option<Vec<String>> {
-        match declared_shape(self.file, owner, variable)? {
+        match self.declared(owner, variable)? {
             Some(_) => None,
             None => self.built(owner, variable),
         }
@@ -1155,7 +1166,7 @@ impl<'a> BuildView<'a> {
     /// declared with NO `shape` (never one declared `shape: []`, which is a
     /// scalar by declaration), the axes the build gave it.
     pub(crate) fn effective(&self, owner: &str, variable: &str) -> Option<Vec<String>> {
-        match declared_shape(self.file, owner, variable)? {
+        match self.declared(owner, variable)? {
             Some(shape) if !shape.is_empty() => Some(shape),
             Some(_) => None,
             None => self.built(owner, variable),
@@ -1171,7 +1182,7 @@ impl<'a> BuildView<'a> {
         if component_at(self.file, owner).is_none() {
             return Err(format!("model '{owner}' not found"));
         }
-        if declared_shape(self.file, owner, variable).is_none() {
+        if self.declared(owner, variable).is_none() {
             return Err(format!(
                 "variable '{variable}' is not declared in model '{owner}'"
             ));
@@ -1181,12 +1192,41 @@ impl<'a> BuildView<'a> {
         })
     }
 
+    /// What an assertion of the component `model_name` on `variable` of the
+    /// component at `owner` reads, as `(owner, local name, factor)`: the source of
+    /// an input a coupling substituted away ([`Self::bound_source`]), or the one
+    /// instance of an operator model's intermediate, which has no component of its
+    /// own and is read under its full name. `None` for the variable itself.
+    fn read_in_place(
+        &self,
+        model_name: &str,
+        owner: &str,
+        variable: &str,
+    ) -> Option<(String, String, f64)> {
+        if let Some((name, scale)) = self.bound_source(owner, variable) {
+            let in_component =
+                (name.rsplit_once('.')).filter(|(head, _)| component_at(self.file, head).is_some());
+            return Some(match in_component {
+                Some((head, local)) => (head.to_string(), local.to_string(), scale),
+                None => (model_name.to_string(), name, scale),
+            });
+        }
+        let instances = &self.prob?.built_variables().instances;
+        match self
+            .lookup(|k| instances.get(k), owner, variable)?
+            .as_slice()
+        {
+            [one] => Some((model_name.to_string(), one.clone(), 1.0)),
+            _ => None,
+        }
+    }
+
     /// The variable a coupling bound in place of `variable` of the component
     /// at `owner` — an input a named-transform `variable_map` substituted away
-    /// ([`crate::flatten::FlattenMetadata::bound_inputs`]) — as `(owner,
-    /// local name, factor)`, following a chain of bindings to its end; the
-    /// input's value is `factor ×` that variable's. `None` for anything else.
-    fn bound_source(&self, owner: &str, variable: &str) -> Option<(String, String, f64)> {
+    /// ([`crate::flatten::FlattenMetadata::bound_inputs`]) — as `(name,
+    /// factor)`, following a chain of bindings to its end; the input's value is
+    /// `factor ×` that variable's. `None` for anything else.
+    fn bound_source(&self, owner: &str, variable: &str) -> Option<(String, f64)> {
         let bound = &self.prob?.built_variables().bound_inputs;
         let (first, factor) = self.lookup(|k| bound.get(k), owner, variable)?;
         let mut source: &str = first;
@@ -1200,9 +1240,7 @@ impl<'a> BuildView<'a> {
                 None => break,
             }
         }
-        let (head, local) = source.rsplit_once('.')?;
-        component_at(self.file, head)?;
-        Some((head.to_string(), local.to_string(), scale))
+        source.contains('.').then(|| (source.to_string(), scale))
     }
 
     /// Whether any of `spellings` names an observed a solve materializes once
@@ -1580,7 +1618,7 @@ pub(crate) fn read_target(view: &BuildView<'_>, model_name: &str, name: &str) ->
         Some((stem, _)) => (stem, &asserted[stem.len()..]),
         None => (asserted, ""),
     };
-    let (owner, variable, scale) = match view.bound_source(&owner, stem) {
+    let (owner, variable, scale) = match view.read_in_place(model_name, &owner, stem) {
         Some((source_owner, source, factor)) => {
             (source_owner, format!("{source}{cell_suffix}"), Some(factor))
         }
@@ -1983,12 +2021,12 @@ pub(crate) fn observed_requests(
             Some((stem, _)) if !wants_array => (stem, true),
             _ => (asserted, false),
         };
-        let (owner, local) = match view.bound_source(&owner, local) {
+        let (owner, local) = match view.read_in_place(model_name, &owner, local) {
             Some((source_owner, source, _)) => (source_owner, source),
             None => (owner, local.to_string()),
         };
         let wants_field = wants_array || element;
-        match declared_shape(file, &owner, &local) {
+        match view.declared(&owner, &local) {
             Some(shape) => {
                 let is_array = match shape {
                     Some(s) => !s.is_empty(),

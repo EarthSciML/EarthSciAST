@@ -8700,6 +8700,42 @@ Go with the states, and Julia's flattened system has no constraint equation.
 
 **All five bindings** are in scope, because the expansion is a rewrite.
 
+### 5.64 Axes of the Placeholder, and Another Operator Model's Intermediate (normative)
+
+`tests/conformance/placeholder_axes/` pins two rules of esm-spec §6.4. An operator
+model written on some axes applies to a state that has more, and each
+intermediate gains the state's added axes after its own ("Axes of `_var`"). An
+operator model that reads an intermediate of another one, composed onto the same
+system, reads the instance for the same state ("Another operator model's
+intermediate").
+
+Every entry of `cases` flattens to the named states and observeds, in order, with
+the declared `shapes`. How the equations of an instance with added axes are
+written is compared only by an entry's `references`, because a binding may write
+them as a lift or hold the operator model once with the axes beside it. A binding
+with an evaluator runs the inline tests of the fixture instead, whose values are
+computed by hand and confirmed with the operator models written out per state;
+TypeScript and Go check that flatten gives the names and shapes and that
+`validate()` reports no error. Every entry of `refusals` is refused with `code`, at load for
+`placeholder_version_too_old` and `undefined_index_set` and at flatten for
+the others, and the message contains each of `message_names`.
+
+`references` holds in a binding whose flattened system carries operator
+references (Rust and Julia). A definition is read for the added axes once, and
+the copies of an equation reference that reading: no flattened equation contains
+an operator of `only_in_definitions`, each of which stands in some carried
+definition, and the right-hand sides of the equations of each list in
+`same_definitions` reference the same definitions, at least one.
+
+`scheme_on_the_placeholder` and `state_with_its_axes_in_another_order` have one
+operator model and differ in the order of the state's axes.
+`axis_the_operator_uses` keeps a binding from adding every axis the intermediate
+does not have. `reads_another_operator_through_a_parameter` has its entries in the
+reverse order, and fails in a binding that looks for the dependence on `_var`
+before the parameter is replaced.
+
+**All five bindings** are in scope.
+
 ## 6. CI Integration
 
 ### 6.1 GitHub Actions Workflow

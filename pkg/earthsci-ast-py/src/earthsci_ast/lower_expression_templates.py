@@ -353,6 +353,10 @@ def _component_shape_env(comp: dict) -> dict[str, list]:
     of reaction systems (no ``shape`` field): a shape-constrained rule can only
     fire on a declared, shaped model variable."""
     env: dict[str, list] = {}
+    # `_var` has the shape its declaration gives it (esm-spec §6.4).
+    placeholder = comp.get("placeholder") if _is_object(comp) else None
+    if _is_object(placeholder) and _is_array(placeholder.get("shape")):
+        env["_var"] = [str(s) for s in placeholder["shape"]]
     vars_ = comp.get("variables") if _is_object(comp) else None
     if not _is_object(vars_):
         return env
@@ -3022,6 +3026,9 @@ def _open_subsystem_scopes(
             around = L.scope_at(path)
             Ls = copy.copy(around)
             Ls.shape_env, Ls.path, Ls.around, Ls.views = _component_shape_env(sub), path, around, {}
+            # `_var` has the subsystem's own declaration, or else the one around it.
+            if "_var" in around.shape_env:
+                Ls.shape_env.setdefault("_var", around.shape_env["_var"])
             Ls.own, Ls.mounted = {}, False
             if mine is not None:
                 Ls.own, Ls.mounted, Ls.home = mine.names, mine.mounted, path

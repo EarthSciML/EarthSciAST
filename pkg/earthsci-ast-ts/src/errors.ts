@@ -109,6 +109,12 @@ export const ERROR_CODES = {
   PLACEHOLDER_INSTANCE_AMBIGUOUS: 'placeholder_instance_ambiguous',
   PLACEHOLDER_SCOPE_NAME_TAKEN: 'placeholder_scope_name_taken',
   PLACEHOLDER_UNKNOWN_NOT_REPEATED: 'placeholder_unknown_not_repeated',
+  // `placeholder_axis_missing` — a matched state lacks an index set that the
+  //   operator model's `placeholder` declares (esm-spec §6.4, "Axes of `_var`").
+  PLACEHOLDER_AXIS_MISSING: 'placeholder_axis_missing',
+  // `placeholder_version_too_old` — a model carries `placeholder` in a file
+  //   declaring esm < 2.8.0 (esm-spec §6.4, version gate).
+  PLACEHOLDER_VERSION_TOO_OLD: 'placeholder_version_too_old',
   // `relational_node_in_continuous` — a relational / value-invention
   //   `faq` (`distinct: true` under `bool_and_or`) whose `key`/`expr`
   //   reads a declared STATE variable, so the cadence partition would class the

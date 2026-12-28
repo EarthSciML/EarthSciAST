@@ -1585,12 +1585,16 @@ def _evaluate_assertion(
         # An instance of an operator model's intermediate stands in a scope of
         # the flattened system only; the document declares the authored name.
         declared = (owner, local)
+        instance_shape: list[str] = []
         instance = _resolve_asserted_instance(sim, owner, local)
         if instance is not None:
             owner, authored = instance
             local = local.rsplit(".", 1)[-1]
             declared = tuple(authored.rsplit(".", 1))
             scoped = True
+            # It may have more axes than the authored one (esm-spec §6.4).
+            variable = sim.problem.flat.observed_variables.get(f"{owner}.{local.split('[', 1)[0]}")
+            instance_shape = list(variable.shape or ()) if variable is not None else []
         index_sets = (
             sim.problem.flat.index_sets if sim.problem is not None else eval_file.index_sets
         )
@@ -1645,7 +1649,7 @@ def _evaluate_assertion(
             # message (identical to the Julia reference).
             coords_target: list[int] | None = None
             if a.coords is not None:
-                shape = _variable_shape(eval_file, *declared)
+                shape = instance_shape or _variable_shape(eval_file, *declared)
                 coords_target = _coords_cell(a.coords, shape, index_sets)
             cells = _scoped_state_cells(sim.var_map, owner, local)
             if cells:
@@ -1702,7 +1706,7 @@ def _evaluate_assertion(
                         # dimension names are in scope too, bound per
                         # cell (`bind_dimension_names`).
                         try:
-                            dims = _variable_shape(eval_file, *declared)
+                            dims = instance_shape or _variable_shape(eval_file, *declared)
                         except RuntimeError:
                             dims = []
                         scope = _param_scope_with_aliases(
