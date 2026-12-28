@@ -277,7 +277,8 @@ pub const PASSES: [PassInfo; 21] = [
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "`state_layout` also applies to a program that sums over several axes or \
-                  over a list of terms, when its rows are long enough (needs `state_layout`)",
+                  over a list of terms. Only sums evaluated on each call count toward \
+                  the minimum row length",
     },
     PassInfo {
         name: "reroll",
@@ -538,13 +539,14 @@ impl PassSwitches {
         self
     }
 
-    /// The `state_layout` pass's one setting: the shortest row at which a
-    /// program with a sum over several axes, or over a list of terms, is stored
-    /// axis-reversed. The row is the lanes of a lane program; such a sum then
-    /// runs a row at a time, at a fixed cost per row, which a short row does not
-    /// earn back. A program without one is reversed at any length. Read only
-    /// where the pass `sum_layout` runs; without it no program with such a sum
-    /// is reversed.
+    /// The minimum row length for axis reversal by `state_layout`. Among sums
+    /// over several axes or over a list of terms evaluated on each call, the
+    /// sum with the most terms decides. Its result's first axis gives the row
+    /// length (the number of lanes in a lane program). Short rows do not earn
+    /// back the fixed cost per row.
+    ///
+    /// If no such sum runs on each call, the minimum does not apply. With
+    /// `sum_layout` off, any such sum anywhere in the program prevents reversal.
     pub fn state_layout_min_row(&self) -> u32 {
         self.state_layout_min_row
     }

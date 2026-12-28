@@ -211,7 +211,9 @@ fn a_sum_outside_the_calls_does_not_decide_the_layout() {
         .as_array_mut()
         .unwrap()
         .push(json!({"lhs": "total", "rhs": total}));
-    let prog = program(model, NC + 1);
+    let mut compiled = compile(model);
+    compiled.passes = compiled.passes.with_state_layout_min_row((NC + 1) as u32);
+    let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0]);
     let folds = |section| {
         prog.instrs[prog.section_range(section)]
             .iter()
@@ -220,4 +222,8 @@ fn a_sum_outside_the_calls_does_not_decide_the_layout() {
     };
     assert_eq!((folds(Cadence::Const), folds(Cadence::Continuous)), (1, 0));
     assert!(prog.col_major);
+
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
+    let (prog, _) = compiled.build_tape_backend(&HashSet::new(), "tape", superop_cfg(), true);
+    assert!(!prog.expect("tape").col_major);
 }
