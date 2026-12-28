@@ -196,12 +196,12 @@ function _each_read(f, x)
     for (k, v) in _dynamic(pairs, x)
         key = string(k)
         if _is_operand_field(x, key)
-            _is_array(v) ? foreach(f, v) : f(v)
+            _is_array(v) ? _each(f, v) : f(v)
         elseif key == "bindings" && _is_object(v)
-            foreach(f, values(v))
+            _each(f, values(v))
         elseif key == "ranges" && _is_object(v)
             # An entry is an index-set reference (no reads) or a list of bounds.
-            foreach(r -> _is_array(r) && foreach(f, r), values(v))
+            _each(r -> _is_array(r) && _each(f, r), values(v))
         elseif key == "join" && _is_array(v)
             foreach(f, _raw_join_names(v))
         end
@@ -216,7 +216,7 @@ function _raw_join_names(clauses)
     for clause in clauses
         _is_object(clause) || continue
         on = _raw_get(clause, "on")
-        _is_array(on) && foreach(add!, on)
+        _is_array(on) && _each(add!, on)
         overlap = _raw_get(clause, "overlap")
         _is_object(overlap) && foreach(k -> add!(_raw_get(overlap, k)), ("src_env", "tgt_env"))
     end
