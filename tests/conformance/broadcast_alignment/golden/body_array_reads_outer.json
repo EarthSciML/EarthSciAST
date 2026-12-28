@@ -170,6 +170,30 @@
       "assertion_idx": 28,
       "variable": "rebound[4]",
       "actual": 26.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "indexed[1]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "indexed[2]",
+      "actual": 5.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 31,
+      "variable": "indexed[3]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 32,
+      "variable": "indexed[4]",
+      "actual": 17.0
     }
   ]
 }

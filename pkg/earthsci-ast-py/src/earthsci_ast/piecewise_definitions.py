@@ -950,7 +950,12 @@ def _read_nested_arrays(flat: FlattenedSystem) -> FlattenedSystem:
             return eq
         read = reader(eq.lhs)
         contributions = [replace(c, expr=read(c.expr)) for c in eq.contributions]
-        return replace(eq, rhs=read(eq.rhs), contributions=contributions)
+        lhs, rhs = eq.lhs, read(eq.rhs)
+        if isinstance(lhs, ExprNode) and lhs.op == "index" and is_aggregate_op(eq.rhs.op):
+            # A bare-index left-hand side names the output indices of its ``faq``.
+            old, new = eq.rhs.output_idx or [], rhs.output_idx or []
+            lhs = substitute(lhs, {a: b for a, b in zip(old, new) if a != b})
+        return replace(eq, lhs=lhs, rhs=rhs, contributions=contributions)
 
     equations = [equation(eq) for eq in flat.equations]
     initial = [equation(eq) for eq in flat.initialization_equations]

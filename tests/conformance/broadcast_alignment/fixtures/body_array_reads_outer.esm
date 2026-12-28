@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "BodyArrayReadsOuter",
-    "description": "An array in the body of a `faq` whose own body reads the symbols of the loops around it (esm-spec §4.3.4): the output index (`scaled`, `summed`, `windowed`), a contracted index (`contracted`), and the output index two levels out (`two_levels`). `three_levels` nests an array that reads none of them. In `rebound` a sum inside the inner array binds the outer symbol again.",
+    "description": "An array in the body of a `faq` whose own body reads the symbols of the loops around it (esm-spec §4.3.4): the output index (`scaled`, `summed`, `windowed`), a contracted index (`contracted`), and the output index two levels out (`two_levels`). `three_levels` nests an array that reads none of them. In `rebound` a sum inside the inner array binds the outer symbol again. `indexed` is `scaled` under a left-hand side `indexed[g]`, which takes its range from the outer `faq` (esm-spec §6.3.1).",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]
@@ -82,6 +82,13 @@
           ]
         },
         "rebound": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "indexed": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -595,6 +602,64 @@
               ]
             }
           }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "indexed",
+              "g"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "g"
+            ],
+            "ranges": {
+              "g": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "h"
+                  ],
+                  "ranges": {
+                    "h": {
+                      "from": "y"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "a",
+                          "h"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "a",
+                          "g"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                1
+              ]
+            }
+          }
         }
       ],
       "tolerance": {
@@ -748,6 +813,26 @@
               "variable": "rebound[4]",
               "time": 0,
               "expected": 26
+            },
+            {
+              "variable": "indexed[1]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "indexed[2]",
+              "time": 0,
+              "expected": 5
+            },
+            {
+              "variable": "indexed[3]",
+              "time": 0,
+              "expected": 10
+            },
+            {
+              "variable": "indexed[4]",
+              "time": 0,
+              "expected": 17
             }
           ]
         }
