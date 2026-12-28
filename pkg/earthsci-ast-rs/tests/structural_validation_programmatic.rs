@@ -34,6 +34,7 @@ fn test_undefined_variable_in_model() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -132,6 +133,7 @@ fn test_equation_count_mismatch() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -339,6 +341,7 @@ fn test_valid_file_passes() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,

@@ -135,6 +135,7 @@ include("term_provenance.jl")
 include("expr_axes.jl")
 include("namespacing.jl")
 include("coupling_apply.jl")
+include("placeholder_instances.jl")
 include("cell_read.jl")
 include("elementwise_refs.jl")
 include("pointwise_lift.jl")
@@ -149,6 +150,7 @@ include("elementwise_lift.jl")
 # esm-spec §4.7 mount helpers (mount-declared metaparameters, data-source
 # `extent` check, mount-edge index-set rename).
 include("mount_lift_over.jl")
+include("placeholder_axes.jl")   # esm-spec §6.4: the axes of `_var`
 include("mounts.jl")
 # Document-scoped solver hints (esm-spec §2.2): the version gate and the §2.2.2
 # tolerance resolution order. After the template files, whose raw-JSON helpers
@@ -292,7 +294,7 @@ export
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
     default_forcing_set, replace_forcing, forcing_epoch, parameter_vector, n_states,
-    state_layout, forcing_from_sample,
+    state_layout, state_reads, forcing_from_sample,
     StrippedConstructs, stripped, is_stripped, compile_kernels, Kernel, KernelSet,
     KernelBlock, KernelWorkspace, kernel!, kernel_layout, kernel_workspace, z_layout,
     operator_ir, OperatorIR, RhsSelection, Whole, Tile, Lanes, KernelOutputs,
@@ -305,6 +307,8 @@ export
     DomainExtentMismatchError, SliceOutOfDomainError, CyclicPromotionError,
     OperatorComposeNoMergeError, OperatorComposeRequireMatchError,
     OperatorComposeAmbiguousBareNameError,
+    PlaceholderScopeNameTakenError, PlaceholderInstanceAmbiguousError,
+    PlaceholderUnknownNotRepeatedError, PlaceholderAxisMissingError,
     Domain, Reference, Metadata, EsmFile,
     # Load and emit. `to_json` is listed with the graph exports below.
     load_path, load_string, load_document,

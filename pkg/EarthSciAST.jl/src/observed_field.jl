@@ -766,21 +766,25 @@ end
 
 # The index sets of variable `variable` (declared as `v`) of the component
 # `model` at `mname`: those it declares, else those the build gave it, else
-# those its bare definition spans in `model` alone. A variable declared without
-# a `shape` and defined by a bare equation has the shape its defining
-# expression has (esm-spec §4.3.4), which shape promotion wrote onto the
-# build's variable; without a build context the same inference is run here.
+# those its bare definition spans in `model` alone. The build may give an
+# instance of an intermediate more axes than it declares (esm-spec §6.4). A
+# variable declared without a `shape` and defined by a bare equation has the
+# shape its defining expression has (esm-spec §4.3.4), which shape promotion
+# wrote onto the build's variable; without a build context the same inference is
+# run here.
 function _observed_shape(
         model::Model, v::ModelVariable, ctx, mname::AbstractString, variable::AbstractString
     )::Vector{String}
-    v.shape === nothing || return String[String(x) for x in v.shape]
+    declared = v.shape === nothing ? nothing : String[String(x) for x in v.shape]
     if ctx isa _ObsProgramCtx
         for n in (String(mname) * "." * String(variable), occursin('.', mname) ? nothing : String(variable))
             n === nothing && continue
             bv = get(ctx.model.variables, n, nothing)
-            (bv === nothing || bv.shape === nothing) || return bv.shape
+            (bv === nothing || bv.shape === nothing) && continue
+            (declared === nothing || length(bv.shape) > length(declared)) && return bv.shape
         end
     end
+    declared === nothing || return declared
     return get(_model_var_shapes(model), String(variable), String[])
 end
 

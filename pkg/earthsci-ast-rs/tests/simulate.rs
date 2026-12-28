@@ -144,6 +144,7 @@ fn make_model(
         variables.insert(n, v);
     }
     Model {
+        placeholder: None,
         analyses: None,
         name: Some(name.to_string()),
         subsystems: None,
@@ -958,6 +959,7 @@ fn flat_with_one_state_rhs(rhs: Expr) -> FlattenedSystem {
         }],
         equation_contributions: Vec::new(),
         equation_lifted: Vec::new(),
+        applied: Vec::new(),
         continuous_events: Vec::new(),
         discrete_events: Vec::new(),
         domain: None,
@@ -1149,6 +1151,7 @@ fn test_error_unknown_variable_in_array_model_rejected() {
     let mut variables = indexmap::IndexMap::new();
     variables.insert("u".to_string(), u);
     let model = Model {
+        placeholder: None,
         analyses: None,
         name: Some("ArrUnknown".to_string()),
         subsystems: None,
@@ -1219,6 +1222,7 @@ fn dummy_flat() -> FlattenedSystem {
         equations: Vec::new(),
         equation_contributions: Vec::new(),
         equation_lifted: Vec::new(),
+        applied: Vec::new(),
         continuous_events: Vec::new(),
         discrete_events: Vec::new(),
         domain: None,

@@ -47,7 +47,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::binders::Binders;
-use crate::operator_refs::{APPLY_OP, Frame, OperatorRegistry};
+use crate::operator_refs::APPLY_OP;
 use crate::types::{Expr, ExpressionNode, Model, RangeSpec};
 
 /// A parameter's role in its definition's body.
@@ -120,6 +120,14 @@ type Variant = (String, Vec<String>, bool, usize);
 /// array has them.
 type Spans = indexmap::IndexSet<Vec<String>>;
 
+/// What a definition's body reads in value positions, each once: a name it does not
+/// bind (a parameter included), or the index sets of an array-valued `faq` it
+/// computes, as the body names them. They are in the order the body reads them: a
+/// result that declares no shape takes its axes in order of first appearance
+/// (esm-spec §4.3.4). The flag is [`walk`]'s: whether the read makes an
+/// application elementwise by itself.
+type BodyReads = indexmap::IndexSet<(ValueOperand, bool)>;
+
 /// A definition's parameters and typed body.
 type ParamsBody = Rc<(Vec<String>, Expr)>;
 
@@ -128,7 +136,6 @@ type ParamsBody = Rc<(Vec<String>, Expr)>;
 pub(crate) struct EwContext<'r> {
     registry: &'r mut IndexMap<String, Value>,
     set_size: SetSize<'r>,
-    operators: Option<OperatorRegistry>,
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
@@ -138,10 +145,7 @@ pub(crate) struct EwContext<'r> {
     /// The anonymous array each body binds to a parameter read as a value, and,
     /// with `true`, any on its value path ([`anonymous_argument`]).
     body_anonymous: HashMap<(String, bool), Option<String>>,
-    /// Whether a lift also reads the arrays a definition's body computes at
-    /// the cell ([`place_misaligned_references`]). The elementwise lift, whose
-    /// equations a flattened system carries, leaves them to that step.
-    reads_computed: bool,
+    body_reads: HashMap<String, Rc<BodyReads>>,
 }
 
 /// Whether `node` is a `faq` with no output index (a reduction to a scalar).
@@ -163,11 +167,24 @@ fn reduction_bound(node: &ExpressionNode, bound: &BTreeSet<String>) -> BTreeSet<
     inner
 }
 
-/// A `const` array literal or a `reshape` result: an array with no index
-/// sets.
+/// The `output_idx` entry of an axis of one element that no symbol names.
+const SINGLETON: &str = "1";
+
+/// An array with no index sets, or not one for each axis: a `const` array
+/// literal, a `reshape` result, or an array-valued `faq` with an output index
+/// over an inline interval (dense or stepped, whatever part of an index set it
+/// covers) or a singleton `1` (esm-spec §4.3.4 rule 2).
 fn is_anonymous_array(node: &ExpressionNode) -> bool {
     node.op == "reshape"
         || (node.op == "const" && node.value.as_ref().is_some_and(crate::ConstValue::is_array))
+        || (crate::faq::is_faq_op(&node.op)
+            && node.output_idx.iter().flatten().any(|symbol| {
+                symbol == SINGLETON
+                    || matches!(
+                        node.ranges.as_ref().and_then(|r| r.get(symbol)),
+                        Some(RangeSpec::Interval(_) | RangeSpec::Strided(_))
+                    )
+            }))
 }
 
 /// Per leading axis, the extents other than 1 that the arrays without named axes
@@ -213,7 +230,6 @@ impl<'r> EwContext<'r> {
         EwContext {
             registry,
             set_size,
-            operators: None,
             bodies: HashMap::new(),
             roles: HashMap::new(),
             names: HashMap::new(),
@@ -221,14 +237,8 @@ impl<'r> EwContext<'r> {
             body_axes: HashMap::new(),
             body_extents: HashMap::new(),
             body_anonymous: HashMap::new(),
-            reads_computed: false,
+            body_reads: HashMap::new(),
         }
-    }
-
-    /// Have a [`Lift`] read the arrays a definition's body computes at the cell
-    /// too.
-    pub(crate) fn read_computed_arrays(&mut self) {
-        self.reads_computed = true;
     }
 
     /// The arrays `e` combines elementwise, or is: the index sets of each with
@@ -256,33 +266,47 @@ impl<'r> EwContext<'r> {
         (named.into_iter().collect(), !unnamed.is_empty())
     }
 
-    /// The output axes of a named-range FAQ, directly or through a reference.
-    /// Resolve range parameters in the call's frame while keeping the call intact.
+    /// The index sets of an array-valued `faq` over named ones, or of a reference
+    /// whose definition computes one, as the call names them. A reference to a
+    /// definition that is a parameter (`id(p) = p`) computes none: what it is
+    /// given is read as any other argument.
     fn faq_axes(&mut self, node: &ExpressionNode) -> Option<Vec<String>> {
-        let (root, frame);
-        let node = if node.op == APPLY_OP {
-            let registry = self
-                .operators
-                .get_or_insert_with(|| OperatorRegistry::from_json(self.registry.iter()));
-            (root, frame) = registry.denoted_root(node, &Frame::root())?;
-            let Expr::Operator(root) = &root else {
+        if node.op == APPLY_OP {
+            let t = self.template(node.name.as_deref()?)?;
+            let Expr::Operator(body) = &t.1 else {
                 return None;
             };
-            root.as_ref()
-        } else {
-            frame = Frame::root();
-            node
-        };
+            let axes = self.faq_axes(body)?;
+            return Some(axes.iter().map(|a| axis_at_call(node, a)).collect());
+        }
         if !crate::faq::is_faq_op(&node.op) || is_reduction(node) {
             return None;
         }
-        crate::structural::producer_index_sets(node)?
-            .into_iter()
-            .map(|axis| match frame.leaf(&axis).0 {
-                Expr::Variable(name) => Some(name),
-                _ => None,
-            })
-            .collect()
+        crate::structural::producer_index_sets(node)
+    }
+
+    /// What `name`'s body reads in value positions ([`BodyReads`]), through the
+    /// references it makes (memoized per definition).
+    fn body_reads(&mut self, name: &str) -> Rc<BodyReads> {
+        if let Some(hit) = self.body_reads.get(name) {
+            return Rc::clone(hit);
+        }
+        let mut out = BodyReads::new();
+        if let Some(t) = self.template(name) {
+            walk(
+                self,
+                &t.1,
+                &BTreeSet::new(),
+                Position::INSIDE,
+                &mut HashSet::new(),
+                &mut |operand, applied| {
+                    out.insert((operand, applied));
+                },
+            );
+        }
+        let out = Rc::new(out);
+        self.body_reads.insert(name.to_string(), Rc::clone(&out));
+        out
     }
 
     /// The index sets of every `faq` over named index sets that `name`'s body
@@ -690,8 +714,8 @@ impl<'r> EwContext<'r> {
     /// it `<name>.cellwise<k>` once every lift is done.
     ///
     /// With `at_axes`, a body that computes arrays ([`Self::body_axes`]) has
-    /// each read at the cell too: a fresh `a_at` per axis `a` is the cell's
-    /// position along it, and each array is gathered at the positions of its
+    /// each read at the cell too: a fresh `a_at` per axis `a`, in name order, is
+    /// the cell's position along it, and each array is gathered at the positions of its
     /// own axes, so arrays in different orders align by name (§4.3.4).
     ///
     /// With `rank` above 0 it also gets the cell's position along that many
@@ -727,10 +751,15 @@ impl<'r> EwContext<'r> {
             m.names.insert(x.clone(), fresh(x, "_cell"));
         }
         if at_axes {
-            for a in self.body_axes(name, true).iter().flatten() {
-                if !m.axes.contains_key(a) {
-                    m.axes.insert(a.clone(), fresh(a, "_at"));
-                }
+            let axes: BTreeSet<String> = self
+                .body_axes(name, true)
+                .iter()
+                .flatten()
+                .cloned()
+                .collect();
+            for a in axes {
+                let at = fresh(&a, "_at");
+                m.axes.insert(a, at);
             }
         }
         m.positions = (1..=rank).map(|d| fresh(&format!("p{d}"), "_at")).collect();
@@ -763,7 +792,6 @@ impl<'r> EwContext<'r> {
         }
         if !self.registry.contains_key(&vn) {
             self.registry.insert(vn.clone(), decl);
-            self.operators = None;
         }
         let res = (vn, Rc::new(m));
         self.cellwise.insert(key, res.clone());
@@ -925,6 +953,7 @@ struct ClassifyAcc {
     free: BTreeSet<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum ValueOperand {
     Variable(String),
     /// A FAQ in a value position supplies its output axes as a whole.
@@ -950,61 +979,40 @@ type WalkSeen = HashSet<(usize, Position, Vec<String>)>;
 struct Position {
     /// Inside an application.
     inside: bool,
-    /// How many written-out calls the walk is in the definition's own text of,
-    /// rather than in an argument. A definition reads whole every array it
-    /// computes, so one makes no application elementwise (esm-spec §9.6.11).
-    own: usize,
+    /// Inside a binding of one: a definition reads whole an array its own body
+    /// computes, but is applied per element to an array it is given (esm-spec
+    /// §9.6.11).
+    argument: bool,
 }
 
 impl Position {
     const INSIDE: Position = Position {
         inside: true,
-        own: 0,
+        argument: false,
+    };
+    const ARGUMENT: Position = Position {
+        inside: true,
+        argument: true,
     };
 
-    /// A binding or a value position in the application this stands in.
-    fn applied(self) -> Position {
-        Position {
-            inside: true,
-            ..self
-        }
-    }
-
-    /// At `node`, before the expansion it may be the root of: an argument
-    /// belongs to the text around the written-out calls it was passed to.
     fn at(self, node: &ExpressionNode) -> Position {
         Position {
-            own: self
-                .own
-                .saturating_sub(node.template_argument.unwrap_or_default()),
-            ..self
-        }
-    }
-
-    /// In the expansion `node` is the root of, if it is one.
-    fn within(self, node: &ExpressionNode) -> Position {
-        match node.template_origin {
-            Some(_) => Position {
-                inside: true,
-                own: self.own + 1,
-            },
-            None => self,
+            inside: self.inside || node.template_origin.is_some(),
+            argument: self.argument || node.template_argument.is_some(),
         }
     }
 }
 
-/// Give `f` every array read whole in a value position of `expr` (esm-spec
-/// §9.6.11), and whether the read is inside a reference: a binding read in a
-/// value position of its definition's body, or a name the body reads free there.
-/// Whether a variable is an array is the caller's to decide. Outside a
-/// reference those are the operands of elementwise operators, the positions
-/// the per-cell reading commutes with. Inside one they are also the body and
-/// filter of a reduction `faq` and the subscripts of an `index`, where a
-/// definition reads its scalar-role parameters: a reference is read through
-/// its bindings, each where its parameter's role puts it, never expanded. The
-/// root of an expansion ([`ExpressionNode::template_origin`]) is inside too,
-/// except that an array the definition computes itself, which a reference does
-/// not show, is given as not inside.
+/// Give `f` every array read in a value position of `expr` (esm-spec §9.6.11),
+/// and whether it makes an application elementwise: a name read inside one, and
+/// an array-valued `faq` a reference is given. Whether a variable is an array is
+/// the caller's to decide. Outside a reference the value positions are the
+/// operands of elementwise operators, the positions the per-cell reading
+/// commutes with. Inside one they are also the body and filter of a reduction
+/// `faq` and the subscripts of an `index`, where a definition reads its
+/// scalar-role parameters: a reference is read through its body's reads
+/// ([`EwContext::body_reads`]), a parameter where it is bound, never expanded.
+/// The root of an expansion ([`ExpressionNode::template_origin`]) is inside too.
 /// A name a reduction binds as a loop symbol is not a read. An `index` base
 /// and every operand an op consumes whole are array positions, not visited.
 /// Each node is visited once per `(bound, at)`.
@@ -1030,36 +1038,34 @@ fn walk(
         return;
     }
     let at = at.at(node);
-    if let Some(axes) = ctx.faq_axes(node) {
-        f(ValueOperand::NamedAxes(axes), at.inside && at.own == 0);
-        return;
-    }
-    let at = at.within(node);
     let inside = at.inside;
     if node.op == APPLY_OP {
-        let Some(r) = ctx.roles(node.name.as_deref()) else {
+        let Some(name) = node.name.as_deref() else {
             return;
         };
-        if let Some(b) = &node.bindings {
-            let mut keys: Vec<&String> = b.keys().collect();
-            keys.sort();
-            for k in keys {
-                if matches!(r.of(k), Role::Value | Role::Mixed) {
-                    walk(ctx, &b[k], bound, at.applied(), seen, f);
+        for (operand, applied) in ctx.body_reads(name).iter() {
+            match operand {
+                ValueOperand::Variable(n) => match node.bindings.as_ref().and_then(|b| b.get(n)) {
+                    Some(v) => walk(ctx, v, bound, Position::ARGUMENT, seen, f),
+                    None if !bound.contains(n) => f(operand.clone(), true),
+                    None => {}
+                },
+                ValueOperand::NamedAxes(axes) => {
+                    let axes = axes.iter().map(|a| axis_at_call(node, a)).collect();
+                    f(ValueOperand::NamedAxes(axes), *applied || at.argument);
                 }
             }
         }
-        for n in &r.free_value {
-            if !bound.contains(n) {
-                f(ValueOperand::Variable(n.clone()), true);
-            }
-        }
+        return;
+    }
+    if let Some(axes) = ctx.faq_axes(node) {
+        f(ValueOperand::NamedAxes(axes), at.argument);
         return;
     }
     match node.op.as_str() {
         "index" if inside => {
             for a in node.args.iter().skip(1) {
-                walk(ctx, a, bound, at.applied(), seen, f);
+                walk(ctx, a, bound, at, seen, f);
             }
         }
         "index" | "const" | "reshape" => {}
@@ -1109,10 +1115,10 @@ fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(ValueOperand, bool)> {
     out
 }
 
-/// The operator of an anonymous array (a `const` array literal, a `reshape`
-/// result) that `e` binds, itself or in a definition it references, to a
-/// parameter read as a value. With `argument`, `e` is such a binding, and an
-/// anonymous array on its value path counts too, also one a definition computes.
+/// The operator of an anonymous array ([`is_anonymous_array`]) that `e` binds,
+/// itself or in a definition it references, to a parameter read as a value. With
+/// `argument`, `e` is such a binding, and an anonymous array on its value path
+/// counts too, also one a definition computes.
 /// `applied` where `e` is in a definition's body or a binding, whose value
 /// positions are those [`walk`] visits `inside`. Each body is read once.
 fn anonymous_argument(
@@ -1170,8 +1176,8 @@ fn anonymous_argument(
 
 /// `array_shape_mismatch` when a reference in `rhs` reads an anonymous array
 /// in a value position: it has no index sets, so nothing says which element
-/// each cell reads (esm-spec §9.6.11). A literal of the definition's own body
-/// is not an argument.
+/// each cell reads (esm-spec §9.6.11). An anonymous array of the definition's own
+/// body is not an argument.
 fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> Result<(), String> {
     let found = anonymous_argument(ctx, rhs, false, false, &mut HashSet::new());
     let Some(op) = found else {
@@ -1181,11 +1187,19 @@ fn refuse_anonymous_arrays(ctx: &mut EwContext<'_>, rhs: &Expr, lhs: &Expr) -> R
         Expr::Variable(n) => n.clone(),
         other => other.to_string(),
     };
+    let (array, instead) = match op.as_str() {
+        "faq" => (
+            "a `faq` with an output index over an inline interval or a singleton axis",
+            "; range each output index of the `faq` over a declared index set \
+             ({\"from\": <index set>})",
+        ),
+        op => (&*format!("a `{op}` node"), ""),
+    };
     Err(format!(
         "array_shape_mismatch: '{lhs}': a template application reads an anonymous array \
-         (a `{op}` node) where its body reads a scalar; an array argument of an elementwise \
+         ({array}) where its body reads a scalar; an array argument of an elementwise \
          application must be declared over index sets, so each cell knows which element it \
-         reads (esm-spec §9.6.11)"
+         reads (esm-spec §9.6.11){instead}"
     ))
 }
 
@@ -1279,9 +1293,9 @@ pub(crate) struct LiftPlan {
 /// declared without a `shape` has no one shape (its definition reads itself
 /// through a cycle of definitions, or another equation also defines it), when
 /// the index sets a right-hand side is lifted over name one index set twice,
-/// and when a reference of any equation reads an anonymous array (a `const`
-/// array literal, a `reshape` result) in a value position, which has no index
-/// sets to align by.
+/// and when a reference of any equation reads an anonymous array
+/// ([`is_anonymous_array`]) in a value position, which has no index sets to
+/// align by.
 fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftPlan, String> {
     let mut shapes: HashMap<String, Vec<String>> = model
         .variables
@@ -1594,8 +1608,8 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         Ok(Expr::operator(out))
     }
 
-    /// Whether `v`, read at a call site in a value position, reads a shaped
-    /// name in a value position.
+    /// Whether `v`, read at a call site in a value position, reads an array in
+    /// one.
     fn reads_shaped(&mut self, v: &Expr, bound: &BTreeSet<String>) -> bool {
         let mut found = false;
         let shapes = self.shapes;
@@ -1612,18 +1626,9 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         found
     }
 
-    /// Whether `v` computes an array this lift reads at the cell.
-    fn computes(&mut self, v: &Expr) -> bool {
-        let mut spans = Spans::new();
-        if self.ctx.reads_computed {
-            self.ctx.computed_axes(v, &mut spans, false);
-        }
-        !spans.is_empty()
-    }
-
     /// The reference `expr` read at the cell: each binding by its
-    /// parameter's role, a mixed parameter bound to an array and a shaped
-    /// free name through the cellwise variant.
+    /// parameter's role; a mixed parameter bound to an array, a shaped free name
+    /// and the arrays the body computes through the cellwise variant.
     fn reference(
         &mut self,
         expr: &Expr,
@@ -1651,7 +1656,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     let c = self.at_cell(v, bound, true)?;
                     nb.insert(k.clone(), c);
                 }
-                Role::Mixed if self.reads_shaped(v, bound) || self.computes(v) => {
+                Role::Mixed if self.reads_shaped(v, bound) => {
                     nb.insert(k.clone(), v.clone());
                     split.push(k.clone());
                     let c = self.at_cell(v, bound, true)?;
@@ -1672,7 +1677,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         }
         let mut out = ExpressionNode::clone(node);
         let name = node.name.clone().unwrap_or_default();
-        let at_axes = self.ctx.reads_computed && !self.ctx.body_axes(&name, false).is_empty();
+        let at_axes = !self.ctx.body_axes(&name, false).is_empty();
         let extents = self.ctx.body_extents(&name);
         if !split.is_empty() || at_axes || !extents.is_empty() {
             self.fits(expr, &extents)?;
@@ -1885,7 +1890,6 @@ pub(crate) fn place_references_from(
         i64::try_from(extent).ok()
     };
     let mut ctx = EwContext::with_sizes(registry, &size);
-    ctx.reads_computed = true;
     for eq in &mut model.equations[first..] {
         let target = match &eq.lhs {
             Expr::Variable(name) => name.clone(),

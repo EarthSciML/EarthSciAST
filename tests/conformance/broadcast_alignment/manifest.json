@@ -842,6 +842,34 @@
       }
     },
     {
+      "id": "split_definition_many_interleaved",
+      "path": "fixtures/split_definition_many_interleaved.esm",
+      "model": "SplitDefinitionManyInterleaved",
+      "golden": "golden/split_definition_many_interleaved.json",
+      "tags": [
+        "split-definition",
+        "indexed-lhs",
+        "stepped-range",
+        "esm-spec-4.9.4"
+      ],
+      "note": "Authored here. State-free: three and four indexed definitions of one array over interleaved stepped ranges, with literal and computed values and a recurrence.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "reference_axes_permuted",
       "path": "fixtures/reference_axes_permuted.esm",
       "model": "ReferenceAxesPermuted",

@@ -203,6 +203,54 @@ fn a_missing_forcing_entry_faults_as_the_interpreter_does() {
     );
 }
 
+/// The one difference between XLA and the tape: XLA's forcings are checked as
+/// they are packed, before the program runs, so a missing one faults there
+/// although only a branch not taken reads it. The tape does not fault.
+#[cfg(feature = "xla")]
+#[test]
+fn xla_faults_on_a_missing_forcing_that_only_an_untaken_branch_reads() {
+    let n = 4usize;
+    let mut doc = forced_doc(n as i64);
+    let equations = &mut doc["models"]["M"]["equations"];
+    // `g = 2*bc`, so that only the branch `t > 1` reads `k`.
+    equations[0]["rhs"]["expr"]["args"][1] = json!(0.0);
+    let product = &mut equations[1]["rhs"]["expr"]["args"][0]["args"][0];
+    product["args"][1]["args"][2] = json!(1.0);
+    let compiled = compile(doc);
+    let buf = compiled.forcing_handle();
+    buf.borrow_mut().insert("M.bc".into(), bc_values(n, 1.0));
+    let params = HashMap::new();
+    let param_vec = compiled.debug_resolve_params(&params);
+    let state = state_of(n, 1);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), None)).0;
+    assert_eq!(opcount(&prog, "CheckForcing"), 1);
+    let mut scratch = scratch_with(&compiled, prog);
+    let rhs = crate::xla_runtime::CompiledRhs::compile(&compiled).unwrap();
+    let take = crate::simulate_array::take_const_array_oob;
+
+    take();
+    let dy = fast_dy(&compiled, &mut scratch, &state, 0.0, &param_vec);
+    assert_eq!(take(), None, "the tape does not take the branch");
+    assert!(dy.iter().all(|v| v.is_finite()), "{dy:?}");
+    let mut out = vec![0.0; state.len()];
+    for t in [0.0, 2.0] {
+        let err = rhs.eval_into(&state, &param_vec, t, &mut out).unwrap_err();
+        assert!(err.to_string().contains("M.k"), "{err}");
+    }
+    let err = rhs
+        .on_device(&state, &param_vec)
+        .err()
+        .expect("missing M.k");
+    assert!(err.to_string().contains("M.k"), "{err}");
+    assert_eq!(take(), None);
+
+    buf.borrow_mut()
+        .insert("M.k".into(), ArrayD::from_elem(IxDyn(&[]), 0.7));
+    rhs.eval_into(&state, &param_vec, 0.0, &mut out).unwrap();
+    rhs.on_device(&state, &param_vec).unwrap();
+    assert_eq!(take(), None, "every forcing is present");
+}
+
 #[test]
 fn a_forcing_entry_of_another_shape_faults() {
     let n = 4usize;

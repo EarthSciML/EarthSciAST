@@ -2,6 +2,175 @@
   "binding": "julia",
   "compiler": "native",
   "fixtures": {
+    "array_call_beside_application": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 2,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x2, loop loop x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.lev",
+              "M.x"
+            ],
+            "numeric": [
+              "M.q"
+            ]
+          },
+          "passes": {
+            "interning": 33,
+            "simplification": 1
+          },
+          "rules": [
+            "equation D(M.u)[_lp0=3]: affine",
+            "equation ic(M.u): setup_codegen",
+            "observed M.axes_by_name: output_compiled",
+            "observed M.axis_argument: output_compiled",
+            "observed M.before: output_compiled",
+            "observed M.beside: output_compiled",
+            "observed M.deeper: output_compiled",
+            "observed M.replicated: output_compiled",
+            "observed M.undeclared_out: output_compiled",
+            "observed M.written: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 9
+          }
+        },
+        "tests": [
+          "array_call_beside_application_t0"
+        ]
+      }
+    ],
+    "array_call_spread_over_grid": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 6,
+            "cg_call_fn": 4,
+            "cg_call_shared": 2,
+            "cg_shared_nest": 6,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 6
+          },
+          "kernels": {
+            "box of rank 1: const box x1": 2,
+            "box of rank 1: const box x1, loop loop x1": 2,
+            "box of rank 1: const box x1, loop loop x1, state affine x1": 1,
+            "box of rank 1: const box x2, loop loop x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "Mech.x"
+            ]
+          },
+          "passes": {
+            "interning": 19,
+            "simplification": 2
+          },
+          "rules": [
+            "equation D(Mech.argument)[_p0=3]: affine",
+            "equation D(Mech.beside)[_p0=3]: affine",
+            "equation D(Mech.called)[_p0=3]: affine",
+            "equation D(Mech.own)[_p0=3]: affine",
+            "equation D(Mech.same)[_p0=3]: affine",
+            "equation D(Mech.written_faq)[_p0=3]: affine",
+            "observed Tend.d_argument: output_compiled",
+            "observed Tend.d_beside: output_compiled",
+            "observed Tend.d_called: output_compiled",
+            "observed Tend.d_own: output_compiled",
+            "observed Tend.d_same: output_compiled",
+            "observed Tend.d_written_faq: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 6,
+            "n_classmerge_in": 6,
+            "n_obs_inlined": 6
+          }
+        },
+        "tests": [
+          "array_call_spread_over_grid_t0"
+        ]
+      }
+    ],
+    "array_faq_argument": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 3,
+            "cg_call_fn": 2,
+            "cg_shared_nest": 3,
+            "cg_split_by_value": 3,
+            "codegen_kernel": 3,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.lev",
+              "M.x",
+              "Source.x"
+            ],
+            "numeric": [
+              "M.q"
+            ]
+          },
+          "passes": {
+            "interning": 62
+          },
+          "rules": [
+            "equation D(Fed.y)[_mo0=3]: affine",
+            "equation D(M.u)[_lp0=3]: affine",
+            "equation D(Source.f)[_mo0=3]: affine",
+            "equation Fed.z: scalar_codegen",
+            "equation ic(M.u): setup_codegen",
+            "observed M.a: output_compiled",
+            "observed M.beside_name: output_compiled",
+            "observed M.beside_scalar: output_compiled",
+            "observed M.direct: output_compiled",
+            "observed M.from_body: output_compiled",
+            "observed M.from_call: output_compiled",
+            "observed M.in_argument: output_compiled",
+            "observed M.named: output_compiled",
+            "observed M.read_whole_too: output_compiled",
+            "observed M.reduced: output_compiled",
+            "observed M.same: output_compiled",
+            "observed M.same_from_call: output_compiled",
+            "observed M.subscript: output_compiled",
+            "observed M.two_sets: output_compiled",
+            "observed M.two_sets_undeclared_out: output_compiled",
+            "observed M.undeclared_out: output_compiled",
+            "observed M.written: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 6,
+            "n_mat_array_obs": 2,
+            "n_mat_const_levels": 2,
+            "n_mat_levels": 2,
+            "n_obs_inlined": 19,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "array_faq_argument_t0"
+        ]
+      }
+    ],
     "bilin_2d_grid": [
       {
         "lowering": {
@@ -135,6 +304,52 @@
         },
         "tests": [
           "template_array_args_bilin_x_array_t0"
+        ]
+      }
+    ],
+    "interval_faq_beside_application": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 2,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 2,
+            "geo_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.x"
+            ]
+          },
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "equation D(M.next_to)[_mo0=3]: affine",
+            "equation D(M.s)[_lp0=3]: affine",
+            "observed M.alone: output_compiled",
+            "observed M.next_to: output_compiled",
+            "observed M.own: output_compiled",
+            "observed M.unread: output_compiled_once"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 3,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "interval_faq_beside_application_t0"
         ]
       }
     ],
@@ -371,6 +586,118 @@
         ]
       }
     ],
+    "own_array_beside_parameter": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x2, loop loop x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.lev",
+              "M.x"
+            ],
+            "numeric": [
+              "M.q"
+            ]
+          },
+          "passes": {
+            "interning": 24
+          },
+          "rules": [
+            "equation D(M.u)[_lp0=3]: affine",
+            "equation ic(M.u): setup_codegen",
+            "observed M.beside_array: output_compiled",
+            "observed M.free_names: output_compiled",
+            "observed M.nested: output_compiled",
+            "observed M.not_elementwise: output_compiled",
+            "observed M.one: output_compiled",
+            "observed M.other_order: output_compiled",
+            "observed M.two_sets: output_compiled",
+            "observed M.two_sets_undeclared_out: output_compiled",
+            "observed M.undeclared_out: output_compiled",
+            "observed M.written: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 12
+          }
+        },
+        "tests": [
+          "own_array_beside_parameter_t0"
+        ]
+      }
+    ],
+    "parameter_named_as_loop": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "affine_reduce": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "listed cells": 1
+          },
+          "parameters": {
+            "structural": [
+              "M.c",
+              "M.d"
+            ]
+          },
+          "passes": {
+            "class_merge": 2,
+            "interning": 16,
+            "simplification": 1
+          },
+          "rules": [
+            "equation D(M.started) (hoisted reduction)[_mo0=1]: affine",
+            "equation D(M.started)[_lp0=4]: affine",
+            "equation D(M.u)[_lp0=4]: affine",
+            "equation D(M.w)[_lp0=4]: affine",
+            "equation M.k: scalar_codegen",
+            "equation ic(M.started): setup_codegen",
+            "equation ic(M.u): setup_codegen",
+            "equation ic(M.w): setup_codegen",
+            "observed M.array_argument: output_compiled",
+            "observed M.array_in_loop_around: output_compiled",
+            "observed M.computed_argument: output_compiled",
+            "observed M.in_filter: output_compiled",
+            "observed M.loop_around: output_compiled",
+            "observed M.nested: output_compiled",
+            "observed M.offset_reads: output_compiled",
+            "observed M.own_loop_symbol: output_compiled",
+            "observed M.scalar_argument: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 3,
+            "n_mat_array_cells": 1,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values_by_hand"
+        ]
+      }
+    ],
     "searchsorted_array": [
       {
         "lowering": {
@@ -411,6 +738,73 @@
         },
         "tests": [
           "template_array_args_searchsorted_array_t0"
+        ]
+      }
+    ],
+    "union_axis_order": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 2,
+            "cg_call_fn": 4,
+            "cg_call_shared": 1,
+            "cg_shared_nest": 2,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 2,
+            "geo_kernel": 4,
+            "share_subtrees": 3
+          },
+          "kernels": {
+            "box of rank 2: const box x2, state affine x1": 2
+          },
+          "parameters": {
+            "const_folded": [
+              "M.c",
+              "M.e",
+              "M.x",
+              "Spread.c",
+              "Spread.x",
+              "SpreadSquare.e",
+              "SpreadSquare.x"
+            ]
+          },
+          "passes": {
+            "interning": 38
+          },
+          "rules": [
+            "equation D(Spread.spread)[_p0=2,_p1=3]: affine",
+            "equation D(SpreadSquare.spread_square)[_p0=3,_p1=3]: affine",
+            "observed M.beside_out: output_compiled",
+            "observed M.beside_square_out: output_compiled",
+            "observed M.first_second_out: output_compiled",
+            "observed M.first_second_square_out: output_compiled",
+            "observed M.free_name_last_out: output_compiled",
+            "observed M.free_name_last_square_out: output_compiled",
+            "observed M.in_a_reduction_out: output_compiled_once",
+            "observed M.in_a_reduction_square_out: output_compiled_once",
+            "observed M.inside_an_argument_out: output_compiled",
+            "observed M.inside_an_argument_square_out: output_compiled",
+            "observed M.nested_out: output_compiled",
+            "observed M.nested_square_out: output_compiled",
+            "observed M.own_array_first_out: output_compiled",
+            "observed M.own_array_first_square_out: output_compiled",
+            "observed M.plain_out: output_compiled",
+            "observed M.plain_square_out: output_compiled",
+            "observed M.read_again_out: output_compiled",
+            "observed M.read_again_square_out: output_compiled",
+            "observed M.second_first_out: output_compiled",
+            "observed M.second_first_square_out: output_compiled",
+            "observed M.two_arrays_out: output_compiled",
+            "observed M.two_arrays_square_out: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 2,
+            "n_classmerge_in": 2,
+            "n_obs_inlined": 40
+          }
+        },
+        "tests": [
+          "union_axis_order_t0"
         ]
       }
     ],

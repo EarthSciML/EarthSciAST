@@ -77,8 +77,10 @@ from .esm_types import (
     is_named_transform,
 )
 from .expr_walk import (
+    faq_axes,
     fresh_loops,
     index_arg_loop,
+    is_reduction,
     iter_children,
     iter_free_names,
     lift_loops,
@@ -99,6 +101,14 @@ from .json_walk import pointer_token
 from .reactions import derive_odes
 from .shape_cover import is_data_fed
 from .sharing import sharing_is_on
+from .mount_lift import MountLiftError
+from .placeholder_axes import (
+    StateFrame,
+    declared_axes,
+    inferred_shapes,
+    loop_axes,
+    placeholder_rank,
+)
 from .region_cover import Box, lhs_region, same_cells, with_own_loops
 from .structural_checks import (
     declared_scoped_members,
@@ -249,6 +259,60 @@ class OperatorComposeUnresolvedTranslateError(FlattenError):
     code = "unresolved_scoped_ref"
 
 
+class PlaceholderScopeNameTakenError(FlattenError):
+    """An operator model has both an unknown that depends on ``_var`` and a
+    subsystem whose key is the first segment of a matched state's name, so a path
+    below that key could mean the subsystem or an instance scope (esm-spec §6.4,
+    "Intermediate equations", point 3)."""
+
+    code = "placeholder_scope_name_taken"
+
+
+class PlaceholderAxisMissingError(FlattenError):
+    """A state an operator model is composed onto lacks an index set that the
+    model's ``placeholder`` declares (esm-spec §6.4, "Axes of `_var`")."""
+
+    code = "placeholder_axis_missing"
+
+    def __init__(self, operator: str, state: str, shape: Iterable[str], missing: str) -> None:
+        super().__init__(
+            f"[{self.code}] the operator model {operator!r} declares `_var` over the index set "
+            f"{missing!r}, which the state {state!r} of shape {list(shape)} does not have "
+            f"(esm-spec §6.4)."
+        )
+
+
+class PlaceholderLiftError(FlattenError):
+    """An equation of an operator model cannot be read per cell of the axes it
+    does not use (esm-spec §6.4, "Axes of `_var`"; §4.7)."""
+
+    code = "lift_over_unsupported"
+
+
+class PlaceholderInstanceAmbiguousError(FlattenError):
+    """A reference gives the authored name of an intermediate of an operator model
+    that has several instances (esm-spec §6.4, point 5). The message lists them."""
+
+    code = "placeholder_instance_ambiguous"
+
+    def __init__(self, name: str, instances: Iterable[str], where: str) -> None:
+        self.name = name
+        self.instances = list(instances)
+        super().__init__(
+            f"[{self.code}] {where} reads {name!r}, an intermediate of an operator model "
+            f"that has one instance per matched state (esm-spec §6.4). Name one of them: "
+            f"{', '.join(self.instances)}."
+        )
+
+
+class PlaceholderUnknownNotRepeatedError(FlattenError):
+    """An operator model composed onto several states has an unknown that depends
+    on ``_var`` and is no observed, or an event or update handler that reads or
+    sets an intermediate with several instances (esm-spec §6.4, point 7)."""
+
+    code = "placeholder_unknown_not_repeated"
+
+
 class VariableMapUnresolvedEndpointError(FlattenError):
     """A ``variable_map`` endpoint names nothing the flattened system carries.
 
@@ -370,6 +434,10 @@ class UnresolvedScopedRefError(FlattenError):
     top level, so flattening it would leave a dangling name. ``load`` refuses
     such a document; this covers an :class:`EsmFile` assembled in memory, under
     the same code and the equation side's pointer.
+
+    Also raised, wherever the reference stands, for a name in an instance scope
+    of an operator model that is no instance (esm-spec §6.4, "Intermediate
+    equations", point 5).
     """
 
     code = "unresolved_scoped_ref"
@@ -1053,6 +1121,16 @@ class FlattenMetadata:
     # `_refuse_reserved_lifting`); carried here so a build from a flattened
     # system refuses it too. Not part of the interchange form.
     reserved_liftings: list[tuple[str, str, str]] = field(default_factory=list)
+    # Each intermediate of an operator model that depends on ``_var``, by its
+    # authored flattened name, with its instances in the order of the matched
+    # states (esm-spec §6.4). An intermediate with ONE instance is also in
+    # ``merged_variable_renames``: there the authored name names the instance.
+    # Not part of the interchange form.
+    placeholder_instances: dict[str, list[str]] = field(default_factory=dict)
+    # Each scalar state that an operator model with a declared ``_var`` is
+    # composed onto, as ``(operator, state, declared index sets)``: the grid it
+    # is lifted onto must have them (esm-spec §6.4). Not part of the interchange form.
+    placeholder_scalar_states: list[tuple[str, str, list[str]]] = field(default_factory=list)
 
 
 #: The ``lifting`` kinds esm-spec §10.5 reserves: no binding evaluates their
@@ -1765,30 +1843,37 @@ def _namespace_variable_update(
 ) -> Any:
     """Namespace the expression-bearing slots of a variable's ``update`` rules.
 
-    Only ``when`` (the ``condition`` / ``crossing`` trigger) and ``expression``
-    (the value form) name variables. ``source``, ``hook``, ``from`` and
-    ``handler`` name a data source, a remesh hook, a source binding or a
-    registered function — different namespaces, left alone. Returns ``update``
-    itself when nothing changed, so a document with no update rules allocates
-    nothing. Mirrors Julia ``namespacing.jl::_namespace_variable_update``.
+    The conversion's file variable denotes the incoming data.
     """
+
+    def ns(expr: Expr, bound: frozenset[str]) -> Expr:
+        return _namespace_expr(expr, prefix, leave_alone, subsystem_keys, locals_, bound)
+
+    return _map_update_expressions(update, ns)
+
+
+def _map_update_expressions(update: Any, transform: Callable[[Expr, frozenset[str]], Expr]):
+    """Map component references in triggers, values and source conversions."""
     if update is None:
         return update
     rules = update if isinstance(update, list) else [update]
-
-    def ns(expr: Expr) -> Expr:
-        return _namespace_expr(expr, prefix, leave_alone, subsystem_keys, locals_)
-
+    empty: frozenset[str] = frozenset()
     out = []
     changed = False
     for rule in rules:
         when = getattr(rule, "when", None)
         expression = getattr(rule, "expression", None)
-        new_when = ns(when) if when is not None else None
-        new_expression = ns(expression) if expression is not None else None
-        if new_when is not when or new_expression is not expression:
+        source = getattr(rule, "from_source", None)
+        new_when = transform(when, empty) if when is not None else None
+        new_expression = transform(expression, empty) if expression is not None else None
+        new_source = source
+        if source is not None and source.unit_conversion is not None:
+            conversion = transform(source.unit_conversion, frozenset({source.file_variable}))
+            if conversion is not source.unit_conversion:
+                new_source = replace(source, unit_conversion=conversion)
+        if new_when is not when or new_expression is not expression or new_source is not source:
             changed = True
-            rule = replace(rule, when=new_when, expression=new_expression)
+            rule = replace(rule, when=new_when, expression=new_expression, from_source=new_source)
         out.append(rule)
     if not changed:
         return update
@@ -2584,6 +2669,7 @@ def _apply_operator_compose(
     entry: OperatorComposeCoupling,
     renames: dict[str, str] | None = None,
     index_sets: dict[str, Any] | None = None,
+    instances: Container[str] = frozenset(),
 ) -> dict[str, str]:
     """Merge B's equations into A by matching dependent variables.
 
@@ -2609,6 +2695,10 @@ def _apply_operator_compose(
     far; this entry's ``translate`` endpoints are resolved through it, and the
     renames this entry itself makes are RETURNED so the caller can extend it
     (issue #230).
+
+    ``instances`` names the instances of operator models' intermediates. They
+    take no part in the matching, on either side, and are not counted (esm-spec
+    §6.4, point 6).
     """
     if not entry.systems or len(entry.systems) < 2:
         return {}
@@ -2625,7 +2715,7 @@ def _apply_operator_compose(
     a_index: dict[str, list[int]] = {}
     for i, eq in enumerate(a.equations):
         dep = _lhs_dependent_var(eq.lhs)
-        if dep is not None:
+        if dep is not None and dep not in instances:
             a_index.setdefault(dep, []).append(i)
 
     # Only narrow the search when every A side has a known box. Whole
@@ -2665,7 +2755,7 @@ def _apply_operator_compose(
 
     for b_eq in b.equations:
         b_dep = _lhs_dependent_var(b_eq.lhs)
-        if b_dep is None:
+        if b_dep is None or b_dep in instances:
             surviving_b.append(b_eq)
             continue
         authored += 1
@@ -3125,32 +3215,17 @@ def _retarget_merged_names(
 
 
 def _rename_variable_updates(var: FlattenedVariable, renames: dict[str, str]):
-    """A variable's ``update`` rules, off the names a merge deleted.
-
-    Only the two EXPRESSION slots of :class:`~.esm_types.ParameterUpdate` can
-    name a variable: ``when`` (the ``condition`` / ``crossing`` trigger) and
-    ``expression`` (the value form). ``source``, ``hook``, ``from_source`` and
-    ``handler`` name a data source, a remesh hook or a registered function, none
-    of which lives in the variable namespace. Returns ``var`` itself when
-    nothing changed, so the common path allocates nothing.
-    """
+    """A variable's ``update`` rules, off the names a merge deleted."""
     if not renames or var.update is None:
         return var
-    rules = var.update if isinstance(var.update, list) else [var.update]
-    out = []
-    changed = False
-    for rule in rules:
-        when = getattr(rule, "when", None)
-        expression = getattr(rule, "expression", None)
-        new_when = rename_names(when, renames) if when is not None else None
-        new_expression = rename_names(expression, renames) if expression is not None else None
-        if new_when is not when or new_expression is not expression:
-            changed = True
-            rule = replace(rule, when=new_when, expression=new_expression)
-        out.append(rule)
-    if not changed:
-        return var
-    return replace(var, update=out if isinstance(var.update, list) else out[0])
+
+    def rename(expr: Expr, bound: frozenset[str]) -> Expr:
+        if any(name in renames for name in bound):
+            return rename_names(expr, {k: v for k, v in renames.items() if k not in bound})
+        return rename_names(expr, renames)
+
+    update = _map_update_expressions(var.update, rename)
+    return var if update is var.update else replace(var, update=update)
 
 
 def _add_exprs(left: Expr, right: Expr) -> Expr:
@@ -3737,9 +3812,12 @@ def _check_variable_map_endpoints(
     esm_file: EsmFile,
     components: OrderedDict[str, _ComponentSystem],
     coupling_entries: list[CouplingEntry],
+    in_instance_scope: Callable[[str], bool],
 ) -> None:
     """Preflight: every ``variable_map`` endpoint must name a state, parameter
-    or observed the collected system carries, under its FULL dot path.
+    or observed the collected system carries, under its FULL dot path. One
+    ``in_instance_scope`` can be read only after the ``operator_compose`` entries
+    made the instances (:func:`_check_instance_references`).
 
     This is the resolution half of the entry, and until it existed both halves
     failed silently: :func:`_apply_variable_map` substitutes ``to`` -> ``from``
@@ -3764,16 +3842,22 @@ def _check_variable_map_endpoints(
         if not isinstance(entry, VariableMapCoupling):
             continue
         for side, endpoint in (("from", entry.from_var), ("to", entry.to_var)):
-            if not endpoint or endpoint in declared:
+            if not endpoint or endpoint in declared or in_instance_scope(endpoint):
                 continue
-            raise VariableMapUnresolvedEndpointError(
-                f"variable_map({entry.from_var} -> {entry.to_var}): the "
-                f"'{side}' endpoint '{endpoint}' resolves to no variable, "
-                f"parameter or observed in the flattened system (esm-spec "
-                f"§4.6, §10.4). A scoped reference walks EVERY dot-separated "
-                f"segment, so a subsystem endpoint is spelled "
-                f"'<Model>.<Subsystem>.<name>'."
-            )
+            raise _unresolved_endpoint(entry, side, endpoint)
+
+
+def _unresolved_endpoint(
+    entry: VariableMapCoupling, side: str, endpoint: str
+) -> VariableMapUnresolvedEndpointError:
+    return VariableMapUnresolvedEndpointError(
+        f"variable_map({entry.from_var} -> {entry.to_var}): the "
+        f"'{side}' endpoint '{endpoint}' resolves to no variable, "
+        f"parameter or observed in the flattened system (esm-spec "
+        f"§4.6, §10.4). A scoped reference walks EVERY dot-separated "
+        f"segment, so a subsystem endpoint is spelled "
+        f"'<Model>.<Subsystem>.<name>'."
+    )
 
 
 def _apply_couplings(
@@ -3794,7 +3878,9 @@ def _apply_couplings(
     # Endpoint preflight, against the PRE-coupling tables: an `operator_compose`
     # `translate` merge (§10.2) legitimately consumes one of two spellings of a
     # quantity, so checking after it ran would flag a well-formed endpoint.
-    _check_variable_map_endpoints(esm_file, components, coupling_entries)
+    operators = _OperatorModels(esm_file, components, coupling_entries)
+    in_instance_scope = _instance_scope_test(esm_file, components, operators.dependent)
+    _check_variable_map_endpoints(esm_file, components, coupling_entries, in_instance_scope)
 
     operator_compose_entries: list[OperatorComposeCoupling] = []
     # `couple` and `variable_map` entries keep their position in the expanded
@@ -3822,16 +3908,65 @@ def _apply_couplings(
     # a merged-away spelling resolves to the survivor instead of dangling.
     merged_renames: dict[str, str] = {}
 
+    # An edge from one operator model's intermediate into a parameter of another
+    # composed onto the same system is read per state, like a read by name
+    # (esm-spec §6.4), so it is applied before there are instances.
+    independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
+    shapeless = _data_fed_without_shape(esm_file)
+    replaced: dict[str, tuple[str, Expr]] = {}
+    while pending := [(i, vm) for i, vm in var_map_entries if operators.joins(vm)]:
+        for index, vm in pending:
+            _apply_variable_map(components, vm, index, shapeless, replaced, independent)
+            b = components[vm.to_var.split(".", 1)[0]]
+            b.observed = b.in_declaration_order(b.observed)
+        var_map_entries = [item for item in var_map_entries if item not in pending]
+        operators.find_dependent()
+    dependent = operators.dependent
+
+    # The instances of operator models' intermediates (esm-spec §6.4). Neither
+    # they nor the authored unknowns they replace are matched, by any entry.
+    instances = metadata.placeholder_instances
+    unmatched = {n for names in dependent.values() for n in names if not _is_single(components, n)}
     for oc in operator_compose_entries:
-        _expand_operator_compose_placeholders(components, oc)
-        _compose_renames(
-            merged_renames,
-            _apply_operator_compose(components, oc, merged_renames, esm_file.index_sets),
+        _refuse_translated_unknown(oc, chain.from_iterable(dependent.values()))
+    expanded: set[str] = set()
+    for oc in operator_compose_entries:
+        made = _expand_operator_compose_placeholders(operators, metadata, oc, expanded)
+        instances.update(made)
+        unmatched.update(chain.from_iterable(made.values()))
+        merged = _apply_operator_compose(
+            components, oc, merged_renames, esm_file.index_sets, unmatched
         )
+        _compose_renames(merged_renames, merged)
+        moved = _rename_instance_scopes(operators, instances, merged)
+        unmatched.update(moved.values())
+        _compose_renames(merged_renames, moved)
+    # What no entry found a state for exists zero times. It goes only now: until
+    # here it takes part in the matching, whose report names `_var`, and a later
+    # entry may still find it a state.
+    for oc in operator_compose_entries:
+        if (pair := _composed_pair(components, oc)) is not None and pair[1].name not in expanded:
+            expanded.add(pair[1].name)
+            instances.update(_expand_onto_states(operators, metadata, *pair, []))
+    # The authored name names the instance when there is exactly one.
+    only = {name: names[0] for name, names in instances.items() if len(names) == 1}
+    _rename_instances(components, only)
+    _compose_renames(merged_renames, only)
 
     metadata.merged_variable_renames.update(merged_renames)
+    applied = {id(vm) for vm in coupling_entries if isinstance(vm, VariableMapCoupling)}
+    applied -= {id(vm) for _, vm in var_map_entries}
+    in_instance_scope = _instance_scope_test(esm_file, components, dependent)
+    _check_instance_references(
+        esm_file,
+        components,
+        coupling_entries,
+        applied,
+        instances,
+        merged_renames,
+        in_instance_scope,
+    )
 
-    independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
     promoted_components: set[str] = set()
     for index, cp in couple_entries:
         _apply_couple(
@@ -3847,8 +3982,6 @@ def _apply_couplings(
         comp = components[name]
         comp.observed = comp.in_declaration_order(comp.observed)
 
-    shapeless = _data_fed_without_shape(esm_file)
-    replaced: dict[str, tuple[str, Expr]] = {}
     for index, vm in var_map_entries:
         resolved = _retarget_pending_entry(vm, merged_renames)
         _apply_variable_map(components, resolved, index, shapeless, replaced, independent)
@@ -3943,8 +4076,18 @@ def _assemble_system(
 
 def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
     """Collect events from components and their resolved subsystems in order."""
+    # An instance is addressed by its full name, or by the authored one (esm-spec
+    # §6.4), never by the last segment that all instances share.
+    made = flat.metadata.placeholder_instances
+    several = _several_instances(made)
+    in_instance_scope = _instance_scope_test(
+        esm_file, flat.metadata.source_systems, {name.split(".", 1)[0] for name in made}
+    )
+    instance_names = set(chain.from_iterable(flat.metadata.placeholder_instances.values()))
     var_to_namespaced: dict[str, str] = {}
     for name in list(flat.state_variables) + list(flat.parameters):
+        if name in instance_names:
+            continue
         bare = name.rsplit(".", 1)[-1]
         var_to_namespaced.setdefault(bare, name)
 
@@ -3968,7 +4111,16 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
         var_to_namespaced.setdefault(gone, survivor)
         var_to_namespaced.setdefault(gone.rsplit(".", 1)[-1], survivor)
 
-    names = [*flat.state_variables, *flat.parameters, *flat.observed_variables]
+    # Keep authored names without a unique instance in scope for diagnostics.
+    nonunique = [name for name, targets in made.items() if len(targets) != 1]
+    for name in nonunique:
+        var_to_namespaced.setdefault(name.rsplit(".", 1)[-1], name)
+
+    scope_names = [
+        name
+        for name in (*flat.state_variables, *flat.parameters, *flat.observed_variables, *nonunique)
+        if name not in instance_names
+    ]
     merged = flat.metadata.merged_variable_renames or {}
     owned: set[int] = set()
 
@@ -3982,12 +4134,12 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
             for gone, survivor in merged.items():
                 if gone.startswith(prefix):
                     local[gone[len(prefix) :]] = survivor
-            for name in names:
+            for name in scope_names:
                 if name.startswith(prefix):
                     local[name[len(prefix) :]] = name
             for event in events:
                 owned.add(id(event))
-                yield event, local
+                yield event, local, path
         for key, child in component.subsystems.items():
             yield from component_events(child, path + "." + key)
 
@@ -3997,9 +4149,15 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
                 yield from component_events(component, name)
         for event in esm_file.events:
             if id(event) not in owned:
-                yield event, var_to_namespaced
+                yield event, var_to_namespaced, ""
 
-    for event, scope in events_with_scope():
+    for event, scope, path in events_with_scope():
+        if made:
+            names = _event_names(event, scope)
+            _refuse_reader(names, path, f"the event {event.name!r}", several)
+            for name in sorted(n for n in names if n in made or in_instance_scope(n)):
+                if name not in instance_names and name not in merged:
+                    raise _unresolved_instance(name, f"the event {event.name!r}")
         if isinstance(event, ContinuousEvent):
             new_conditions = [_namespace_expr(c, "", renames=scope) for c in event.conditions]
             new_affects = _namespace_event_affects(event.affects, scope)
@@ -4525,6 +4683,7 @@ def _flatten_composed(
 
     # Step 4b: pointwise spatial lift (esm-spec §10.5) over the expanded couplings.
     _apply_pointwise_lift(flat, coupling_entries)
+    _check_lifted_axes(flat)
 
     # Step 4c (esm-libraries-spec §4.7.5 step 3a): resolve a right-hand-side
     # STRUCTURAL time derivative of an ODE unknown to the tendency this system
@@ -5099,45 +5258,755 @@ def _resolve_rhs_time_derivatives(flat: FlattenedSystem) -> None:
         )
 
 
+def _placeholder_targets(
+    components: OrderedDict[str, _ComponentSystem], a: _ComponentSystem
+) -> list[str]:
+    """The states of ``a`` that ``_var`` stands for: its ODE states (esm-spec
+    §6.3.1, §6.4), and the species that nothing determines, in document order. An
+    equation of another component may be the one that differentiates a state, or
+    that determines a species: as its left-hand side, or as an algebraic
+    constraint that reads it."""
+    differentiated: set[str | None] = set()
+    determined: set[str | None] = set()
+    for comp in components.values():
+        for eq in comp.equations:
+            name = _lhs_dependent_var(eq.lhs)
+            if _derivative_node(eq.lhs) is not None:
+                differentiated.add(name)
+            elif name is not None:
+                determined.add(name)
+            elif not is_initial_condition(eq):
+                determined |= _names_read(eq.lhs, eq.rhs)
+    return [
+        name
+        for name, var in a.state_vars.items()
+        if name in differentiated or (var.type == "species" and name not in determined)
+    ]
+
+
+def _names_read(*exprs: Expr) -> set[str]:
+    """Every name in ``exprs``, the plain strings of a ``join`` included."""
+    names: set[str] = set()
+    for expr in exprs:
+        for node in walk_once(expr):
+            if isinstance(node, str):
+                names.add(node)
+            elif isinstance(node, ExprNode) and node.join:
+                for clause in node.join:
+                    if isinstance(clause, dict):
+                        overlap = clause.get("overlap") or {}
+                        names.update(n for pair in clause.get("on") or [] for n in pair)
+                        for side in ("src_env", "tgt_env"):
+                            names.update(overlap.get(side) or [])
+    return names
+
+
+def _placeholder_unknowns(b: _ComponentSystem, others: Iterable[str] = ()) -> list[str]:
+    """The unknowns of the operator model ``b`` that depend on ``_var`` (esm-spec
+    §6.4), in document order: an equation that defines one reads ``_var``, or
+    reads another such unknown, of ``b`` or among ``others``.
+
+    An implicit constraint defines the algebraic unknowns it holds. An
+    initialization equation defines no unknown.
+    """
+    unknowns = [n for n in b.declaration_order if n in b.state_vars or n in b.observed]
+    defined = {_lhs_dependent_var(eq.lhs) for eq in b.equations}
+    algebraic = {n for n in unknowns if n not in defined}
+    declared = set(unknowns)
+    readers: dict[str, set[str]] = {}
+    for eq in b.equations:
+        if is_initial_condition(eq):
+            continue
+        names = _names_read(eq.lhs, eq.rhs)
+        dep = _lhs_dependent_var(eq.lhs)
+        targets = names & algebraic if dep is None else {dep} & declared
+        if targets:
+            for name in names:
+                readers.setdefault(name, set()).update(targets)
+    pending = [PLACEHOLDER_VAR, *others]
+    found = set(pending)
+    while pending:
+        for target in readers.get(pending.pop(), ()):
+            if target not in found:
+                found.add(target)
+                pending.append(target)
+    return [n for n in unknowns if n in found]
+
+
+def _instance_name(name: str, operator: str, state: str) -> str:
+    """The instance for ``state`` of the unknown ``name`` of ``operator``: the
+    state's flattened name is a scope directly under the operator's."""
+    return f"{operator}.{state}{name[len(operator) :]}"
+
+
+def _composed_pair(
+    components: OrderedDict[str, _ComponentSystem], entry: CouplingEntry
+) -> tuple[_ComponentSystem, _ComponentSystem] | None:
+    """The components ``[A, B]`` an ``operator_compose`` entry names."""
+    if not isinstance(entry, OperatorComposeCoupling) or len(entry.systems or []) < 2:
+        return None
+    a, b = (components.get(name) for name in entry.systems[:2])
+    return None if a is None or b is None else (a, b)
+
+
+class _OperatorModels:
+    """The operator models of a document's ``operator_compose`` entries, and what
+    esm-spec §6.4 says of them before any instance is made."""
+
+    def __init__(
+        self,
+        esm_file: EsmFile,
+        components: OrderedDict[str, _ComponentSystem],
+        entries: Iterable[CouplingEntry],
+    ) -> None:
+        self.esm_file = esm_file
+        self.components = components
+        self.index_sets = {n: _index_set_json(s) for n, s in (esm_file.index_sets or {}).items()}
+        #: The systems each operator model is composed onto.
+        self.targets: dict[str, set[str]] = {}
+        for entry in entries:
+            if (pair := _composed_pair(components, entry)) is not None:
+                self.targets.setdefault(pair[1].name, set()).add(pair[0].name)
+        #: The declared shape of ``_var``, by the path of a model or subsystem.
+        self.declared: dict[str, list[str]] = {}
+        self.used: dict[str, set[str]] = {}
+        #: Without a declaration, the most axes the equations give ``_var``.
+        self.rank: dict[str, int] = {}
+        for name in self.targets:
+            declared = declared_axes(esm_file.models.get(name), name)
+            self.declared.update(declared)
+            b = components[name]
+            self.rank[name] = 0 if declared else placeholder_rank(b.equations)
+            tables = (b.state_vars, b.parameters, b.observed)
+            self.used[name] = {
+                axis for table in tables for var in table.values() for axis in var.shape or ()
+            }.union(
+                *declared.values(),
+                loop_axes(
+                    (side for eq in b.equations for side in (eq.lhs, eq.rhs)), self.index_sets
+                ),
+            )
+        self.find_dependent()
+
+    def peers(self, name: str) -> list[str]:
+        """The other operator models composed onto a system ``name`` is composed onto."""
+        return [
+            other
+            for other, targets in self.targets.items()
+            if other != name and not targets.isdisjoint(self.targets[name])
+        ]
+
+    def find_dependent(self) -> None:
+        """The unknowns that depend on ``_var``, by the operator model that has
+        them. One of an operator model depends on ``_var`` too when it reads one
+        of another model composed onto the same system."""
+        found: dict[str, list[str]] = {}
+        while True:
+            now = {
+                name: _placeholder_unknowns(
+                    self.components[name],
+                    [n for other in self.peers(name) for n in found.get(other, ())],
+                )
+                for name in self.targets
+            }
+            if now == found:
+                break
+            found = now
+        self.dependent = {name: names for name, names in found.items() if names}
+        #: The declared shape and the definition of each, as authored.
+        self.shapes: dict[str, list[str] | None] = {}
+        self.definitions: dict[str, Expr] = {}
+        for name, names in found.items():
+            b = self.components[name]
+            for n in names:
+                shape = (b.observed.get(n) or b.state_vars[n]).shape
+                self.shapes[n] = None if shape is None else list(shape)
+            self.definitions.update((eq.lhs, eq.rhs) for eq in b.equations if eq.lhs in names)
+        #: Those that have one instance per state.
+        self.repeated = {
+            n for names in found.values() for n in names if not _is_single(self.components, n)
+        }
+
+    def joins(self, entry: VariableMapCoupling) -> bool:
+        """Does ``entry`` feed a parameter of an operator model from an
+        intermediate of another one composed onto the same system?"""
+        names = {entry.from_var}
+        if isinstance(entry.transform, (ExprNode, AppliedName)):
+            names |= _names_read(entry.transform)
+        target = (entry.to_var or "").split(".", 1)[0]
+        if target not in self.targets or entry.to_var not in self.components[target].parameters:
+            return False
+        return any(not names.isdisjoint(self.dependent.get(o, ())) for o in self.peers(target))
+
+    def frame(self, b: str, shape: list[str]) -> StateFrame | None:
+        """How the equations of ``b`` are read for a state of ``shape``;
+        ``None`` when they are read as authored."""
+        if not shape:
+            return None
+        added = self._added(b, shape)
+        if not added and all(p == shape for p in self._declared_in(b)):
+            return None
+        stored: dict[str, list[str]] = {PLACEHOLDER_VAR: shape}
+        gained: dict[str, list[str]] = {}
+        definitions: dict[str, Expr] = {}
+        for operator in (b, *self.peers(b)):
+            for name in self.dependent.get(operator, ()):
+                gained[name] = self._added(operator, shape)
+                if (own := self.shapes[name]) is not None:
+                    stored[name] = [*own, *gained[name]]
+                elif name in self.definitions:
+                    definitions[name] = self.definitions[name]
+        shapes: dict[str, list[str]] = {}
+        for comp in self.components.values():
+            for table in (comp.state_vars, comp.parameters, comp.observed):
+                shapes.update(
+                    (name, list(var.shape or ()))
+                    for name, var in table.items()
+                    if name not in gained and (var.shape is not None or table is not comp.observed)
+                )
+            definitions.update(
+                (eq.lhs, eq.rhs)
+                for eq in comp.equations
+                if isinstance(eq.lhs, str)
+                and eq.lhs in comp.observed
+                and comp.observed[eq.lhs].shape is None
+                and eq.lhs not in gained
+            )
+        if definitions:
+            spans = inferred_shapes(
+                {**shapes, **stored},
+                [(name, _expression_json(rhs)) for name, rhs in definitions.items()],
+                self.index_sets,
+            )
+            shapes.update((name, spans[name]) for name in definitions if name not in gained)
+        for name, axes in gained.items():
+            if name not in stored:
+                spanned = spans[name] if name in definitions else []
+                stored[name] = [*(axis for axis in spanned if axis not in axes), *axes]
+        return StateFrame(
+            added,
+            stored,
+            shapes,
+            self.index_sets,
+            {n: s.get("size") for n, s in self.index_sets.items()},
+        )
+
+    def _added(self, operator: str, shape: list[str]) -> list[str]:
+        """The axes of a state of ``shape`` that ``operator`` does not use: none
+        when it is written for more axes than it names."""
+        added = [axis for axis in shape if axis not in self.used[operator]]
+        return added if self.rank[operator] <= len(shape) - len(added) else []
+
+    def _declared_in(self, operator: str) -> list[list[str]]:
+        return [
+            shape
+            for path, shape in self.declared.items()
+            if path == operator or path.startswith(f"{operator}.")
+        ]
+
+    def check_axes(self, operator: str, a: _ComponentSystem, state: str) -> list[str]:
+        """Refuse a shaped ``state`` that lacks a declared index set. The declared
+        ones of a scalar state are returned: its grid is known after the lift."""
+        shape = a.state_vars[state].shape
+        axes = list(dict.fromkeys(axis for p in self._declared_in(operator) for axis in p))
+        if shape:
+            for axis in axes:
+                if axis not in shape:
+                    raise PlaceholderAxisMissingError(operator, state, shape, axis)
+            return []
+        return axes
+
+
+def _check_lifted_axes(flat: FlattenedSystem) -> None:
+    """Refuse a scalar state that is lifted onto a grid without an index set its
+    operator model declares for ``_var`` (esm-spec §6.4, "Axes of `_var`")."""
+    renames = flat.metadata.merged_variable_renames
+    for operator, authored, axes in flat.metadata.placeholder_scalar_states:
+        state = renames.get(authored, authored)
+        var = flat.state_variables.get(state)
+        for axis in axes if var is not None and var.shape else ():
+            if axis not in var.shape:
+                raise PlaceholderAxisMissingError(operator, state, var.shape, axis)
+
+
+def _index_set_json(index_set: Any) -> dict[str, Any]:
+    from .serialize import _json_deepcopy
+
+    return index_set if isinstance(index_set, dict) else _json_deepcopy(vars(index_set))
+
+
+def _expression_json(expr: Expr) -> Any:
+    from .serialize import _serialize_expression
+
+    return _serialize_expression(expr)
+
+
+def _is_single(components: OrderedDict[str, _ComponentSystem], name: str) -> bool:
+    """Does the unknown ``name``, which depends on ``_var``, have no instances?
+    Only an observed one has them (esm-spec §6.4, points 1 and 7)."""
+    return name not in components[name.split(".", 1)[0]].observed
+
+
+def _subsystem_keys(esm_file: EsmFile, name: str) -> Container[str]:
+    component = esm_file.models.get(name) or esm_file.reaction_systems[name]
+    return component.subsystems
+
+
+def _instance_scope_test(
+    esm_file: EsmFile, components: Container[str], operators: Container[str]
+) -> Callable[[str], bool]:
+    """Whether a name stands in an instance scope of an operator model: its path
+    goes from the model on to the name of a component, which is no subsystem of
+    the model (esm-spec §6.4, points 2 and 3)."""
+
+    def test(name: str) -> bool:
+        operator, _, rest = name.partition(".")
+        head, dot, _ = rest.partition(".")
+        return (
+            bool(dot)
+            and operator in operators
+            and head in components
+            and head not in _subsystem_keys(esm_file, operator)
+        )
+
+    return test
+
+
 def _expand_operator_compose_placeholders(
-    components: OrderedDict[str, _ComponentSystem],
+    operators: _OperatorModels,
+    metadata: FlattenMetadata,
     entry: OperatorComposeCoupling,
-) -> None:
-    """Expand ``_var`` placeholders in B's equations against A's state variables.
+    expanded: set[str],
+) -> dict[str, list[str]]:
+    """Expand ``_var`` placeholders in B's equations against A's ODE states.
 
     Spec §4.7.1 placeholder expansion: an equation like ``D(_var, t) =
-    -u·D(_var, wrt: x)`` in system B is cloned once per state variable in system
-    A, with ``_var`` substituted for the actual (namespaced) variable name.
-    """
-    if not entry.systems or len(entry.systems) < 2:
-        return
-    a_name, b_name = entry.systems[0], entry.systems[1]
-    if a_name not in components or b_name not in components:
-        return
-    a = components[a_name]
-    b = components[b_name]
+    -u·D(_var, wrt: x)`` in system B is cloned once per state in system A, with
+    ``_var`` substituted for the actual (namespaced) variable name.
 
-    a_state_names = list(a.state_vars.keys())
-    if not a_state_names:
-        return
+    An observed unknown of B that depends on ``_var`` is expanded with it, into
+    one instance per state that stands where the authored one stood (esm-spec
+    §6.4, "Intermediate equations"). Returns the instances by authored name.
+    """
+    pair = _composed_pair(operators.components, entry)
+    if pair is None:
+        return {}
+    states = _placeholder_targets(operators.components, pair[0])
+    if not states:
+        return {}
+    expanded.add(pair[1].name)
+    return _expand_onto_states(operators, metadata, *pair, states)
+
+
+def _expand_onto_states(
+    operators: _OperatorModels,
+    metadata: FlattenMetadata,
+    a: _ComponentSystem,
+    b: _ComponentSystem,
+    states: list[str],
+) -> dict[str, list[str]]:
+    """:func:`_expand_operator_compose_placeholders` onto ``states`` of A. With
+    none, B's equations on ``_var`` and its intermediates are removed."""
+    esm_file = operators.esm_file
+    # An earlier expansion may already have replaced the authored names.
+    dependent = [
+        n for n in operators.dependent.get(b.name, ()) if n in b.observed or n in b.state_vars
+    ]
+
+    repeated = {name for name in dependent if name in b.observed}
+    if dependent:
+        for head in dict.fromkeys(x.split(".", 1)[0] for x in states):
+            _refuse_taken_scope_name(esm_file, b.name, head, dependent[0])
+    single = [name for name in dependent if name not in repeated]
+    if single and len(states) > 1:
+        raise PlaceholderUnknownNotRepeatedError(
+            f"[{PlaceholderUnknownNotRepeatedError.code}] operator_compose({a.name} + "
+            f"{b.name}): {', '.join(single)} depends on `_var` and is not an observed "
+            f"unknown, so it has no instance for each of the {len(states)} states of "
+            f"{a.name!r} (esm-spec §6.4)."
+        )
+
+    made = {
+        name: [_instance_name(name, b.name, x) for x in states]
+        for name in dependent
+        if name in repeated
+    }
+    # For each state, what stands for `_var` and for each repeated unknown, of B
+    # and of the other operator models of its system.
+    read = {
+        name: other
+        for other in operators.peers(b.name)
+        for name in operators.dependent.get(other, ())
+        if name in operators.repeated
+    }
+    bindings = [
+        {
+            PLACEHOLDER_VAR: x,
+            **{name: _instance_name(name, other, x) for name, other in read.items()},
+            **{name: names[k] for name, names in made.items()},
+        }
+        for k, x in enumerate(states)
+    ]
+    composes = any(has_var_placeholder(side) for eq in b.equations for side in (eq.lhs, eq.rhs))
+    for x in states if composes else ():
+        if axes := operators.check_axes(b.name, a, x):
+            metadata.placeholder_scalar_states.append((b.name, x, axes))
+    by_shape: dict[tuple[str, ...], StateFrame | None] = {}
+
+    def frame_for(state: str) -> tuple[StateFrame | None, str]:
+        if not composes:
+            return None, ""
+        shape = tuple(a.state_vars[state].shape or ())
+        if shape not in by_shape:
+            by_shape[shape] = operators.frame(b.name, list(shape))
+        where = f"operator_compose({a.name} + {b.name}), the state {state!r} of shape {list(shape)}"
+        return by_shape[shape], where
+
+    frames = [frame_for(x) for x in states]
 
     new_equations: list[FlattenedEquation] = []
     for eq in b.equations:
-        if has_var_placeholder(eq.lhs) or has_var_placeholder(eq.rhs):
-            for var_name in a_state_names:
-                bindings = {"_var": var_name}
+        if (
+            _lhs_dependent_var(eq.lhs) in repeated
+            or has_var_placeholder(eq.lhs)
+            or has_var_placeholder(eq.rhs)
+            or (read and not read.keys().isdisjoint(_names_read(eq.lhs, eq.rhs)))
+        ):
+            for (frame, where), renames in zip(frames, bindings):
+                clone = eq if frame is None else _lifted_for_state(operators, frame, eq, where)
                 # Each clone keeps B's contributions, and so B's component as
                 # their origin.
                 new_equations.append(
                     _map_contributions(
-                        eq,
-                        lambda e, b=bindings: substitute(e, b),
-                        lhs=substitute(eq.lhs, bindings),
+                        clone,
+                        lambda e, r=renames: rename_names(e, r),
+                        lhs=rename_names(clone.lhs, renames),
                     )
                 )
         else:
             new_equations.append(eq)
     b.equations = new_equations
+    for name in single:
+        for frame, where in frames:  # one, or none
+            if frame is not None:
+                b.state_vars[name] = _with_added_axes(name, b.state_vars[name], frame, where)
+    if not made:
+        return made
+
+    def instances_of(name: str, var: FlattenedVariable) -> Iterator[tuple[str, FlattenedVariable]]:
+        for instance, (frame, where), renames in zip(made[name], frames, bindings):
+            declared = var if frame is None else _with_added_axes(name, var, frame, where)
+            yield (
+                instance,
+                _map_bounds(
+                    replace(declared, name=instance), lambda ref, r=renames: rename_names(ref, r)
+                ),
+            )
+
+    def expanded(table: OrderedDict[str, FlattenedVariable]):
+        return OrderedDict(
+            chain.from_iterable(
+                instances_of(name, var) if name in made else ((name, var),)
+                for name, var in table.items()
+            )
+        )
+
+    b.state_vars, b.observed = expanded(b.state_vars), expanded(b.observed)
+    b.declaration_order = [n for name in b.declaration_order for n in made.get(name, (name,))]
+    guesses: dict[str, Expr] = {}
+    for name, value in b.guesses.items():
+        if name in made:
+            guesses.update(
+                (instance, rename_names(value, renames))
+                for instance, renames in zip(made[name], bindings)
+            )
+        else:
+            guesses[name] = value
+    b.guesses = guesses
+    return made
+
+
+def _lifted_for_state(
+    operators: _OperatorModels, frame: StateFrame, eq: FlattenedEquation, where: str
+) -> FlattenedEquation:
+    """``eq`` of an operator model, read per cell of the state's added axes and
+    with the names as authored (esm-spec §6.4, "Axes of `_var`")."""
+    from .parse import _parse_expression
+
+    path = eq.source_system or ""
+    while path and path not in operators.declared:
+        path = path.rpartition(".")[0]
+    declared = operators.declared.get(path)
+    lhs = _expression_json(eq.lhs)
+
+    def lift(expr: Expr) -> tuple[Any, Any]:
+        try:
+            return frame.lift(lhs, _expression_json(expr), declared, where)
+        except MountLiftError as why:
+            raise PlaceholderLiftError(f"[{PlaceholderLiftError.code}] {why}") from why
+
+    first, *rest = eq.contributions
+    left, right = lift(first.expr)
+    lifted_lhs = _parse_expression(left)
+    contributions = [Contribution(_parse_expression(right), first.origins)]
+    contributions.extend(Contribution(_parse_expression(lift(c.expr)[1]), c.origins) for c in rest)
+    return _equation_from(eq, contributions, lhs=lifted_lhs)
+
+
+def _with_added_axes(
+    name: str, var: FlattenedVariable, frame: StateFrame, where: str
+) -> FlattenedVariable:
+    """The declaration of the unknown ``name`` with the frame's added axes."""
+    if not frame.added:
+        return var
+    try:
+        default = frame.lift_default(name, var.default, where)
+    except MountLiftError as why:
+        raise PlaceholderLiftError(f"[{PlaceholderLiftError.code}] {why}") from why
+    return replace(var, shape=list(frame.stored[name]), default=default)
+
+
+def _refuse_taken_scope_name(
+    esm_file: EsmFile, operator: str, head: str, intermediate: str
+) -> None:
+    """Refuse the instance scopes ``operator.head.…`` when ``head`` is a
+    subsystem of the operator model (esm-spec §6.4, point 3)."""
+    if head in _subsystem_keys(esm_file, operator):
+        raise PlaceholderScopeNameTakenError(
+            f"[{PlaceholderScopeNameTakenError.code}] '{operator}.{head}' is a subsystem, and "
+            f"also the start of the scope '{operator}.<state>' that holds the instances of "
+            f"{intermediate!r}, which depends on `_var` (esm-spec §6.4). Rename the subsystem."
+        )
+
+
+def _refuse_translated_unknown(entry: OperatorComposeCoupling, dependent: Iterable[str]) -> None:
+    """Refuse a ``translate`` endpoint that names an unknown that depends on
+    ``_var``: instances are not matched, so it could have no effect (esm-spec
+    §6.4, point 6)."""
+    unknowns = set(dependent)
+    for a_q, b_q, _factor in _translate_pairs(entry.systems, entry.translate):
+        for endpoint in (a_q, b_q):
+            if endpoint in unknowns:
+                raise OperatorComposeUnresolvedTranslateError(
+                    f"[{OperatorComposeUnresolvedTranslateError.code}] "
+                    f"operator_compose({' + '.join(entry.systems[:2])}): the translate endpoint "
+                    f"{endpoint!r} names an unknown that depends on `_var`, which takes no part "
+                    "in the matching (esm-spec §6.4)."
+                )
+
+
+def _rename_instances(
+    components: OrderedDict[str, _ComponentSystem], renames: dict[str, str]
+) -> None:
+    """Rename instances, or the authored names that stand for one, everywhere in
+    the component tables."""
+    if not renames:
+        return
+    _retarget_merged_names(components, renames)
+    for comp in components.values():
+        for table in ("state_vars", "observed"):
+            setattr(
+                comp,
+                table,
+                OrderedDict(
+                    (new, var if new == name else replace(var, name=new))
+                    for name, var in getattr(comp, table).items()
+                    for new in (renames.get(name, name),)
+                ),
+            )
+        comp.declaration_order = list(
+            dict.fromkeys(renames.get(name, name) for name in comp.declaration_order)
+        )
+        comp.guesses = {
+            renames.get(name, name): rename_names(value, renames)
+            for name, value in comp.guesses.items()
+        }
+
+
+def _rename_instance_scopes(
+    operators: _OperatorModels,
+    instances: dict[str, list[str]],
+    merged: Mapping[str, str],
+) -> dict[str, str]:
+    """Rename the instance scope of each state that ``merged`` renames, so that
+    it always carries the state's surviving name (esm-spec §6.4, point 2).
+    Returns the instances' renames.
+
+    Two states merged into one have one scope. Their instances of an unknown are
+    then the same definition, and the first stands for both.
+    """
+    esm_file, components = operators.esm_file, operators.components
+    moved: dict[str, str] = {}
+    if not merged:
+        return moved
+    # Another operator model may already read an instance that is not made yet.
+    pending = {
+        _instance_name(name, operator, state): _instance_name(name, operator, survivor)
+        for name in operators.repeated - instances.keys()
+        for operator in (name.split(".", 1)[0],)
+        for state, survivor in merged.items()
+    }
+    _rename_instances(components, pending)
+    for name, names in instances.items():
+        operator, tail = name.split(".", 1)
+        for instance in names:
+            state = instance[len(operator) + 1 : -len(tail) - 1]
+            if state in merged:
+                _refuse_taken_scope_name(esm_file, operator, merged[state].split(".", 1)[0], name)
+                moved[instance] = _instance_name(name, operator, merged[state])
+        kept = [n for n in names if n not in moved]
+        for instance in names:
+            if instance not in moved:
+                continue
+            if moved[instance] in kept:
+                b = components[operator]
+                b.equations = [e for e in b.equations if _lhs_dependent_var(e.lhs) != instance]
+            kept.append(moved[instance])
+        instances[name] = list(dict.fromkeys(moved.get(n, n) for n in names))
+    _rename_instances(components, moved)
+    return moved
+
+
+_SeveralInstances = dict[str, tuple[int, list[str]]]
+
+
+def _several_instances(instances: Mapping[str, list[str]]) -> _SeveralInstances:
+    """Keep declaration order for diagnostics without scanning every name per read."""
+    return {name: (i, names) for i, (name, names) in enumerate(instances.items()) if len(names) > 1}
+
+
+def _first_ambiguous(names: Iterable[str | None], several: _SeveralInstances) -> str | None:
+    return min(
+        (n for n in names if n is not None and n in several),
+        key=lambda n: several[n][0],
+        default=None,
+    )
+
+
+def _check_instance_references(
+    esm_file: EsmFile,
+    components: OrderedDict[str, _ComponentSystem],
+    coupling_entries: list[CouplingEntry],
+    applied: Container[int],
+    instances: Mapping[str, list[str]],
+    renames: Mapping[str, str],
+    in_instance_scope: Callable[[str], bool],
+) -> None:
+    """Refuse a reference that gives the authored name of an intermediate with
+    zero or several instances, or a name in an instance scope that is no instance
+    (esm-spec §6.4, point 5), wherever it stands: an equation, a bound, a guess,
+    a parameter's ``update`` or a coupling entry. Events are checked where they
+    are namespaced (:func:`_namespace_events`). ``applied`` are the entries (by
+    ``id``) that were read per state."""
+    if not instances:
+        return
+    several = _several_instances(instances)
+    known = set(chain.from_iterable(instances.values())) | renames.keys()
+
+    def check(names: Iterable[str | None], where: str) -> None:
+        if (name := _first_ambiguous(names, several)) is not None:
+            raise PlaceholderInstanceAmbiguousError(name, several[name][1], where)
+        for name in sorted(
+            n for n in names if n and n not in known and (n in instances or in_instance_scope(n))
+        ):
+            raise _unresolved_instance(name, where)
+
+    for comp in components.values():
+        for eq in comp.equations:
+            defined = _lhs_dependent_var(eq.lhs)
+            where = f"the equation for {defined!r}" if defined else "a constraint"
+            check(_names_read(eq.lhs, eq.rhs), f"{where} of {eq.source_system!r}")
+        for table in (comp.state_vars, comp.observed, comp.parameters):
+            for name, var in table.items():
+                check({b for b in (var.lb, var.ub) if isinstance(b, str)}, f"a bound of {name!r}")
+        for name, var in comp.parameters.items():
+            for rule in var.update if isinstance(var.update, list) else [var.update]:
+                if rule is not None:
+                    where = f"the update of {name!r}"
+                    check(_refuse_ambiguous_in_update(name, var, rule, several), where)
+        for name, value in comp.guesses.items():
+            check({name} | _names_read(value), f"the guess for {name!r}")
+    for index, entry in enumerate(coupling_entries):
+        where = f"coupling[{index}]"
+        if id(entry) in applied:
+            continue
+        if isinstance(entry, VariableMapCoupling):
+            names = {entry.from_var, entry.to_var}
+            for side, endpoint in (("from", entry.from_var), ("to", entry.to_var)):
+                if endpoint not in known and in_instance_scope(endpoint):
+                    raise _unresolved_endpoint(entry, side, endpoint)
+            if isinstance(entry.transform, (ExprNode, AppliedName)):
+                names |= _names_read(entry.transform)
+            check(names, where)
+        elif isinstance(entry, CouplingCouple) and entry.connector:
+            for ceq in entry.connector.equations or []:
+                check({ceq.from_var, ceq.to_var} | _names_read(ceq.expression), where)
+
+    # An instance has the authored declaration, and so its units.
+    authored = {n: name for name, names in instances.items() for n in names}
+    authored.update((n, authored[to]) for n, to in renames.items() if to in authored)
+    _check_variable_map_units(
+        esm_file, [_retarget_pending_entry(e, authored) for e in coupling_entries]
+    )
+
+
+def _unresolved_instance(name: str, where: str) -> UnresolvedScopedRefError:
+    return UnresolvedScopedRefError(
+        where,
+        f"{name!r} names no instance of an operator model's intermediates (esm-spec §6.4)",
+    )
+
+
+def _in_component(path: str, name: str) -> bool:
+    """Is the component at ``path`` the operator model that ``name`` belongs to,
+    or one below it?"""
+    return bool(path) and path.split(".", 1)[0] == name.split(".", 1)[0]
+
+
+def _refuse_ambiguous_in_update(
+    name: str, var: FlattenedVariable, rule: Any, several: _SeveralInstances
+) -> set[str]:
+    """:func:`_check_instance_references` for one ``update`` rule of the
+    parameter ``name``. A rule of the operator model itself is refused as not
+    repeated (esm-spec §6.4, point 7)."""
+    owner = var.source_system or ""
+    names = _names_read(rule.when, rule.expression)
+    if rule.from_source is not None:
+        source = rule.from_source
+        names |= _names_read(source.unit_conversion) - {source.file_variable}
+    if rule.handler is not None:
+        # The handler's names stay as authored, local to the component.
+        for read in rule.handler.read_vars or ():
+            names |= {read, f"{owner}.{read}"}
+    _refuse_reader(names, owner, f"the update of {name!r}", several)
+    return names
+
+
+def _event_names(event: Any, scope: Mapping[str, str]) -> set[str]:
+    """The flattened names an event reads or sets, by its component's ``scope``."""
+    names = _names_read(*(getattr(event, "conditions", None) or ()))
+    trigger = getattr(event, "trigger", None)
+    if getattr(trigger, "type", None) == "condition":
+        names |= _names_read(trigger.value)
+    for affect in (*event.affects, *(getattr(event, "affect_neg", None) or ())):
+        if isinstance(affect, AffectEquation):
+            names |= {affect.lhs} | _names_read(affect.rhs)
+    return {scope.get(n, n) for n in names}
+
+
+def _refuse_reader(names: set[str], path: str, reader: str, several: _SeveralInstances) -> None:
+    """Refuse ``reader``, of the component at ``path``, when ``names`` holds the
+    authored name of an intermediate with several instances."""
+    if (name := _first_ambiguous(names, several)) is not None:
+        _, instances = several[name]
+        if not _in_component(path, name):
+            raise PlaceholderInstanceAmbiguousError(name, instances, reader)
+        raise PlaceholderUnknownNotRepeatedError(
+            f"[{PlaceholderUnknownNotRepeatedError.code}] {reader} of {path!r} reads or sets "
+            f"{name!r}, which has one instance per matched state, and the operator model's "
+            f"events and update handlers are not repeated (esm-spec §6.4). Name one instance: "
+            f"{', '.join(instances)}."
+        )
 
 
 # ============================================================================
@@ -5296,11 +6165,17 @@ def _lift_rhs_to_cell(
     var_shapes: dict[str, list[str]],
     grid: _LiftGrid,
     elementwise: bool = True,
+    applied: bool = False,
 ) -> Expr:
     """Rewrite a scalar (merged reaction + operator) RHS into its per-cell form
     over the lift grid. Each spatial-operator ``makearray`` becomes
-    ``index(makearray, loops…)`` (its region values already index per cell);
-    ``index`` and ``faq`` nodes carry their own indexing and are left untouched.
+    ``index(makearray, loops…)`` (its region values already index per cell). An
+    array-valued ``faq`` over named index sets, written out or the value of a
+    definition, is read at the cell like a variable over them. Any other ``faq``
+    and an ``index`` carry their own indexing and are left untouched, except in
+    the expansion of a definition (``applied``): there the body and filter of a
+    reduction and the subscripts of an ``index`` are read per cell too (esm-spec
+    §9.6.11).
 
     A bare reference to a lifted species becomes ``index(species, loops…)``. A
     bare reference to a variable with a declared shape is gathered per cell by
@@ -5317,22 +6192,47 @@ def _lift_rhs_to_cell(
     op's contract and stays bare. The whole-array shape ops (``reshape``,
     ``transpose``, ``concat``) have no per-cell reading at all, so any array
     operand beneath one is an error."""
-    if isinstance(expr, str):
-        if expr not in arrayvars:
+    memo: dict[tuple[int, frozenset[str], bool, bool], Expr] = {}
+
+    def lift(expr: Expr, arrayvars: frozenset[str], elementwise: bool, applied: bool) -> Expr:
+        if isinstance(expr, ExprNode):
+            key = (id(expr), arrayvars, elementwise, applied)
+            if key not in memo:
+                memo[key] = lift_node(expr, arrayvars, elementwise, applied)
+            return memo[key]
+        if not isinstance(expr, str) or expr not in arrayvars:
             return expr
         shape = var_shapes.get(expr)
         if shape is None:
             return ExprNode(op="index", args=[expr, *grid.loops])
         return _lift_gather_shaped(expr, shape, grid, elementwise)
-    if isinstance(expr, ExprNode):
+
+    def lift_node(
+        expr: ExprNode, arrayvars: frozenset[str], elementwise: bool, applied: bool
+    ) -> Expr:
         if expr.op == "makearray":
             # Tag the makearray with its loop symbols so the evaluator binds each
             # region's own arange when materializing the field (esm-spec §10.5);
             # otherwise a per-cell gather would read the stencil out of bounds.
             ma = replace(expr, output_idx=list(grid.loops))
             return ExprNode(op="index", args=[ma, *grid.loops])
-        if expr.op in ("index", "faq"):
-            return expr
+        applied = applied or expr.template_origin is not None
+
+        def read(a: Expr, names: frozenset[str] = arrayvars) -> Expr:
+            return lift(a, names, True, applied)
+
+        if expr.op == "faq":
+            produced = faq_axes(expr)
+            if produced and elementwise:
+                return _lift_gather_shaped(expr, produced, grid, elementwise)
+            if not (applied and is_reduction(expr)):
+                return expr
+            free = arrayvars - set(expr.ranges or {})
+            return replace(expr, expr=read(expr.expr, free), filter=read(expr.filter, free))
+        if expr.op == "index":
+            if not applied:
+                return expr
+            return replace(expr, args=[expr.args[0], *(read(a) for a in expr.args[1:])])
         if expr.op in _LIFT_WHOLE_ARRAY_OPS:
             name = next((n for n in walk_once(expr) if isinstance(n, str) and n in arrayvars), None)
             if name is not None:
@@ -5344,14 +6244,14 @@ def _lift_rhs_to_cell(
                 )
             return expr
         inner = _lift_is_elementwise(expr)
-        new_args = [_lift_rhs_to_cell(a, arrayvars, var_shapes, grid, inner) for a in expr.args]
-        return replace(expr, args=new_args)
-    return expr
+        return replace(expr, args=[lift(a, arrayvars, inner, applied) for a in expr.args])
+
+    return lift(expr, frozenset(arrayvars), elementwise, applied)
 
 
-def _lift_gather_shaped(name: str, shape: list[str], grid: _LiftGrid, elementwise: bool) -> Expr:
-    """Gather the shaped variable ``name`` at the current cell of the lift grid,
-    by index-set name (esm-spec §4.3.4).
+def _lift_gather_shaped(name: Expr, shape: list[str], grid: _LiftGrid, elementwise: bool) -> Expr:
+    """Gather the array ``name``, a shaped variable or a ``faq``, at the current
+    cell of the lift grid, by index-set name (esm-spec §4.3.4).
 
     Each declared axis is read at the loop whose index set it names, so a
     SUBSET of the grid's index sets replicates along the others and a permuted
@@ -5376,7 +6276,7 @@ def _lift_gather_shaped(name: str, shape: list[str], grid: _LiftGrid, elementwis
 
     def mismatch(why: str) -> DimensionPromotionError:
         return DimensionPromotionError(
-            f"pointwise lift: {name!r} (shape {list(shape)!r}) cannot be read per "
+            f"pointwise lift: {str(name)!r} (shape {list(shape)!r}) cannot be read per "
             f"cell on the grid {list(grid.axes)!r} that species {grid.species!r} is "
             f"lifted to: {why} (esm-spec §4.3.4)"
         )

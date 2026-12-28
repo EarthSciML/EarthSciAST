@@ -40,6 +40,7 @@ import {
   stripNumericLiterals,
 } from './numeric-literal.js'
 import { variableBoundsVersionFloor } from './variable-bounds.js'
+import { needsPlaceholderVersionFloor } from './placeholder-axes.js'
 import { needsConstUnitsVersionFloor } from './solver.js'
 import { needsSpecialFunctionVersionFloor } from './parse.js'
 import { withSavedCalls } from './saved-calls.js'
@@ -191,7 +192,7 @@ function needsFaqVersionFloor(doc: unknown): boolean {
 /**
  * The `esm` an emitted document must declare to cover every version-gated
  * construct it contains, or `null` when its declared version already does:
- * 2.7.0 for a variable bound in the expression form (esm-spec §6.3.2), 2.6.0
+ * 2.8.0 for a `placeholder` (§6.4), 2.7.0 for a variable bound in the expression form (esm-spec §6.3.2), 2.6.0
  * for a special function (§4.2), 2.1.0 for any other variable bound (§6.3.2),
  * 1.2.0 for declared `units` on
  * an expression node (§4.8.5), 1.1.0 for a `faq` node. The highest applies.
@@ -205,6 +206,7 @@ function needsFaqVersionFloor(doc: unknown): boolean {
  * closes it here. See docs/content/rfcs/faq-node-rename.md §5.5.
  */
 function emitVersionFloor(view: unknown): string | null {
+  if (needsPlaceholderVersionFloor(view)) return '2.8.0'
   const bounds = variableBoundsVersionFloor(view)
   if (bounds === '2.7.0') return bounds
   if (needsSpecialFunctionVersionFloor(view)) return '2.6.0'

@@ -79,6 +79,7 @@ const OPEXPR_FIELD_TABLE = (
     expect_cadence = (wire = :expect_cadence, kind = :scalar, parse = :string, binds_scope = false),
     attrs = (wire = :attrs, kind = :scalar, parse = :attrs, binds_scope = false),
     template_origin = (wire = nothing, kind = :internal, parse = nothing, binds_scope = false),
+    template_argument = (wire = nothing, kind = :internal, parse = nothing, binds_scope = false),
 )
 
 # The table must cover EXACTLY the struct's fields, in struct-field order —
@@ -239,6 +240,12 @@ const RECORD_FIELD_TABLES = (
             (f = :citation, wire = "citation", kind = :string, mode = :opt, emit = :nonnothing),
             (f = :url, wire = "url", kind = :string, mode = :opt, emit = :nonnothing),
             (f = :notes, wire = "notes", kind = :string, mode = :opt, emit = :nonnothing),
+        ),
+    ),
+    (
+        T = :Placeholder, fn = :placeholder, rows = (
+            (f = :shape, wire = "shape", kind = :string_vec, mode = :req, emit = :always, pos = true),
+            (f = :description, wire = "description", kind = :string, mode = :opt, emit = :nonnothing),
         ),
     ),
     (
@@ -709,6 +716,10 @@ const RECORD_FIELD_TABLES = (
             ),
             (
                 f = :reference, wire = "reference", kind = :record, of = :reference,
+                mode = :opt, emit = :nonnothing,
+            ),
+            (
+                f = :placeholder, wire = "placeholder", kind = :record, of = :placeholder,
                 mode = :opt, emit = :nonnothing,
             ),
             # schema §4.7 subsystems: per-entry oneOf [Model, SubsystemRef],

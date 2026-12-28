@@ -108,7 +108,7 @@ bundled schema's `\$id`, which the `SCHEMA_VERSION tracks the bundled schema`
 test enforces. NOT the version of this PACKAGE — that is
 [`LIBRARY_VERSION`](@ref).
 """
-const SCHEMA_VERSION = "2.7.0"
+const SCHEMA_VERSION = "2.8.0"
 
 """
     LIBRARY_VERSION
@@ -496,6 +496,10 @@ mutable struct OpExpr <: ASTExpr
     #           template application, so a shaped read an author wrote by hand
     #           is never lifted.
     template_origin::Union{String, Nothing}
+    # `template_argument` — `true` at the root of an argument of a call that
+    #           flattening wrote out as its expansion: the lift reads an array a
+    #           call was given and one its definition computes differently.
+    template_argument::Union{Bool, Nothing}
 
     OpExpr(
         op::String, args::Vector{ASTExpr};
@@ -510,7 +514,8 @@ mutable struct OpExpr <: ASTExpr
         id = nothing,
         distinct = nothing, key = nothing,
         bindings = nothing,
-        expect_cadence = nothing, attrs = nothing, template_origin = nothing
+        expect_cadence = nothing, attrs = nothing, template_origin = nothing,
+        template_argument = nothing
     ) =
         _new_typed(
         OpExpr, op, args, wrt, dim, int_var, lower, upper, output_idx, expr_body, reduce,
@@ -518,7 +523,7 @@ mutable struct OpExpr <: ASTExpr
         regions, values, shape, perm, axis, fn, name, value, units,
         join, filter, join_gates,
         id, distinct, key, bindings,
-        expect_cadence, attrs, template_origin
+        expect_cadence, attrs, template_origin, template_argument
     )
 end
 
@@ -710,6 +715,19 @@ struct Reference
     # Constructor with all optional parameters
     Reference(; doi = nothing, citation = nothing, url = nothing, notes = nothing) =
         new(doi, citation, url, notes)
+end
+
+"""
+    Placeholder
+
+The declaration of `_var`, the state an operator model's equations are written
+for (esm-spec §6.4, "Axes of `_var`"): its index sets, in order.
+"""
+struct Placeholder
+    shape::Vector{String}
+    description::Union{String, Nothing}
+
+    Placeholder(shape; description = nothing) = new(String[shape...], description)
 end
 
 """
@@ -1620,6 +1638,8 @@ struct Model <: SubsystemNode
     system_kind::Union{String, Nothing}
     # The component's own citation (schema `Model.reference`).
     reference::Union{Reference, Nothing}
+    # An operator model's declaration of `_var` (schema `Model.placeholder`).
+    placeholder::Union{Placeholder, Nothing}
 
     Model(
         variables::AbstractDict{String, ModelVariable}, equations::Vector{Equation};
@@ -1632,13 +1652,14 @@ struct Model <: SubsystemNode
         initialization_equations = Equation[],
         guesses = Dict{String, Union{Float64, ASTExpr}}(),
         system_kind = nothing,
-        reference = nothing
+        reference = nothing,
+        placeholder = nothing
     ) =
         new(
         OrderedDict{String, ModelVariable}(variables), equations,
         discrete_events, continuous_events, OrderedDict{String, SubsystemNode}(subsystems),
         tolerance, tests, _dynamic(Vector{Any}, analyses)::Vector{Any},
-        initialization_equations, guesses, system_kind, reference
+        initialization_equations, guesses, system_kind, reference, placeholder
     )
 end
 

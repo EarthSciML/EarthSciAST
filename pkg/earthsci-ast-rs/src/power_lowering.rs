@@ -39,7 +39,7 @@ use serde_json::Value;
 
 use crate::Expr;
 use crate::flatten::FlattenedSystem;
-use crate::types::{AffectEquation, DiscreteEventTrigger, Equation, ExpressionNode};
+use crate::types::ExpressionNode;
 
 /// The largest `|2c|` the pass rewrites: `|c| <= 4`. Above it a product of
 /// copies collects more rounding than `pow` (about one half unit in the last
@@ -267,17 +267,7 @@ fn lower_json(v: &Value, fired: &mut usize) -> Value {
 /// rewrote.
 pub(crate) fn lower_flattened(flat: &mut FlattenedSystem) -> usize {
     let mut fired = 0;
-    let mut f = |e: &Expr| lower_expr(e, &mut fired);
-    let equation = |eq: &mut Equation, f: &mut dyn FnMut(&Expr) -> Expr| {
-        eq.lhs = f(&eq.lhs);
-        eq.rhs = f(&eq.rhs);
-    };
-    for eq in &mut flat.equations {
-        equation(eq, &mut f);
-    }
-    for eq in &mut flat.initialization_equations {
-        equation(eq, &mut f);
-    }
+    flat.map_expressions(&mut |e| lower_expr(e, &mut fired));
     // The contributions are the right-hand sides' terms: rewritten alike, and
     // not counted twice.
     let mut uncounted = 0;
@@ -285,46 +275,6 @@ pub(crate) fn lower_flattened(flat: &mut FlattenedSystem) -> usize {
         for c in contributions {
             c.expr = lower_expr(&c.expr, &mut uncounted);
         }
-    }
-    for (_, e) in flat.field_ics.iter_mut() {
-        *e = f(e);
-    }
-    for e in flat.guesses.values_mut() {
-        *e = f(e);
-    }
-    fn affects(a: &mut [AffectEquation], f: &mut dyn FnMut(&Expr) -> Expr) {
-        for x in a {
-            x.rhs = f(&x.rhs);
-        }
-    }
-    for ev in &mut flat.continuous_events {
-        for c in ev.conditions.iter_mut() {
-            *c = f(c);
-        }
-        affects(&mut ev.affects, &mut f);
-        if let Some(neg) = ev.affect_neg.as_mut() {
-            affects(neg, &mut f);
-        }
-    }
-    for ev in &mut flat.discrete_events {
-        if let DiscreteEventTrigger::Condition { expression } = &mut ev.trigger {
-            *expression = f(expression);
-        }
-        if let Some(a) = ev.affects.as_mut() {
-            affects(a, &mut f);
-        }
-    }
-    for var in flat
-        .state_variables
-        .values_mut()
-        .chain(flat.parameters.values_mut())
-        .chain(flat.observed_variables.values_mut())
-        .chain(flat.algebraic_variables.values_mut())
-        .chain(flat.brownian_parameters.values_mut())
-        .chain(flat.discrete_parameters.values_mut())
-    {
-        var.for_each_expression_mut(&mut |e| *e = f(e));
-        var.map_bound_references(&mut |e| f(e));
     }
     for body in flat.template_registry.values_mut() {
         let (out, n) = lower_powers(body);

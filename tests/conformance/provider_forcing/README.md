@@ -58,6 +58,18 @@ with `sample_time` when a case gives one.
    at its initial state, its parameters and `t = tspan[0]` equals `du_default`
    bitwise.
 
+## Reads outside the extent
+
+`reads_outside_extent` in the manifest has a document of its own,
+`fixtures/refreshed_reads_outside_extent.esm`, and check 4 alone
+(`problem_du`), under each compiler it lists. `D(w[i]) = E[i - 2] + 8 E[i - 1 -
+w[i]]` runs over more cells than the refreshed field `E` has, so both terms read
+it before its start and past its end, the second at a subscript known only at
+run time. A field refreshed during the run reads 0 there (esm-spec §4.3.3,
+CONFORMANCE_SPEC §5.5.5). Python's `interpreter` and `native` run it too: it
+needs no `rhs_program`. Julia is not listed: it refuses such a read with
+`E_TREEWALK_PGATHER_OOB`, a known divergence from the rule.
+
 ## Cases
 
 | Case | What it pins |

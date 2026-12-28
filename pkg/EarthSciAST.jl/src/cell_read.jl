@@ -16,12 +16,17 @@ struct _ElementwiseContext
     bodies::Dict{String, Any}          # template => (params, typed body) or nothing
     roles::Dict{String, Any}           # template => _EwRoles (elementwise_refs.jl)
     names::Dict{String, Set{String}}   # template => the names its expansion reads, less params
-    cellwise::Dict{Tuple{String, Vector{String}}, Any}   # (template, split) => (variant, map)
+    reads::Dict{String, Any}           # template => what its body reads (_ew_body_reads)
+    anonymous::Dict{Tuple{String, Bool}, Union{Nothing, OpExpr}}   # (template, argument) => _ew_body_anonymous
+    axes::Dict{Tuple{String, Bool}, Vector{Vector{String}}}   # (template, unread) => _computed_axes! of its body
+    cellwise::Dict{Tuple{String, Vector{String}, Bool}, Any}   # (template, split, at) => (variant, map)
 end
 
 _ElementwiseContext(registry) = _ElementwiseContext(
     registry, Dict{String, Any}(), Dict{String, Any}(), Dict{String, Set{String}}(),
-    Dict{Tuple{String, Vector{String}}, Any}()
+    Dict{String, Any}(), Dict{Tuple{String, Bool}, Union{Nothing, OpExpr}}(),
+    Dict{Tuple{String, Bool}, Vector{Vector{String}}}(),
+    Dict{Tuple{String, Vector{String}, Bool}, Any}()
 )
 
 # Op-class memberships for the array rewrites, derived from the registry flags

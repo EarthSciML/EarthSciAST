@@ -17,6 +17,11 @@ subscript through one rule, `_runtime_sub` (`src/tree_walk/node.jl`): the
 walk, the emitted kernels, the out-of-place subscripts and the run-time
 `makearray` region choice.
 
+Python's `interpreter` and `native` rounded a half to even too, let NumPy wrap a
+subscript of 0 or below to the far end of the axis, and failed with NumPy's own
+message past the end. They now find every position by one rule (`_scalar_position`
+and `_array_positions` in `numpy_interpreter.py`).
+
 ## Fixture
 
 `fixtures/runtime_gather_rounding.esm`: `v = [10, 20, 30, 40]` is a state, and
@@ -27,8 +32,8 @@ zero ghost), and an inline `const` table at 2.5 (its third element). The four re
 integrated (`D(rate_x) = g_x` from 0, asserted at t = 1), so each is read by
 the right-hand side's run-time gather rather than by the assertion's own
 evaluation of an observed at a sampled state. Julia and Rust run it under
-`interpreter` and `native`, and Python under `jax`; the golden is the Julia
-interpreter's.
+`interpreter` and `native`, and Python under those and `jax`; the golden is the
+Julia interpreter's.
 
 Negative halves land outside every array under either rule, so no gather can
 tell them apart. Each binding pins them in its own unit tests (Julia:
@@ -36,9 +41,4 @@ tell them apart. Each binding pins them in its own unit tests (Julia:
 
 ## Scope
 
-Python's `interpreter` and `native` compilers are scope-excluded: their run-time
-gather rounds a half to even and lets NumPy wrap a subscript of 0 or below to
-the far end of the axis. That is a known divergence, not a refusal, and is
-recorded in the manifest until that gather takes the same rule. Python's `jax`
-compiler follows the rule and is required. Lean excludes the fixture because shaped variables
-are outside its scalar model.
+Lean excludes the fixture because shaped variables are outside its scalar model.

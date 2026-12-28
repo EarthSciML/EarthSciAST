@@ -79,6 +79,15 @@ const ERROR_CODES = (
     OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name",
     OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge",
     OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched",
+    # An operator model's intermediates that depend on `_var`, one instance per
+    # matched state (esm-spec §6.4, "Intermediate equations").
+    PLACEHOLDER_INSTANCE_AMBIGUOUS = "placeholder_instance_ambiguous",
+    PLACEHOLDER_SCOPE_NAME_TAKEN = "placeholder_scope_name_taken",
+    PLACEHOLDER_UNKNOWN_NOT_REPEATED = "placeholder_unknown_not_repeated",
+    # A matched state lacks an index set that the operator model's `placeholder`
+    # declares; the field below esm 2.8.0 is a load rejection ("Axes of `_var`").
+    PLACEHOLDER_AXIS_MISSING = "placeholder_axis_missing",
+    PLACEHOLDER_VERSION_TOO_OLD = "placeholder_version_too_old",
     SLICE_OUT_OF_DOMAIN = "slice_out_of_domain",
     UNMAPPED_DOMAIN = "unmapped_domain",
     UNSUPPORTED_MAPPING = "unsupported_mapping",

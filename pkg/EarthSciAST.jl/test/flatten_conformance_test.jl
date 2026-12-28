@@ -27,7 +27,8 @@
 #     reaction-species provenance tag, so "species" is compared as "state".
 #   * `source_system` — the oracle stores the owning component path on each
 #     variable. Julia recovers it from the namespaced key, which is where the
-#     name came from: `"A.B.x"` → `"A.B"`.
+#     name came from: `"A.B.x"` → `"A.B"`. An instance of an operator model's
+#     intermediate belongs to the component of the authored name (esm-spec §6.4).
 #   * equation `source_system` — Julia's `Equation` carries no provenance field,
 #     so the per-equation owner is not compared. `lhs`, `rhs` and the equation
 #     COUNT are, and the count is what §4.7.5 step 4's `field_ics` rule makes
@@ -303,12 +304,13 @@ _fc_update_kinds(v::ModelVariable) =
 One flattened variable in the corpus's shape.
 
 `role` is the BUCKET the variable landed in; `source_system` is recovered from
-the namespaced key, which is exactly what produced the name; a declared-empty
+the namespaced key (`declared`, the authored name where the two differ), which is
+exactly what produced the name; a declared-empty
 `shape` is normalized to `nothing` to match the oracle's recording. See the
 header for all three.
 """
-function _fc_variable(name::AbstractString, v::ModelVariable, role::AbstractString)
-    parts = split(String(name), '.')
+function _fc_variable(name::AbstractString, v::ModelVariable, role::AbstractString, declared = name)
+    parts = split(String(declared), '.')
     return Dict{String, Any}(
         "name" => String(name),
         "role" => role,
@@ -337,13 +339,15 @@ Every entry of one flattened map, in the corpus's record shape.
 §4.7.5 step 4 files a materialized arrayed observed in `state_variables` as well
 as `observed_variables` ("`state_variables` is the solved-for vector, not a
 classification"), and such an entry is `observed` in both. `observed` names the
-observed map so the state map can defer to it.
+observed map so the state map can defer to it, and `authored` gives the authored
+name of an instance.
 """
-_fc_variable_map(m, role; observed = nothing) =
+_fc_variable_map(m, role; observed = nothing, authored = Dict{String, String}()) =
     [
     _fc_variable(
         k, v,
-        (observed !== nothing && haskey(observed, k)) ? "observed" : role
+        (observed !== nothing && haskey(observed, k)) ? "observed" : role,
+        get(authored, k, k)
     )
         for (k, v) in m
 ]
@@ -371,15 +375,16 @@ oracle's Option-A one (esm-spec §9.6.4 rule 2: identical observable behaviour).
 """
 function _fc_record(flat)
     eqsrc = isempty(flat.template_registry) ? flat : expand_flattened_refs(flat)
+    authored = Dict(i => name for (name, instances) in flat.metadata.placeholder_instances for i in instances)
     return Dict{String, Any}(
         "system_kind" => system_kind(flat),
         "independent_variables" => String[String(iv) for iv in flat.independent_variables],
         "state_variables" => _fc_variable_map(
             flat.state_variables, "state";
-            observed = flat.observed_variables
+            observed = flat.observed_variables, authored
         ),
         "parameters" => _fc_variable_map(flat.parameters, "parameter"),
-        "observed_variables" => _fc_variable_map(flat.observed_variables, "observed"),
+        "observed_variables" => _fc_variable_map(flat.observed_variables, "observed"; authored),
         "algebraic_variables" => String[k for k in keys(flat.algebraic_variables)],
         "brownian_parameters" => String[k for k in keys(flat.brownian_parameters)],
         "discrete_parameters" => String[k for k in keys(flat.discrete_parameters)],

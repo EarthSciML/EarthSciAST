@@ -1275,7 +1275,7 @@ fn rows_row_uniform_subscripts_under_a_mask() {
 /// `r[i, j] = ifelse(j <= 1, seed[i], ifelse(prev > cut, bc[i] * k, prev +
 /// 0.1 * seed[i]))`, with `seed`, `bc` and `k` read from the forcing buffer
 /// and only inside the branches.
-fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
+pub(super) fn conditional_forcing_doc(ni: i64, n: i64, cut: f64) -> Value {
     let i = || json!("i");
     let body = op(
         "ifelse",
@@ -1308,7 +1308,11 @@ fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
             "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}});
     }
     doc["index_sets"] = json!({"i": {"kind": "interval", "size": ni}});
-    let compiled = compile(doc);
+    doc
+}
+
+fn conditional_forcing(ni: i64, n: i64, cut: f64) -> ArrayCompiled {
+    let compiled = compile(conditional_forcing_doc(ni, n, cut));
     let field = |s: f64| {
         ndarray::ArrayD::from_shape_fn(ndarray::IxDyn(&[ni as usize]), |c| {
             s * (1.0 + c[0] as f64 * 0.37)
@@ -1404,18 +1408,17 @@ fn scalar_sweep_validates_forcing_only_at_load() {
     assert_eq!(super::exec::FORCING_CHECKS.get(), 0);
 }
 
+/// XLA takes a recurrence that reads a forcing only inside a branch.
 #[cfg(feature = "xla")]
 #[test]
-fn xla_refuses_conditional_forcing_before_packing() {
+fn xla_accepts_a_forcing_read_only_inside_a_branch() {
     for cut in [1.6, 1e6] {
         let compiled = conditional_forcing(5, 7, cut);
         for checked in [false, true] {
-            let err = super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
-                .expect_err("the feed cannot defer a forcing fault");
-            assert!(
-                err.to_string().contains("conditional forcing checks"),
-                "{err}"
-            );
+            super::xla_emit::XlaFragment::build(&compiled, &HashSet::new(), checked)
+                .unwrap_or_else(|e| panic!("cut {cut} checked {checked}: {e}"));
         }
+        super::xla_emit::emit_rhs_checked(&compiled, &HashSet::new())
+            .unwrap_or_else(|e| panic!("cut {cut}: {e}"));
     }
 }

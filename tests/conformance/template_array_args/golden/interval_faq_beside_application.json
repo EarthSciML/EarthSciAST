@@ -1,0 +1,79 @@
+{
+  "fixture": "interval_faq_beside_application",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 1,
+      "variable": "next_to",
+      "actual": 3.75
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 2,
+      "variable": "next_to",
+      "actual": 6.25
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 3,
+      "variable": "next_to",
+      "actual": 8.75
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 4,
+      "variable": "own",
+      "actual": 4.5
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 5,
+      "variable": "own",
+      "actual": 7.5
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 6,
+      "variable": "own",
+      "actual": 10.5
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 7,
+      "variable": "unread",
+      "actual": 3.0
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 8,
+      "variable": "unread",
+      "actual": 5.0
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 9,
+      "variable": "unread",
+      "actual": 7.0
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 10,
+      "variable": "alone",
+      "actual": 3.0
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 11,
+      "variable": "alone",
+      "actual": 5.0
+    },
+    {
+      "test_id": "interval_faq_beside_application_t0",
+      "assertion_idx": 12,
+      "variable": "alone",
+      "actual": 7.0
+    }
+  ]
+}

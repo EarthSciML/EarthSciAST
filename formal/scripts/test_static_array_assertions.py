@@ -40,6 +40,45 @@ class StaticArrayAssertions(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def test_inline_subsystem_parameter(self):
+        model = {
+            "variables": {"k": {"type": "parameter", "default": 2}, "y": {"type": "unknown"}},
+            "subsystems": {"S": {"variables": {"k": {"type": "parameter", "default": 7}}}},
+            "equations": [{"lhs": "y", "rhs": {"op": "*", "args": ["k", "S.k"]}}],
+            "tests": [
+                {"id": "probe", "assertions": [{"variable": "y", "time": 0, "expected": 14}]}
+            ],
+        }
+        (result,) = self.request_static("M", [{"models": {"M": model}}])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 14)
+
+    def test_subsystem_parameter_in_loop(self):
+        model = {
+            "variables": {
+                "k": {"type": "parameter", "default": 10},
+                "y": {"type": "unknown"},
+            },
+            "subsystems": {
+                "S": {"variables": {"k": {"type": "parameter", "default": 7}}, "equations": []}
+            },
+            "equations": [
+                {
+                    "lhs": "y",
+                    "rhs": {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [],
+                        "ranges": {"k": {"from": "cells"}},
+                        "expr": {"op": "*", "args": ["S.k", "k"]},
+                    },
+                }
+            ],
+            "tests": [{"id": "probe", "assertions": [{"variable": "y", "time": 0}]}],
+        }
+        doc = {"models": {"M": model}, "index_sets": {"cells": {"kind": "interval", "size": 3}}}
+        (result,) = self.request_static("M", [doc])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 42)
+
     def test_constant_gather_bounds(self):
         manifest_path = CONFORMANCE / "const_array_gather_bounds" / "manifest.json"
         fixtures = json.loads(manifest_path.read_text())["fixtures"]

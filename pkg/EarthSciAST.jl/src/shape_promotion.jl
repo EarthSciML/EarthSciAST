@@ -286,9 +286,12 @@ function promote_downstream_shapes(flat::FlattenedSystem)::FlattenedSystem
     # declared, or inferred above; a derivative's declared — with each array its applications read in a value position read
     # at the cell. It replaces the leaf-indexing lift below, which does not
     # reach into template applications. An application that reads an anonymous
-    # array there, in any equation, is refused first.
+    # array there, in any equation or field initial condition, is refused first.
     for eq in flat.equations
         _refuse_anonymous_arrays(eq.rhs, eq.lhs, ew)
+    end
+    for (target, rhs) in flat.field_ics
+        _refuse_anonymous_arrays(rhs, VarExpr(target), ew)
     end
     ew_lifted = Dict{String, OpExpr}()
     tendencies = Pair{String, ASTExpr}[
@@ -480,9 +483,8 @@ end
 # `shape` in that order. A reference is computed whole and then read by
 # position, so its arrays must be in the target's order already. One that is not
 # becomes a `faq` over `shape` whose body is the reference read at the cell
-# (`_reference_over`), transposed where the order differs and replicated along a
-# set the array lacks (esm-spec §4.3.4). So does one that binds an array it
-# computes to a parameter its definition reads per element. The reference stays a
+# (`_lift_elementwise_application`), transposed where the order differs and
+# replicated along a set the array lacks (esm-spec §4.3.4). The reference stays a
 # reference. Any other whose arrays all have `shape`, and one with an array over
 # an axis that is no index set, which has no name to align by, is left as it is.
 function _place_misaligned_references(
@@ -492,12 +494,9 @@ function _place_misaligned_references(
     (isempty(shape) || !allunique(shape)) && return rhs
     rhs isa OpExpr || return rhs
     if rhs.op == "apply_operator"
-        spans = _computed_axes!(Vector{String}[], rhs, ctx, Dict{String, Vector{Vector{String}}}())
-        append!(spans, (shapes[n] for (n, _) in _ew_reads(rhs, shapes, ctx)))
-        filter!(!isempty, spans)
+        spans = unique!(Vector{String}[_ew_axes(o, shapes) for (o, _) in _ew_reads(rhs, shapes, ctx)])
         named(s) = allunique(s) && all(a -> haskey(index_sets, a), s)
-        (all(named, spans) && (any(!=(shape), spans) || _binds_computed_array(rhs, ctx))) ||
-            return rhs
+        (all(named, spans) && any(!=(shape), spans)) || return rhs
         for s in spans, a in s
             a in shape || throw(
                 TreeWalkError(
@@ -508,7 +507,7 @@ function _place_misaligned_references(
                 )
             )
         end
-        return _reference_over(rhs, target, shape, shapes, ctx)
+        return _lift_elementwise_application(rhs, shape, shapes, ctx, target)
     end
     _is_elementwise_node(rhs) || return rhs
     args = ASTExpr[
@@ -518,85 +517,30 @@ function _place_misaligned_references(
     return reconstruct(rhs; args = args)
 end
 
-# Whether the reference `e` binds an expression that computes an array to a
-# parameter its definition reads per element.
-_binds_computed_array(e::OpExpr, ctx) = !isempty(_computed_bindings(e, ctx))
-
-function _computed_bindings(e::OpExpr, ctx)::Vector{ASTExpr}
-    r = _ew_roles(ctx, e.name)
-    (r === nothing || e.bindings === nothing) && return ASTExpr[]
-    memo = Dict{String, Vector{Vector{String}}}()
-    return ASTExpr[
-        e.bindings[k] for k in sort!(collect(keys(e.bindings))) if
-            get(r.role, k, :none) in (:value, :mixed) &&
-            !isempty(_computed_axes!(Vector{String}[], e.bindings[k], ctx, memo))
-    ]
-end
-
-# The reference `e` as a `faq` over `shape`: its body is `e` read at the cell.
-# A shaped binding is gathered there, a binding that computes an array is put over
-# `shape` and gathered there, and the build reads each array the definition
-# computes at the cell by its index sets (`_read_body_arrays`).
-function _reference_over(
-        e::OpExpr, target::String, shape::Vector{String},
-        shapes::Dict{String, Vector{String}}, ctx
-    )::OpExpr
-    placed = IdDict{ASTExpr, OpExpr}(
-        v => _computed_over(v, target, shape, shapes, ctx) for v in _computed_bindings(e, ctx)
-    )
-    loops = _fresh_loops(ASTExpr[e, values(placed)...], length(shape); ctx = ctx)
-    align = _AxisAlign(shape, shapes)
-    none = Set{String}()
-    at_cell(v) = haskey(placed, v) ?
-        OpExpr("index", ASTExpr[placed[v], (VarExpr(l) for l in loops)...]) :
-        _ew_at_cell(v, shapes, ctx, loops, align, _throw_array_shape_mismatch, none, true)
-    body = _ew_ref_at_cell(e, shapes, ctx, at_cell, none; computed = v -> haskey(placed, v))
-    return _cell_faq(body, loops, _cell_ranges(loops, shape))
-end
-
-# An expression that computes an array, as a `faq` over `shape`.
-function _computed_over(v::OpExpr, target, shape, shapes, ctx)::OpExpr
-    v.op == "apply_operator" && return _reference_over(v, target, shape, shapes, ctx)
-    over(x) = x isa OpExpr && x.op == "apply_operator" ? _reference_over(x, target, shape, shapes, ctx) :
-        x isa OpExpr && _is_elementwise_node(x) ?
-        reconstruct(x; args = ASTExpr[over(a) for a in x.args]) : x
-    return _lift_elementwise_application(over(v), shape, shapes, ctx, target)
-end
-
 # The index sets of every `faq` over named index sets that `e` computes in
 # elementwise position, through template references and their bindings, pushed to
-# `out`, each in the order the array has them. `memo` holds each template's, as
+# `out`, each in the order the array has them; with `unread`, those of the bindings
+# of parameters a definition never reads too. The context holds each template's, as
 # its body names them: a parameter that names an index set is read as the name
 # bound to it.
-function _computed_axes!(
-        out::Vector{Vector{String}}, e, ctx, memo::Dict{String, Vector{Vector{String}}}
-    )
+function _computed_axes!(out::Vector{Vector{String}}, e, ctx; unread::Bool = false)
     e isa OpExpr || return out
-    sets = _producer_index_sets(e)
+    add(axes) = axes in out || push!(out, axes)
+    sets = _ew_faq_axes(e, ctx)
     if sets !== nothing
-        sets in out || push!(out, sets)
+        add(sets)
     elseif e.op == "apply_operator"
         r = _ew_roles(ctx, e.name)
         r === nothing && return out
-        bindings = e.bindings === nothing ? Dict{String, ASTExpr}() : e.bindings
-        inner = get(memo, String(e.name), nothing)
-        if inner === nothing
-            inner = _computed_axes!(
-                Vector{String}[], last(_ew_template(ctx, e.name)), ctx, memo
-            )
-            memo[String(e.name)] = inner
-        end
-        bound(a) = (b = get(bindings, a, nothing); b isa VarExpr ? b.name : a)
-        for s in inner
-            axes = String[bound(a) for a in s]
-            axes in out || push!(out, axes)
-        end
-        for k in sort!(collect(keys(bindings)))
-            get(r.role, k, :none) in (:value, :mixed) &&
-                _computed_axes!(out, bindings[k], ctx, memo)
+        foreach(s -> add(String[_ew_axis_at_call(e, a) for a in s]), _ew_body_axes(ctx, e.name; unread))
+        e.bindings === nothing && return out
+        for k in sort!(collect(keys(e.bindings)))
+            rk = get(r.role, k, :none)
+            (rk == :value || rk == :mixed || (unread && rk == :unread)) &&
+                _computed_axes!(out, e.bindings[k], ctx; unread)
         end
     elseif _is_elementwise_node(e)
-        foreach(a -> _computed_axes!(out, a, ctx, memo), e.args)
+        foreach(a -> _computed_axes!(out, a, ctx; unread), e.args)
     end
     return out
 end

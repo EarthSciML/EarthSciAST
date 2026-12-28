@@ -163,6 +163,8 @@ mod ic_system_conformance;
 mod ifelse_shape_at_build;
 #[path = "in_memory_sources.rs"]
 mod in_memory_sources;
+#[path = "index_of_cell_value.rs"]
+mod index_of_cell_value;
 #[path = "index_set_member_factor.rs"]
 mod index_set_member_factor;
 #[path = "index_sets_document_scope.rs"]
@@ -291,6 +293,10 @@ mod pde_inline_reference_dimension_names_conformance;
 mod pde_vectorized_eval;
 #[path = "pipeline_flatten_rewrites.rs"]
 mod pipeline_flatten_rewrites;
+#[path = "placeholder_axes_conformance.rs"]
+mod placeholder_axes_conformance;
+#[path = "placeholder_instances_conformance.rs"]
+mod placeholder_instances_conformance;
 #[path = "pointwise_lift_values.rs"]
 mod pointwise_lift_values;
 #[path = "portable_native_interpreter.rs"]

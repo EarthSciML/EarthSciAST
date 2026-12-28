@@ -737,6 +737,35 @@
         ]
       }
     ],
+    "split_definition_many_interleaved": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 17
+          },
+          "passes": {
+            "const_dedup": 10,
+            "fuse": 3,
+            "kept_reach": 15,
+            "shared_constants": 3,
+            "simplification": 1,
+            "value_numbering": 16
+          },
+          "rules": [
+            "observed SplitDefinitionManyInterleaved.computed: const, taped",
+            "observed SplitDefinitionManyInterleaved.four: const, taped",
+            "observed SplitDefinitionManyInterleaved.literal: const, taped",
+            "observed SplitDefinitionManyInterleaved.mixed: const, taped",
+            "observed SplitDefinitionManyInterleaved.source: const, taped",
+            "observed SplitDefinitionManyInterleaved.swept: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_offset_first": [
       {
         "lowering": {

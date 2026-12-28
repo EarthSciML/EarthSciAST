@@ -287,7 +287,9 @@ pub(crate) fn variable_map_from_errors(
 /// written) and must then resolve through the shared scoped-reference
 /// resolver to a variable, species or parameter at any subsystem depth. The
 /// one exemption is a value spelled as the `_var` placeholder, `_var` or
-/// `B._var`. An entry without two systems is the arity error's alone.
+/// `B._var`. An endpoint that names an unknown depending on `_var`, or an
+/// instance of one, is reported too: neither is matched (§6.4). An entry
+/// without two systems is the arity error's alone.
 pub(crate) fn unresolved_translate_endpoints(
     systems: &[String],
     translate: Option<&serde_json::Value>,
@@ -302,11 +304,18 @@ pub(crate) fn unresolved_translate_endpoints(
         return Vec::new();
     };
     let names = |q: &str| q.contains('.') && resolve_scoped_ref(q, system_refs).is_ok();
+    let dependent = |q: &str| {
+        q.rsplit_once('.').is_some_and(|(system, name)| {
+            system_refs
+                .get(system)
+                .is_some_and(|s| s.placeholder_dependent.contains(name))
+        })
+    };
     let placeholder = format!("{b}.{VAR_PLACEHOLDER}");
     let mut unresolved = Vec::new();
     for (key, value) in map {
         let key = qualify_translate_endpoint(key, a);
-        if !names(&key) {
+        if !names(&key) || dependent(&key) {
             unresolved.push(key);
         }
         let value = match value {
@@ -321,7 +330,7 @@ pub(crate) fn unresolved_translate_endpoints(
             continue;
         }
         let value = qualify_translate_endpoint(value, b);
-        if !names(&value) {
+        if !names(&value) || dependent(&value) {
             unresolved.push(value);
         }
     }
@@ -456,7 +465,7 @@ fn validate_pairwise_systems(
     let systems_path = format!("{coupling_path}/systems");
     if systems.len() >= 2 {
         for system in systems.iter().take(2) {
-            if !system_refs.contains_key(system) {
+            if system_refs.get(system).is_none_or(|s| s.instance_scope) {
                 errors.push(StructuralError {
                     path: systems_path.clone(),
                     code: StructuralErrorCode::UndefinedSystem,

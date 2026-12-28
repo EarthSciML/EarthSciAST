@@ -80,7 +80,7 @@ from .errors import AssertionCoordsInvalidError, SimulationError
 from .esm_types import EsmFile, Expr, ExprNode, Tolerance
 from .expr_walk import mentions_free as _mentions_free
 from .expression import free_variables
-from .flatten import flatten
+from .flatten import PlaceholderInstanceAmbiguousError, flatten
 from .json_walk import decode_document
 from .numpy_interpreter import evaluate
 from .parse import load_path, load_string, rewrite_old_spellings
@@ -714,6 +714,33 @@ def _resolve_asserted_name(file: EsmFile, mname: str, variable: str) -> tuple[st
     return owner, local
 
 
+def _resolve_asserted_instance(sim: Any, owner: str, local: str) -> tuple[str, str] | None:
+    """``(instance scope, authored name)`` when an assertion reads an
+    intermediate of an operator model that depends on ``_var`` (esm-spec §6.4),
+    else ``None``.
+
+    It reads one by the instance's full name, or by the authored name when there
+    is exactly one instance; with several, the authored name is refused. The
+    instance is ``<scope>.<name>`` in the flattened system, and the authored name
+    is what the document declares."""
+    flat = getattr(getattr(sim, "problem", None), "flat", None)
+    made = flat.metadata.placeholder_instances if flat is not None else {}
+    if not made:
+        return None
+    base = local.split("[", 1)[0]
+    qualified = f"{owner}.{base}"
+    if qualified in made:
+        if len(made[qualified]) > 1:
+            raise PlaceholderInstanceAmbiguousError(qualified, made[qualified], "an assertion")
+        return made[qualified][0].rsplit(".", 1)[0], qualified
+    # A state merged away takes the scope's name with it.
+    instance = flat.metadata.merged_variable_renames.get(base, base)
+    for authored, names in made.items():
+        if instance in names:
+            return instance.rsplit(".", 1)[0], authored
+    return None
+
+
 def _scoped_scalar_slot(
     var_map: dict[str, int],
     owner: str,
@@ -879,13 +906,15 @@ def _array_observed_field(
     name: str,
     state: np.ndarray,
     time: float,
+    declared: tuple[str, str],
 ) -> np.ndarray | None:
-    """Read the owner's array observed or data-fed parameter."""
+    """Read the owner's array observed or data-fed parameter. ``declared`` is
+    the component and the name the document declares it under."""
     if sim.problem is not None:
         data = _static_data_parameter_fields(sim.problem).get(f"{owner}.{name}")
         if data is not None and data.ndim:
             return data
-    if not _declares_observed(file, owner, name):
+    if not _declares_observed(file, *declared):
         return None
     field = _inspection_field(insp, owner, name)
     if field is not None:
@@ -1553,6 +1582,19 @@ def _evaluate_assertion(
         # bare-name fallbacks that serve an unscoped assertion would reach a
         # same-named row of another component.
         scoped = owner != str(mname)
+        # An instance of an operator model's intermediate stands in a scope of
+        # the flattened system only; the document declares the authored name.
+        declared = (owner, local)
+        instance_shape: list[str] = []
+        instance = _resolve_asserted_instance(sim, owner, local)
+        if instance is not None:
+            owner, authored = instance
+            local = local.rsplit(".", 1)[-1]
+            declared = tuple(authored.rsplit(".", 1))
+            scoped = True
+            # It may have more axes than the authored one (esm-spec §6.4).
+            variable = sim.problem.flat.observed_variables.get(f"{owner}.{local.split('[', 1)[0]}")
+            instance_shape = list(variable.shape or ()) if variable is not None else []
         index_sets = (
             sim.problem.flat.index_sets if sim.problem is not None else eval_file.index_sets
         )
@@ -1588,7 +1630,10 @@ def _evaluate_assertion(
                         raise RuntimeError(f"scalar state '{a.variable}' not found")
                     return float(data), msg
                 name, subscripts = element.groups()
-                obs = _array_observed_field(eval_file, insp, sim, owner, name, state, times[ti])
+                declared = (declared[0], declared[1].split("[", 1)[0])
+                obs = _array_observed_field(
+                    eval_file, insp, sim, owner, name, state, times[ti], declared
+                )
                 if obs is None:
                     raise RuntimeError(f"scalar state '{a.variable}' not found")
                 cell = tuple(int(subscript) - 1 for subscript in subscripts.split(","))
@@ -1604,7 +1649,7 @@ def _evaluate_assertion(
             # message (identical to the Julia reference).
             coords_target: list[int] | None = None
             if a.coords is not None:
-                shape = _variable_shape(eval_file, owner, local)
+                shape = instance_shape or _variable_shape(eval_file, *declared)
                 coords_target = _coords_cell(a.coords, shape, index_sets)
             cells = _scoped_state_cells(sim.var_map, owner, local)
             if cells:
@@ -1625,7 +1670,9 @@ def _evaluate_assertion(
                 # flattened build, so the ASSERTED component must be
                 # the one that declares the observed (§5.27.1);
                 # otherwise a sibling's field answers silently.
-                obs = _array_observed_field(eval_file, insp, sim, owner, local, state, times[ti])
+                obs = _array_observed_field(
+                    eval_file, insp, sim, owner, local, state, times[ti], declared
+                )
                 if obs is None:
                     raise RuntimeError(
                         f"array state '{a.variable}' has no cells "
@@ -1659,11 +1706,11 @@ def _evaluate_assertion(
                         # dimension names are in scope too, bound per
                         # cell (`bind_dimension_names`).
                         try:
-                            dims = _variable_shape(eval_file, owner, local)
+                            dims = instance_shape or _variable_shape(eval_file, *declared)
                         except RuntimeError:
                             dims = []
                         scope = _param_scope_with_aliases(
-                            insp.params, owner, parameter_names=insp._parameter_names
+                            insp.params, declared[0], parameter_names=insp._parameter_names
                         )
                         # The ARRAY half of the §6.6.5 clash scope: the three
                         # bindings must reject the same documents, and Julia's

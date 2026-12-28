@@ -42,8 +42,7 @@ func (r valueRead) shape(shapes map[string][]string) []string {
 }
 
 func isReduction(node ExprNode) bool {
-	return node.Op == "faq" &&
-		!slices.ContainsFunc(node.OutputIdx, func(s any) bool { _, ok := s.(string); return ok })
+	return node.Op == "faq" && len(node.OutputIdx) == 0
 }
 
 // producerAxes is the index sets of an array-valued `faq` whose every output
@@ -62,6 +61,21 @@ func producerAxes(node ExprNode) ([]string, bool) {
 		axes = append(axes, from)
 	}
 	return axes, true
+}
+
+// isIntervalProducer reports whether node is an array-valued `faq` with an output
+// index over an inline interval (dense or stepped, whatever part of an index set
+// it covers) or a singleton `1`, so that it does not name an index set for each
+// axis (esm-spec §4.3.4 rule 2).
+func isIntervalProducer(node ExprNode) bool {
+	if node.Op != "faq" || isReduction(node) {
+		return false
+	}
+	return slices.ContainsFunc(node.OutputIdx, func(symbol any) bool {
+		name, named := symbol.(string)
+		spec, ranged := node.Ranges[name]
+		return !named || ranged && rangeFromName(spec) == ""
+	})
 }
 
 // rangeParents is the `of` parents of a range over an index set.
@@ -89,11 +103,12 @@ func rangeParents(spec any) []string {
 // the definition reads its scalar-role parameters. depth is 0 outside, 1 inside,
 // and 2 below such a reduction or subscript, where only one value fits.
 //
-// onRead is called for every bare name and every array-valued `faq`; the latter
-// counts as applied only at depth 2, since at depth 1 the body may have written
-// it itself, over an array it reads whole. onAnonymous (when not nil) is called
+// onRead is called for every bare name and every array-valued `faq`. At depth 1
+// the latter counts as applied only when an argument put it there: one the body
+// computes itself, over an array it reads whole, does not. onAnonymous (when not nil) is called
 // for an anonymous array (a `const` array literal, a `reshape` result) in a
-// value position inside an application. An `index` base and every operand an op
+// value position inside an application, and for a `faq` over an inline interval
+// (isIntervalProducer) that an argument put there. An `index` base and every operand an op
 // consumes whole are array positions, not visited.
 func visitValuePositions(expr Expression, bound map[string]bool, depth int, onRead func(valueRead), onAnonymous func(op string)) {
 	if name, ok := expr.(string); ok {
@@ -112,7 +127,11 @@ func visitValuePositions(expr Expression, bound map[string]bool, depth int, onRe
 	axes, produces := producerAxes(node)
 	switch {
 	case produces:
-		onRead(valueRead{axes: axes, applied: depth == 2})
+		onRead(valueRead{axes: axes, applied: depth == 2 || (depth == 1 && node.argument)})
+	case isIntervalProducer(node):
+		if depth > 0 && node.argument && onAnonymous != nil {
+			onAnonymous(node.Op)
+		}
 	case node.Op == "index":
 		if depth > 0 && len(node.Args) > 0 {
 			for _, a := range node.Args[1:] {

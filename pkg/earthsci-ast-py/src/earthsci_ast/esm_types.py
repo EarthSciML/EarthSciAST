@@ -179,10 +179,11 @@ class ExprNode:
         metadata={"kind": "internal", "wire": "__esm_template_literals"},
     )
 
-    # Load provenance, never on the wire: this ``const`` or ``reshape`` node came
-    # into an expansion as (part of) the binding of a parameter. Read there as a
-    # value it is refused, while an array the template's own body holds stands for
-    # what it is (esm-spec §9.6.11, "Anonymous arrays"). Not part of node equality.
+    # Load provenance, never on the wire: this ``const``, ``reshape`` or
+    # array-valued ``faq`` node came into an expansion as (part of) the binding of
+    # a parameter. Read there as a value, a ``faq`` makes the application
+    # elementwise and the others are refused, while an array the template's own
+    # body holds stands for what it is (esm-spec §9.6.11). Not part of node equality.
     template_argument: bool | None = field(
         default=None,
         compare=False,
@@ -624,6 +625,15 @@ class ModelVariable:
 
 
 @dataclass
+class Placeholder:
+    """An operator model's declaration of ``_var`` (esm-spec §6.4): its index
+    sets, in order."""
+
+    shape: list[str]
+    description: str | None = None
+
+
+@dataclass
 class Model:
     """A mathematical model containing variables and equations."""
 
@@ -650,6 +660,8 @@ class Model:
     # MTK system-kind discriminator: "ode" (default), "nonlinear", "sde" ("pde" is
     # deprecated at esm 2.4.0: kept as written, treated as absent).
     system_kind: str | None = None
+    # Of an operator model: the declaration of `_var` (esm-spec §6.4, "Axes of `_var`").
+    placeholder: Placeholder | None = None
     # Events owned by this model (schema nests events inside components; the
     # flat EsmFile.events view aggregates these same objects for consumers).
     continuous_events: list[ContinuousEvent] = field(default_factory=list)

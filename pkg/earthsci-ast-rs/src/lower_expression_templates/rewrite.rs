@@ -567,6 +567,9 @@ fn encloses(owner: &str, path: &str) -> bool {
 /// Declared variable name to declared `shape`.
 pub(super) type ShapeEnv = std::collections::BTreeMap<String, Vec<String>>;
 
+/// The placeholder of an operator model (esm-spec §6.4).
+const PLACEHOLDER_NAME: &str = "_var";
+
 /// The static shape environment of `comp` and of each subsystem below it, by
 /// path (`""`: `comp` itself).
 fn shape_envs(
@@ -574,7 +577,17 @@ fn shape_envs(
     path: &str,
     out: &mut std::collections::HashMap<String, Rc<ShapeEnv>>,
 ) {
-    out.insert(path.to_string(), Rc::new(component_shape_env(comp)));
+    let mut env = component_shape_env(comp);
+    // `_var` has the subsystem's own declaration, or else the one around it.
+    if !env.contains_key(PLACEHOLDER_NAME)
+        && let Some((around, _)) = path
+            .rsplit_once('.')
+            .or((!path.is_empty()).then_some(("", "")))
+        && let Some(shape) = out.get(around).and_then(|env| env.get(PLACEHOLDER_NAME))
+    {
+        env.insert(PLACEHOLDER_NAME.to_string(), shape.clone());
+    }
+    out.insert(path.to_string(), Rc::new(env));
     let subs = comp.get("subsystems").and_then(Value::as_object);
     for (k, sub) in subs.into_iter().flatten() {
         if let Value::Object(sub) = sub {
@@ -608,6 +621,12 @@ fn rule_priority(decl: &Map<String, Value>) -> i64 {
 /// reference `_component_shape_env`.
 fn component_shape_env(comp: &Map<String, Value>) -> ShapeEnv {
     let mut env = std::collections::BTreeMap::new();
+    // `_var` has the shape its declaration gives it (esm-spec §6.4).
+    let placeholder = comp.get("placeholder").and_then(|p| p.get("shape"));
+    if let Some(shape) = placeholder.and_then(Value::as_array) {
+        let axes = shape.iter().filter_map(Value::as_str).map(str::to_string);
+        env.insert(PLACEHOLDER_NAME.to_string(), axes.collect());
+    }
     let Some(vars) = comp.get("variables").and_then(|v| v.as_object()) else {
         return env;
     };

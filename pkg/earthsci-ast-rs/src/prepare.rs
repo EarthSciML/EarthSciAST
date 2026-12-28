@@ -1787,7 +1787,7 @@ impl<'o> BuildState<'o> {
                     .map_err(SimulateError::Compile)?;
                 let normalized = crate::simulate_array::normalize(
                     BuildInput::Flattened {
-                        flat: &flat,
+                        flat: &crate::param_names::distinct_parameters(&flat),
                         inherited: None,
                         init: None,
                     },
@@ -1889,7 +1889,7 @@ impl<'o> BuildState<'o> {
         }
         let normalized = crate::simulate_array::normalize(
             BuildInput::Local {
-                flat: &flat,
+                flat: &crate::param_names::distinct_parameters(&flat),
                 model: name,
             },
             index_sets,

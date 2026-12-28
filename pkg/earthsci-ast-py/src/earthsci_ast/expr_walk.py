@@ -245,6 +245,44 @@ def walk_once(expr: Any, seen: set[int] | None = None) -> Iterator[Any]:
         yield node
 
 
+def is_reduction(node: ExprNode) -> bool:
+    """Whether ``node`` is a ``faq`` with no output index."""
+    return node.op == "faq" and not node.output_idx
+
+
+def faq_axes(node: ExprNode) -> list[str] | None:
+    """The index sets of an array-valued ``faq`` whose every output index ranges
+    over a whole one; ``None`` for any other node."""
+    if node.op != "faq" or is_reduction(node):
+        return None
+    return faq_output_axes(node.output_idx, node.ranges)
+
+
+def faq_output_axes(output_idx: Any, ranges: Any) -> list[str] | None:
+    """Named axes of a raw or parsed faq in output order."""
+    axes: list[str] = []
+    for sym in output_idx or []:
+        spec = (ranges or {}).get(sym) if isinstance(sym, str) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("from"), str)) or spec.get("of"):
+            return None
+        axes.append(spec["from"])
+    return axes
+
+
+def is_anonymous_array(node: ExprNode) -> bool:
+    """Whether ``node`` is an array with no index sets, or not one for each axis: a
+    ``const`` array literal, a ``reshape`` result, or an array-valued ``faq`` with
+    an output index over an inline interval (dense or stepped, whatever part of an
+    index set it covers) or a singleton ``1`` (esm-spec §4.3.4 rule 2)."""
+    if node.op == "faq":
+        ranges = node.ranges or {}
+        return not is_reduction(node) and any(
+            not isinstance(s, str) or isinstance(ranges.get(s), (list, tuple))
+            for s in node.output_idx or []
+        )
+    return node.op == "reshape" or (node.op == "const" and isinstance(node.value, list))
+
+
 def fresh_loops(exprs: list[Expr], n: int) -> list[str]:
     """``_p0 … _p{n-1}``, each with one more ``_`` prefixed until none is a name
     ``exprs`` read or bind in any field (esm-spec §9.6.11): a variable, a loop

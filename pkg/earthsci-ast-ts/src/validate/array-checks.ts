@@ -41,6 +41,7 @@ import {
   namedAxes,
   repeatedMessage,
   repeatedOutputIndices,
+  scalarParameter,
   shapeMismatch,
 } from '../shape-cover.js'
 
@@ -291,7 +292,12 @@ export function validateDeclaredShapeCover(
       initial === null
         ? equationFrame(lhs, rhs, shapeOf, extents)
         : declaredFrame(initial, shapeOf(initial), 'initial', extents)
-    const found = frame && shapeMismatch(value, frame, extents)
+    const found =
+      frame &&
+      shapeMismatch(value, frame, extents, (name) => {
+        const variable = model.variables?.[name]
+        return variable?.type === 'parameter' && scalarParameter(variable)
+      })
     if (found === undefined) continue
     const path = `${modelPath}/equations/${index}/${value === rhs ? 'rhs' : 'lhs'}`
     errors.push({

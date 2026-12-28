@@ -1058,7 +1058,7 @@ function _tpl_bkey(tt::_TplTable, e::ASTExpr, fr::Union{Nothing, _TplFrame})
     io = IOBuffer()
     print(io, "(", o.op)
     for (f, spec) in pairs(OPEXPR_FIELD_TABLE)
-        (f === :op || f === :join_gates || f === :template_origin) && continue
+        (f === :op || f === :join_gates || f === :template_origin || f === :template_argument) && continue
         v = getfield(o, f)
         v === nothing && continue
         print(io, ' ', f, ':')

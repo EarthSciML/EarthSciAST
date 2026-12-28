@@ -167,6 +167,33 @@ fn an_anonymous_array_argument_is_refused() {
     }
 }
 
+/// The refusal of a `faq` over an inline interval says what to write instead.
+#[test]
+fn an_anonymous_faq_argument_is_refused_with_the_remedy() {
+    let dir = common::repo_fixture("conformance/template_array_args/refused");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).expect("the refused fixtures") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().expect("a name").to_string_lossy();
+        if !name.starts_with("interval_faq_") && name != "singleton_faq.esm" {
+            continue;
+        }
+        seen += 1;
+        let doc = std::fs::read_to_string(&path).expect("read");
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let err = problem(&doc, compiler).expect_err("refused");
+            for part in [
+                "array_shape_mismatch: '",
+                "over an inline interval",
+                "over a declared index set",
+            ] {
+                assert!(err.contains(part), "{name}: {err}");
+            }
+        }
+    }
+    assert_eq!(seen, 11);
+}
+
 /// Issue #844: `double_b(a, b) = 2 b` never reads `a`. Bound to an array, `a`
 /// is read at the cell by the lift like any scalar-role binding, so the build
 /// takes the lifted equation under both compilers, at one cell and at three,
@@ -205,4 +232,15 @@ fn an_array_bound_to_an_unread_parameter_builds_under_both_compilers() {
             }
         }
     }
+}
+
+#[test]
+fn template_argument_remains_optional_and_off_wire() {
+    let mut node = earthsci_ast::ExpressionNode {
+        template_argument: None,
+        ..Default::default()
+    };
+    let unmarked = serde_json::to_value(&node).unwrap();
+    node.template_argument = Some(1usize);
+    assert_eq!(serde_json::to_value(&node).unwrap(), unmarked);
 }

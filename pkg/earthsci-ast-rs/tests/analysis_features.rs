@@ -57,6 +57,7 @@ fn test_analysis_features_integration() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -226,6 +227,7 @@ fn test_editing_operations() {
 
     // Create a simple model
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,

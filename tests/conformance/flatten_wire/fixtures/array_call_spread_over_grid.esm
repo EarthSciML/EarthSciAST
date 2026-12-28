@@ -1,0 +1,502 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "array_call_spread_over_grid",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "Scalar states whose right-hand sides are arrays, so the pointwise lift spreads them over `[lev]` (esm-spec §10.5). In the lifted `faq` every operand that is an array is read at the cell (esm-libraries-spec §4.7.5, \"Pointwise lift: operands read per cell\"), a reference whose value is an array as `index(<reference>, loops)`: `called` is `arr(x)` alone, `own` a call whose body adds an array it computes, `argument` and `same` calls given one, `beside` has one next to a state, and `written_faq` one written by hand. Inline tests read each level's tendency through `Tend`."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Mech": {
+      "operators": {
+        "arr": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "q"
+            ],
+            "ranges": {
+              "q": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "q"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "half": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "p"
+            ]
+          }
+        },
+        "id": {
+          "params": [
+            "p"
+          ],
+          "body": "p"
+        },
+        "plus": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "p",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "q"
+                ],
+                "ranges": {
+                  "q": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "q"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "called": {
+          "type": "unknown",
+          "default": 0.5
+        },
+        "own": {
+          "type": "unknown",
+          "default": 0.5
+        },
+        "argument": {
+          "type": "unknown",
+          "default": 0.5
+        },
+        "beside": {
+          "type": "unknown",
+          "default": 0.5
+        },
+        "same": {
+          "type": "unknown",
+          "default": 0.5
+        },
+        "written_faq": {
+          "type": "unknown",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "called"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "arr",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "own"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "plus",
+            "bindings": {
+              "p": "x"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "argument"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "beside"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  -1,
+                  "own"
+                ]
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "same"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "id",
+            "bindings": {
+              "p": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "arr",
+                "bindings": {
+                  "p": "x"
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "written_faq"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              3,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "l"
+                ],
+                "ranges": {
+                  "l": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "l"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "array_call_spread_over_grid_t0",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "abs": 0.0,
+            "rel": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "Tend.d_called[1]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "Tend.d_called[2]",
+              "time": 0.0,
+              "expected": 5.0
+            },
+            {
+              "variable": "Tend.d_called[3]",
+              "time": 0.0,
+              "expected": 7.0
+            },
+            {
+              "variable": "Tend.d_own[1]",
+              "time": 0.0,
+              "expected": 4.5
+            },
+            {
+              "variable": "Tend.d_own[2]",
+              "time": 0.0,
+              "expected": 7.5
+            },
+            {
+              "variable": "Tend.d_own[3]",
+              "time": 0.0,
+              "expected": 10.5
+            },
+            {
+              "variable": "Tend.d_argument[1]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "Tend.d_argument[2]",
+              "time": 0.0,
+              "expected": 2.5
+            },
+            {
+              "variable": "Tend.d_argument[3]",
+              "time": 0.0,
+              "expected": 3.5
+            },
+            {
+              "variable": "Tend.d_beside[1]",
+              "time": 0.0,
+              "expected": 2.5
+            },
+            {
+              "variable": "Tend.d_beside[2]",
+              "time": 0.0,
+              "expected": 4.5
+            },
+            {
+              "variable": "Tend.d_beside[3]",
+              "time": 0.0,
+              "expected": 6.5
+            },
+            {
+              "variable": "Tend.d_same[1]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "Tend.d_same[2]",
+              "time": 0.0,
+              "expected": 5.0
+            },
+            {
+              "variable": "Tend.d_same[3]",
+              "time": 0.0,
+              "expected": 7.0
+            },
+            {
+              "variable": "Tend.d_written_faq[1]",
+              "time": 0.0,
+              "expected": 9.0
+            },
+            {
+              "variable": "Tend.d_written_faq[2]",
+              "time": 0.0,
+              "expected": 15.0
+            },
+            {
+              "variable": "Tend.d_written_faq[3]",
+              "time": 0.0,
+              "expected": 21.0
+            }
+          ]
+        }
+      ]
+    },
+    "Tend": {
+      "variables": {
+        "d_called": {
+          "type": "unknown"
+        },
+        "d_own": {
+          "type": "unknown"
+        },
+        "d_argument": {
+          "type": "unknown"
+        },
+        "d_beside": {
+          "type": "unknown"
+        },
+        "d_same": {
+          "type": "unknown"
+        },
+        "d_written_faq": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "d_called",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.called"
+            ],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": "d_own",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.own"
+            ],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": "d_argument",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.argument"
+            ],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": "d_beside",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.beside"
+            ],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": "d_same",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.same"
+            ],
+            "wrt": "t"
+          }
+        },
+        {
+          "lhs": "d_written_faq",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Mech.written_faq"
+            ],
+            "wrt": "t"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,199 @@
+{
+  "fixture": "array_call_beside_application",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 1,
+      "variable": "beside",
+      "actual": 4.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 2,
+      "variable": "beside",
+      "actual": 7.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 3,
+      "variable": "beside",
+      "actual": 10.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 4,
+      "variable": "before",
+      "actual": 3.75
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 5,
+      "variable": "before",
+      "actual": 6.25
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 6,
+      "variable": "before",
+      "actual": 8.75
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 7,
+      "variable": "undeclared_out",
+      "actual": 4.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 8,
+      "variable": "undeclared_out",
+      "actual": 7.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 9,
+      "variable": "undeclared_out",
+      "actual": 10.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 10,
+      "variable": "deeper",
+      "actual": -2.25
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 11,
+      "variable": "deeper",
+      "actual": -6.25
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 12,
+      "variable": "deeper",
+      "actual": -12.25
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 13,
+      "variable": "axes_by_name",
+      "actual": 25.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 14,
+      "variable": "axes_by_name",
+      "actual": 50.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 15,
+      "variable": "axes_by_name",
+      "actual": 35.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 16,
+      "variable": "axes_by_name",
+      "actual": 70.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 17,
+      "variable": "axes_by_name",
+      "actual": 45.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 18,
+      "variable": "axes_by_name",
+      "actual": 90.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 19,
+      "variable": "replicated",
+      "actual": 13.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 20,
+      "variable": "replicated",
+      "actual": 23.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 21,
+      "variable": "replicated",
+      "actual": 15.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 22,
+      "variable": "replicated",
+      "actual": 25.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 23,
+      "variable": "replicated",
+      "actual": 17.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 24,
+      "variable": "replicated",
+      "actual": 27.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 25,
+      "variable": "axis_argument",
+      "actual": 30.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 26,
+      "variable": "axis_argument",
+      "actual": 60.0
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 27,
+      "variable": "written",
+      "actual": 9.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 28,
+      "variable": "written",
+      "actual": 12.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 29,
+      "variable": "written",
+      "actual": 16.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 30,
+      "variable": "u",
+      "actual": 4.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 31,
+      "variable": "u",
+      "actual": 7.5
+    },
+    {
+      "test_id": "array_call_beside_application_t0",
+      "assertion_idx": 32,
+      "variable": "u",
+      "actual": 10.5
+    }
+  ]
+}

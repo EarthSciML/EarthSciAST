@@ -36,23 +36,26 @@ impl<'m> TapeBuilder<'m> {
         ElementwiseCell::plan(
             base,
             rank,
-            &|name| {
-                if name == "t"
-                    || self.param_ix.contains_key(name)
-                    || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
-                {
-                    return Some(DimU::new());
-                }
-                if let Some(i) = self.state_read_ix(name) {
-                    return Some(self.state_vars[i].shape.clone());
-                }
-                if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
-                    return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
-                }
-                self.forcing_shapes.get(name).cloned()
-            },
+            &|name| self.name_shape(name, bx),
             self.ops.map(|ops| ops.registry()),
         )
+    }
+
+    /// The extents of what `name` reads in `bx`; none for a loop symbol.
+    pub(super) fn name_shape(&self, name: &str, bx: Option<&LBox>) -> Option<DimU> {
+        if name == "t"
+            || self.param_ix.contains_key(name)
+            || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
+        {
+            return Some(DimU::new());
+        }
+        if let Some(i) = self.state_read_ix(name) {
+            return Some(self.state_vars[i].shape.clone());
+        }
+        if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
+            return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
+        }
+        self.forcing_shapes.get(name).cloned()
     }
 
     /// The bounds of the `makearray` the operator reference `node` denotes:
@@ -239,6 +242,9 @@ impl<'m> TapeBuilder<'m> {
             return Ok(v);
         }
         if let Some(v) = self.lower_index_of_makearray(node, bx)? {
+            return Ok(v);
+        }
+        if let Some(v) = self.lower_index_of_cell_value(node, bx)? {
             return Ok(v);
         }
         if let Some(cell) = self.fixed_elementwise_index(node, Some(bx)) {
@@ -1207,10 +1213,11 @@ impl<'m> TapeBuilder<'m> {
             && matches!(&kind, ScalarReadKind::ConstArray { policy, .. }
             if policy.iter().any(|p| matches!(p, BoundaryKind::Error)));
         let lazy = faults && self.fault.lazy_depth > 0;
+        let noted = self.fault.lazy.len();
         let order = if lazy {
             // The oracle reads this gather only at the cells its conditions
-            // admit: the rule's `FaultScan` checks those cells, and the
-            // instruction itself only reads `NaN` where one would fault.
+            // admit: the instruction itself only reads `NaN` where one would
+            // fault, and if it read any the rule's `FaultScan` checks them.
             let ScalarReadKind::ConstArray { name, policy } = &kind else {
                 unreachable!("only a const-array gather faults");
             };
@@ -1295,6 +1302,9 @@ impl<'m> TapeBuilder<'m> {
             self.fault.rule_sec = self.fault.rule_sec.max(sec);
         }
         let out = self.new_slot(&shape, &lo, shape.is_empty(), sec);
+        for (_, cand) in &mut self.fault.lazy[noted..] {
+            cand.read = Some(out);
+        }
         let instr = Instr::DataGather {
             src: self.src_of(src),
             spec,

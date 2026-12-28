@@ -27,7 +27,14 @@ import { mapChildren } from './expression.js'
 import { unionOrigins } from './flatten-contributions.js'
 import { structuralDerivativeTarget } from './flatten-tendency.js'
 import { isElementwiseNode } from './op-registry.js'
-import { bareApplication, templateOrigin, type TemplateOrigin } from './template-origin.js'
+import {
+  bareApplication,
+  carryTemplateOrigin,
+  isArgumentArray,
+  markArgumentArray,
+  templateOrigin,
+  type TemplateOrigin,
+} from './template-origin.js'
 
 /** `array_shape_mismatch` (esm-spec §9.6.11, §4.3.4), for the build to raise. */
 class ElementwiseLiftRefusal extends Error {}
@@ -64,8 +71,8 @@ function outputSymbols(node: ExpressionNode): string[] {
   return Array.isArray(idx) ? idx.filter((s): s is string => typeof s === 'string') : []
 }
 
-const isReduction = (node: ExpressionNode): boolean =>
-  node.op === 'faq' && outputSymbols(node).length === 0
+export const isReduction = (node: ExpressionNode): boolean =>
+  node.op === 'faq' && !(node as { output_idx?: unknown[] }).output_idx?.length
 
 /** A `faq`'s body and filter. */
 function reductionParts(node: ExpressionNode): Expression[] {
@@ -73,7 +80,7 @@ function reductionParts(node: ExpressionNode): Expression[] {
   return [expr, filter].filter((part): part is Expression => part !== undefined)
 }
 
-function boundBy(node: ExpressionNode, bound: ReadonlySet<string>): ReadonlySet<string> {
+export function boundBy(node: ExpressionNode, bound: ReadonlySet<string>): ReadonlySet<string> {
   return new Set([...bound, ...Object.keys(rangesOf(node))])
 }
 
@@ -81,7 +88,7 @@ function boundBy(node: ExpressionNode, bound: ReadonlySet<string>): ReadonlySet<
  * The index sets of an array-valued `faq` whose every output index ranges over a
  * whole one; `undefined` for any other node.
  */
-function producerAxes(node: ExpressionNode): string[] | undefined {
+export function producerAxes(node: ExpressionNode): string[] | undefined {
   if (node.op !== 'faq' || isReduction(node)) return undefined
   const axes: string[] = []
   for (const symbol of (node as { output_idx?: unknown[] }).output_idx ?? []) {
@@ -91,6 +98,54 @@ function producerAxes(node: ExpressionNode): string[] | undefined {
     axes.push(from)
   }
   return axes
+}
+
+/**
+ * Whether `node` is an array-valued `faq` with an output index over an inline
+ * interval (dense or stepped, whatever part of an index set it covers) or a
+ * singleton `1`, so that it does not name an index set for each axis (esm-spec
+ * §4.3.4 rule 2).
+ */
+function isIntervalProducer(node: ExpressionNode): boolean {
+  if (node.op !== 'faq' || isReduction(node)) return false
+  const outputs = (node as { output_idx?: unknown[] }).output_idx ?? []
+  return outputs.some((s) => typeof s !== 'string' || Array.isArray(rangesOf(node)[s]))
+}
+
+/**
+ * The binding `expr` of a reference with each array-valued `faq` in one of its
+ * value positions (itself, an operand of its elementwise operators, a subscript
+ * of an `index`, or the body or filter of a reduction) marked as an argument's
+ * ({@link isArgumentArray}); `expr` itself when it has none. `memo` holds the
+ * answers so far: bindings share their subtrees.
+ */
+export function markArgumentArrays(expr: Expression, memo: Map<object, Expression>): Expression {
+  const node = asNode(expr)
+  if (node === undefined) return expr
+  if (node.op === 'faq' && !isReduction(node)) return markArgumentArray(node)
+  if (node.op !== 'faq' && node.op !== 'index' && !isElementwiseNode(node)) return expr
+  const known = memo.get(node)
+  if (known !== undefined) return known
+  const read = node as { args?: Expression[]; expr?: Expression; filter?: Expression }
+  const parts: typeof read = {}
+  if (node.op === 'faq') {
+    for (const key of ['expr', 'filter'] as const) {
+      if (read[key] !== undefined) parts[key] = markArgumentArrays(read[key], memo)
+    }
+  } else {
+    parts.args = argsOf(node).map((a, i) =>
+      node.op === 'index' && i === 0 ? a : markArgumentArrays(a, memo),
+    )
+  }
+  const unchanged =
+    parts.expr === read.expr &&
+    parts.filter === read.filter &&
+    (parts.args ?? []).every((a, i) => a === argsOf(node)[i])
+  const marked = unchanged
+    ? expr
+    : carryTemplateOrigin(node, { ...node, ...parts } as ExpressionNode)
+  memo.set(node, marked)
+  return marked
 }
 
 // Shared expansions may occur both inside and outside applications and under
@@ -107,11 +162,12 @@ function context(bound: ReadonlySet<string>, depth: number): string {
  * reads its scalar-role parameters. `depth` is 0 outside, 1 inside, and 2 below
  * such a reduction or subscript, where only one value fits.
  *
- * `onRead` is called for every bare name and every array-valued `faq`; the
- * latter counts as applied only at depth 2, since at depth 1 the body may have
- * written it itself, over an array it reads whole. `onAnonymous` is called for an
+ * `onRead` is called for every bare name and every array-valued `faq`. At depth
+ * 1 the latter counts as applied only when an argument put it there: one the
+ * body computes itself, over an array it reads whole, does not. `onAnonymous` is called for an
  * anonymous array (a `const` array literal, a `reshape` result) in a value
- * position inside an application. An `index` base and every operand an op
+ * position inside an application, and for a `faq` over an inline interval
+ * ({@link isIntervalProducer}) that an argument put there. An `index` base and every operand an op
  * consumes whole are array positions, not visited.
  */
 function visit(
@@ -136,7 +192,9 @@ function visit(
   else seen.set(node, new Set([key]))
   const produced = producerAxes(node)
   if (produced !== undefined) {
-    onRead({ operand: produced, applied: here === 2 })
+    onRead({ operand: produced, applied: here === 2 || (here === 1 && isArgumentArray(node)) })
+  } else if (isIntervalProducer(node)) {
+    if (here > 0 && isArgumentArray(node)) onAnonymous(node)
   } else if (node.op === 'index') {
     if (here > 0)
       for (const a of argsOf(node).slice(1)) visit(a, onRead, onAnonymous, bound, 2, seen)

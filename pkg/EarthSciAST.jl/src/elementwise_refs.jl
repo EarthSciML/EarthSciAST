@@ -15,7 +15,10 @@
 # the template's cellwise variant `<name>.cellwise<k>`, whose fresh parameter
 # `p_cell` stands at `p`'s value positions. A shaped free name the body reads
 # in a value position (a component variable, after flatten's scoping) is read
-# at the cell the same way, through a cellwise parameter of its own. The value
+# at the cell the same way, through a cellwise parameter of its own. An
+# array-valued `faq` that the body itself computes in a value position is read at
+# the cell too: the variant takes the cell's position along each of its axes,
+# `<axis>_at`, and reads it there. The value
 # positions inside a body are exactly those `_ew_visit` visits inside an
 # application.
 
@@ -174,39 +177,43 @@ function _ew_template_names(ctx, name::AbstractString)
 end
 
 """
-    _ew_cellwise!(ctx, name, split) -> (variant name, Dict(x => x_cell))
+    _ew_cellwise!(ctx, name, split, at) -> (variant name, Dict(x => x_cell), Dict(axis => axis_at))
 
 The cellwise variant of template `name` for the names `split` (mixed
 parameters bound to arrays, and shaped free names the body reads in a value
 position): `name`'s parameters plus a fresh `x_cell` per split name, which
 replaces `x` in each of its value positions, through the references the body
-makes (each re-pointed to its own cellwise variant). Registered once per
-`(name, split)` in the context's registry under a placeholder name
+makes (each re-pointed to its own cellwise variant). With `at`, a fresh
+`<axis>_at` per axis of the arrays the body computes (`_ew_body_axes`), in name
+order, is the cell's position along it, and each such array is read there by its
+own axes, so arrays in different orders align by name (§4.3.4). Registered once per
+`(name, split, at)` in the context's registry under a placeholder name
 (`_cw_placeholder`); `_name_cellwise_variants!` names it `<name>.cellwise<k>`
 once every lift of the flatten is done.
 """
-function _ew_cellwise!(ctx, name::String, split::Vector{String})
-    key = (name, split)
+function _ew_cellwise!(ctx, name::String, split::Vector{String}, at::Bool)
+    key = (name, split, at)
     hit = get(ctx.cellwise, key, nothing)
     hit === nothing || return hit
     params, body = _ew_template(ctx, name)
     taken = union(Set{String}(params), _ew_template_names(ctx, name))
-    m = Dict{String, String}()
-    for x in split
-        c = x * "_cell"
+    function fresh(c)
         while c in taken
             c *= "_"
         end
         push!(taken, c)
-        m[x] = c
+        return c
     end
-    nbody = _ew_cell_subst(body, true, Set{String}(), m, ctx)
+    m = Dict{String, String}(x => fresh(x * "_cell") for x in split)
+    axes = at ? sort!(unique!(reduce(vcat, _ew_body_axes(ctx, name; unread = true)))) : String[]
+    ats = OrderedDict{String, String}(a => fresh(a * "_at") for a in axes)
+    nbody = _ew_cell_subst(body, true, Set{String}(), m, ats, ctx)
     decl = OrderedDict{String, Any}(string(a) => b for (a, b) in pairs(ctx.registry[name]))
     for f in ("match", "where", "priority")
         delete!(decl, f)
     end
     decl["reference_only"] = true   # reached by its references only (esm-spec §9.6.1)
-    decl["params"] = Any[params..., (m[x] for x in split)...]
+    decl["params"] = Any[params..., (m[x] for x in split)..., values(ats)...]
     decl["body"] = serialize_expression(nbody)
     # A placeholder name, a function of the variant alone: a lift of this
     # flatten that met the same variant first (another context over the same
@@ -220,22 +227,41 @@ function _ew_cellwise!(ctx, name::String, split::Vector{String})
         vn = _cw_placeholder(name, split, n)
     end
     haskey(ctx.registry, vn) || (ctx.registry[vn] = decl)
-    res = (vn, m)
+    res = (vn, m, ats)
     ctx.cellwise[key] = res
     return res
 end
 
+# Whether the body of template `name` computes an array over named index sets, each
+# once, in a value position.
+function _ew_computes(ctx, name)
+    axes = _ew_body_axes(ctx, name)
+    return !isempty(axes) && all(allunique, axes)
+end
+
+# The index sets of every such array, as the body names them (`_computed_axes!`).
+_ew_body_axes(ctx, name::AbstractString; unread::Bool = false) = get!(ctx.axes, (String(name), unread)) do
+    t = _ew_template(ctx, name)
+    t === nothing ? Vector{String}[] : _computed_axes!(Vector{String}[], last(t), ctx; unread)
+end
+
+const _NO_AXES = OrderedDict{String, String}()
+
 # `e` with each name of `m` replaced by its cellwise parameter in its value
-# positions (`val`), through nested references by their roles.
-function _ew_cell_subst(e, val::Bool, bound::Set{String}, m::Dict{String, String}, ctx)
+# positions (`val`), through nested references by their roles, and each array it
+# computes read at the positions `ats` gives its axes. In a subscript and in the
+# body of a reduction no array is read at the cell.
+function _ew_cell_subst(e, val::Bool, bound::Set{String}, m::Dict{String, String}, ats, ctx)
     if e isa VarExpr
         (val && !(e.name in bound) && haskey(m, e.name)) && return VarExpr(m[e.name])
         return e
     end
     e isa OpExpr || return e
     val || return e
-    rec(x, v = val, b = bound) = _ew_cell_subst(x, v, b, m, ctx)
+    rec(x, b = bound, at = ats) = _ew_cell_subst(x, val, b, m, at, ctx)
     op = e.op
+    axes = isempty(ats) ? nothing : _ew_faq_axes(e, ctx)
+    axes === nothing || return OpExpr("index", ASTExpr[e, (VarExpr(ats[a]) for a in axes)...])
     if op == "apply_operator"
         r = _ew_roles(ctx, e.name)
         r === nothing && return e
@@ -260,24 +286,28 @@ function _ew_cell_subst(e, val::Bool, bound::Set{String}, m::Dict{String, String
             push!(split, n)
             cellb[n] = VarExpr(m[n])
         end
-        if isempty(split)
+        at = !isempty(ats) && _ew_computes(ctx, e.name)
+        if isempty(split) && !at
             all(nb[k] === v for (k, v) in b) && return e
             return reconstruct(e; bindings = nb)
         end
         sort!(split)
-        vn, im = _ew_cellwise!(ctx, String(e.name), split)
+        vn, im, iats = _ew_cellwise!(ctx, String(e.name), split, at)
         for x in split
             nb[im[x]] = cellb[x]
         end
+        for (a, p) in iats
+            nb[p] = VarExpr(ats[_ew_axis_at_call(e, a)])
+        end
         return reconstruct(e; name = vn, bindings = nb)
     elseif op == "index"
-        na = ASTExpr[e.args[1], (rec(a) for a in e.args[2:end])...]
+        na = ASTExpr[e.args[1], (rec(a, bound, _NO_AXES) for a in e.args[2:end])...]
         return all(a === b for (a, b) in zip(na, e.args)) ? e : reconstruct(e; args = na)
     elseif op in _ARRAY_PRODUCER_OPS
         _is_rank0_faq(e) || return e
         inner = _faq_bound(e, bound)
-        nbody = e.expr_body === nothing ? nothing : rec(e.expr_body, true, inner)
-        nfilt = e.filter === nothing ? nothing : rec(e.filter, true, inner)
+        nbody = e.expr_body === nothing ? nothing : rec(e.expr_body, inner, _NO_AXES)
+        nfilt = e.filter === nothing ? nothing : rec(e.filter, inner, _NO_AXES)
         (nbody === e.expr_body && nfilt === e.filter) && return e
         return reconstruct(e; expr_body = nbody, filter = nfilt)
     elseif _is_elementwise_node(e)
@@ -287,20 +317,19 @@ function _ew_cell_subst(e, val::Bool, bound::Set{String}, m::Dict{String, String
     return e
 end
 
-# Whether `v`, read at a call site in a value position, reads a shaped name in
-# a value position (so reading it at the cell changes it).
+# Whether `v`, read at a call site in a value position, reads an array in one (so
+# reading it at the cell changes it).
 function _ew_reads_shaped(v::ASTExpr, shapes, ctx, bound::Set{String})
     found = false
-    _ew_visit(v, shapes, ctx, bound, true, (_, _) -> (found = true))
+    _ew_visit(v, ctx, bound, true, true, (o, _) -> (found |= !isempty(_ew_axes(o, shapes))))
     return found
 end
 
 # The reference `expr` read at the cell (`_ew_at_cell`): each binding by its
-# parameter's role, a mixed parameter bound to an array and a shaped free name
-# through the cellwise variant.
-function _ew_ref_at_cell(
-        expr::OpExpr, shapes, ctx, rec, bound::Set{String}; computed = _ -> false
-    )
+# parameter's role (`rec`); a mixed parameter bound to an array, a shaped free name
+# and the arrays the definition computes through the cellwise variant. `at(axis)` is
+# the cell's position along an axis.
+function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, at, bound::Set{String})
     r = _ew_roles(ctx, expr.name)
     r === nothing && return expr
     b = expr.bindings === nothing ? Dict{String, ASTExpr}() : expr.bindings
@@ -315,7 +344,7 @@ function _ew_ref_at_cell(
         # `wrt`) keeps its binding.
         if rk == :value || rk == :unread
             nb[k] = rec(v)
-        elseif rk == :mixed && (computed(v) || _ew_reads_shaped(v, shapes, ctx, bound))
+        elseif rk == :mixed && _ew_reads_shaped(v, shapes, ctx, bound)
             nb[k] = v
             push!(split, k)
             cellb[k] = rec(v)
@@ -328,11 +357,15 @@ function _ew_ref_at_cell(
         push!(split, n)
         cellb[n] = rec(VarExpr(n))
     end
-    isempty(split) && return reconstruct(expr; bindings = nb)
+    computes = _ew_computes(ctx, expr.name)
+    isempty(split) && !computes && return reconstruct(expr; bindings = nb)
     sort!(split)
-    vn, m = _ew_cellwise!(ctx, String(expr.name), split)
+    vn, m, ats = _ew_cellwise!(ctx, String(expr.name), split, computes)
     for x in split
         nb[m[x]] = cellb[x]
+    end
+    for (a, p) in ats
+        nb[p] = at(_ew_axis_at_call(expr, a))
     end
     return reconstruct(expr; name = vn, bindings = nb)
 end

@@ -295,6 +295,7 @@ impl Definition {
                 body,
                 BodyReadContext {
                     params: &params,
+                    param_loops: &HashSet::new(),
                     registry,
                     instances: None,
                     joins,
@@ -346,7 +347,7 @@ impl Definition {
         if literals.is_empty() {
             return Some(body.clone());
         }
-        Some(specialize(body, literals, &mut Vec::new()))
+        Some(specialize(body, literals))
     }
 
     fn facts(&self) -> &BodyFacts {
@@ -354,7 +355,7 @@ impl Definition {
             let mut f = BodyFacts::default();
             if let Some(body) = &self.body {
                 let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
-                body_facts(body, &params, &HashSet::new(), &mut f);
+                body_facts(body, &params, &BodyScope::default(), &mut f);
             }
             f
         })
@@ -398,36 +399,68 @@ impl Definition {
 #[derive(Clone, Copy)]
 struct BodyReadContext<'a> {
     params: &'a HashSet<&'a str>,
+    /// The params that spell a loop symbol around the node ([`param_loops`]).
+    param_loops: &'a HashSet<&'a str>,
     registry: &'a OperatorRegistry,
     instances: Option<&'a Instances>,
     joins: Option<JoinContext<'a>>,
 }
 
-/// Walk a body for [`BodyFacts`]. `bound` holds the loop symbols in scope.
-fn body_facts(e: &Expr, params: &HashSet<&str>, bound: &HashSet<String>, f: &mut BodyFacts) {
+/// The loop symbols in scope at a node of a definition's body.
+#[derive(Clone, Default)]
+struct BodyScope {
+    /// Every loop symbol the enclosing nodes bind.
+    bound: HashSet<String>,
+    /// Those whose name is a parameter of the definition that spells the loop
+    /// itself ([`param_loops`]).
+    loops: HashSet<String>,
+}
+
+impl BodyScope {
+    /// Whether the name `n` is read as one of `params` here. A parameter name
+    /// shadows a loop symbol of the same name (esm-spec §9.6.3 constraint 5),
+    /// unless the parameter names that loop.
+    fn is_param(&self, params: &HashSet<&str>, n: &str) -> bool {
+        params.contains(n) && !self.loops.contains(n)
+    }
+}
+
+/// The `params` that spell a loop symbol of `node`: an `output_idx` entry and
+/// an `integral`'s `var` are the name bound to the parameter (esm-spec §9.6.1),
+/// while a `ranges` key is not a substitution site.
+fn param_loops<'a>(
+    node: &'a ExpressionNode,
+    params: &HashSet<&str>,
+) -> impl Iterator<Item = &'a str> {
+    node.binders(Binders::OUTPUT_IDX.with(Binders::INT_VAR))
+        .into_iter()
+        .filter(|n| params.contains(n))
+}
+
+/// Walk a body for [`BodyFacts`], with the loop symbols of `scope` in scope.
+fn body_facts(e: &Expr, params: &HashSet<&str>, scope: &BodyScope, f: &mut BodyFacts) {
     let Expr::Operator(node) = e else {
         if let Expr::Variable(n) = e {
-            if bound.contains(n) {
-                return;
-            }
-            if params.contains(n.as_str()) {
+            if scope.is_param(params, n) {
                 f.roles.entry(n.clone()).or_default().operand = true;
-            } else if !n.starts_with('\0') {
+            } else if !scope.bound.contains(n)
+                && !params.contains(n.as_str())
+                && !n.starts_with('\0')
+            {
                 f.free.insert(n.clone());
             }
         }
         return;
     };
     if let Some(v) = &node.int_var
-        && params.contains(v.as_str())
-        && !bound.contains(v)
+        && scope.is_param(params, v)
     {
         f.roles.entry(v.clone()).or_default().loop_symbol = true;
     }
     // Scalar fields, `ranges` bounds and `from`, and region bounds: a
     // parameter spelled there is a literal of the instance.
     let mut literal = |s: &str| {
-        if params.contains(s) && !bound.contains(s) {
+        if scope.is_param(params, s) {
             f.roles.entry(s.to_string()).or_default().literal = true;
         }
     };
@@ -474,15 +507,15 @@ fn body_facts(e: &Expr, params: &HashSet<&str>, bound: &HashSet<String>, f: &mut
         // binding is an expression read where the callee reads its
         // parameter, walked as one.
         for a in &node.args {
-            body_facts(a, params, bound, f);
+            body_facts(a, params, scope, f);
         }
         if let Some(b) = &node.bindings {
             for v in b.values() {
                 match v {
-                    Expr::Variable(s) if params.contains(s.as_str()) && !bound.contains(s) => {
+                    Expr::Variable(s) if scope.is_param(params, s) => {
                         f.roles.entry(s.clone()).or_default().forwarded = true;
                     }
-                    _ => body_facts(v, params, bound, f),
+                    _ => body_facts(v, params, scope, f),
                 }
             }
         }
@@ -492,10 +525,12 @@ fn body_facts(e: &Expr, params: &HashSet<&str>, bound: &HashSet<String>, f: &mut
     f.binders.extend(here.iter().map(|s| s.to_string()));
     let inner_owned;
     let inner = if here.is_empty() {
-        bound
+        scope
     } else {
-        let mut b = bound.clone();
-        b.extend(here.into_iter().map(str::to_string));
+        let mut b = scope.clone();
+        b.bound.extend(here.into_iter().map(str::to_string));
+        b.loops
+            .extend(param_loops(node, params).map(str::to_string));
         inner_owned = b;
         &inner_owned
     };
@@ -547,26 +582,28 @@ fn body_reads(
 ) {
     let BodyReadContext {
         params,
+        param_loops: outer_loops,
         registry,
         instances,
         joins,
     } = ctx;
+    // A parameter name shadows a loop symbol of the same name, of this body or
+    // of one the read is in a binding of (esm-spec §9.6.3 constraint 5).
+    let is_param = |n: &str| params.contains(n) && !outer_loops.contains(n);
     let read_name = |n: &str, bound: &[String], result: &mut (DefinitionReads, ParamBinders)| {
         let (out, param_binders) = result;
-        if !bound.iter().any(|b| b == n) {
-            if params.contains(n) {
-                out.params.insert(n.to_string());
-                if instances.is_some() {
-                    param_binders
-                        .entry(n.to_string())
-                        .and_modify(|captured| captured.retain(|b| bound.contains(b)))
-                        .or_insert_with(|| bound.iter().cloned().collect());
-                }
-            } else if !n.starts_with('\0') {
-                out.free.insert(n.to_string());
-                if !subscript {
-                    out.value_reads.insert(n.to_string());
-                }
+        if is_param(n) {
+            out.params.insert(n.to_string());
+            if instances.is_some() {
+                param_binders
+                    .entry(n.to_string())
+                    .and_modify(|captured| captured.retain(|b| bound.contains(b)))
+                    .or_insert_with(|| bound.iter().cloned().collect());
+            }
+        } else if !bound.iter().any(|b| b == n) && !n.starts_with('\0') {
+            out.free.insert(n.to_string());
+            if !subscript {
+                out.value_reads.insert(n.to_string());
             }
         }
     };
@@ -582,11 +619,11 @@ fn body_reads(
     if node.op == "index" {
         out.index_subscripts
             .extend(node.args.iter().skip(1).filter_map(|a| match a {
-                Expr::Variable(s) if !bound.contains(s) => Some(s.clone()),
+                Expr::Variable(s) if is_param(s) || !bound.contains(s) => Some(s.clone()),
                 _ => None,
             }));
         if let Some(Expr::Variable(base)) = node.args.first()
-            && !bound.iter().any(|b| b == base)
+            && (is_param(base) || !bound.contains(base))
         {
             out.index_bases.insert(base.clone());
             if node.args[1..]
@@ -649,7 +686,7 @@ fn body_reads(
                         } else {
                             n
                         };
-                        if !bound.iter().any(|b| b == here) {
+                        if is_param(here) || !bound.contains(here) {
                             mine.insert(here.clone());
                         }
                     }
@@ -678,6 +715,17 @@ fn body_reads(
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
+    let mut loops = HashSet::new();
+    loops.extend(param_loops(node, params));
+    let ctx = if loops.is_empty() {
+        ctx
+    } else {
+        loops.extend(outer_loops);
+        BodyReadContext {
+            param_loops: &loops,
+            ..ctx
+        }
+    };
     if let Some(ctx) = joins
         && node.join.is_some()
     {
@@ -742,28 +790,16 @@ fn for_each_overlap_read(node: &ExpressionNode, f: &mut impl FnMut(&str)) {
     }
 }
 
-/// [`Definition::instance_body`]'s walk. `bound` holds the loop symbols in
-/// scope, which shadow a param of the same name. A `ranges` bound naming a
+/// [`Definition::instance_body`]'s walk. A param name shadows a loop symbol of
+/// the same name (esm-spec §9.6.3 constraint 5). A `ranges` bound naming a
 /// literal param takes its literal; a range whose two bounds are then
 /// integers is the interval they give.
-fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Expr {
+fn specialize(e: &Expr, lits: &InstanceLiterals) -> Expr {
     let Expr::Operator(node) = e else {
         return e.clone();
     };
-    let lit = |s: &String, bound: &Vec<String>| -> Option<String> {
-        if bound.contains(s) {
-            None
-        } else {
-            lits.get(s).cloned()
-        }
-    };
-    // The children are read inside the node's own loop symbols; its scalar
-    // fields and `ranges` bounds (the loop symbols' names among them) are
-    // read in the enclosing scope.
-    let depth = bound.len();
-    node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
-    let mut out = node.map_children(&mut |c| specialize(c, lits, bound));
-    bound.truncate(depth);
+    let lit = |s: &String| -> Option<String> { lits.get(s).cloned() };
+    let mut out = node.map_children(&mut |c| specialize(c, lits));
     for f in [
         &mut out.wrt,
         &mut out.dim,
@@ -772,7 +808,7 @@ fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Exp
         &mut out.semiring,
         &mut out.broadcast_fn,
     ] {
-        if let Some(v) = f.as_ref().and_then(|s| lit(s, bound)) {
+        if let Some(v) = f.as_ref().and_then(lit) {
             *f = Some(v);
         }
     }
@@ -781,11 +817,11 @@ fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Exp
         for spec in ranges.values_mut() {
             match spec {
                 RangeSpec::IndexSetRef { from, of } => {
-                    if let Some(v) = lit(from, bound) {
+                    if let Some(v) = lit(from) {
                         *from = v;
                     }
                     for o in of.iter_mut().flatten() {
-                        if let Some(v) = lit(o, bound) {
+                        if let Some(v) = lit(o) {
                             *o = v;
                         }
                     }
@@ -793,7 +829,7 @@ fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Exp
                 RangeSpec::Symbolic(ends) => {
                     for end in ends.iter_mut() {
                         if let RangeBound::Name(n) = end
-                            && let Some(v) = lit(n, bound)
+                            && let Some(v) = lit(n)
                         {
                             *end = match v.parse::<i64>() {
                                 Ok(i) => RangeBound::Int(i),
@@ -812,7 +848,7 @@ fn specialize(e: &Expr, lits: &InstanceLiterals, bound: &mut Vec<String>) -> Exp
     if out.op == "enum" {
         for a in out.args.iter_mut() {
             if let Expr::Variable(s) = a
-                && let Some(v) = lit(s, bound)
+                && let Some(v) = lit(s)
             {
                 *a = Expr::Variable(v);
             }
@@ -1528,7 +1564,7 @@ impl OperatorRegistry {
 
 /// Every loop symbol bound anywhere in a body on the wire: `ranges` keys,
 /// `output_idx` entries and `integral` variables (`var`).
-fn wire_binders(v: &Value, out: &mut HashSet<String>) {
+pub(crate) fn wire_binders(v: &Value, out: &mut HashSet<String>) {
     match v {
         Value::Array(a) => a.iter().for_each(|x| wire_binders(x, out)),
         Value::Object(m) => {
@@ -1681,6 +1717,7 @@ impl CallInstance {
                 &self.body,
                 BodyReadContext {
                     params: &params,
+                    param_loops: &HashSet::new(),
                     registry: ops.registry(),
                     instances: Some(ops),
                     joins: None,
@@ -1713,7 +1750,7 @@ impl CallInstance {
     /// The instance body with the reference's remaining bindings applied:
     /// what the reference denotes at its site (esm-spec §9.6.4 rule 2),
     /// each parameter that is not an instance parameter replaced by the
-    /// value `r` binds it to wherever the body does not rebind the name.
+    /// value `r` binds it to, under a loop symbol of the same name too.
     pub fn bound_body(&self, r: &Reference<'_>) -> Expr {
         let bindings: HashMap<String, Expr> = self
             .definition
@@ -1726,9 +1763,25 @@ impl CallInstance {
     }
 }
 
-/// `body` with each parameter of `fixed` that it reads replaced by what
-/// `fixed` gives it, where a node of `body` does not rebind the name.
-pub(crate) fn substitute_params<S: std::hash::BuildHasher + Clone>(
+/// `body`, a definition's, with each parameter of `fixed` that it reads
+/// replaced by what `fixed` gives it. A parameter name shadows a loop symbol
+/// of the same name (esm-spec §9.6.3 constraint 5).
+pub(crate) fn substitute_params<S: std::hash::BuildHasher>(
+    body: &Expr,
+    fixed: &HashMap<String, Expr, S>,
+) -> Expr {
+    match body {
+        Expr::Variable(n) => fixed.get(n).cloned().unwrap_or_else(|| body.clone()),
+        Expr::Operator(node) => {
+            Expr::operator(node.map_children(&mut |c| substitute_params(c, fixed)))
+        }
+        _ => body.clone(),
+    }
+}
+
+/// `body`, an expression in which the names of `fixed` are free, with each
+/// replaced by what `fixed` gives it, where a node does not rebind the name.
+pub(crate) fn substitute_free<S: std::hash::BuildHasher + Clone>(
     body: &Expr,
     fixed: &HashMap<String, Expr, S>,
 ) -> Expr {
@@ -1741,9 +1794,9 @@ pub(crate) fn substitute_params<S: std::hash::BuildHasher + Clone>(
                 for b in bound {
                     inner.remove(b);
                 }
-                Expr::operator(node.map_children(&mut |c| substitute_params(c, &inner)))
+                Expr::operator(node.map_children(&mut |c| substitute_free(c, &inner)))
             } else {
-                Expr::operator(node.map_children(&mut |c| substitute_params(c, fixed)))
+                Expr::operator(node.map_children(&mut |c| substitute_free(c, fixed)))
             }
         }
         _ => body.clone(),
@@ -2433,6 +2486,38 @@ mod tests {
         let fixed =
             serde_json::to_value(r.get("pd").unwrap().fixed_units.as_ref().unwrap()).unwrap();
         assert_eq!(fixed, json!({"op": "/", "args": ["f", "x"]}));
+    }
+
+    /// A parameter name shadows a loop symbol of the same name in the body
+    /// (esm-spec §9.6.3 constraint 5): a referenced definition's (`f`), and
+    /// the body's own (`own`). One that is an `output_idx` entry spells the
+    /// loop, and a read of it there is the loop symbol (`spelled`).
+    #[test]
+    fn a_parameter_shadows_a_loop_symbol_of_its_name() {
+        let r = reg(json!({
+            "g": {"params": ["q"], "body": {"op": "faq", "args": [], "output_idx": [],
+                "ranges": {"j": [1, 3]}, "expr": {"op": "*", "args": ["q", "j"]}}},
+            "f": {"params": ["j"], "body": {"op": "apply_operator", "args": [], "name": "g",
+                "bindings": {"q": "j"}}},
+            "own": {"params": ["v"], "body": {"op": "faq", "args": [], "output_idx": [],
+                "ranges": {"v": [1, 2]}, "expr": {"op": "*", "args": ["v", "c"]}}},
+            "spelled": {"params": ["i"], "body": {"op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": [1, 2]}, "expr": {"op": "*", "args": ["i", "c"]}}}
+        }));
+        for (name, param, read) in [
+            ("f", "j", true),
+            ("own", "v", true),
+            ("spelled", "i", false),
+        ] {
+            let d = r.get(name).unwrap();
+            assert_eq!(d.reads(&r).params.contains(param), read, "{name}");
+            assert!(!d.reads(&r).free.contains(param), "{name}");
+        }
+        let own = r.get("own").unwrap();
+        let fixed = HashMap::from([("v".to_string(), Expr::Integer(7))]);
+        let body = substitute_params(own.body.as_ref().unwrap(), &fixed);
+        let body = serde_json::to_value(body).unwrap();
+        assert_eq!(body["expr"]["args"], json!([7, "c"]));
     }
 
     #[test]

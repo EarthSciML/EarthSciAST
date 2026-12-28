@@ -15,11 +15,12 @@ describe('ESM Format Types', () => {
     // spelling (§4.8.2) and the Markdown / Typst source formats (§1.2) to
     // 2.3.0, and the removal of `grad`, `div` and `laplacian` to 2.4.0, and
     // generalized `ic` equations to 2.5.0, and the special functions to 2.6.0,
-    // and variable bounds in the expression form to 2.7.0. The
+    // and variable bounds in the expression form to 2.7.0, and the declared
+    // axes of `_var` to 2.8.0. The
     // embedded schema `$id` (and
     // therefore SCHEMA_VERSION) tracks it. The npm package version is a
     // different number and lives in LIBRARY_VERSION.
-    expect(SCHEMA_VERSION).toBe('2.7.0')
+    expect(SCHEMA_VERSION).toBe('2.8.0')
   })
 
   it('should handle Expr type correctly', () => {

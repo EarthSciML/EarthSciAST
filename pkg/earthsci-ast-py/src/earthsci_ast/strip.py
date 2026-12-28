@@ -508,7 +508,12 @@ def _explicit_ic_values(flat: Any, name: str, rhs: Any, params: dict, t0: float)
     body = _aligned_ic_rhs(name, rhs, promoted_axes(flat), flat.index_sets) if shape else rhs
     v = np.asarray(
         _eval_buildtime_field(
-            body, index_sets=flat.index_sets, param_values=params, input_arrays=arrays, t=t0
+            body,
+            index_sets=flat.index_sets,
+            param_values=params,
+            input_arrays=arrays,
+            t=t0,
+            const_array_boundaries=dict.fromkeys(arrays, ()),
         ),
         dtype=float,
     )

@@ -326,6 +326,11 @@ pub struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<Reference>,
 
+    /// An operator model's declaration of `_var` (esm-spec §6.4, "Axes of
+    /// `_var`").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<Placeholder>,
+
     /// State variables, parameters, and observed quantities (keyed by name)
     pub variables: IndexMap<String, ModelVariable>,
 
@@ -376,6 +381,18 @@ pub struct Model {
     /// (esm 2.4.0), warned `deprecated_system_kind` at load and ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_kind: Option<String>,
+}
+
+/// The declaration of the placeholder `_var` in an operator model (esm-spec
+/// §6.4, "Axes of `_var`"; esm 2.8.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placeholder {
+    /// The index sets of `_var`, in order.
+    pub shape: Vec<String>,
+
+    /// Brief description
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Variable within a model

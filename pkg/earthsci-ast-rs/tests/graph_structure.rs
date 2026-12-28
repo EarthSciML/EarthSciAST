@@ -48,6 +48,7 @@ fn test_component_graph_generation() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -152,6 +153,7 @@ fn test_component_graph_exports() {
     };
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -249,6 +251,7 @@ fn test_model_expression_graph() {
     );
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,
@@ -414,6 +417,7 @@ fn test_component_existence() {
     };
 
     let model = Model {
+        placeholder: None,
         analyses: None,
         subsystems: None,
         reference: None,

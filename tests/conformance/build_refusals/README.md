@@ -40,6 +40,8 @@ tree-walk compiler has in `unsupported_construct`.
 | `scalar_observed_cycle` | `E_TREEWALK_OBSERVED_CYCLE` | `observed_cycle` | `observed_cycle` |
 | `array_bool_and_or_contraction_in_derivative` | `E_TREEWALK_ARRAYOP_UNSUPPORTED_SEMIRING` | excluded | excluded |
 | `gather_with_too_many_subscripts` | `E_TREEWALK_INDEX_NDIM` | excluded | excluded (interpreter); excluded (native) |
+| `index_of_a_gathered_number` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
+| `index_of_a_loop_symbol` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
 | `producer_operands_of_different_extent` | `array_shape_mismatch` | same | same |
 | `field_ic_reads_coordinate_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | excluded | `E_TREEWALK_MISSING_INITIAL_VALUE` |
 | `missing_initial_value` | `E_TREEWALK_MISSING_INITIAL_VALUE` | same | same |

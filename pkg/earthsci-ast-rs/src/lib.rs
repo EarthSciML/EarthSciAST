@@ -129,6 +129,7 @@ pub(crate) mod migration;
 pub(crate) mod observed_cone;
 pub(crate) mod op_registry;
 pub mod operator_refs;
+pub(crate) mod param_names;
 pub(crate) mod parse;
 pub(crate) mod piecewise_definitions;
 /// The evaluator's working precision — `domain.element_type` (esm-spec
@@ -301,7 +302,7 @@ pub use graph::{
     VariableKind, VariableNode, component_exists, component_graph, expression_graph,
     expression_graph_with_options, get_component_type, to_dot, to_json_graph, to_mermaid,
 };
-pub use lift_record::{CellInput, FieldTerm, LiftedCell, LiftedMount, write_lifts};
+pub use lift_record::{AppliedOperators, CellInput, LiftedCell, LiftedMount, write_lifts};
 pub use parse::{
     LoadOptions, document_json_text, load_document, load_document_recording_lifts,
     load_document_with_options, load_path, load_path_with_options, load_string,
@@ -363,8 +364,8 @@ pub use types::{
     DiscreteEventTrigger, DiscretizedFrom, Distribution, DistributionParam, Domain, Equation,
     EsmFile, Expr, ExpressionNode, FunctionalUpdate, HasSubsystems, InlineValue, Metadata, Model,
     ModelAnalysis, ModelTest, ModelTestAssertion, ModelVariable, Operator, ParameterSweep,
-    ParameterUpdate, ParameterUpdateSpec, Plot, PlotAxis, PlotSeries, PlotValue, PlotY, Reaction,
-    ReactionSystem, RecordsPerFile, RegionBound, Solver, SolverTimeSpan, Species,
+    ParameterUpdate, ParameterUpdateSpec, Placeholder, Plot, PlotAxis, PlotSeries, PlotValue,
+    PlotY, Reaction, ReactionSystem, RecordsPerFile, RegionBound, Solver, SolverTimeSpan, Species,
     StoichiometricEntry, Subsystem, SubsystemRef, SweepDimension, SweepRange, TimePoint, TimeSpan,
     Tolerance, UnitConversion, UpdateValue, VariableBound, VariableMapTransform, VariableType,
 };
@@ -500,7 +501,7 @@ pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// version in `esm-schema.json`'s `$id` / esm-spec.md; the
 /// `schema_version_matches_bundled_schema` test enforces it, and
 /// `parse::library_version()` (major-compat gating) derives from it.
-pub const SCHEMA_VERSION: &str = "2.7.0";
+pub const SCHEMA_VERSION: &str = "2.8.0";
 
 #[cfg(test)]
 mod version_tests {

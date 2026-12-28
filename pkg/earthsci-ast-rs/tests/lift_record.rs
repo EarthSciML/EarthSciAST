@@ -633,8 +633,454 @@ fn maps_cross_the_line_in_both_directions() {
     assert!(refusal.contains("array_shape_mismatch"), "{refusal}");
 }
 
+/// A two-species column lifted over `x` and `y`, and a transport over the
+/// whole field that is written for `_var`.
+fn transported() -> Value {
+    json!({
+        "esm": "2.7.0",
+        "metadata": {"name": "transported"},
+        "index_sets": {
+            "x": {"kind": "interval", "size": 3},
+            "y": {"kind": "interval", "size": 2},
+            "lev": {"kind": "interval", "size": 2}
+        },
+        "models": {
+            "Chem": {"ref": "column.esm", "lift_over": ["x", "y"]},
+            "Wind": {
+                "variables": {
+                    "u": {"type": "parameter", "units": "1/s", "default": 0.5},
+                    "k": {"type": "parameter", "units": "1/s", "shape": ["x", "y", "lev"], "default": 0.25}
+                },
+                "equations": [
+                    {"lhs": {"op": "D", "args": ["_var"], "wrt": "t"},
+                     "rhs": {"op": "faq", "args": ["_var", "u"], "output_idx": ["i", "j", "l"],
+                        "ranges": {"i": {"from": "x"}, "j": {"from": "y"}, "l": {"from": "lev"}},
+                        "expr": {"op": "*", "args": ["u", {"op": "-", "args": [
+                            {"op": "index", "args": ["_var",
+                                {"op": "max", "args": [{"op": "-", "args": ["i", 1]}, 1]}, "j", "l"]},
+                            {"op": "index", "args": ["_var", "i", "j", "l"]}]}]}}}
+                ]
+            }
+        },
+        "coupling": [{"type": "operator_compose", "systems": ["Chem", "Wind"]}]
+    })
+}
+
+fn transported_column() -> Value {
+    json!({
+        "esm": "2.7.0",
+        "metadata": {"name": "column"},
+        "index_sets": {"lev": {"kind": "interval", "size": 2}},
+        "models": {"Chem": {
+            "variables": {
+                "a": {"type": "unknown", "units": "1", "shape": ["lev"], "default": 1.0},
+                "b": {"type": "unknown", "units": "1", "shape": ["lev"], "default": 2.0},
+                "r": {"type": "unknown", "units": "1/s", "shape": ["lev"]},
+                "j": {"type": "parameter", "units": "1/s", "default": 0.1}
+            },
+            "equations": [
+                {"lhs": "r", "rhs": {"op": "*", "args": ["j", "a"]}},
+                {"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": {"op": "-", "args": ["r"]}},
+                {"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": "r"}
+            ]
+        }}
+    })
+}
+
+fn flatten_transported(doc: &Value, column: &Value) -> Result<FlattenedSystem, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = doc.clone();
+    std::fs::write(dir.path().join("column.esm"), column.to_string()).unwrap();
+    let edge = &mut doc["models"]["Chem"];
+    edge["ref"] = json!(dir.path().join("column.esm"));
+    let file = recording(&doc).map_err(|e| e.to_string())?;
+    flatten(&file).map_err(|e| e.to_string())
+}
+
+fn applied(flat: &FlattenedSystem) -> Value {
+    serde_json::to_value(&flat.applied).unwrap()
+}
+
+/// The right-hand side of the equation of `D(name)`.
+fn tendency<'f>(flat: &'f FlattenedSystem, name: &str) -> &'f Expr {
+    let of = |e: &&earthsci_ast::Equation| serde_json::to_value(&e.lhs).unwrap()["args"][0] == name;
+    let mut equations = flat.equations.iter().filter(of);
+    let equation = equations.next().unwrap_or_else(|| panic!("D({name})"));
+    assert!(equations.next().is_none(), "{name} has one equation");
+    &equation.rhs
+}
+
+/// An operator model written for `_var` stays one equation of one state, with
+/// the list of the states it is composed onto. Those are states of the host
+/// without the term; the cell has its own terms, as alone.
 #[test]
-fn a_term_from_outside_is_refused_by_its_entry() {
+fn an_operator_is_held_once_for_all_the_states() {
+    let doc = transported();
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    let [cell] = flat.lifted.as_slice() else {
+        panic!("one cell")
+    };
+    assert_eq!(
+        applied(&flat),
+        json!([{
+            "target": "Chem", "state": "Chem_each.state", "shape": ["x", "y", "lev"],
+            "states": ["Chem.a", "Chem.b"], "operators": ["Wind"]
+        }])
+    );
+    let states = ["Chem.a", "Chem.b", "Chem_each.state"];
+    for name in states {
+        let shape = flat.state_variables[name].shape.as_ref().unwrap();
+        assert_eq!(shape, &["x", "y", "lev"]);
+    }
+    assert_eq!(flat.state_variables.len(), 3);
+    assert_eq!(flat.equations.len(), 3);
+    for name in ["Chem.a", "Chem.b"] {
+        assert_eq!(tendency(&flat, name), &Expr::Number(0.0));
+    }
+    let term = tendency(&flat, "Chem_each.state");
+    let text = serde_json::to_string(term).unwrap();
+    assert!(text.contains("Chem_each.state") && text.contains("Wind.u"));
+    let at = flat.equations.iter().position(|e| &e.rhs == term).unwrap();
+    let [contribution] = flat.equation_contributions[at].as_slice() else {
+        panic!("one contribution, and no zero")
+    };
+    assert_eq!(
+        contribution.origins,
+        [earthsci_ast::TermOrigin::Component {
+            component: "Wind".into()
+        }]
+    );
+    assert!(!flat.observed_variables.contains_key("Chem.r"));
+    assert!(!flat.state_variables.contains_key("Chem.r"));
+
+    let mut alone = doc.clone();
+    alone["coupling"] = json!([]);
+    alone["models"].as_object_mut().unwrap().remove("Wind");
+    let alone = flatten_transported(&alone, &transported_column()).unwrap();
+    let equations = |cell: &LiftedCell| serde_json::to_value(&cell.system.equations).unwrap();
+    assert_eq!(equations(&alone.lifted[0]), equations(cell));
+    assert!(alone.applied.is_empty());
+    assert!(!alone.state_variables.contains_key("Chem.a"));
+}
+
+/// A component that is not lifted may give the lifted states their start
+/// values: the host has those states, with their `ic` equations, whether or not
+/// a component is composed onto them.
+#[test]
+fn the_host_may_give_the_start_values() {
+    let mut doc = transported();
+    let ic = |name: &str| json!({"lhs": {"op": "ic", "args": [name]}, "rhs": "Start.k"});
+    doc["models"]["Start"] = json!({
+        "variables": {"k": {"type": "parameter", "units": "1", "shape": ["lev"], "default": 0.25}},
+        "equations": [ic("Chem.b")]
+    });
+    for composed in [true, false] {
+        if !composed {
+            doc["coupling"] = json!([]);
+            doc["models"].as_object_mut().unwrap().remove("Wind");
+        }
+        let flat = flatten_transported(&doc, &transported_column()).unwrap();
+        let started: Vec<&str> = flat.field_ics.iter().map(|(x, _)| x.as_str()).collect();
+        assert_eq!(started, ["Chem.b"]);
+        assert_eq!(flat.state_variables.contains_key("Chem.a"), composed);
+        assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
+        assert!(flat.lifted[0].system.field_ics.is_empty());
+    }
+
+    doc["models"]["Start"]["equations"] = json!([ic("Chem.a"), ic("Chem.b")]);
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert_eq!(flat.field_ics.len(), 2);
+    for name in ["Chem.a", "Chem.b"] {
+        assert_eq!(tendency(&flat, name), &Expr::Number(0.0));
+    }
+
+    let mut both = transported_column();
+    let own = json!({"lhs": {"op": "ic", "args": ["b"]}, "rhs": 3.0});
+    both["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(own);
+    let refusal = flatten_transported(&doc, &both).unwrap_err();
+    assert!(refusal.contains("start value"), "{refusal}");
+
+    doc["models"]["Start"]["equations"] = json!([ic("Chem.r")]);
+    let refusal = flatten_transported(&doc, &transported_column()).unwrap_err();
+    assert!(refusal.contains("no ODE state"), "{refusal}");
+}
+
+/// Operator models composed onto the same states share the state that stands
+/// for `_var`, so one reads another's intermediate of the same state. An
+/// intermediate exists once.
+#[test]
+fn operators_composed_onto_the_same_states_share_an_entry() {
+    let mut doc = transported();
+    let shape = json!(["x", "y", "lev"]);
+    let d = json!({"op": "D", "args": ["_var"], "wrt": "t"});
+    doc["models"]["Mixing"] = json!({
+        "variables": {
+            "k": {"type": "parameter", "units": "1/s", "default": 0.5},
+            "flux": {"type": "unknown", "units": "1/s", "shape": shape}
+        },
+        "equations": [
+            {"lhs": "flux", "rhs": {"op": "*", "args": ["k", "_var"]}},
+            {"lhs": d, "rhs": {"op": "-", "args": ["flux"]}}
+        ]
+    });
+    doc["models"]["Limited"] = json!({
+        "variables": {"mixing": {"type": "parameter", "units": "1/s", "shape": shape, "default": 0.0}},
+        "equations": [{"lhs": d, "rhs": {"op": "min", "args": ["mixing", "_var"]}}]
+    });
+    doc["coupling"] = json!([
+        {"type": "operator_compose", "systems": ["Chem", "Wind"]},
+        {"type": "operator_compose", "systems": ["Chem", "Mixing"]},
+        {"type": "operator_compose", "systems": ["Chem", "Limited"]},
+        {"type": "variable_map", "from": "Mixing.flux", "to": "Limited.mixing",
+         "transform": "param_to_var"}
+    ]);
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    let [entry] = flat.applied.as_slice() else {
+        panic!("one entry: {:?}", flat.applied)
+    };
+    assert_eq!(entry.operators, ["Wind", "Mixing", "Limited"]);
+    assert_eq!(entry.states, ["Chem.a", "Chem.b"]);
+    // Two zeros, the state in the place of `_var` and the one flux.
+    assert_eq!(flat.equations.len(), 4);
+    let text = serde_json::to_string(tendency(&flat, &entry.state)).unwrap();
+    // Whatever scope the one instance is in (§6.4), both terms read it.
+    assert_eq!(text.matches(".flux\"").count(), 2, "{text}");
+}
+
+/// The states of one entry have one shape.
+#[test]
+fn each_shape_of_the_states_has_an_entry() {
+    let mut doc = transported();
+    let d = json!({"op": "D", "args": ["_var"], "wrt": "t"});
+    doc["models"]["Wind"]["equations"] =
+        json!([{"lhs": d, "rhs": {"op": "*", "args": ["u", "_var"]}}]);
+    doc["models"]["Wind"]["variables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("k");
+    let mut column = transported_column();
+    let d = json!({"op": "D", "args": ["ground"], "wrt": "t"});
+    column["models"]["Chem"]["variables"]["ground"] =
+        json!({"type": "unknown", "units": "1", "default": 3.0});
+    column["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": d, "rhs": 0.0}));
+    let flat = flatten_transported(&doc, &column).unwrap();
+    let found: Vec<_> = flat
+        .applied
+        .iter()
+        .map(|a| (&a.state[..], &a.shape, &a.states))
+        .collect();
+    let of = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                "Chem_each.state",
+                &of(&["x", "y", "lev"]),
+                &of(&["Chem.a", "Chem.b"])
+            ),
+            ("Chem_each.state_2", &of(&["x", "y"]), &of(&["Chem.ground"]))
+        ]
+    );
+}
+
+#[test]
+fn compound_derivative_reads_a_split_tendency() {
+    let mut column = transported_column();
+    column["models"]["Chem"]["equations"][2]["rhs"] =
+        json!({"op": "D", "args": [{"op": "*", "args": [2, "a"]}], "wrt": "t"});
+    let error = flatten_transported(&transported(), &column).unwrap_err();
+    assert!(
+        error.contains("reads the time derivative of 'a'"),
+        "{error}"
+    );
+    // r = j * a is differentiated through its definition.
+    column["models"]["Chem"]["equations"][2]["rhs"]["args"] = json!(["r"]);
+    let error = flatten_transported(&transported(), &column).unwrap_err();
+    assert!(
+        error.contains("reads the time derivative of 'a'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_independent_operator_observed_survives_composition() {
+    let mut doc = transported();
+    let wind = &mut doc["models"]["Wind"];
+    wind["variables"]["state"] = json!({"type":"unknown", "units":"1/s", "shape":["x","y","lev"]});
+    wind["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs":"state", "rhs":"k"}));
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert!(flat.observed_variables.contains_key("Wind.state"));
+    assert_ne!(flat.applied[0].state, "Chem_each.state");
+}
+
+/// A term for one state by its name is that state's equation in the host.
+#[test]
+fn a_term_for_one_state_is_its_equation() {
+    let mut doc = transported();
+    doc["models"]["Source"] = json!({
+        "variables": {
+            "a": {"type": "unknown", "units": "1", "shape": ["x", "y", "lev"]},
+            "e": {"type": "parameter", "units": "1/s", "shape": ["x", "y", "lev"], "default": 0.5}
+        },
+        "equations": [{"lhs": {"op": "D", "args": ["a"], "wrt": "t"}, "rhs": "e"}]
+    });
+    doc["coupling"].as_array_mut().unwrap().push(json!({
+        "type": "operator_compose", "systems": ["Chem", "Source"],
+        "translate": {"Chem.a": "Source.a"}
+    }));
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert_eq!(flat.applied[0].operators, ["Wind"]);
+    let text = serde_json::to_string(tendency(&flat, "Chem.a")).unwrap();
+    assert!(text.contains("Source.e"), "{text}");
+    assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
+
+    // Without Wind only a receives a host contribution.
+    doc["models"].as_object_mut().unwrap().remove("Wind");
+    doc["coupling"].as_array_mut().unwrap().remove(0);
+    let mut column = transported_column();
+    let chem = &mut column["models"]["Chem"];
+    chem["variables"]["s"] = json!({"type":"unknown", "units":"1/s", "shape":["lev"]});
+    chem["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs":"s", "rhs":{"op":"D","args":["b"],"wrt":"t"}}));
+    let flat = flatten_transported(&doc, &column).unwrap();
+    assert!(
+        flat.lifted[0]
+            .system
+            .observed_variables
+            .contains_key("Chem.s")
+    );
+    column["models"]["Chem"]["equations"][1]["rhs"] = json!("s");
+    flatten_transported(&doc, &column).unwrap();
+}
+
+#[test]
+fn an_operator_that_cannot_be_held_once_is_refused() {
+    let refused = |doc: &Value, part: &str| {
+        let refusal = flatten_transported(doc, &transported_column()).unwrap_err();
+        assert!(
+            refusal.contains("lift_over_unsupported") && refusal.contains(part),
+            "{part}: {refusal}"
+        );
+    };
+    let mut doc = transported();
+    doc["coupling"][0]["translate"] = json!({"Chem.a": "Wind.k"});
+    refused(&doc, "a `translate`");
+
+    let mut doc = transported();
+    let equations = doc["models"]["Wind"]["equations"].as_array_mut().unwrap();
+    equations.push(json!({"lhs": {"op": "ic", "args": ["_var"]}, "rhs": 1.0}));
+    refused(&doc, "a start value of `_var`");
+
+    let mut doc = transported();
+    doc["models"]["Wind"]["continuous_events"] = json!([
+        {"conditions": [{"op": "-", "args": ["_var", 1.0]}], "affects": [{"lhs": "_var", "rhs": 1.0}]}
+    ]);
+    refused(&doc, "an event of `_var`");
+
+    let mut doc = transported();
+    doc["models"]["Wind"]["variables"]["b"] =
+        json!({"type": "unknown", "units": "1", "shape": ["x", "y", "lev"]});
+    let equations = doc["models"]["Wind"]["equations"].as_array_mut().unwrap();
+    equations.push(json!({"lhs": {"op": "D", "args": ["b"], "wrt": "t"}, "rhs": "k"}));
+    refused(&doc, "an equation for 'b'");
+}
+
+/// A component of the host may read a lifted variable that no operator adds
+/// to beside one that has a term.
+#[test]
+fn the_host_reads_a_variable_of_a_component_it_adds_terms_to() {
+    let mut doc = transported();
+    doc["models"]["Seen"] = json!({
+        "variables": {"s": {"type": "unknown", "units": "1/s", "shape": ["x", "y", "lev"]}},
+        "equations": [{"lhs": "s", "rhs": "Chem.r"}]
+    });
+    let flat = flatten_transported(&doc, &transported_column()).unwrap();
+    assert_eq!(flat.observed_named_axes()["Seen.s"], ["x", "y", "lev"]);
+    assert_eq!(flat.equations.len(), 4);
+}
+
+#[test]
+fn a_term_over_the_whole_field_is_refused_where_it_cannot_be_kept() {
+    let refused = |doc: &Value, column: &Value, part: &str| {
+        let refusal = flatten_transported(doc, column).unwrap_err();
+        assert!(
+            refusal.contains("lift_over_unsupported") && refusal.contains(part),
+            "{part}: {refusal}"
+        );
+    };
+    let derivative = json!({"op": "D", "args": ["Chem.a"], "wrt": "t"});
+
+    // The lifted component as the operator.
+    let mut doc = transported();
+    doc["coupling"][0]["systems"] = json!(["Wind", "Chem"]);
+    refused(&doc, &transported_column(), "in this order");
+
+    // A reader of the whole derivative, on either side.
+    let mut doc = transported();
+    doc["models"]["Seen"] = json!({
+        "variables": {"s": {"type": "unknown", "units": "1/s", "shape": ["x", "y", "lev"]}},
+        "equations": [{"lhs": "s", "rhs": derivative}]
+    });
+    refused(
+        &doc,
+        &transported_column(),
+        "'Seen' reads the time derivative of 'Chem.a'",
+    );
+    let mut column = transported_column();
+    column["models"]["Chem"]["variables"]["s"] =
+        json!({"type": "unknown", "units": "1/s", "shape": ["lev"]});
+    column["models"]["Chem"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "s", "rhs": {"op": "D", "args": ["a"], "wrt": "t"}}));
+    // Nothing reads `s`, so the record leaves it out; a reader of it refuses.
+    let flat = flatten_transported(&transported(), &column).unwrap();
+    assert_eq!(flat.lifted[0].left_out, ["Chem.s"]);
+    assert!(!flat.lifted[0].variables.contains_key("Chem.s"));
+    assert!(
+        !flat.lifted[0]
+            .system
+            .observed_variables
+            .contains_key("Chem.s")
+    );
+    let mut doc = transported();
+    doc["models"]["Seen"] = json!({
+        "variables": {"v": {"type": "unknown", "units": "1/s", "shape": ["x", "y", "lev"]}},
+        "equations": [{"lhs": "v", "rhs": "Chem.s"}]
+    });
+    refused(&doc, &column, "'Chem' reads the time derivative of 'a'");
+    column["models"]["Chem"]["equations"][0]["rhs"] = json!({"op": "+", "args": ["s", "a"]});
+    column["models"]["Chem"]["equations"][1]["rhs"] = json!({"op": "*", "args": ["r", 2.0]});
+    refused(
+        &transported(),
+        &column,
+        "'Chem' reads the time derivative of 'a'",
+    );
+
+    // A term for an unknown that is no ODE state.
+    let mut doc = transported();
+    doc["models"]["Wind"]["equations"][0] = json!({"lhs": "r", "rhs": "k"});
+    doc["models"]["Wind"]["variables"] = json!({
+        "k": {"type": "parameter", "units": "1/s", "shape": ["x", "y", "lev"], "default": 0.25},
+        "r": {"type": "unknown", "units": "1/s", "shape": ["x", "y", "lev"]}
+    });
+    refused(&doc, &transported_column(), "no ODE state");
+}
+
+/// A name both sides give a state is ambiguous, as in the written form.
+#[test]
+fn two_states_of_one_name_are_refused_as_in_the_written_form() {
     let mut doc = document("host.esm");
     doc["models"]["Transport"] = json!({
         "variables": {"y": {"type": "unknown", "units": "1", "shape": ["x", "y", "lev"], "default": 0.0}},
@@ -646,13 +1092,15 @@ fn a_term_from_outside_is_refused_by_its_entry() {
         .unwrap()
         .push(json!({"type": "operator_compose", "systems": ["Col", "Transport"]}));
     let refusal = flatten(&recording(&doc).unwrap()).unwrap_err().to_string();
-    for part in [
-        "lift_over_unsupported",
-        "coupling entry 2 (operator_compose)",
-        "Transport",
-    ] {
-        assert!(refusal.contains(part), "{refusal}");
-    }
+    let written = load_document_with_options(
+        &doc,
+        &LoadOptions {
+            base_path: None,
+            metaparameters: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(refusal, flatten(&written).unwrap_err().to_string());
 }
 
 #[test]
@@ -1309,24 +1757,24 @@ fn a_cell_holds_a_lifted_reaction_system_as_authored() {
     }
 }
 
-/// A reaction system that is not lifted still cannot join a lifted model, and
-/// one lifted over other axes cannot either.
+/// A reaction system lifted over other axes cannot join a lifted model; one
+/// that is not lifted adds its terms over the whole field.
 #[test]
 fn a_reaction_system_joins_a_cell_only_over_the_same_axes() {
     let mut doc = document("reactions-host.esm");
     doc["index_sets"]["y"] = json!({"kind": "interval", "size": 2});
-    for over in [None, Some(json!(["y"]))] {
-        let edge = doc["reaction_systems"]["Chem"].as_object_mut().unwrap();
-        match over {
-            Some(axes) => edge.insert("lift_over".into(), axes),
-            None => edge.remove("lift_over"),
-        };
-        let refusal = flatten(&recording(&doc).unwrap()).unwrap_err().to_string();
-        assert!(
-            refusal.contains("lift_over_unsupported")
-                && refusal.contains("coupling entry 0 (operator_compose)"),
-            "{refusal}"
-        );
+    doc["reaction_systems"]["Chem"]["lift_over"] = json!(["y"]);
+    let refusal = flatten(&recording(&doc).unwrap()).unwrap_err().to_string();
+    assert!(
+        refusal.contains("lift_over_unsupported")
+            && refusal.contains("coupling entry 0 (operator_compose)"),
+        "{refusal}"
+    );
+    let edge = doc["reaction_systems"]["Chem"].as_object_mut().unwrap();
+    edge.remove("lift_over");
+    let flat = flatten(&recording(&doc).unwrap()).unwrap();
+    for name in ["Col.A", "Col.B"] {
+        assert!(flat.state_variables.contains_key(name), "{name}");
     }
 }
 

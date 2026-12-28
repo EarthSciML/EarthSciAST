@@ -278,6 +278,10 @@ export {
   OperatorComposeNoMergeError,
   OperatorComposeRequireMatchError,
   OperatorComposeAmbiguousBareNameError,
+  PlaceholderAxisMissingError,
+  PlaceholderInstanceAmbiguousError,
+  PlaceholderScopeNameTakenError,
+  PlaceholderUnknownNotRepeatedError,
   DomainUnitMismatchError,
   DimensionPromotionError,
 } from './flatten.js'

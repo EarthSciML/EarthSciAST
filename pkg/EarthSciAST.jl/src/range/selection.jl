@@ -39,11 +39,13 @@ function _normalize_terms(terms)
     return out
 end
 
+_program_read_names!(names, e) = _join_read_names!(_referenced_var_names(e, names), e)
+
 # The names a definition of `e` depends on: the variables it reads, the names
 # its `join` clauses hold as strings (`_join_read_names!`), and the index sets
 # its ranges draw from (`_index_set_dependencies`).
 function _selection_reads!(names::Set{String}, sets::Set{String}, e, tt)
-    _join_read_names!(_referenced_var_names(e, names), e)
+    _program_read_names!(names, e)
     return _selection_ranges!(sets, e, tt)
 end
 
@@ -288,6 +290,27 @@ function _select_flat(
         equation_contributions = contribs2
     )
     return flat2, W, R
+end
+
+# The states the equations of a program's flattened system read. Every equation
+# counts, also one that defines an observed: a system keeps the observeds a rule
+# reaches, and any other it keeps is computed too. So nothing a program computes
+# reads a state left out here.
+function _program_reads(flat::FlattenedSystem)
+    names = Set{String}()
+    for eq in _tpl_augmented_equations(flat.equations, flat.template_registry)
+        _program_read_names!(names, eq.rhs)
+        if !(eq.lhs isa VarExpr) && _d_target(eq.lhs) === nothing
+            _program_read_names!(names, eq.lhs)
+        end
+    end
+    # Only ragged factors add reads outside the equations. Derived sets'
+    # producers have already been visited, so there are no definitions to search.
+    if any(s -> s.kind == "ragged", values(flat.index_sets))
+        deps, _ = _index_set_dependencies(flat, ())
+        foreach(d -> union!(names, d), values(deps))
+    end
+    return Set{String}(n for n in names if haskey(flat.state_variables, n))
 end
 
 # The faq initialization equations whose target the selection kept.

@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::inline_test_checks::declared_shape;
 use crate::inline_tests::{
     BuildKey, BuildView, Built, BuiltFields, ExternalRun, ExternalSolve, ExternalSolveError,
     ExternalSolveRequest, FieldSource, InlineTestOptions, Readout, RunInputs, ScalarSource,
@@ -869,7 +868,7 @@ impl PlotContext<'_> {
                 None => Ok(Var::Parameter(flat, name.to_string())),
             };
         }
-        if declared_shape(self.file, &target.owner, stem).is_none() {
+        if self.view.declared(&target.owner, stem).is_none() {
             return Err(format!("plot variable '{name}' is unresolved"));
         }
         match (shape, element) {

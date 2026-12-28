@@ -20,6 +20,42 @@ fn bits(v: &[f64]) -> Vec<u64> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
+/// The providers a manifest entry gives, by key.
+fn manifest_providers(entry: &Value) -> HashMap<String, Box<dyn DataProvider>> {
+    entry["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let p = LinearProvider::from_manifest(p);
+            (p.key.clone(), Box::new(p) as Box<dyn DataProvider>)
+        })
+        .collect()
+}
+
+/// A field refreshed during the run reads 0 outside its extent (esm-spec
+/// §4.3.3), at subscripts known at build and at run time.
+#[test]
+fn a_refreshed_field_reads_zero_outside_its_extent() {
+    let dir = common::category_dir("provider_forcing");
+    let m: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    let case = &m["reads_outside_extent"];
+    let prob = esm_problem(
+        dir.join(case["document"].as_str().unwrap()).as_path(),
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            providers: manifest_providers(case),
+            ..Default::default()
+        },
+    )
+    .expect("builds");
+    let mut rhs = prob.debug_solve_rhs().expect("a taped right-hand side");
+    let y = earthsci_ast::initial_state(&prob).expect("initial state");
+    assert_eq!(rhs.eval(&y, 0.0), common::floats(&case["problem_du"]));
+}
+
 #[test]
 fn provider_forcing_conformance() {
     let dir = common::category_dir("provider_forcing");
@@ -30,15 +66,7 @@ fn provider_forcing_conformance() {
     let tspan = (tspan[0], tspan[1]);
     for c in m["cases"].as_array().unwrap() {
         let id = c["id"].as_str().unwrap();
-        let providers: HashMap<String, Box<dyn DataProvider>> = c["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let p = LinearProvider::from_manifest(p);
-                (p.key.clone(), Box::new(p) as Box<dyn DataProvider>)
-            })
-            .collect();
+        let providers = manifest_providers(c);
         let prob = esm_problem(
             doc.as_path(),
             tspan,

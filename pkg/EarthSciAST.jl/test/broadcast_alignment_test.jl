@@ -646,12 +646,15 @@ end
     refs(e) = (e isa E.OpExpr && e.op == "apply_operator") ? 1 : 0
     over(e) = E._producer_index_sets(e)
     @test over(rhs("permuted")) == ["lev", "sp"]
-    @test refs(rhs("permuted").expr_body) == 1
+    p = rhs("permuted").expr_body              # read at the cell by its own index sets
+    @test p.op == "index" && refs(p.args[1]) == 1
+    @test [a.name for a in p.args[2:end]] == reverse(rhs("permuted").output_idx)
     @test refs(rhs("aligned")) == 1            # already in the target's order
     @test over(rhs("bound")) == ["lev", "sp"]
     v = rhs("bound").expr_body.bindings["v"]
-    @test v.op == "index" && over(v.args[1]) == ["lev", "sp"]
-    @test refs(v.args[1].expr_body) == 1
+    # The array the argument computes, read at the cell by its own index sets.
+    @test v.op == "index" && refs(v.args[1]) == 1
+    @test [a.name for a in v.args[2:end]] == reverse(rhs("bound").output_idx)
     @testset "shared definitions cache each axis order once" begin
         registry = Dict{String, Any}("f0" => defs(table("k", "s")))
         for i in 1:8
@@ -659,10 +662,9 @@ end
             registry["f$i"] = defs(_bc_op("+", prev, prev))
         end
         ctx = E._ElementwiseContext(registry)
-        memo = Dict{String, Vector{Vector{String}}}()
         expr = E.expression_from_json(call("f8"))
-        @test E._computed_axes!(Vector{String}[], expr, ctx, memo) == [["lev", "sp"]]
-        @test all(length(v) == 1 for v in values(memo))
+        @test E._computed_axes!(Vector{String}[], expr, ctx) == [["lev", "sp"]]
+        @test all(length(v) == 1 for v in values(ctx.axes))
     end
     # An array argument in another order, beside an array the definition computes.
     vars = Dict{String, Any}(

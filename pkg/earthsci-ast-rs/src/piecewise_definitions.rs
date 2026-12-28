@@ -1328,7 +1328,6 @@ pub(crate) fn place_indexed_equations(
         registry.iter(),
     ));
     let mut ctx = EwContext::with_sizes(registry, set_size);
-    ctx.read_computed_arrays();
     let mut reader = Reader {
         ctx: &mut ctx,
         shapes: &shapes,

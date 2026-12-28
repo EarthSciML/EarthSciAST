@@ -339,7 +339,7 @@ pub(super) fn run_range(
             }
             Instr::FaultScan { spec } => {
                 let scan = &prog.tables.fault_scans[*spec as usize];
-                let first = scan.first(&prog.tables.faults, |op, cell| match (op, cell) {
+                let cond = |op: &Operand, cell: Option<(&[usize], &[usize])>| match (op, cell) {
                     (Operand::Slot(s), Some((shape, c))) => unsafe {
                         *slab.at(slab.off(*s) + slab_flat(shape, c, prog.col_major))
                     },
@@ -348,7 +348,14 @@ pub(super) fn run_range(
                             [slab_flat(shape, c, prog.col_major)]
                     }
                     _ => resolve_scalar(op, env, slab),
-                });
+                };
+                // SAFETY: the slot holds its box, written by an instruction
+                // before this one, and nothing writes it during the scan.
+                let missed = |s: SlotId| unsafe {
+                    let n = prog.tables.slots[s as usize].elems();
+                    kernels::any_nan(std::slice::from_raw_parts(slab.at(slab.off(s)), n))
+                };
+                let first = scan.first(&prog.tables.faults, cond, missed);
                 if let Some((key, msg)) = first {
                     latch_ordered_fault(scan.rule, &key, || msg);
                 }

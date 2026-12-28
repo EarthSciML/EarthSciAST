@@ -59,6 +59,11 @@ Fields:
   `(from, to, lifting)` in coupling order after `coupling_import` expansion.
   Flatten leaves such an edge's source unreduced, so a build refuses the system
   (`_refuse_reserved_liftings`), from a flattened system as from a document.
+- `placeholder_instances::OrderedDict{String,Vector{String}}`: each intermediate
+  of an operator model that depends on `_var`, by its authored name, with its
+  instances in the order of the matched states (esm-spec §6.4). One with a
+  single instance is also in `merged_variable_renames`: there the authored name
+  names the instance.
 """
 struct FlattenMetadata
     source_systems::Vector{String}
@@ -67,6 +72,7 @@ struct FlattenMetadata
     opaque_coupling_refs::Vector{String}
     merged_variable_renames::OrderedDict{String, String}
     reserved_liftings::Vector{NTuple{3, String}}
+    placeholder_instances::OrderedDict{String, Vector{String}}
 end
 
 FlattenMetadata(
@@ -75,14 +81,16 @@ FlattenMetadata(
     dimension_promotions_applied::Vector{<:NamedTuple} = NamedTuple[],
     opaque_coupling_refs::Vector{String} = String[],
     merged_variable_renames::AbstractDict = OrderedDict{String, String}(),
-    reserved_liftings::AbstractVector = NTuple{3, String}[]
+    reserved_liftings::AbstractVector = NTuple{3, String}[],
+    placeholder_instances::AbstractDict = OrderedDict{String, Vector{String}}()
 ) =
     FlattenMetadata(
     source_systems, coupling_rules_applied,
     NamedTuple[dp for dp in dimension_promotions_applied],
     opaque_coupling_refs,
     OrderedDict{String, String}(merged_variable_renames),
-    NTuple{3, String}[r for r in reserved_liftings]
+    NTuple{3, String}[r for r in reserved_liftings],
+    OrderedDict{String, Vector{String}}(placeholder_instances)
 )
 
 """
@@ -990,8 +998,9 @@ function _flatten_unbalanced(
     )
     file, records = _flatten_preflight(file; base_path, load_ref, supplied_names)
     st = _collect_components(file, records)
-    _apply_coupling!(st)
+    operators = _apply_coupling!(st)
     pointwise = _apply_pointwise_lift!(st)
+    _check_lifted_axes(operators, st)
     _merge_repeated_definitions!(st)
     # esm-libraries-spec §4.7.5 step 3a: a right-hand-side time derivative of an
     # ODE unknown resolves to the tendency this system defines for it (esm-spec
@@ -1043,23 +1052,29 @@ function _flatten_for_build(
     throw(refusal)
 end
 
-# The flat names of the reaction-system species `file` collects as states of
-# `flat` (a constant species is a parameter), after any merge rename.
-function _flat_species(file::EsmFile, flat::FlattenedSystem)
-    renames = flat.metadata.merged_variable_renames
+# The scoped names of every species of `file`'s reaction systems, at any depth.
+function _species_names(file::EsmFile)
     species = Set{String}()
     function visit(rs::ReactionSystem, prefix::String)
         for sp in rs.species
-            n = get(renames, "$prefix.$(sp.name)", "$prefix.$(sp.name)")
-            haskey(flat.state_variables, n) && push!(species, n)
+            push!(species, "$prefix.$(sp.name)")
         end
         for (k, sub) in rs.subsystems
-            visit(sub, "$prefix.$k")
+            sub isa ReactionSystem && visit(sub, "$prefix.$k")
         end
         return nothing
     end
     file.reaction_systems === nothing || foreach(((k, rs),) -> visit(rs, k), pairs(file.reaction_systems))
     return species
+end
+
+# Those `file` collects as states of `flat` (a constant species is a parameter),
+# after any merge rename.
+function _flat_species(file::EsmFile, flat::FlattenedSystem)
+    renames = flat.metadata.merged_variable_renames
+    return Set{String}(
+        n for n in (get(renames, s, s) for s in _species_names(file)) if haskey(flat.state_variables, n)
+    )
 end
 
 """
@@ -1169,6 +1184,7 @@ mutable struct FlattenState
     coupling_rules_applied::Vector{String}
     opaque_refs::Vector{String}
     guesses::OrderedDict{String, Any}
+    placeholder_instances::OrderedDict{String, Vector{String}}
 end
 
 FlattenState(file::EsmFile, template_registry) = FlattenState(
@@ -1181,6 +1197,7 @@ FlattenState(file::EsmFile, template_registry) = FlattenState(
     OrderedDict{String, IndexSet}(file.index_sets),
     template_registry, LoaderField[], OrderedDict{String, Vector{Int}}(),
     OrderedDict{String, String}(), String[], String[], OrderedDict{String, Any}(),
+    OrderedDict{String, Vector{String}}(),
 )
 
 """
@@ -1318,11 +1335,19 @@ function _flatten_preflight(file::EsmFile; base_path, load_ref, supplied_names)
     return file, records
 end
 
-# Steps 1 and 2: namespace and collect every model, then every reaction system
-# (lowered to ODEs), in document order; check the `variable_map` endpoints
-# against the collected tables, before any coupling consumes a spelling; record
-# the data-fed parameters.
+# Steps 1 and 2: the components collected ([`_collected_state`](@ref)); check the
+# `variable_map` endpoints against the collected tables, before any coupling
+# consumes a spelling; record the data-fed parameters.
 function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
+    st = _collected_state(file)
+    _check_variable_map_endpoints(st.file, st.states, st.params, st.observeds)
+    st.loader_fields = _loader_fields(st.file, st.params, records)
+    return st
+end
+
+# Namespace and collect every model, then every reaction system (lowered to
+# ODEs), in document order.
+function _collected_state(file::EsmFile)
     # The merged template registry (esm-spec §9.6.4 rule 7, §10.7;
     # esm-libraries-spec §4.7.5 step 4). A body's free names are read in the
     # scope of each reference's site (a subsystem's reference reads the
@@ -1375,8 +1400,6 @@ function _collect_components(file::EsmFile, records::AbstractDict{String, Int})
             )
         end
     end
-    _check_variable_map_endpoints(file, st.states, st.params, st.observeds)
-    st.loader_fields = _loader_fields(file, st.params, records)
     return st
 end
 
@@ -1459,17 +1482,66 @@ function _apply_coupling!(st::FlattenState)
     end
 
     solved_for = collect(keys(st.states))
-    for entry in file.coupling
-        entry isa CouplingOperatorCompose || continue
-        _compose_renames!(
-            st.merged_renames,
-            _apply_operator_compose!(
-                st.equations, entry, st.states, st.observeds;
-                renames = st.merged_renames, components = st.components,
-                index_sets = file.index_sets, registry = st.template_registry
-            )
+    species = _species_names(file)
+    independent = _indep_var(file)
+    # A template-registry body reads no component name (`_tpl_explicit_free`
+    # made its free names parameters its references bind), so a replaced or
+    # merged-away name it read is in a reference's bindings, where the rewrites
+    # below reach it like any other site.
+    shapeless = _data_fed_without_shape(file)
+    replaced = Dict{String, Tuple{String, ASTExpr}}()
+    function apply_map!(k, entry)
+        resolved = _retarget_pending_entry(entry, st.merged_renames)
+        rewrite = _apply_variable_map!(
+            st.equations, st.params, resolved;
+            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
+            replaced = replaced, independent = independent
         )
+        # Every other site naming the replaced parameter follows the
+        # replacement the equations took (esm-libraries-spec §4.7.5).
+        rewrite === nothing || _map_flat_sites!(rewrite, st)
+        return
     end
+    # An entry that feeds one operator model's parameter from an intermediate of
+    # another one of the same system is read for each state (esm-spec §6.4), so it
+    # is applied before there are instances.
+    ops = _OperatorModels(st)
+    applied = Set{Int}()
+    _saturate!() do
+        joined = Int[
+            k for (k, entry) in enumerate(file.coupling)
+                if entry isa CouplingVariableMap && !(k in applied) && _joins_operators(ops, st, entry)
+        ]
+        for k in joined
+            apply_map!(k, file.coupling[k])
+            file.coupling[k].transform isa ASTExpr && _declare_observed!(st, file.coupling[k].to)
+        end
+        union!(applied, joined)
+        isempty(joined) || _find_dependent!(ops, st)
+        return !isempty(joined)
+    end
+    unmatched = _unmatched_intermediates(st, ops)
+    expanded = Set{String}()
+    for entry in file.coupling
+        (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
+        _expand_placeholders!(st, ops, entry, species, expanded)
+        foreach(names -> union!(unmatched, names), values(st.placeholder_instances))
+        merged = _apply_operator_compose!(
+            st.equations, entry, st.states, st.observeds;
+            renames = st.merged_renames, components = st.components,
+            index_sets = file.index_sets, registry = st.template_registry, unmatched = unmatched
+        )
+        _compose_renames!(st.merged_renames, merged)
+        _rename_instance_scopes!(st, ops, merged)
+    end
+    # What no entry found a state for exists zero times. It goes only now: until
+    # here it takes part in the matching, whose report names `_var`, and a later
+    # entry may still find it a state.
+    for entry in file.coupling
+        (entry isa CouplingOperatorCompose && length(entry.systems) >= 2) || continue
+        _expand_onto_states!(st, ops, entry, String[], expanded)
+    end
+    _name_single_instances!(st)
     # Document order (esm-libraries-spec §4.7.5 step 4): an observed that a merge
     # made a state takes its declared place.
     issubset(keys(st.states), solved_for) || _declared_order!(st.states, st.declared_unknowns)
@@ -1482,10 +1554,10 @@ function _apply_coupling!(st::FlattenState)
             e -> _rename_variables(e, renames), st; targets = n -> get(renames, n, n)
         )
     end
+    _check_instance_references(st, applied)
 
     # A coupling entry's origin index is its 0-based position in the expanded
     # coupling sequence, whatever its kind.
-    independent = _indep_var(file)
     n_observeds = length(st.observeds)
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingCouple || continue
@@ -1500,24 +1572,8 @@ function _apply_coupling!(st::FlattenState)
     # replacement defined takes its declared place.
     length(st.observeds) > n_observeds && _declared_order!(st.observeds, st.declared_unknowns)
 
-    # A template-registry body reads no component name (`_tpl_explicit_free`
-    # made its free names parameters its references bind), so a replaced or
-    # merged-away name it read is in a reference's bindings, where the rewrites
-    # below reach it like any other site.
-    shapeless = _data_fed_without_shape(file)
-    replaced = Dict{String, Tuple{String, ASTExpr}}()
     for (k, entry) in enumerate(file.coupling)
-        entry isa CouplingVariableMap || continue
-        resolved = _retarget_pending_entry(entry, st.merged_renames)
-        rewrite = _apply_variable_map!(
-            st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, components = st.components, shapeless = shapeless,
-            replaced = replaced, independent = independent
-        )
-        rewrite === nothing && continue
-        # Every other site naming the replaced parameter follows the
-        # replacement the equations took (esm-libraries-spec §4.7.5).
-        _map_flat_sites!(rewrite, st)
+        entry isa CouplingVariableMap && !(k in applied) && apply_map!(k, entry)
     end
     # A `couple` replacement and an expression transform append an observed to
     # the table; it belongs at the end of its component's (§4.7.5 step 4).
@@ -1525,7 +1581,7 @@ function _apply_coupling!(st::FlattenState)
     component(name) = rank[_component_root(name)]
     issorted(keys(st.observeds); by = component) ||
         (st.observeds = OrderedDict(sort!(collect(st.observeds); by = component ∘ first, alg = MergeSort)))
-    return st
+    return ops
 end
 
 # Put `table`, unknowns by name, in the order `declared` lists them.
@@ -1642,6 +1698,7 @@ function _finish_flatten(st::FlattenState, pointwise)
         opaque_coupling_refs = st.opaque_refs,
         merged_variable_renames = st.merged_renames,
         reserved_liftings = _reserved_liftings(st.file.coupling),
+        placeholder_instances = st.placeholder_instances,
     )
     # The §6.3.1 subsets, every membership decided by the classification
     # accessors run over the flattened form (esm-spec §6.3.1: "the ONLY
