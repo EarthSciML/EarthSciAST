@@ -189,10 +189,12 @@ Base.@nospecializeinfer function cell_program(@nospecialize(op::RhsProgram), set
         vcat(whole.u, whole.aux)[k]
     end
     # The lane program holds one copy plan per block, in the layout's order.
-    u = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "state"), pl) for (b, pl) in zip(lay.u, lp.ucopy)]
+    all_u = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "state"), pl) for (b, pl) in zip(lay.u, lp.ucopy)]
+    # Gather only read states, but scatter every written state.
+    u = _CellMove[c for (b, c) in zip(lay.u, all_u) if b.name in op.reads]
     aux = _CellMove[_CellMove(_CellCopy(find(b.name), b.offset, S, "auxiliary"), pl) for (b, pl) in zip(lay.aux, lp.acopy)]
     writes = Set{String}(op.writes)
-    du = _CellMove[c for (b, c) in zip(lay.u, u) if b.name in writes]
+    du = _CellMove[c for (b, c) in zip(lay.u, all_u) if b.name in writes]
     return CellProgram(lp, S, copy(lp.exts), u, aux, du, whole.n_u, whole.n_aux)
 end
 

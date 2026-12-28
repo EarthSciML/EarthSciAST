@@ -1415,6 +1415,7 @@ here except where that section says otherwise.
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
 | threaded workspace | `rhs_workspace(x, threads::Integer)` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | `new_workspace_threaded(&self, threads: NonZeroUsize) -> RhsWorkspace` on `RhsProgram` and `TileProgram` (see "No internal threads" below) | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | `prog.n_states`, `prog.state_layout`, `prog.from_problem_state(y)` |
+| states read | `state_reads(prog) -> Union{Nothing, Vector{UnitRange{Int}}}` | `RhsProgram::state_reads(&self) -> Option<Vec<(usize, usize)>>` | — |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | `prog.parameters`, `parameter_vector(prog, overrides=None) -> ndarray` |
 | parameters read | — | `RhsProgram::parameter_reads(&self) -> Option<Vec<usize>>`: the positions of the scalar parameters a `native` program may read | — |
 | forcing slots | `forcing_slots(x) -> Vector{ForcingSlot}` | `forcing_slots(&self) -> &[ForcingSlot]` on each program type | `prog.forcing_slots` |
@@ -1655,6 +1656,15 @@ when every entry of it is, else binary64.
   declared shape (empty for a 0-d state). Each block is column-major, first index fastest. It
   is derived from `tile_layout(prog)` / `RhsProgram::layout()` and agrees with
   it by construction.
+- `state_reads(prog)` lists the ranges of `u` the program reads, ascending:
+  whole blocks of `state_layout(prog)` (Julia index ranges from 1, Rust
+  `(offset, length)` from 0), or `nothing` / `None` when the program may read
+  all of `u`. Adjacent blocks are joined except on Rust’s XLA backend, which
+  reports each input separately. It is fixed when the program is built. A
+  program built for one part of a model carries states it only writes, such as
+  the entries of a Jacobian. The values of `u` outside the ranges change no
+  result, bit for bit, so a caller may leave them stale, also in a call at
+  cells of the program ("Evaluation at cells").
 - **The parameter vector.** `p` is a dense `f64` vector of length
   `length(parameters(prog))`, in the order `parameters(prog)` lists: the
   program's scalar parameters that are not externally fed (those are forcing

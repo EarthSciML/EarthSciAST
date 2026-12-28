@@ -130,6 +130,7 @@ struct LaneProgram{F}
     gflat::Vector{Vector{Float64}}   # per gather of const data, that data (else empty)
     exts::Vector{Int}                # per lane set, its extent
     ucopy::Vector{_LaneCopy}
+    uread::Vector{_LaneCopy}         # those of `ucopy` whose state the program reads
     acopy::Vector{_LaneCopy}
     params::Dict{String, Int}
     shared::_RhsShared
@@ -169,13 +170,13 @@ struct LaneProgram{F}
     # program still carries the concrete lane kernel type for evaluation.
     Base.@nospecializeinfer function LaneProgram(
             @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
-            index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, acopy,
+            index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, uread, acopy,
             params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes,
             inputs, islots, ishared
         )
         return new{typeof(f!)}(
             op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
-            ggroups, gflat, exts, ucopy, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
+            ggroups, gflat, exts, ucopy, uread, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
             geo, pad_lanes, inputs, islots, ishared
         )
     end
@@ -2493,7 +2494,7 @@ Base.@nospecializeinfer function _lanes(
     return LaneProgram(
         op, S, chunk, inst.f!, internal, layout, inst.index_bufs,
         inst.gathers, gslots, gplans, _lane_gather_groups(gplans), gflat,
-        Int[ext[s] for s in S], uplan, aplan, inst.params,
+        Int[ext[s] for s in S], uplan, _read_plans(op, ub, uplan), aplan, inst.params,
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
@@ -2502,6 +2503,10 @@ Base.@nospecializeinfer function _lanes(
         inputs, islots, inst.ishared
     )
 end
+
+# The copy plans of the blocks `ub` whose state `op` reads (`state_reads`): a
+# call copies no other in.
+_read_plans(op, ub, uplan) = _LaneCopy[pl for (b, pl) in zip(ub, uplan) if b.name in op.reads]
 
 # The positions in the parameter vector of the scalar parameters `inputs`.
 Base.@nospecializeinfer function _lane_input_slots(@nospecialize(op::RhsProgram), S::Vector{String}, inputs::Vector{String})
@@ -2550,7 +2555,7 @@ Base.@nospecializeinfer function _scalar_lanes(@nospecialize(op::RhsProgram), ch
     return LaneProgram(
         op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Int}[], Vector{Float64}[], Int[],
-        uplan, aplan,
+        uplan, _read_plans(op, ub, uplan), aplan,
         Dict{String, Int}(), op.shared, nothing, String[], String[], true, op.passes,
         Vector{NTuple{3, Int}}[], false, String[], Int[], Vector{String}[]
     )
@@ -2564,7 +2569,7 @@ function _scalar_lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof
     U = ws.u
     D = ws.du
     for l in 1:Int(n)
-        @inbounds for pl in lp.ucopy
+        @inbounds for pl in lp.uread
             U[pl.slot1[1]] = u[pl.offset * L + l]
         end
         @inbounds for pl in lp.acopy
@@ -2896,7 +2901,7 @@ function _lane_chunk!(
         du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, t, L::Int,
         s0::Int, m::Int, w::Int
     )
-    _lane_load!(ws.u, lp.ucopy, u, L, s0, m, w)
+    _lane_load!(ws.u, lp.uread, u, L, s0, m, w)
     _lane_load!(ws.u, lp.acopy, aux, L, s0, m, w)
     # The lane buffers are per-call inputs: no memoized value reads one
     # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.

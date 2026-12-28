@@ -1137,7 +1137,7 @@ end
         end
         base = rhs_program(esm_problem(doc(call("k")), (0.0, 1.0)))
         prog = ESA.RhsProgram(
-            base.seed, base.compiler, base.writes, base.aux_names, base.flat,
+            base.seed, base.compiler, base.writes, base.aux_names, base.reads, base.flat,
             front[], built.f!, base.internal, base.shapes, base.layout, base.maps,
             base.shared, memo, base.passes
         )
@@ -1168,6 +1168,72 @@ end
         prog, p, whole = periodic_program(rhs)
         check(prog, p, whole, [4, 2, 1, 3], [0.0, 30.0, 40.0, 0.0])
     end
+end
+
+# The document of the Rust binding's `a_native_program_reports_only_the_state_it_reads`
+# (tests/public_rhs_program.rs): three states, of which the equations read `v`.
+function _sr_doc()
+    ix(n) = Dict("op" => "index", "args" => Any[n, "i", "j"])
+    state(x) = Dict("type" => "unknown", "units" => "1", "shape" => ["x", "y"], "default" => x)
+    eq(n, rhs) = Dict(
+        "lhs" => Dict("op" => "D", "args" => Any[n], "wrt" => "t"),
+        "rhs" => Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+            "ranges" => Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y")), "expr" => rhs
+        )
+    )
+    return Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "reads_one_of_three"),
+        "index_sets" => Dict(
+            "x" => Dict("kind" => "interval", "size" => 3), "y" => Dict("kind" => "interval", "size" => 4)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "u" => state(1.0), "v" => state(2.0), "w" => state(3.0),
+                    "k" => Dict("type" => "parameter", "units" => "1", "default" => 0.3)
+                ),
+                "equations" => Any[
+                    eq("u", Dict("op" => "*", "args" => Any["k", ix("v")])),
+                    eq("v", Dict("op" => "*", "args" => Any["k", 1.0])),
+                    eq("w", Dict("op" => "*", "args" => Any[-1.0, "k"])),
+                ]
+            )
+        )
+    )
+end
+
+@testset "state_reads (API_SPEC §5.8): what no equation reads may be stale" begin
+    prob = esm_problem(_sr_doc(), (0.0, 1.0))
+    prog = rhs_program(prob)
+    # Ragged factors are implicit reads even when no RHS names them.
+    sets = copy(prog.flat.index_sets)
+    sets["edges"] = EarthSciAST.IndexSet("ragged"; of = ["x"], offsets = "u", values = "M.w")
+    flat = EarthSciAST.FlattenedSystem(prog.flat; index_sets = sets)
+    @test EarthSciAST._program_reads(flat) == Set(["M.u", "M.v", "M.w"])
+
+    v = only(b for b in state_layout(prog) if b.name == "M.v")
+    @test state_reads(prog) == [v.offset:(v.offset + prod(v.shape) - 1)]
+    @test state_reads(rhs_program(esm_problem(_sr_doc(), (0.0, 1.0); compiler = :interpreter))) === nothing
+
+    fs, n = default_forcing_set(prog), n_states(prog)
+    u = [0.25 + 0.5 * i for i in 1:n]
+    stale = fill(NaN, n)
+    foreach(r -> stale[r] = u[r], state_reads(prog))
+    whole = rhs!(zeros(n), prog, rhs_workspace(prog), u, Float64[], prob.p, 0.0, fs)
+    @test isequal(rhs!(zeros(n), prog, rhs_workspace(prog), stale, Float64[], prob.p, 0.0, fs), whole)
+    cp = cell_program(prog, ["x", "y"]; chunk = 5)
+    @test [length(c) for c in (cp.u, cp.du)] == [1, 3]
+    C = Int32[c[d] for d in 1:2, c in vec(collect(Iterators.product(1:3, 1:4)))]
+    @test isequal(rhs!(zeros(n), cp, rhs_workspace(cp), stale, Float64[], prob.p, 0.0, fs, C), whole)
+    lp = lanes(prog, :cells, ["x", "y"]; chunk = 5)
+    @test [length(lp.uread), length(lp.ucopy)] == [1, 3]
+
+    # Reads through an operator's bindings and through observeds count; a state
+    # held by a rule of zeros that nothing reads does not.
+    prog = rhs_program(esm_problem(_cp_doc(_cp_e_rate()), (0.0, 1.0)))
+    @test Set(b.name for b in state_layout(prog) if any(r -> b.offset in r, state_reads(prog))) ==
+        Set(["M.aw", "M.e", "M.n"])
 end
 
 # Cells of one call that differ in the time, in scalar parameters and in the
