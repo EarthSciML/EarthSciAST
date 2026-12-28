@@ -181,6 +181,8 @@ fn walks_in_order(prog: &TapeProgram, ins: &Instr) -> bool {
 /// ([`walks_in_order`]) to be made row by row. The fold with the most terms at
 /// each call decides: it runs once per term over a row of its result's first
 /// logical axis, the lanes of a lane program, at a fixed cost per row.
+/// A program whose every such fold runs outside the calls pays nothing for them
+/// there, and is reversed at any row length, as a program without one is.
 fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
     let slots = &prog.tables.slots;
     prog.instrs[prog.section_range(Cadence::Continuous)]
@@ -194,8 +196,10 @@ fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
             _ => None,
         })
         .max_by_key(|&(terms, _)| terms)
-        .and_then(|(_, out)| slots[out as usize].shape.first())
-        .is_some_and(|&row| row >= min_row)
+        .is_none_or(|(_, out)| {
+            let row = slots[out as usize].shape.first();
+            row.is_some_and(|&row| row >= min_row)
+        })
 }
 
 /// Whether every instruction means the same thing in reversed coordinates

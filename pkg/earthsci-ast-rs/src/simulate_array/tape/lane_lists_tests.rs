@@ -172,3 +172,32 @@ fn grouped_terms_obey_each_lanes_runtime_mask() {
         )));
     });
 }
+
+/// Folds outside the calls cost a call nothing, so their rows, however short,
+/// do not decide the layout: here the only sum over two axes is over build-time
+/// coefficients, with three results.
+#[test]
+fn a_sum_outside_the_calls_does_not_decide_the_layout() {
+    let total = json!({"op": "faq", "args": [], "output_idx": ["r"], "reduce": "+",
+        "ranges": {"r": [1, NA], "b": [1, NB], "e": [1, NE]},
+        "expr": at("k", &["r", "b", "e"])});
+    let mut model = doc(json!(0), "a");
+    let m = &mut model["models"]["M"];
+    m["variables"]["total"] = json!({"type": "unknown", "shape": ["r"]});
+    m["equations"][3]["rhs"] = json!({"op": "faq", "args": [], "output_idx": ["c", "a"],
+        "ranges": {"c": [1, NC], "a": [1, NA]},
+        "expr": op("*", vec![at("total", &["a"]), at("u", &["c", "a"])])});
+    m["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "total", "rhs": total}));
+    let prog = program(model, NC + 1);
+    let folds = |section| {
+        prog.instrs[prog.section_range(section)]
+            .iter()
+            .filter(|i| matches!(i, Instr::Reduce { axes, .. } if axes.len() > 1))
+            .count()
+    };
+    assert_eq!((folds(Cadence::Const), folds(Cadence::Continuous)), (1, 0));
+    assert!(prog.col_major);
+}
