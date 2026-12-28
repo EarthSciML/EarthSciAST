@@ -58,10 +58,11 @@
     ],
     "problem_du": [0.0, 0.0, 9.0, 18.0, 36.0, 0.0, 0.0],
     "compilers": {
+      "julia": ["interpreter", "native"],
       "python": ["interpreter", "native", "jax"],
       "rust": ["native"]
     },
-    "note": "The check problem_du alone, on a document of its own. A field refreshed during the run reads 0 outside its extent (esm-spec §4.3.3, CONFORMANCE_SPEC §5.5.5), where a const provider's faults. Python's interpreter and native read the far end below 1 and failed past the end. Julia is not listed: it refuses such a read with E_TREEWALK_PGATHER_OOB, a known divergence from the rule and recorded here until it follows it."
+    "note": "The check problem_du alone, on a document of its own. A field refreshed during the run reads 0 outside its extent (esm-spec §4.3.3, CONFORMANCE_SPEC §5.5.5), where a const provider's faults. Python's interpreter and native read the far end below 1 and failed past the end."
   },
   "cases": [
     {

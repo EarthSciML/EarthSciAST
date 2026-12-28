@@ -39,6 +39,14 @@ Four forms name elements of an array without computing anything new:
   an array that is different at each cell: `index_of_cell_value` pins that the
   subscripts choose an element of the arrays in it, while each number stays the
   reading cell's own.
+* the same holds for a complete gather of any other computed array (§4.3.3), and
+  what the arrays in it would do there does not decide it: a constant array read
+  by its own name past its end is an error. `computed_array_past_extent` reads
+  past the end or before the start of a `faq` over a loop symbol, a `faq` that
+  reduces, a two-axis expression, an array passed to an operator and one built
+  in an operator's body, singly and inside a sum.
+  `computed_array_past_extent_operands` does so where the arrays in the expression
+  read by a table, a state or a conditional, or have an extent of their own.
 * a `faq` on an equation's left-hand side binds its loop over the whole equation
   (§4.3), so `faq{k}(w[k]) ~ 2*k` needs no `faq` on the right-hand side, and a
   declared `k` is shadowed there: `left_hand_loop_symbols` (definitions, one and

@@ -21,8 +21,10 @@
 //!   sweep order. The recurrence axis (and, when they are many, the other
 //!   serial axes) is the `While` loop's counter; a few other serial
 //!   positions (at most [`UNROLL_MAX`]) are unrolled inside one iteration,
-//!   each with its coordinate a literal, so that a branch on it (a group's
-//!   member dispatch) keeps only its taken arm.
+//!   each with its coordinate a literal, so that a branch on it keeps only
+//!   its taken arm. A recurrence group's member axis is always unrolled:
+//!   each position emits its member's body alone, so the program holds every
+//!   body once per position of the other unrolled axes.
 //! * **Branches** run both arms over the lanes, each arm's faults masked by
 //!   the lanes that take it, and the values they define are selected lane by
 //!   lane, as the stand-alone branch lowering does. A branch whose condition
@@ -162,7 +164,7 @@ type SiteMap = HashMap<usize, LaneSite>;
 /// What a sweep's body holds, found before anything is emitted.
 struct Survey {
     /// Per slot: defined by a body instruction.
-    body: Vec<bool>,
+    body: Rc<[bool]>,
     /// Slots the body reads from outside it, in first-read order.
     free: Vec<SlotId>,
     /// State variables the body reads, in first-read order.
@@ -171,7 +173,7 @@ struct Survey {
     forcings: Vec<(u32, SlotId)>,
     /// The fault sites, in body order, and each one's position.
     sites: Vec<SiteKind>,
-    site_at: SiteMap,
+    site_at: Rc<SiteMap>,
     /// The most subscripts a site records.
     n_subs: usize,
 }
@@ -186,7 +188,7 @@ struct Hit {
 
 /// Index the first hit of each site in one pass when ordered sites need it.
 fn index_first_hits<'a>(
-    ordered_sites: &[usize],
+    ordered_sites: &HashMap<usize, usize>,
     hits: &'a [Hit],
 ) -> Option<HashMap<usize, &'a Hit>> {
     if ordered_sites.is_empty() {
@@ -194,7 +196,9 @@ fn index_first_hits<'a>(
     }
     let mut hit_of = HashMap::with_capacity(hits.len());
     for hit in hits {
-        hit_of.entry(hit.site).or_insert(hit);
+        if let Some(&index) = ordered_sites.get(&hit.site) {
+            hit_of.entry(index).or_insert(hit);
+        }
     }
     Some(hit_of)
 }
@@ -213,7 +217,27 @@ fn skips_hit_index_with_only_unordered_hits() {
         subs: Vec::new(),
     }];
 
-    assert!(index_first_hits(&[], &hits).is_none());
+    assert!(index_first_hits(&HashMap::new(), &hits).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn indexes_only_the_members_ordered_hits() {
+    let builder = XlaBuilder::new("member_hits");
+    let hit = |site| Hit {
+        site,
+        pred: builder
+            .c0(1i32)
+            .unwrap()
+            .convert(PrimitiveType::Pred)
+            .unwrap(),
+        subs: Vec::new(),
+    };
+    let hits = [hit(3), hit(5), hit(5)];
+    let ordered = HashMap::from([(2, 0), (5, 1)]);
+    let indexed = index_first_hits(&ordered, &hits).unwrap();
+    assert_eq!(indexed.len(), 1);
+    assert!(std::ptr::eq(indexed[&1], &hits[1]));
 }
 
 /// The emitter's view of the body while it is emitted over a row of lanes
@@ -223,14 +247,14 @@ pub(super) struct LaneCtx {
     /// axis is serial).
     dims: Vec<usize>,
     /// Per slot: defined in the body, so lane-valued when scalar.
-    body: Vec<bool>,
+    body: Rc<[bool]>,
     /// The lanes the instruction being emitted runs for (`PRED`), `None` for
     /// all of them.
     mask: Option<XlaOp>,
     /// Body values known when the body is emitted.
     known: HashMap<SlotId, f64>,
     hits: Vec<Hit>,
-    site_at: SiteMap,
+    site_at: Rc<SiteMap>,
     shape: Vec<usize>,
     order: Vec<usize>,
     /// The serial axes in walk order.
@@ -477,8 +501,10 @@ impl Emitter<'_> {
                 note(s, &mut free);
             }
         }
-        if let Operand::Slot(s) = sw.result {
-            note(s, &mut free);
+        for b in &sw.bodies {
+            if let Operand::Slot(s) = b.result {
+                note(s, &mut free);
+            }
         }
         let mut states: Vec<usize> = Vec::new();
         let mut state = |o: &Operand| {
@@ -490,7 +516,7 @@ impl Emitter<'_> {
         };
         let mut sites = Vec::new();
         let mut site_at = HashMap::new();
-        state(&sw.result);
+        sw.bodies.iter().for_each(|b| state(&b.result));
         for pc in b0..b1 {
             let src_state = |s: &SrcRef| match s {
                 SrcRef::State(ix) => Some(Operand::State(*ix)),
@@ -605,12 +631,12 @@ impl Emitter<'_> {
             .max()
             .unwrap_or(0);
         Ok(Survey {
-            body,
+            body: body.into(),
             free,
             states,
             forcings,
             sites,
-            site_at,
+            site_at: Rc::new(site_at),
             n_subs,
         })
     }
@@ -685,6 +711,12 @@ impl Emitter<'_> {
         }
         let mut serial = vec![false; rank];
         serial[axis] = true;
+        // A recurrence group's members have bodies of their own, so its last
+        // axis is always unrolled: the program holds each body once.
+        let member = sw.by_member().then_some(rank - 1);
+        if let Some(m) = member {
+            serial[m] = true;
+        }
         for pc in b0..b1 {
             let Instr::ScalarRead { spec, .. } = &self.prog.instrs[pc] else {
                 continue;
@@ -709,7 +741,7 @@ impl Emitter<'_> {
         let lanes: Vec<usize> = (0..rank).filter(|&d| !serial[d]).collect();
         let others: Vec<usize> = order[1..].iter().copied().filter(|&d| serial[d]).collect();
         let n_others: usize = others.iter().map(|&d| sw.shape[d]).product();
-        let body = (b1 - b0).max(1);
+        let body = ((b1 - b0) / sw.bodies.len()).max(1);
         let (loops, unrolled) = if !others.is_empty()
             && unroll_allowed()
             && n_others <= UNROLL_MAX
@@ -717,7 +749,10 @@ impl Emitter<'_> {
         {
             (vec![axis], others)
         } else {
-            (std::iter::once(axis).chain(others).collect(), Vec::new())
+            let (unrolled, loops): (Vec<_>, Vec<_>) = std::iter::once(axis)
+                .chain(others)
+                .partition(|&d| Some(d) == member);
+            (loops, unrolled)
         };
         Plan {
             order,
@@ -774,7 +809,7 @@ impl Emitter<'_> {
         // An ordered site can replace a fault latched before the sweep,
         // even when it is the only site of its rule. A lone site in the
         // whole sweep is already covered by the first-hit record.
-        let ordered_sites: Vec<_> = survey
+        let ordered_sites: HashMap<_, _> = survey
             .sites
             .iter()
             .enumerate()
@@ -784,6 +819,8 @@ impl Emitter<'_> {
                 SiteKind::Fault { .. } | SiteKind::Scan { .. } => Some(i),
                 SiteKind::Read { .. } => None,
             })
+            .enumerate()
+            .map(|(index, site)| (site, index))
             .collect();
         if trace_enabled() {
             let _ = writeln!(
@@ -919,6 +956,7 @@ impl Emitter<'_> {
         for &d in &serial {
             pub_dims[d] = 1;
         }
+        let tables = self.prog.slot_tables();
         for u in 0..n_unroll {
             let mut uc: HashMap<usize, i64> = HashMap::new();
             let mut r = u;
@@ -978,8 +1016,13 @@ impl Emitter<'_> {
                 cur_sidx,
                 bad: None,
             }));
-            sub.emit_range(b0, b1)?;
-            let r = sub.operand(&sw.result)?;
+            // A group's member axis is unrolled: this position's member alone.
+            let (at, result) = sw.body(match uc.get(&(rank - 1)) {
+                Some(&m) if sw.by_member() => m as usize,
+                _ => 0,
+            });
+            sub.emit_range(b0 + at.start, b0 + at.end)?;
+            let r = sub.operand(result)?;
             let r = sub.to_shape(&r, &lane_dims)?;
             let upd = r.reshape(&pub_dims).map_err(&serr)?;
             let zero = bb.c0(0i64).map_err(&serr)?;
@@ -997,21 +1040,21 @@ impl Emitter<'_> {
             (best_ord, best_site, best_subs) =
                 sub.first_hit(&ctx, &ctx.hits, n_subs, (best_ord, best_site, best_subs))?;
             if let Some(hit_of) = index_first_hits(&ordered_sites, &ctx.hits) {
-                for (site, best) in ordered_sites.iter().zip(&mut site_hits) {
-                    if let Some(&hit) = hit_of.get(site) {
-                        *best =
-                            sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
-                    }
+                for (index, hit) in hit_of {
+                    let best = &mut site_hits[index];
+                    *best = sub.first_hit(&ctx, std::slice::from_ref(hit), n_subs, best.clone())?;
                 }
             }
             if let Some(g) = &ctx.bad {
                 let g = sub.reduce_any_s64(g)?;
                 bad = bad.max(&g).map_err(&serr)?;
             }
-            for (s, &defined) in survey.body.iter().enumerate() {
-                if defined && !sub.hoisted[s] {
-                    sub.slots[s] = None;
-                }
+            for ins in &self.prog.instrs[b0 + at.start..b0 + at.end] {
+                ins.for_each_def(&tables, |s| {
+                    if !sub.hoisted[s as usize] {
+                        sub.slots[s as usize] = None;
+                    }
+                });
             }
         }
         let mut root: Vec<XlaOp> = vec![
@@ -1431,13 +1474,13 @@ impl Emitter<'_> {
         };
         let lane = LaneCtx {
             dims,
-            body: vec![true; f.tables.slots.len()],
+            body: vec![true; f.tables.slots.len()].into(),
             mask: l.mask.clone(),
             known: HashMap::new(),
             hits: Vec::new(),
             site_at: match l.site_at.get(&pc) {
-                Some(LaneSite::Call(sites)) => sites.as_ref().clone(),
-                _ => SiteMap::new(),
+                Some(LaneSite::Call(sites)) => sites.clone(),
+                _ => Rc::default(),
             },
             shape: l.shape.clone(),
             order: l.order.clone(),

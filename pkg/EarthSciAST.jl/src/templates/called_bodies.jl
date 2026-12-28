@@ -62,7 +62,7 @@ _CalledBodies(named::AbstractDict, owner; fields_only = false) =
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
     fields = _CalledBodies(c.named, c.owner; fields_only = true)
-    return _each(name -> _body_reads(fields, string(name)), _dynamic(keys, c.named))
+    return foreach(name -> _body_reads(fields, name), _key_names(c.named))
 end
 
 """
@@ -191,7 +191,8 @@ function _raw_free_leaves!(out::Set{String}, x, bound::Set{String})
 end
 
 # Call `f` on each expression the raw node `x` holds, and on each name its `join`
-# clauses read.
+# clauses read. Use _each for untyped collections so new foreach methods
+# do not invalidate callers, and keep dictionary access dynamic.
 function _each_read(f, x)
     for (k, v) in _dynamic(pairs, x)
         key = string(k)
@@ -228,7 +229,7 @@ function _declared_names(comp)
     out = Set{String}()
     for block in ("variables", "species", "parameters")
         entries = _raw_get(comp, block)
-        _is_object(entries) && _each(k -> push!(out, string(k)), _dynamic(keys, entries))
+        _is_object(entries) && union!(out, _key_names(entries))
     end
     return out
 end

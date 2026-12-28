@@ -178,7 +178,7 @@ impl<'m> TapeBuilder<'m> {
             CoreOp::Other(O::Faq) => self.lower_wholesale_aggregate(node),
             CoreOp::Other(O::Makearray) => self.lower_wholesale_makearray(node),
             CoreOp::Other(O::ApplyExpressionTemplate) => self.lower_call_wholesale(node),
-            CoreOp::Other(O::Ic | O::Enum | O::Distinct) => {
+            CoreOp::Other(O::Ic | O::Enum | O::Distinct | O::MemberBody) => {
                 bail_tape!("wholesale: unsupported op `{op}`")
             }
         }
@@ -268,6 +268,7 @@ impl<'m> TapeBuilder<'m> {
             }
             CoreOp::Other(
                 O::Precision
+                | O::MemberBody
                 | O::Ifelse
                 | O::D
                 | O::Ic

@@ -24,10 +24,13 @@
 //!
 //! The map from points to cells is computed here, at build time, so `e` must
 //! be build-time data: index names, literals, baked parameters, build-time
-//! scalars and gathers of build-time arrays, combined by arithmetic,
-//! `floor`, `ceil`, `abs`, `sign` and comparisons ([`IxNode`]), each
-//! evaluated with the interpreter's own scalar kernels. An `e` that reads a run-time value (a state, a tunable parameter,
-//! the time) is declined, and the contraction keeps its dense lowering. A
+//! scalars and gathers of build-time arrays, combined by any scalar operator,
+//! `ifelse` and operator references ([`IxNode`]), each evaluated with the
+//! interpreter's own scalar kernels. A reference is evaluated as the
+//! interpreter's call: its definition's body with the parameters standing for
+//! the bindings, nothing of it expanded. An `e` that reads a run-time value (a
+//! state, a tunable parameter, the time) is declined, and the contraction
+//! keeps its dense lowering. A
 //! remaining conjunct the build cannot evaluate stays in the filter the tuple
 //! list lowers as a run-time mask, which skips a term exactly as the
 //! interpreter's `continue` does.
@@ -48,8 +51,12 @@ use super::tuples::{
     walk_nest,
 };
 use super::*;
+use crate::op_registry::{CoreOp, OtherOp};
+use crate::operator_refs::{APPLY_OP, CallInstance};
+use crate::precision::{self, Precision};
 use crate::simulate_array::eval::{apply_binary, apply_unary, fold_scalar};
 use crate::simulate_array::gate_walk::TupleSink;
+use std::cell::{OnceCell, RefCell};
 
 /// The most points one scatter's build-time walk visits: a bound on build
 /// time only (the dense lowering's own box limit is
@@ -62,12 +69,18 @@ enum IxNode {
     /// A loop symbol: its position in the point's value vector.
     Sym(usize),
     Neg(Box<IxNode>),
-    /// `floor`, `ceil`, `abs`, `sign`: `eval_unary`'s kernel.
+    /// A unary operator: `eval_unary`'s kernel.
     Un(&'static str, Box<IxNode>),
-    /// An n-ary `+ - * / and or`, folded as `eval_arith` folds it.
+    /// An n-ary operator, folded as `eval_arith` folds it.
     Fold(&'static str, Vec<IxNode>),
-    /// A two-operand comparison, `eval_binary`'s kernel.
-    Cmp(&'static str, Box<IxNode>, Box<IxNode>),
+    /// A two-operand comparison or `atan2`, `eval_binary`'s kernel.
+    Bin(&'static str, Box<IxNode>, Box<IxNode>),
+    /// `ifelse`: only the operand the condition takes is evaluated.
+    If(Box<[IxNode; 3]>),
+    /// The operand evaluated at the element type a precision marker names.
+    At(Precision, Box<IxNode>),
+    /// A call or argument, evaluated once on first use at each point.
+    Slot(usize),
     /// `index(a, subs…)` of an array the build knows, row-major.
     Index {
         vals: Arc<Vec<f64>>,
@@ -79,7 +92,70 @@ enum IxNode {
 /// Why an [`IxNode`] produced no value at a point: a gather the build cannot
 /// place (a subscript outside its array). The interpreter would read a
 /// ghost or fault there; the scatter declines instead of guessing which.
+#[derive(Clone, Copy)]
 struct NotStatic;
+
+/// Slots are compiled in the scope where their names are bound. Every
+/// slot is reachable from the root, so dependency checks visit each once.
+struct IxProgram {
+    root: IxNode,
+    slots: Vec<IxNode>,
+}
+
+impl IxProgram {
+    fn reads(&self, reads: &impl Fn(usize) -> bool) -> bool {
+        self.root.reads(reads) || self.slots.iter().any(|n| n.reads(reads))
+    }
+
+    fn eval(&self, pt: &[f64]) -> Result<f64, NotStatic> {
+        let mut values = SmallVec::<[OnceCell<Result<f64, NotStatic>>; 8]>::new();
+        values.resize_with(self.slots.len(), OnceCell::new);
+        self.root.eval_in(
+            pt,
+            &IxValues {
+                slots: &self.slots,
+                values: &values,
+            },
+        )
+    }
+}
+
+struct IxValues<'a> {
+    slots: &'a [IxNode],
+    values: &'a [OnceCell<Result<f64, NotStatic>>],
+}
+
+// Identical syntax can bind different names in different callers.
+type IxCalls = RefCell<Vec<(Precision, Expr, usize)>>;
+
+struct IxBuild<'a> {
+    syms: &'a [String],
+    slots: Vec<IxNode>,
+    calls: IxCalls,
+}
+
+/// The call whose instance body is being compiled ([`TapeBuilder::ix_call`]).
+struct IxFrame<'a> {
+    node: &'a ExpressionNode,
+    instance: &'a CallInstance,
+    /// The call around it, whose names its bindings read.
+    caller: Option<&'a IxFrame<'a>>,
+    precision: Precision,
+    /// The bindings the body reads, each compiled once, by parameter.
+    args: RefCell<Vec<(String, usize)>>,
+    calls: IxCalls,
+}
+
+impl<'a> IxFrame<'a> {
+    /// What the call binds to `name` when it is a parameter (which shadows a
+    /// loop symbol, esm-spec §9.6.3 constraint 5).
+    fn binding(&self, name: &str) -> Option<&'a Expr> {
+        if !self.instance.is_param(name) {
+            return None;
+        }
+        self.node.bindings.as_ref()?.get(name)
+    }
+}
 
 impl IxNode {
     /// Whether the expression reads a loop symbol `reads(k)` holds for.
@@ -87,32 +163,50 @@ impl IxNode {
         match self {
             IxNode::Lit(_) => false,
             IxNode::Sym(k) => reads(*k),
-            IxNode::Neg(a) | IxNode::Un(_, a) => a.reads(reads),
+            IxNode::Neg(a) | IxNode::Un(_, a) | IxNode::At(_, a) => a.reads(reads),
             IxNode::Fold(_, args) => args.iter().any(|a| a.reads(reads)),
-            IxNode::Cmp(_, a, b) => a.reads(reads) || b.reads(reads),
+            IxNode::Bin(_, a, b) => a.reads(reads) || b.reads(reads),
+            IxNode::If(args) => args.iter().any(|a| a.reads(reads)),
+            IxNode::Slot(_) => false,
             IxNode::Index { subs, .. } => subs.iter().any(|a| a.reads(reads)),
         }
     }
 
-    fn eval(&self, pt: &[f64]) -> Result<f64, NotStatic> {
+    fn eval_in(&self, pt: &[f64], call: &IxValues<'_>) -> Result<f64, NotStatic> {
         Ok(match self {
             IxNode::Lit(x) => *x,
             IxNode::Sym(k) => pt[*k],
-            IxNode::Neg(a) => -a.eval(pt)?,
-            IxNode::Un(op, a) => apply_unary(op, a.eval(pt)?),
+            IxNode::Slot(k) => {
+                (*call.values[*k].get_or_init(|| {
+                    #[cfg(test)]
+                    super::super::scatter_tests::EVALS.with(|n| n.set(n.get() + 1));
+                    call.slots[*k].eval_in(pt, call)
+                }))?
+            }
+            IxNode::Neg(a) => -a.eval_in(pt, call)?,
+            IxNode::Un(op, a) => apply_unary(op, a.eval_in(pt, call)?),
             IxNode::Fold(op, args) => {
                 let mut vs: SmallVec<[f64; 4]> = SmallVec::with_capacity(args.len());
                 for a in args {
-                    vs.push(a.eval(pt)?);
+                    vs.push(a.eval_in(pt, call)?);
                 }
                 fold_scalar(op, &vs)
             }
-            IxNode::Cmp(op, a, b) => apply_binary(op, a.eval(pt)?, b.eval(pt)?),
+            IxNode::Bin(op, a, b) => apply_binary(op, a.eval_in(pt, call)?, b.eval_in(pt, call)?),
+            IxNode::If(args) => {
+                let [c, a, b] = &**args;
+                let taken = if c.eval_in(pt, call)? != 0.0 { a } else { b };
+                taken.eval_in(pt, call)?
+            }
+            IxNode::At(p, a) => {
+                let _guard = precision::enter(*p);
+                a.eval_in(pt, call)?
+            }
             IxNode::Index { vals, shape, subs } => {
                 let mut flat = 0usize;
                 for (d, s) in subs.iter().enumerate() {
                     // `eval_index_args`: the subscript rounded.
-                    let raw = s.eval(pt)?.round();
+                    let raw = s.eval_in(pt, call)?.round();
                     if !(raw >= 1.0 && raw <= shape[d] as f64) {
                         return Err(NotStatic);
                     }
@@ -188,7 +282,7 @@ fn pin_of<'e>(c: &'e Expr, idx_names: &[String]) -> Option<(usize, &'e Expr)> {
 /// Places one point of the contracted box: the pins and the build-time
 /// conjuncts, evaluated as the interpreter's filter evaluates them.
 struct Place<'a> {
-    pins: &'a [Option<IxNode>],
+    pins: &'a [Option<IxProgram>],
     lo: &'a DimI,
     shape: &'a DimU,
     strides: &'a [usize],
@@ -200,7 +294,7 @@ impl Place<'_> {
     /// The pinned part of the point's cell (each pinned value written into
     /// `pt`), or `None` when a pinned value is not a cell of the box or a
     /// conjunct of `rest` is false.
-    fn cell(&self, pt: &mut [f64], rest: &[&IxNode]) -> Result<Option<usize>, NotStatic> {
+    fn cell(&self, pt: &mut [f64], rest: &[&IxProgram]) -> Result<Option<usize>, NotStatic> {
         let mut cell = 0usize;
         for (d, pin) in self.pins.iter().enumerate() {
             let Some(node) = pin else {
@@ -220,7 +314,7 @@ impl Place<'_> {
     /// Whether every conjunct of `rest` holds at `pt`. Each is evaluated,
     /// as the interpreter's `and` evaluates every operand, so a gather the
     /// build cannot place declines the scatter whatever the others say.
-    fn holds(&self, pt: &[f64], rest: &[&IxNode]) -> Result<bool, NotStatic> {
+    fn holds(&self, pt: &[f64], rest: &[&IxProgram]) -> Result<bool, NotStatic> {
         let mut all = true;
         for n in rest {
             let v = n.eval(pt)?;
@@ -253,13 +347,39 @@ impl TapeBuilder<'_> {
     /// but a loop symbol is rounded to the working precision, as the
     /// interpreter rounds literals and bindings on entry (`precision`
     /// module docs); the operators' kernels already round per operation.
-    fn ix_compile(&self, e: &Expr, syms: &[String]) -> Option<IxNode> {
-        let lit = |x: f64| IxNode::Lit(crate::precision::active().round(x));
+    fn ix_compile(&self, e: &Expr, syms: &[String]) -> Option<IxProgram> {
+        #[cfg(test)]
+        super::super::scatter_tests::COMPILES.with(|n| n.set(n.get() + 1));
+        let mut build = IxBuild {
+            syms,
+            slots: Vec::new(),
+            calls: RefCell::default(),
+        };
+        let root = self.ix_compile_in(e, &mut build, None)?;
+        Some(IxProgram {
+            root,
+            slots: build.slots,
+        })
+    }
+
+    /// [`Self::ix_compile`] of an expression in the body of `call`.
+    fn ix_compile_in(
+        &self,
+        e: &Expr,
+        build: &mut IxBuild<'_>,
+        call: Option<&IxFrame<'_>>,
+    ) -> Option<IxNode> {
+        let lit = |x: f64| IxNode::Lit(precision::round(x));
         Some(match e {
             Expr::Integer(n) => lit(*n as f64),
             Expr::Number(x) => lit(*x),
             Expr::Variable(v) => {
-                if let Some(k) = syms.iter().position(|s| s == v) {
+                if let Some(f) = call
+                    && let Some(b) = f.binding(v)
+                {
+                    return self.ix_argument(f, v, b, build);
+                }
+                if let Some(k) = build.syms.iter().position(|s| s == v) {
                     IxNode::Sym(k)
                 } else if let Some(&x) = self.baked_params.get(v.as_str()) {
                     lit(x)
@@ -270,65 +390,172 @@ impl TapeBuilder<'_> {
                     }
                 }
             }
+            Expr::Operator(n) if n.op == APPLY_OP => return self.ix_call(n, build, call),
             Expr::Operator(n) if is_plain(n) => {
-                use crate::op_registry::{CoreOp, OtherOp as O, UnaryFn as F};
-                let core = n.core_op()?;
-                match core {
-                    CoreOp::Other(O::Index) => return self.ix_compile_index(n, syms),
-                    CoreOp::Unary(F::Floor | F::Ceil | F::Abs | F::Sign) => {
-                        let [a] = &n.args[..] else {
-                            return None;
-                        };
-                        return Some(IxNode::Un(core.name(), Box::new(self.ix_compile(a, syms)?)));
-                    }
-                    CoreOp::Other(O::Add | O::Sub | O::Mul | O::Div | O::And | O::Or)
-                    | CoreOp::Compare(_) => {}
-                    // Not folded here.
-                    _ => return None,
-                }
-                let op = core.name();
-                if n.args.is_empty() {
-                    return None;
-                }
-                let args = n
-                    .args
-                    .iter()
-                    .map(|a| self.ix_compile(a, syms))
-                    .collect::<Option<Vec<_>>>()?;
-                match op {
-                    "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                        let [a, b]: [IxNode; 2] = args.try_into().ok()?;
-                        IxNode::Cmp(op, Box::new(a), Box::new(b))
-                    }
-                    "-" if args.len() == 1 => {
-                        IxNode::Neg(Box::new(args.into_iter().next().expect("one operand")))
-                    }
-                    // The registry's arities; anything else is not folded here.
-                    // A `-` of two or more operands is a left fold, as `+`.
-                    "/" if args.len() != 2 => return None,
-                    _ => IxNode::Fold(op, args),
-                }
+                return self.ix_operator(n.core_op()?, n, build, call);
             }
             _ => return None,
         })
     }
 
-    fn ix_compile_index(&self, n: &ExpressionNode, syms: &[String]) -> Option<IxNode> {
-        let (Expr::Variable(base), subs) = n.args.split_first()? else {
-            return None;
-        };
-        if syms.contains(base) {
+    /// The parameter `p` that the body of `f` reads, bound to `b`: one of the
+    /// call's arguments, compiled in the caller's scope at its first read.
+    /// The interpreter evaluates it at the element type the body reads it at,
+    /// so a read at another one than the call's is declined.
+    fn ix_argument(
+        &self,
+        f: &IxFrame<'_>,
+        p: &str,
+        b: &Expr,
+        build: &mut IxBuild<'_>,
+    ) -> Option<IxNode> {
+        if precision::active() != f.precision {
             return None;
         }
-        let (shape, vals) = self.known_named(base)?;
+        if let Some((_, k)) = f.args.borrow().iter().find(|(q, _)| q == p) {
+            return Some(IxNode::Slot(*k));
+        }
+        let node = self.ix_compile_in(b, build, f.caller)?;
+        let k = build.slots.len();
+        build.slots.push(node);
+        f.args.borrow_mut().push((p.to_string(), k));
+        Some(IxNode::Slot(k))
+    }
+
+    /// An operator reference, as the interpreter's call evaluates it
+    /// (`eval_call`): the body of the instance it names, each parameter
+    /// standing for its binding.
+    fn ix_call(
+        &self,
+        n: &Arc<ExpressionNode>,
+        build: &mut IxBuild<'_>,
+        caller: Option<&IxFrame<'_>>,
+    ) -> Option<IxNode> {
+        let precision = precision::active();
+        let expr = Expr::Operator(n.clone());
+        let calls = caller.map_or(&build.calls, |f| &f.calls);
+        if let Some((_, _, k)) = calls
+            .borrow()
+            .iter()
+            .find(|(p, e, _)| *p == precision && crate::intern::exact_expr_eq(e, &expr))
+        {
+            return Some(IxNode::Slot(*k));
+        }
+        #[cfg(test)]
+        super::super::scatter_tests::CALLS.with(|n| n.set(n.get() + 1));
+        let instance = self.ops?.instance_of_node(n).ok()?;
+        let frame = IxFrame {
+            node: n,
+            instance: &instance,
+            caller,
+            precision,
+            args: RefCell::default(),
+            calls: RefCell::default(),
+        };
+        let body = self.ix_compile_in(&instance.body, build, Some(&frame))?;
+        let k = build.slots.len();
+        build.slots.push(body);
+        let calls = caller.map_or(&build.calls, |f| &f.calls);
+        calls.borrow_mut().push((precision, expr, k));
+        Some(IxNode::Slot(k))
+    }
+
+    /// The scalar operator `core` over the operands of `n`, at the arities
+    /// the registry allows; `None` for an operator with no scalar value.
+    fn ix_operator(
+        &self,
+        core: CoreOp,
+        n: &ExpressionNode,
+        build: &mut IxBuild<'_>,
+        call: Option<&IxFrame<'_>>,
+    ) -> Option<IxNode> {
+        use OtherOp as O;
+        match core {
+            CoreOp::Other(O::Index) => return self.ix_compile_index(n, build, call),
+            CoreOp::Other(O::Const) => {
+                let v = n.value.as_ref().filter(|v| v.is_number())?;
+                return Some(IxNode::Lit(precision::round(v.as_f64()?)));
+            }
+            CoreOp::Other(O::True) => return Some(IxNode::Lit(1.0)),
+            CoreOp::Other(O::False) => return Some(IxNode::Lit(0.0)),
+            CoreOp::Other(O::Precision) => {
+                let [a] = &n.args[..] else {
+                    return None;
+                };
+                let p = crate::precision_infer::marker_precision(n)?;
+                let _guard = precision::enter(p);
+                let a = self.ix_compile_in(a, build, call)?;
+                return Some(IxNode::At(p, Box::new(a)));
+            }
+            _ => {}
+        }
+        let mut args = n
+            .args
+            .iter()
+            .map(|a| self.ix_compile_in(a, build, call))
+            .collect::<Option<Vec<_>>>()?;
+        let op = core.name();
+        Some(match core {
+            CoreOp::Unary(_) | CoreOp::Other(O::Not) if args.len() == 1 => {
+                IxNode::Un(op, Box::new(args.pop()?))
+            }
+            CoreOp::Other(O::Sub | O::Neg) if args.len() == 1 => IxNode::Neg(Box::new(args.pop()?)),
+            CoreOp::Compare(_) | CoreOp::Other(O::Atan2) => {
+                let [a, b]: [IxNode; 2] = args.try_into().ok()?;
+                IxNode::Bin(op, Box::new(a), Box::new(b))
+            }
+            CoreOp::Other(O::Ifelse) => IxNode::If(Box::new(args.try_into().ok()?)),
+            CoreOp::Other(O::Div | O::Pow) if args.len() == 2 => IxNode::Fold(op, args),
+            CoreOp::Other(O::PowWord) if args.len() == 2 => IxNode::Fold("^", args),
+            CoreOp::Other(O::Min | O::Max) if args.len() >= 2 => IxNode::Fold(op, args),
+            // A `-` of two or more operands is a left fold, as `+`.
+            CoreOp::Other(O::Add | O::Sub | O::Mul | O::And | O::Or) if !args.is_empty() => {
+                IxNode::Fold(op, args)
+            }
+            _ => return None,
+        })
+    }
+
+    fn ix_compile_index(
+        &self,
+        n: &ExpressionNode,
+        build: &mut IxBuild<'_>,
+        call: Option<&IxFrame<'_>>,
+    ) -> Option<IxNode> {
+        let (base, subs) = n.args.split_first()?;
+        let (shape, vals) = self.ix_array(base, build.syms, call)?;
         if shape.is_empty() || shape.len() != subs.len() || shape.contains(&0) {
             return None;
         }
         let subs = subs
             .iter()
-            .map(|s| self.ix_compile(s, syms))
+            .map(|s| self.ix_compile_in(s, build, call))
             .collect::<Option<Vec<_>>>()?;
         Some(IxNode::Index { vals, shape, subs })
+    }
+
+    /// The array the build knows that `e`, in the body of `call`, denotes: a
+    /// name, or an array written in place or as the body of a definition.
+    fn ix_array(
+        &self,
+        e: &Expr,
+        syms: &[String],
+        call: Option<&IxFrame<'_>>,
+    ) -> Option<(DimU, Arc<Vec<f64>>)> {
+        match e {
+            Expr::Variable(v) => match call.and_then(|f| Some((f, f.binding(v)?))) {
+                Some((f, b)) => self.ix_array(b, syms, f.caller),
+                None if syms.contains(v) => None,
+                None => self.known_named(v),
+            },
+            Expr::Operator(n) => {
+                let lit = self.const_operand(n)?;
+                let a = lit.value.as_ref()?.array()?;
+                let shape = a.shape().iter().copied().collect();
+                Some((shape, Arc::new(a.iter().copied().collect())))
+            }
+            _ => None,
+        }
     }
 
     /// The one-pass equality scatter (module docs), or `None` when the
@@ -350,6 +577,29 @@ impl TapeBuilder<'_> {
         shape: &DimU,
         gates: &[BuiltGate],
     ) -> LResult<Option<LV>> {
+        // A remaining conjunct that reads outside an array at some point has
+        // no build-time value there: the conjuncts then all stay in the
+        // run-time mask.
+        match self.scatter_by_pins(c, lo, shape, gates, true)? {
+            Err(NotStatic) => Ok(self
+                .scatter_by_pins(c, lo, shape, gates, false)?
+                .unwrap_or(None)),
+            Ok(v) => Ok(v),
+        }
+    }
+
+    /// [`Self::lower_equality_scatter`], the remaining conjuncts decided at
+    /// build time where they can be (`fold_rest`) or all kept for the
+    /// run-time mask; `Err(NotStatic)` when an expression evaluated here has
+    /// no value at a point.
+    fn scatter_by_pins(
+        &mut self,
+        c: &Contraction,
+        lo: &DimI,
+        shape: &DimU,
+        gates: &[BuiltGate],
+        fold_rest: bool,
+    ) -> LResult<Result<Option<LV>, NotStatic>> {
         let Contraction {
             idx_names,
             body,
@@ -359,12 +609,12 @@ impl TapeBuilder<'_> {
             filter,
         } = *c;
         let Some(filter) = filter else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         let nr = idx_names.len();
         let nc = contract_names.len();
         if nr == 0 || nc == 0 {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let (parts, top_and) = conjuncts(filter);
         // The first conjunct to pin an index pins it; a later one that pins
@@ -380,7 +630,7 @@ impl TapeBuilder<'_> {
             }
         }
         if pins.iter().all(Option::is_none) {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         // The contracted ranges. A ragged bound may read a free output index
         // or a contracted one, never a pinned output index: a pinned cell is
@@ -390,24 +640,24 @@ impl TapeBuilder<'_> {
                 ContractDim::Ragged { of, .. } => {
                     for p in of {
                         match idx_names.iter().position(|n| n == p) {
-                            Some(k) if pins[k].is_some() => return Ok(None),
+                            Some(k) if pins[k].is_some() => return Ok(Ok(None)),
                             Some(_) => {}
                             None if contract_names.contains(p) => {}
-                            None => return Ok(None),
+                            None => return Ok(Ok(None)),
                         }
                     }
                 }
                 ContractDim::Derived { .. } => {
-                    return Ok(None);
+                    return Ok(Ok(None));
                 }
                 _ => {}
             }
         }
         let Ok(bounds) = self.tuple_dim_bounds(idx_names, contract_names, contract_dims) else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         let Ok(combine_op) = self.array_combine_op(reduce, "contracted") else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         // A join's gates (CONFORMANCE_SPEC §5.5.6 / §5.5.8) narrow the walk
         // to their candidate tuples, the interpreter's gated walk: possible
@@ -417,44 +667,46 @@ impl TapeBuilder<'_> {
             None
         } else {
             if bounds.iter().any(|b| !matches!(b, DimBound::Static(..))) {
-                return Ok(None);
+                return Ok(Ok(None));
             }
             match cell_free_gate_plan(gates, idx_names, contract_names) {
                 Some(p) => Some(p),
-                None => return Ok(None),
+                None => return Ok(Ok(None)),
             }
         };
         if gate_plan.is_none()
             && let Some(v) = self.lower_shift_scatter(c, lo, shape, &bounds, &parts, &pins)?
         {
-            return Ok(Some(v));
+            return Ok(Ok(Some(v)));
         }
         // A point's values: the output indices, then the contracted names
         // (the tuple list's column order).
         let mut syms: Vec<String> = idx_names.to_vec();
         syms.extend(contract_names.iter().cloned());
-        let mut pin_nodes: Vec<Option<IxNode>> = Vec::with_capacity(nr);
+        let mut pin_nodes: Vec<Option<IxProgram>> = Vec::with_capacity(nr);
         for p in &pins {
             pin_nodes.push(match p {
+                // A pin reads no output index, in a definition's body either.
                 Some(e) => match self.ix_compile(e, &syms) {
-                    Some(n) => Some(n),
+                    Some(n) if !n.reads(&|k| k < nr) => Some(n),
                     // A run-time pin: no build-time map (module docs).
-                    None => return Ok(None),
+                    _ => return Ok(Ok(None)),
                 },
                 None => None,
             });
         }
         // The remaining conjuncts: evaluated here when the build can, else
         // kept for the run-time mask.
-        let mut static_rest: Vec<IxNode> = Vec::new();
+        let mut static_rest: Vec<IxProgram> = Vec::new();
         let mut runtime_rest: Vec<Expr> = Vec::new();
         for (k, c) in parts.iter().enumerate() {
             if pinned_by[k] {
                 continue;
             }
-            match self.ix_compile(c, &syms) {
-                Some(n) => static_rest.push(n),
-                None => runtime_rest.push((*c).clone()),
+            if fold_rest && let Some(n) = self.ix_compile(c, &syms) {
+                static_rest.push(n);
+            } else {
+                runtime_rest.push((*c).clone());
             }
         }
 
@@ -462,7 +714,7 @@ impl TapeBuilder<'_> {
         let n_free: usize = free.iter().map(|&d| shape[d]).product();
         let n_out: usize = shape.iter().product();
         if n_out >= u32::MAX as usize {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let mut strides = vec![1usize; nr];
         for d in (0..nr.saturating_sub(1)).rev() {
@@ -494,7 +746,7 @@ impl TapeBuilder<'_> {
         // re-tests only the conjuncts that read a free index, over the same
         // points in the same order.
         let reads_free = |k: usize| k < nr && pins[k].is_none();
-        let (per_cell, shared): (Vec<&IxNode>, Vec<&IxNode>) =
+        let (per_cell, shared): (Vec<&IxProgram>, Vec<&IxProgram>) =
             static_rest.iter().partition(|n| n.reads(&reads_free));
         let bound_reads_free = bounds.iter().any(|b| {
             matches!(b, DimBound::Ragged { parents, .. }
@@ -525,6 +777,7 @@ impl TapeBuilder<'_> {
             off
         };
         let mut declined = false;
+        let mut misplaced = false;
         let mut visits: u64 = 0;
         let mut walked_once = false;
         if !bound_reads_free {
@@ -543,6 +796,7 @@ impl TapeBuilder<'_> {
                 }
                 match place.cell(&mut pt, &shared) {
                     Err(NotStatic) => {
+                        misplaced = true;
                         declined = true;
                         false
                     }
@@ -572,22 +826,22 @@ impl TapeBuilder<'_> {
                 }
             };
             if declined {
-                return Ok(None);
+                return Ok(if misplaced { Err(NotStatic) } else { Ok(None) });
             }
             // Cut short with every point kept in every free cell: the list
             // is past its limit already.
             if !done && per_cell.is_empty() {
-                return Ok(None);
+                return Ok(Ok(None));
             }
             if done {
                 walked_once = true;
                 let nb = base.len();
                 let total = (nb as u64).saturating_mul(n_free as u64);
                 if visits.saturating_add(total) > MAX_SCATTER_VISITS {
-                    return Ok(None);
+                    return Ok(Ok(None));
                 }
                 if per_cell.is_empty() && total > MAX_PROMOTED_ELEMS as u64 {
-                    return Ok(None);
+                    return Ok(Ok(None));
                 }
                 for _ in 0..n_free {
                     let off = next_free(&mut cell_ix, &mut pt);
@@ -599,13 +853,13 @@ impl TapeBuilder<'_> {
                             }
                             place.restore_pinned(&mut pt, base[k] as usize);
                             match place.holds(&pt, &per_cell) {
-                                Err(NotStatic) => return Ok(None),
+                                Err(NotStatic) => return Ok(Err(NotStatic)),
                                 Ok(false) => continue,
                                 Ok(true) => {}
                             }
                         }
                         if cell_of.len() >= MAX_PROMOTED_ELEMS {
-                            return Ok(None);
+                            return Ok(Ok(None));
                         }
                         cell_of.push(base[k] + off as u32);
                         at.extend_from_slice(c);
@@ -614,12 +868,12 @@ impl TapeBuilder<'_> {
             }
         }
         if !walked_once && gate_plan.is_some() {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         if !walked_once {
             // The per-cell walk: a bound reads a free index, so each free
             // cell walks its own contracted box.
-            let all: Vec<&IxNode> = static_rest.iter().collect();
+            let all: Vec<&IxProgram> = static_rest.iter().collect();
             visits = 0;
             for _ in 0..n_free {
                 let off = next_free(&mut cell_ix, &mut pt);
@@ -634,6 +888,7 @@ impl TapeBuilder<'_> {
                     }
                     match place.cell(&mut pt, &all) {
                         Err(NotStatic) => {
+                            misplaced = true;
                             declined = true;
                             false
                         }
@@ -651,7 +906,7 @@ impl TapeBuilder<'_> {
                 };
                 let done = walk_nest(&bounds, &order, 0, &cell_ix, &mut cur, &mut point);
                 if declined {
-                    return Ok(None);
+                    return Ok(if misplaced { Err(NotStatic) } else { Ok(None) });
                 }
                 debug_assert!(done);
             }
@@ -720,7 +975,7 @@ impl TapeBuilder<'_> {
         let list = TupleList { rows, cols };
         let v = self.lower_tuple_list(&spec, list, lo, shape, combine_op);
         self.held_exprs.extend(residual);
-        v.map(Some)
+        v.map(|v| Ok(Some(v)))
     }
 }
 

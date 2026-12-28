@@ -245,16 +245,17 @@ end
         @test after[slot] - before[slot] ≈ 2 * u[slot] * exp(-u[slot])
     end
 
-    @testset "an index outside the input is still refused" begin
+    @testset "an index outside the input is 0 (esm-spec §4.3.3)" begin
         doc = _ll_doc(4)
         doc["models"]["M"]["equations"][2]["rhs"]["expr"] =
             jop("*", jidx("s2", jop("+", "i", 1)), jidx("q2", "i"))
-        err = try
-            esm_problem(doc, (0.0, 1.0); param_arrays = _ll_arrays(4))
-            nothing
-        catch e
-            e
+        pa = _ll_arrays(4)
+        prob = esm_problem(doc, (0.0, 1.0); param_arrays = pa)
+        u = _ll_u(prob)
+        du = _ll_du(prob, u)
+        for i in 1:_LL_NX
+            slot = prob.var_map["M.q2[$i]"]
+            @test du[slot] == (i < _LL_NX ? pa["M.s2"][i + 1] : 0.0) * u[slot]
         end
-        @test err !== nothing && occursin("PGATHER_OOB", sprint(showerror, err))
     end
 end
