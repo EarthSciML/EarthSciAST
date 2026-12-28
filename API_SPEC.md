@@ -734,11 +734,22 @@ one value (`CellInput`). `write_lifts` writes the lifts into the equations, as
 the default load does and as `to_json` does before it emits. Every build of a
 document or a system that records a lift is refused with
 `unsupported_construct`, naming the component; build the cell, or the document
-`write_lifts` gives. The recorded form does not yet accept an
-`operator_compose` or `couple` entry between a lifted component and one that is
-not lifted over the same axes: `flatten` refuses it with
-`lift_over_unsupported`, naming the entry
-([EarthSciIntegrator#378](https://github.com/EarthSciML/EarthSciIntegrator/issues/378)).
+`write_lifts` gives. An `operator_compose` entry may put a component that is
+not lifted, such as a transport over the whole field, onto a lifted one
+(`"systems": [lifted, operator]`). The two parts of such a state's tendency
+then stand apart: the cell's system has the lifted components' own terms, and
+the host's system has the state in its lifted shape with the operator's terms
+as its equation; the whole tendency is the sum of both. An operator model
+written for `_var` (esm-spec §6.4) is held once, not written out for each state:
+`FlattenedSystem::applied` names the state that stands in the place of `_var`,
+the states it stands for, their shape and the operator models
+(`AppliedOperators`), and those states' own equations do not have the terms. An
+operator model with a `translate`, an event or a start value of `_var`, or an
+equation that is matched by another name, is refused there with
+`lift_over_unsupported`. A read of the whole time derivative of
+such a state is refused. So is any other entry, except a `variable_map`,
+between a lifted component and one that is not lifted over the same axes:
+`flatten` refuses it with `lift_over_unsupported`, naming the entry.
 
 ### 5.7 Load-time lowering
 

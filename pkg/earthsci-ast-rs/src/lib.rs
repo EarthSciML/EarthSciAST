@@ -302,7 +302,7 @@ pub use graph::{
     VariableKind, VariableNode, component_exists, component_graph, expression_graph,
     expression_graph_with_options, get_component_type, to_dot, to_json_graph, to_mermaid,
 };
-pub use lift_record::{CellInput, FieldTerm, LiftedCell, LiftedMount, write_lifts};
+pub use lift_record::{AppliedOperators, CellInput, LiftedCell, LiftedMount, write_lifts};
 pub use parse::{
     LoadOptions, document_json_text, load_document, load_document_recording_lifts,
     load_document_with_options, load_path, load_path_with_options, load_string,

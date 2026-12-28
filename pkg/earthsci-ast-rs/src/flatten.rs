@@ -856,6 +856,12 @@ pub struct FlattenedSystem {
     /// serialized) after any other load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lifted: Vec<crate::lift_record::LiftedCell>,
+    /// The operator models written for `_var` whose equations this system holds
+    /// once, each list with the states it is composed onto. Empty (and omitted
+    /// when serialized) where every operator is written out for each state it is
+    /// composed onto, as any load but a recording one leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<crate::lift_record::AppliedOperators>,
     /// Provenance metadata.
     pub metadata: FlattenMetadata,
 }
@@ -1898,6 +1904,7 @@ pub(crate) fn flatten_with_original_maps(
         loader_fields,
         lifted_shapes,
         lifted: Vec::new(),
+        applied: Vec::new(),
         metadata: FlattenMetadata {
             source_systems,
             coupling_rules_applied,
@@ -5868,7 +5875,7 @@ fn apply_coupling_entry(
 /// and `D(x, t)`, an element `x[k]` or `D(x[k], t)` of either, and either written
 /// per element, `faq{k}(…)`. An algebraic constraint or an `ic` seed defines no
 /// single variable, never takes part in a match, and is preserved by step 5.
-fn compose_dependent(lhs: &Expr) -> Option<&str> {
+pub(crate) fn compose_dependent(lhs: &Expr) -> Option<&str> {
     match lhs {
         Expr::Variable(name) => Some(name),
         Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
@@ -6035,6 +6042,42 @@ fn composed_pair(systems: &[String], per_system: &[SystemBlock]) -> Option<(usiz
     let place = |name: &String| per_system.iter().position(|b| b.name == *name);
     let (a, b) = (place(systems.first()?)?, place(systems.get(1)?)?);
     (a != b).then_some((a, b))
+}
+
+/// Every unknown of each component of `file` as its author wrote it, before any
+/// coupling, in declaration order, and whether it is an ODE state: an equation
+/// differentiates it, or it is a species that no equation determines.
+pub(crate) fn component_unknowns(
+    file: &EsmFile,
+) -> Result<IndexMap<String, Vec<(String, bool)>>, FlattenError> {
+    let (_, blocks) = collect_component_systems(file, &crate::flatten_refs::prepare(file))?;
+    let mut derived = HashSet::new();
+    let mut determined = HashSet::new();
+    for FlatEq { eq, .. } in blocks.iter().flat_map(|block| &block.equations) {
+        use crate::classification::{LhsFormRef, lhs_form_ref};
+        if let LhsFormRef::Derivative(name) = lhs_form_ref(&eq.lhs) {
+            derived.insert(name.to_string());
+        } else if let Some(name) = compose_dependent(&eq.lhs) {
+            determined.insert(name.to_string());
+        } else if extract_ic_target(&eq.lhs).is_none() {
+            // An algebraic constraint determines what it reads.
+            for side in [&eq.lhs, &eq.rhs] {
+                let side = serde_json::to_value(side).expect("an expression is JSON");
+                crate::lift_over::names_in(&side, &mut determined);
+            }
+        }
+    }
+    let state = |block: &SystemBlock, name: &String| {
+        derived.contains(name) || block.state_vars.contains_key(name) && !determined.contains(name)
+    };
+    Ok(blocks
+        .iter()
+        .map(|block| {
+            let unknowns = block.declared_unknowns.iter();
+            let unknowns = unknowns.map(|name| (name.clone(), state(block, name)));
+            (block.name.clone(), unknowns.collect())
+        })
+        .collect())
 }
 
 /// Apply an `operator_compose` rule (esm-libraries-spec §4.7.1, all five
