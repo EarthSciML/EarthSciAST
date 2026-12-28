@@ -8757,6 +8757,4381 @@
       "lifted_shapes": {}
     },
     {
+      "id": "placeholder_instances_one_state",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/one_state.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_several_states",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/several_states.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 7,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_arrayed",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/arrayed.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": [
+            "x"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "index", "args": ["Adv.Chem.a.flux", "i"]}, "ranges": {"i": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": ["Chem.a"], "output_idx": ["i"], "expr": {"op": "*", "args": ["Adv.u", {"op": "index", "args": ["Chem.a", "i"]}]}, "ranges": {"i": {"from": "x"}}},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["Chem.a"], "output_idx": ["i"], "expr": {"op": "*", "args": ["Adv.u", {"op": "index", "args": ["Chem.a", "i"]}]}, "ranges": {"i": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "expr": {"op": "index", "args": ["Adv.Chem.b.flux", "i"]}, "ranges": {"i": {"from": "x"}}},
+          "rhs": {"op": "faq", "args": ["Chem.b"], "output_idx": ["i"], "expr": {"op": "*", "args": ["Adv.u", {"op": "index", "args": ["Chem.b", "i"]}]}, "ranges": {"i": {"from": "x"}}},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "faq", "args": ["Chem.b"], "output_idx": ["i"], "expr": {"op": "*", "args": ["Adv.u", {"op": "index", "args": ["Chem.b", "i"]}]}, "ranges": {"i": {"from": "x"}}},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "x"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_operator_subsystem",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/operator_subsystem.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Limiter.half",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.25,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv.Limiter"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.Chem.a.Limiter.ratio",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv.Limiter"
+        },
+        {
+          "name": "Adv.Chem.b.Limiter.ratio",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv.Limiter"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.Limiter.ratio"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.Limiter.ratio"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.Limiter.ratio"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.Limiter.ratio"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.Limiter.ratio",
+          "rhs": {"op": "*", "args": ["Adv.Limiter.half", "Chem.a"]},
+          "source_system": "Adv.Limiter",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.Limiter.half", "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv.Limiter"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.Limiter.ratio",
+          "rhs": {"op": "*", "args": ["Adv.Limiter.half", "Chem.b"]},
+          "source_system": "Adv.Limiter",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.Limiter.half", "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv.Limiter"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_state_in_subsystem",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/state_in_subsystem.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.gas.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.gas"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.gas.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.gas"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.gas.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.gas.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 4,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.gas.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.gas.k"]}, "Chem.gas.a"]}, {"op": "-", "args": ["Adv.Chem.gas.a.flux"]}]},
+          "source_system": "Chem.gas",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.gas.k"]}, "Chem.gas.a"]},
+              "origins": [
+                {
+                  "component": "Chem.gas"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.gas.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.gas.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.gas.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.gas.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.gas.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.gas.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.gas.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_read_by_full_name",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/read_by_full_name.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Diag.seen",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        },
+        {
+          "name": "Diag.kept",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        },
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 9,
+      "equations": [
+        {
+          "lhs": "Diag.seen",
+          "rhs": {"op": "*", "args": [2, "Adv.Chem.b.flux"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Diag.kept",
+          "rhs": {"op": "*", "args": [5, "Adv.Chem.a.slope"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [5, "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Diag",
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "variable_map(Adv.Chem.a.slope -> Diag.given, transform=param_to_var)",
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_authored_name_one_state",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/authored_name_one_state.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Diag.seen",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 5,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Diag.seen",
+          "rhs": {"op": "*", "args": [2, "Adv.Chem.a.flux"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv",
+          "Diag"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_translate_beside",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/translate_beside.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 7,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv) [translate: Chem.a->Adv._var]"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_bare_name_not_matched",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/bare_name_not_matched.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Chem.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 8,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Chem.flux",
+          "rhs": {"op": "*", "args": [7, "Chem.a"]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [7, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_own_state_one_state",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/own_state_one_state.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.mem",
+          "role": "state",
+          "units": "1",
+          "default": 0.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.old",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Adv.mem"], "wrt": "t"},
+          "rhs": {"op": "-", "args": ["Chem.a", "Adv.mem"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": ["Chem.a", "Adv.mem"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.old",
+          "rhs": {"op": "*", "args": [4, "Adv.mem"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [4, "Adv.mem"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_through_reference",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/through_reference.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 7,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [
+        "triple"
+      ],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_state_merged_away_after",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/state_merged_away_after.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Other.y",
+          "role": "state",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.ky",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Other.y.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Other.y.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Diag.new",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        },
+        {
+          "name": "Diag.old",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 9,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Other.y.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Other.y.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Other.y.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Other.y.slope",
+          "rhs": {"op": "*", "args": [3, "Other.y"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Other.y"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Other.y"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Other.ky"]}, "Other.y"]}, {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Other.y"]}]}, {"op": "-", "args": ["Adv.Other.y.flux"]}]},
+          "source_system": "Other",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Other.ky"]}, "Other.y"]},
+              "origins": [
+                {
+                  "component": "Other"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Other.y"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Other.y.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Diag.new",
+          "rhs": {"op": "*", "args": [2, "Adv.Other.y.flux"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.Other.y.flux"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Diag.old",
+          "rhs": {"op": "*", "args": [5, "Adv.Other.y.flux"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [5, "Adv.Other.y.flux"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv",
+          "Other",
+          "Diag"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)",
+          "operator_compose(Other + Chem) [translate: Other.y->Chem.a]"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_state_merged_away_before",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/state_merged_away_before.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Other.y",
+          "role": "state",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.ky",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Diag.seen",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Diag"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 6,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Other.y"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Other.ky"]}, "Other.y"]}, {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Other.y"]}]},
+          "source_system": "Other",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Other.ky"]}, "Other.y"]},
+              "origins": [
+                {
+                  "component": "Other"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Other.y"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Diag.seen",
+          "rhs": {"op": "*", "args": [2, "Adv.Chem.b.flux"]},
+          "source_system": "Diag",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Diag"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv",
+          "Other",
+          "Diag"
+        ],
+        "coupling_rules": [
+          "operator_compose(Other + Chem) [translate: Other.y->Chem.a]",
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_bare_name_other_entry_after",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/bare_name_other_entry_after.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.c",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.3,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 8,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Other.flux",
+          "rhs": {"op": "*", "args": [5, "Other.c"]},
+          "source_system": "Other",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [5, "Other.c"]},
+              "origins": [
+                {
+                  "component": "Other"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv",
+          "Other"
+        ],
+        "coupling_rules": [
+          "operator_compose(Chem + Adv)",
+          "operator_compose(Adv + Other)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_bare_name_other_entry_before",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/bare_name_other_entry_before.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Chem.a",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.b",
+          "role": "state",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.c",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.3,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.a.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Chem.b.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Other.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Other"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 8,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Chem.a"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]}, {"op": "-", "args": ["Adv.Chem.a.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.a.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.b"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]}, {"op": "-", "args": ["Adv.Chem.b.flux"]}]},
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Chem.k"]}, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Chem.b.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.a.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Chem.b.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.a.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.a"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.a"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Chem.b.slope",
+          "rhs": {"op": "*", "args": [3, "Chem.b"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Chem.b"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Other.flux",
+          "rhs": {"op": "*", "args": [5, "Other.c"]},
+          "source_system": "Other",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [5, "Other.c"]},
+              "origins": [
+                {
+                  "component": "Other"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Chem",
+          "Adv",
+          "Other"
+        ],
+        "coupling_rules": [
+          "operator_compose(Adv + Other)",
+          "operator_compose(Chem + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_intermediate_named_like_the_state",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/intermediate_named_like_the_state.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Box.q",
+          "role": "state",
+          "units": "1",
+          "default": 1.0,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Box"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Box.src",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.25,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Box"
+        },
+        {
+          "name": "Loss.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.05,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Loss"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Loss.Box.q.q",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": [
+            "lev"
+          ],
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Loss"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 2,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Box.q"], "wrt": "t"},
+          "rhs": {"op": "+", "args": ["Box.src", {"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Loss.Box.q.q"]}]},
+          "source_system": "Box",
+          "contributions": [
+            {
+              "rhs": "Box.src",
+              "origins": [
+                {
+                  "component": "Box"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "*", "args": [{"op": "-", "args": ["Loss.k"]}, "Loss.Box.q.q"]},
+              "origins": [
+                {
+                  "component": "Loss"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Loss.Box.q.q",
+          "rhs": {"op": "*", "args": [2, "Box.q"]},
+          "source_system": "Loss",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Box.q"]},
+              "origins": [
+                {
+                  "component": "Loss"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Box",
+          "Loss"
+        ],
+        "coupling_rules": [
+          "operator_compose(Box + Loss)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [
+        "lev"
+      ],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "placeholder_instances_species_without_an_equation",
+      "tier": "placeholder_instances",
+      "fixture": "conformance/placeholder_instances/fixtures/species_without_an_equation.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Rx.A",
+          "role": "species",
+          "units": "1",
+          "default": 1.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.inert",
+          "role": "species",
+          "units": "1",
+          "default": 2.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.B",
+          "role": "species",
+          "units": "1",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Adv.u",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Rx.fixed",
+          "role": "parameter",
+          "units": "1",
+          "default": 3.0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        },
+        {
+          "name": "Rx.kr",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Rx"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Adv.twice",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.A.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.inert.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.B.flux",
+          "role": "observed",
+          "units": "1/s",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.A.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.inert.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        },
+        {
+          "name": "Adv.Rx.B.slope",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Adv"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 10,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Rx.inert"], "wrt": "t"},
+          "rhs": {"op": "-", "args": ["Adv.Rx.inert.flux"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.inert.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.twice",
+          "rhs": {"op": "*", "args": [2, "Adv.u"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [2, "Adv.u"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.A.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.A.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.A.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.inert.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.inert.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.inert.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.B.flux",
+          "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.B.slope"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Adv.twice", "Adv.Rx.B.slope"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.A.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.A"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.A"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.inert.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.inert"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.inert"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": "Adv.Rx.B.slope",
+          "rhs": {"op": "*", "args": [3, "Rx.B"]},
+          "source_system": "Adv",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [3, "Rx.B"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Rx.A"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": [-1, {"op": "*", "args": ["Rx.kr", "Rx.A"]}]}, {"op": "-", "args": ["Adv.Rx.A.flux"]}]},
+          "source_system": "Rx",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": [-1, {"op": "*", "args": ["Rx.kr", "Rx.A"]}]},
+              "origins": [
+                {
+                  "component": "Rx"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.A.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Rx.B"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [{"op": "*", "args": ["Rx.kr", "Rx.A"]}, {"op": "-", "args": ["Adv.Rx.B.flux"]}]},
+          "source_system": "Rx",
+          "contributions": [
+            {
+              "rhs": {"op": "*", "args": ["Rx.kr", "Rx.A"]},
+              "origins": [
+                {
+                  "component": "Rx"
+                }
+              ]
+            },
+            {
+              "rhs": {"op": "-", "args": ["Adv.Rx.B.flux"]},
+              "origins": [
+                {
+                  "component": "Adv"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Adv",
+          "Rx"
+        ],
+        "coupling_rules": [
+          "operator_compose(Rx + Adv)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "autocatalytic_reaction",
       "tier": "reaction_system",
       "fixture": "simulation/autocatalytic_reaction.esm",

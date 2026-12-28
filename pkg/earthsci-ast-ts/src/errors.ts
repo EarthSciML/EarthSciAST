@@ -101,6 +101,14 @@ export const ERROR_CODES = {
   //   where only ONE side is a state is not ambiguous: the state owns the
   //   quantity. Raised from flatten.ts as OperatorComposeAmbiguousBareNameError.
   OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME: 'operator_compose_ambiguous_bare_name',
+  // The intermediates of an operator model that depend on `_var`, one instance
+  //   per matched state (esm-spec §6.4, "Intermediate equations"): a reference
+  //   gives the authored name of one with several instances; the instances'
+  //   scope is a subsystem's; an unknown that is no observed, or an event or
+  //   update handler, would have to be repeated. Raised from flatten.ts.
+  PLACEHOLDER_INSTANCE_AMBIGUOUS: 'placeholder_instance_ambiguous',
+  PLACEHOLDER_SCOPE_NAME_TAKEN: 'placeholder_scope_name_taken',
+  PLACEHOLDER_UNKNOWN_NOT_REPEATED: 'placeholder_unknown_not_repeated',
   // `relational_node_in_continuous` — a relational / value-invention
   //   `faq` (`distinct: true` under `bool_and_or`) whose `key`/`expr`
   //   reads a declared STATE variable, so the cadence partition would class the

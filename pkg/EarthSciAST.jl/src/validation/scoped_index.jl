@@ -63,7 +63,14 @@ function _scoped_index(file::EsmFile)
     roots = Pair{String, Any}[]
     file.models === nothing || append!(roots, pairs(file.models))
     file.reaction_systems === nothing || append!(roots, pairs(file.reaction_systems))
-    return _scoped_index(roots)
+    ix = _scoped_index(roots)
+    # An instance of an operator model's intermediate has the authored
+    # declaration (esm-spec §6.4). Its scope is no component.
+    for (instance, authored) in _possible_instances(file)
+        d = get(ix.members, authored, nothing)
+        d === nothing || get!(ix.members, instance, d)
+    end
+    return ix
 end
 _scoped_index(::Nothing) = _ScopedIndex(Dict{String, _Declaration}(), Set{String}(), true)
 

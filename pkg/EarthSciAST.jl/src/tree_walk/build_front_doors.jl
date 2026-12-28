@@ -702,10 +702,11 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
         r = _first_unread_producer(e, seen)
         r === nothing || _refuse_unread_body_producer(path, r...)
     end
+    operands = _operand_shapes(model.equations, model, index_sets, derived_extents)
     for (i, eq) in enumerate(model.equations)
         (eq.lhs isa OpExpr && _is_faq_op(eq.lhs.op)) || continue
         rhs = _cell_read_rhs_producers(
-            eq.lhs, eq.rhs, model.variables, index_sets, derived_extents
+            eq.lhs, eq.rhs, model.variables, operands, index_sets, derived_extents
         )
         rhs isa OpExpr && _is_faq_op(rhs.op) && continue
         p = _first_elementwise_faq(rhs)

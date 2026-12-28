@@ -157,6 +157,7 @@ _cp_build_columns(prog) = cell_program(prog, ["lon", "lat"]; chunk = 4)
     foreach(EarthSciAST._array_shapes, (column, pointwise))
     scalar = rhs_program(esm_problem(load_path(joinpath(fixtures, "lanes_scalar_model.esm")), (0.0, 1.0)))
     EarthSciAST.lanes(scalar, :cells, String[]; chunk = 4)
+    @test_throws "no index set" lanes(scalar, :cells, String[]; inputs = ["M.k"])
     built = (built..., typeof(scalar))
     helpers = (
         :_lanes, :_lane_instance, :_lane_carried, :_scalar_lanes, :_array_shapes, :_program_sets, :LaneProgram,
@@ -1233,4 +1234,260 @@ end
     prog = rhs_program(esm_problem(_cp_doc(_cp_e_rate()), (0.0, 1.0)))
     @test Set(b.name for b in state_layout(prog) if any(r -> b.offset in r, state_reads(prog))) ==
         Set(["M.aw", "M.e", "M.n"])
+end
+
+# Cells of one call that differ in the time, in scalar parameters and in the
+# state they are evaluated at. `dt` and `w` are read by the rules, through a
+# 0-d observed, through an array observed of the state, through one of no state,
+# through an operator's binding, in a condition and in a sum.
+@testset "cell_program: a time, parameters and a state per cell" begin
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    ix = _cp_ix
+    nlev = 59
+    k, b = Dict("from" => "lev"), Dict("from" => "bin")
+    kb = Dict("k" => k, "b" => b)
+    unknown(shape...) = isempty(shape) ? Dict{String, Any}("type" => "unknown") :
+        Dict{String, Any}("type" => "unknown", "shape" => String[shape...])
+    par(v) = Dict{String, Any}("type" => "parameter", "default" => v)
+    function model(; whole = false)
+        vars = Dict{String, Any}(
+            "x" => unknown("lev", "bin"), "y" => unknown("lev"),
+            "half" => unknown(), "wave" => unknown(), "gain" => unknown("lev"), "loss" => unknown("lev", "bin"),
+            "dt" => par(0.7), "w" => par(-1.3), "shared" => par(0.25),
+            "c" => merge(par([0.5 + 0.1 * i for i in 1:nlev]), Dict("shape" => ["lev"]))
+        )
+        foreach(n -> (vars[n]["default"] = 1.0), ("x", "y"))
+        call = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "implicit",
+            "bindings" => Dict("v" => ix("x", "k", "b"), "h" => "dt", "g" => "half")
+        )
+        total = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("m" => b), "reduce" => "+",
+            "expr" => op("*", ix("x", "k", "m"), "half")
+        )
+        eqs = Any[
+            Dict("lhs" => "half", "rhs" => op("/", "dt", 3.0)),
+            Dict("lhs" => "wave", "rhs" => op("*", "w", op("sin", op("*", "half", "t")))),
+            Dict("lhs" => "gain", "rhs" => _cp_faq(["k"], Dict("k" => k), op("exp", op("*", "dt", ix("c", "k"))))),
+            Dict("lhs" => "loss", "rhs" => _cp_faq(["k", "b"], kb, op("*", ix("x", "k", "b"), op("+", "w", ix("gain", "k"))))),
+            _cp_deq("x", ["k", "b"], kb, op("+", call, ix("loss", "k", "b"), op("*", "shared", "wave"))),
+            _cp_deq(
+                "y", ["k"], Dict("k" => k),
+                op("ifelse", op(">", op("*", "dt", ix("y", "k")), 0.6), total, op("-", ix("gain", "k"), op("*", "w", "t")))
+            ),
+        ]
+        if whole
+            # The sum of `gain` over every level has no value of one level.
+            vars["mass"] = unknown()
+            sum = Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("m" => k), "reduce" => "+",
+                "expr" => ix("gain", "m")
+            )
+            push!(eqs, Dict("lhs" => "mass", "rhs" => sum))
+            eqs[6]["rhs"]["expr"] = op("-", "mass", op("*", "dt", ix("y", "k")))
+        end
+        d = _cp_model(["lev" => nlev, "bin" => 3], vars, eqs)
+        d["models"]["M"]["operators"] = Dict(
+            "implicit" => Dict(
+                "params" => Any["v", "h", "g"],
+                "body" => op("/", op("-", "g", "v"), op("+", 1.0, op("*", "h", "v")))
+            )
+        )
+        return d
+    end
+    prob = esm_problem(model(), (0.0, 1.0))
+    prog = rhs_program(prob)
+    names = [s.name for s in parameters(prog)]
+    p0 = Float64[s.default for s in parameters(prog)]
+    own = ["M.w", "M.dt"]
+    at = [findfirst(==(n), names) for n in own]
+    # What a call with values per cell gives for the call: NaN for the named
+    # parameters, so a definition that reads one other than per cell shows.
+    pc = copy(p0)
+    pc[at] .= NaN
+    L = tile_layout(prog)
+    fs = default_forcing_set(prog)
+    state(j) = [0.1 + ((i * 7919 + 31 * j) % 101) / 101 for i in 0:(L.n_u - 1)]
+    rng(a, b, c) = a + b * ((c * 37) % 64) / 64
+    # The whole domain at cell `c`'s state, time and parameters.
+    function reference(q, u, p, t)
+        du = fill(NaN, L.n_u)
+        return rhs!(du, q, rhs_workspace(q), u, zeros(L.n_aux), p, t, default_forcing_set(q))
+    end
+    on(lev) = [
+        blk.base + sum(((lev, j)[d] - first(r)) * s for (d, (r, s)) in enumerate(zip(blk.storage, blk.strides)))
+            for blk in L.u for j in 1:(length(blk.sets) == 1 ? 1 : 3)
+    ]
+
+    @testset "$n cells, $chunk at a time" for n in (1, 8, 59), chunk in (1, 8, 64)
+        cp = cell_program(prog, ["lev"]; chunk, inputs = own)
+        ws = rhs_workspace(cp)
+        C = Int32[mod1(7 * c, nlev) for _ in 1:1, c in 1:n]
+        ts = [rng(0.0, 9.0, c) for c in 1:n]
+        vals = [r == 1 ? rng(-1.0, 2.0, c + 3) : rng(1.0e-6, 2.0, c) for r in 1:2, c in 1:n]
+        p(c) = (q = copy(p0); q[at] = vals[:, c]; q)
+        for u in (state(1), state(2))
+            du = fill(NaN, L.n_u)
+            rhs!(du, cp, ws, u, zeros(L.n_aux), pc, ts, fs, C; inputs = vals)
+            listed = Int[]
+            for c in 1:n
+                whole = reference(prog, u, p(c), ts[c])
+                s = on(C[1, c])
+                @test _cp_bits.(du[s]) == _cp_bits.(whole[s])
+                append!(listed, s)
+            end
+            @test all(i -> i in listed || isnan(du[i]), eachindex(du))
+        end
+        # Without `inputs`, and with one time, every cell has the call's own;
+        # the program without `inputs` gives the same bits.
+        plain = cell_program(prog, ["lev"]; chunk)
+        for q in (cp, plain)
+            du = fill(NaN, L.n_u)
+            rhs!(du, q, rhs_workspace(q), state(1), zeros(L.n_aux), p0, 2.5, fs, C)
+            whole = reference(prog, state(1), p0, 2.5)
+            @test all(c -> _cp_bits.(du[on(C[1, c])]) == _cp_bits.(whole[on(C[1, c])]), 1:n)
+        end
+        # Two states in one call: every cell once at each.
+        U = [state(1) state(2)]
+        C2, buffers = hcat(C, C), vcat(fill(2, n), fill(1, n))
+        ts2, vals2 = vcat(ts, reverse(ts)), hcat(vals, reverse(vals; dims = 2))
+        DU = fill(NaN, L.n_u, 2)
+        rhs!(DU, cp, ws, U, zeros(L.n_aux, 2), pc, ts2, fs, C2, buffers; inputs = vals2)
+        for c in 1:(2n)
+            q = copy(p0)
+            q[at] = vals2[:, c]
+            whole = reference(prog, U[:, buffers[c]], q, ts2[c])
+            s = on(C2[1, c])
+            @test _cp_bits.(DU[s, buffers[c]]) == _cp_bits.(whole[s])
+        end
+    end
+
+    @testset "only the parameter matrix changes within one chunk" begin
+        cp = cell_program(prog, ["lev"]; chunk = 4, inputs = own)
+        ws, u, a = rhs_workspace(cp), state(1), zeros(L.n_aux)
+        C, ts, du = Int32[1 2], [0.25, 0.5], zeros(L.n_u)
+        for vals in ([1.0 2.0; 0.1 0.2], [1.0 2.0; 0.3 0.4])
+            rhs!(du, cp, ws, u, a, pc, ts, fs, C; inputs = vals)
+            for c in 1:2
+                q = copy(p0)
+                q[at] = vals[:, c]
+                whole = reference(prog, u, q, ts[c])
+                @test _cp_bits.(du[on(c)]) == _cp_bits.(whole[on(c)])
+            end
+        end
+    end
+
+    @testset "repeated destinations, chunk $chunk" for chunk in (1, 2)
+        cp = cell_program(prog, ["lev"]; chunk, inputs = own)
+        ws, u, a = rhs_workspace(cp), state(1), zeros(L.n_aux)
+        C, du = Int32[1 1], zeros(L.n_u)
+        vals = repeat(p0[at], 1, 2)
+        rhs!(du, cp, ws, u, a, pc, [0.5, 0.5], fs, C; inputs = vals)
+        @test _cp_bits.(du[on(1)]) == _cp_bits.(reference(prog, u, p0, 0.5)[on(1)])
+        @test_throws "repeated cell" rhs!(du, cp, ws, u, a, p0, [0.5, 0.6], fs, C)
+        vals[2, 2] += 1
+        @test_throws "repeated cell" rhs!([du du], cp, ws, [u u], [a a], pc, 0.5, fs, C, [2, 2]; inputs = vals)
+    end
+
+    @testset "in-place cost is independent of unlisted buffers" begin
+        cp = cell_program(prog, ["lev"]; chunk = 1)
+        ws = rhs_workspace(cp)
+        function alias_cost(K)
+            U, A = repeat(state(1), 1, K), zeros(L.n_aux, K)
+            C, buffers = Int32[1 1 2], [1, 1, K]
+            f = () -> rhs!(U, cp, ws, U, A, p0, 0.5, fs, C, buffers)
+            f()
+            whole = reference(prog, state(1), p0, 0.5)
+            @test _cp_bits.(U[on(1), 1]) == _cp_bits.(whole[on(1)])
+            @test _cp_bits.(U[on(2), K]) == _cp_bits.(whole[on(2)])
+            return @allocated f()
+        end
+        @test alias_cost(2) == alias_cost(128)
+    end
+
+    @testset "lanes with their own parameters" begin
+        lp = lanes(prog, :columns, ["lev"]; chunk = 4, inputs = own)
+        n = 6
+        cells = Int32[c for _ in 1:1, c in 1:n]
+        nu = lane_layout(lp).n_u
+        u = [0.2 + 0.01 * i for i in 1:(nu * n)]
+        vals = [r == 1 ? rng(-1.0, 2.0, c + 3) : rng(1.0e-6, 2.0, c) for r in 1:2, c in 1:n]
+        ts = [rng(0.0, 9.0, c) for c in 1:n]
+        li = lane_inputs(lp, n)
+        gather_lane_inputs!(li, lp, pc, 0.0, fs, cells, n)
+        for from in (fs, li)
+            du = zeros(nu * n)
+            rhs!(du, lp, rhs_workspace(lp), u, Float64[], pc, ts, from, cells, n; inputs = vals)
+            for c in 1:n
+                q = copy(p0)
+                q[at] = vals[:, c]
+                one = zeros(nu)
+                rhs!(one, lp, rhs_workspace(lp), u[c:n:end], Float64[], q, ts[c], fs, cells[:, c:c], 1)
+                @test _cp_bits.(du[c:n:end]) == _cp_bits.(one)
+            end
+        end
+    end
+
+    @testset "an observed with no value of one cell refuses cells that differ in it" begin
+        wprob = esm_problem(model(; whole = true), (0.0, 1.0))
+        wprog = rhs_program(wprob)
+        cp = cell_program(wprog, ["lev"]; chunk = 4, inputs = own)
+        ws = rhs_workspace(cp)
+        u, C = state(1), Int32[1 2 3]
+        wfs = default_forcing_set(wprog)
+        call(vals) = rhs!(fill(NaN, L.n_u), cp, ws, u, zeros(L.n_aux), p0, 0.5, wfs, C; inputs = vals)
+        same = repeat(p0[at], 1, 3)
+        moved = copy(same)
+        moved[2, 3] += 0.5
+        @test_throws "'M.mass'" call(moved)
+        # `w` does not reach the sum, so cells may differ in it.
+        other = copy(same)
+        other[1, 2] += 0.5
+        du = call(other)
+        for c in 1:3
+            q = copy(p0)
+            q[at] = other[:, c]
+            whole = reference(wprog, u, q, 0.5)
+            @test _cp_bits.(du[on(c)]) == _cp_bits.(whole[on(c)])
+        end
+    end
+
+    @testset "names and sizes are checked" begin
+        @test_throws "'M.none'" cell_program(prog, ["lev"]; inputs = ["M.none"])
+        @test_throws "'M.c'" cell_program(prog, ["lev"]; inputs = ["M.c"])
+        @test_throws "twice" cell_program(prog, ["lev"]; inputs = ["M.w", "M.w"])
+        cp = cell_program(prog, ["lev"]; chunk = 4, inputs = own)
+        ws = rhs_workspace(cp)
+        u, a, C = state(1), zeros(L.n_aux), Int32[1 2]
+        bad(t, vals) = rhs!(zeros(L.n_u), cp, ws, u, a, p0, t, fs, C; inputs = vals)
+        @test_throws DimensionMismatch bad([0.0], nothing)
+        @test_throws DimensionMismatch bad(0.0, zeros(1, 2))
+        @test_throws DimensionMismatch bad(0.0, zeros(2, 1))
+        U = [u u]
+        two(buffers) = rhs!(zeros(L.n_u, 2), cp, ws, U, zeros(L.n_aux, 2), p0, 0.0, fs, C, buffers)
+        @test_throws DimensionMismatch two([1])
+        @test_throws ArgumentError two([1, 3])
+    end
+
+    @testset "singleton calls do not clear a previous large table" begin
+        cp = cell_program(prog, ["lev"]; chunk = 8, inputs = own)
+        ws, u, a, du = rhs_workspace(cp), state(1), zeros(L.n_aux), zeros(L.n_u)
+        rhs!(du, cp, ws, u, a, p0, zeros(nlev), fs, reshape(1:nlev, 1, :))
+        large = ws.seen
+        for c in 1:nlev
+            rhs!(du, cp, ws, u, a, p0, [0.0], fs, fill(c, 1, 1))
+        end
+        @test length(large) == nlev
+        @test length(ws.seen) == 1
+    end
+
+    @testset "a call allocates nothing per cell" begin
+        cp = cell_program(prog, ["lev"]; chunk = 8, inputs = own)
+        ws, u, a, du = rhs_workspace(cp), state(1), zeros(L.n_aux), zeros(L.n_u)
+        cost(n) = (
+            C = Int32[c for _ in 1:1, c in 1:n]; ts = zeros(n); vals = ones(2, n);
+            f = () -> rhs!(du, cp, ws, u, a, p0, ts, fs, C; inputs = vals); f(); @allocated f()
+        )
+        @test cost(59) == cost(1)
+    end
 end

@@ -509,7 +509,9 @@ end
 
 function _analysis_value(ctx::_AnalysisPlotContext, h, variable::AbstractString, t::Float64)
     h === nothing && return NaN
-    owner, local_name = _resolve_asserted_name(h.eval_file, ctx.engine.mname, variable)
+    owner, local_name = _asserted_instance(
+        h.eval_file, h.problem, _resolve_asserted_name(h.eval_file, ctx.engine.mname, variable)...
+    )
     qualified = string(owner, ".", local_name)
     name = get(h.merged_renames, qualified, qualified)
     if haskey(h.insp.params, name)
@@ -532,7 +534,9 @@ end
 function _field_at(ctx::_AnalysisPlotContext, h, variable::AbstractString, t::Float64)
     e = ctx.engine
     i, j, w = _time_bracket(ctx.times, t, "at_time")
-    owner, loc = _resolve_asserted_name(h.eval_file, e.mname, String(variable))
+    owner, loc = _asserted_instance(
+        h.eval_file, h.problem, _resolve_asserted_name(h.eval_file, e.mname, String(variable))...
+    )
     sample(ti) = _with_compiler_plan(_problem_plan(h.problem)) do
         _sample_field(
             h.sim, _grid_sample(h.sim, ctx.times[ti]), h.problem, h.insp, h.eval_file, e.mname,
@@ -696,7 +700,9 @@ end
 
 # Effective shape, including axes inferred by the observed evaluator's build.
 function _field_shape(h::_SimulateHandle, mname::AbstractString, variable::AbstractString)
-    owner, loc = _resolve_asserted_name(h.eval_file, mname, variable)
+    owner, loc = _asserted_instance(
+        h.eval_file, h.problem, _resolve_asserted_name(h.eval_file, mname, variable)...
+    )
     comp = _component_at(h.eval_file, owner)
     v = comp isa Model ? get(comp.variables, loc, nothing) : nothing
     shape = v === nothing ? String[] : _observed_shape(comp, v, h.ctx, owner, loc)

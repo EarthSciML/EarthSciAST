@@ -77,8 +77,20 @@ fn update_kinds(var: &ModelVariable) -> Vec<String> {
 /// `Parent.Sub.var` and is owned by `Parent.Sub`, not by `Parent`. So the
 /// owner is everything up to the LAST dot — splitting on the first one
 /// attributed every nested variable to its top-level ancestor.
-fn owner(name: &str) -> &str {
-    name.rsplit_once('.').map(|(o, _)| o).unwrap_or(name)
+///
+/// An instance of an operator model's intermediate, `Adv.Chem.O3.flux`, belongs
+/// to the component of its authored name, `Adv.flux`: its path without the name
+/// of the state it is for, one of `states` (esm-spec §6.4).
+fn owner(name: &str, states: &indexmap::IndexMap<String, ModelVariable>) -> String {
+    let owner = name.rsplit_once('.').map_or(name, |(o, _)| o);
+    let Some((operator, scope)) = owner.split_once('.') else {
+        return owner.to_string();
+    };
+    states
+        .keys()
+        .filter_map(|state| scope.strip_prefix(state.as_str()))
+        .find(|below| below.is_empty() || below.starts_with('.'))
+        .map_or_else(|| owner.to_string(), |below| format!("{operator}{below}"))
 }
 
 /// The corpus's DERIVED `role` tag for one entry of one map.
@@ -113,11 +125,11 @@ fn variable_record(
     name: &str,
     var: &ModelVariable,
     reaction_systems: &BTreeSet<String>,
-    observed: &indexmap::IndexMap<String, ModelVariable>,
+    flat: &FlattenedSystem,
 ) -> Value {
     serde_json::json!({
         "name": name,
-        "role": role(bucket, name, reaction_systems, observed),
+        "role": role(bucket, name, reaction_systems, &flat.observed_variables),
         "units": var.units,
         "default": var.default,
         // THE CORPUS CANNOT DISTINGUISH A DECLARED-EMPTY SHAPE FROM AN ABSENT
@@ -135,7 +147,7 @@ fn variable_record(
         "shape": var.shape.as_ref().filter(|s| !s.is_empty()),
         "update_kinds": update_kinds(var),
         "distribution_kind": var.distribution.as_ref().map(|d| d.kind()),
-        "source_system": owner(name),
+        "source_system": owner(name, &flat.state_variables),
         "lb": bound_record(var.lb.as_ref()),
         "ub": bound_record(var.ub.as_ref()),
     })
@@ -157,11 +169,11 @@ fn variable_map(
     bucket: &str,
     m: &indexmap::IndexMap<String, ModelVariable>,
     reaction_systems: &BTreeSet<String>,
-    observed: &indexmap::IndexMap<String, ModelVariable>,
+    flat: &FlattenedSystem,
 ) -> Value {
     Value::Array(
         m.iter()
-            .map(|(n, v)| variable_record(bucket, n, v, reaction_systems, observed))
+            .map(|(n, v)| variable_record(bucket, n, v, reaction_systems, flat))
             .collect(),
     )
 }
@@ -251,15 +263,15 @@ fn record(flat: &FlattenedSystem, reaction_systems: &BTreeSet<String>) -> Value 
             "state_variables",
             &flat.state_variables,
             reaction_systems,
-            &flat.observed_variables,
+            flat,
         ),
         "parameters":
-            variable_map("parameters", &flat.parameters, reaction_systems, &flat.observed_variables),
+            variable_map("parameters", &flat.parameters, reaction_systems, flat),
         "observed_variables": variable_map(
             "observed_variables",
             &flat.observed_variables,
             reaction_systems,
-            &flat.observed_variables,
+            flat,
         ),
         "algebraic_variables": names(&flat.algebraic_variables),
         "brownian_parameters": names(&flat.brownian_parameters),

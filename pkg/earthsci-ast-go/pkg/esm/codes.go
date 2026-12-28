@@ -335,6 +335,15 @@ const (
 	// where only ONE side is a state is not ambiguous: the state owns it.
 	CodeOperatorComposeAmbiguousBareName = "operator_compose_ambiguous_bare_name"
 
+	// The intermediates of an operator model that depend on `_var`, one instance
+	// per matched state (esm-spec §6.4, "Intermediate equations"): a reference
+	// gives the authored name of one with several instances; the instances'
+	// scope is a subsystem's; an unknown that is no observed, or an event or
+	// update handler, would have to be repeated.
+	CodePlaceholderInstanceAmbiguous  = "placeholder_instance_ambiguous"
+	CodePlaceholderScopeNameTaken     = "placeholder_scope_name_taken"
+	CodePlaceholderUnknownNotRepeated = "placeholder_unknown_not_repeated"
+
 	// CodeVariableMapTransformMissingFrom: a `variable_map` expression
 	// transform does not reference the entry's `from` variable, the data-flow
 	// edge the entry declares (esm-spec §10.4). Refused at flatten.
@@ -835,7 +844,9 @@ const (
 // (EvaluationError, ExpressionTemplateError, RuleEngineError, EnumLoweringError,
 // CoupleMultiplicativeNoTendencyError, CoupleAdditiveNoTendencyError,
 // CoupleReplacementNotAlgebraicError, OperatorComposeNoMergeError,
-// OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError). It
+// OperatorComposeAmbiguousBareNameError, OperatorComposeRequireMatchError,
+// PlaceholderInstanceAmbiguousError, PlaceholderScopeNameTakenError,
+// PlaceholderUnknownNotRepeatedError). It
 // lets a caller recover the stable diagnostic code from any of them uniformly —
 // errors.As(err, &de) then de.DiagnosticCode() — without switching over the
 // concrete types. Each renders Error() in the shared "[code] message" form.
@@ -857,6 +868,9 @@ var (
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)
+	_ DiagnosticError = (*PlaceholderInstanceAmbiguousError)(nil)
+	_ DiagnosticError = (*PlaceholderScopeNameTakenError)(nil)
+	_ DiagnosticError = (*PlaceholderUnknownNotRepeatedError)(nil)
 	_ DiagnosticError = (*variableMapTransformError)(nil)
 )
 

@@ -26,5 +26,5 @@ operator's body binds. The application is the body with the argument written in
 (esm-spec §9.6.3 constraint 5), so the symbol is the body's there and not the
 caller's. `captured_argument_legal_arguments`, a document of
 `expression_templates/captured_argument/`, applies them to arguments that share a
-name with a loop and stay legal. Lean does not evaluate a model that declares
-operators, which the manifest records.
+name with a loop and stay legal. Lean resolves the inline subsystem parameter
+`S.k` separately from the loop index `k` and the parent parameter `k`.

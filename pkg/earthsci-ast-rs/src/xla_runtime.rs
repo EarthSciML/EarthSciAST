@@ -328,7 +328,8 @@ impl CompiledRhs {
         // The forcing is read afresh on every call, as the tape's CONST and
         // SEGMENT sections would read it on the scratch the call runs on.
         if let Some(feed) = &self.forcing {
-            args.push(Literal::vec1(&feed.pack()));
+            let values = feed.pack_checked().map_err(CompileRhsError::Runtime)?;
+            args.push(Literal::vec1(&values));
         }
         let result = self
             .exe
@@ -439,20 +440,25 @@ impl CompiledRhs {
     ) -> Result<DeviceRhs<'a>, CompileRhsError> {
         let pv = self.check_and_pad(state, params)?;
         let client = client().map_err(CompileRhsError::Runtime)?;
+        let f = match &self.forcing {
+            None => None,
+            Some(feed) => {
+                let values = feed.pack_checked().map_err(CompileRhsError::Runtime)?;
+                Some(
+                    client
+                        .buffer_from_host_buffer(&values, &[feed.len()], None)
+                        .map_err(|e| {
+                            CompileRhsError::Runtime(format!("upload of f failed: {e}"))
+                        })?,
+                )
+            }
+        };
         let u = client
             .buffer_from_host_buffer(state, &[self.n_states], None)
             .map_err(|e| CompileRhsError::Runtime(format!("upload of u failed: {e}")))?;
         let p = client
             .buffer_from_host_buffer(&pv, &[self.params_len], None)
             .map_err(|e| CompileRhsError::Runtime(format!("upload of p failed: {e}")))?;
-        let f = match &self.forcing {
-            None => None,
-            Some(feed) => Some(
-                client
-                    .buffer_from_host_buffer(&feed.pack(), &[feed.len()], None)
-                    .map_err(|e| CompileRhsError::Runtime(format!("upload of f failed: {e}")))?,
-            ),
-        };
         Ok(DeviceRhs {
             rhs: self,
             u,

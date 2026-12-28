@@ -1789,3 +1789,43 @@ end
             occursin("'$endpoint'", sprint(showerror, err))
     end
 end
+
+@testset "`_var` stands for the target's ODE states only (esm-spec §6.4)" begin
+    # `Chem` has an ODE state `a`, an algebraic unknown `h` and an arrayed
+    # observed `m`. Before this rule was applied here, `_var` stood for all
+    # three: `Adv` also wrote `D(Chem.h)` and `D(Chem.m)`, the first a second
+    # equation for `h` and the second a derivative merged into a definition.
+    chem = Dict(
+        "variables" => Dict(
+            "a" => Dict("type" => "unknown", "default" => 1.0),
+            "h" => Dict("type" => "unknown", "default" => 1.0),
+            "m" => Dict("type" => "unknown", "shape" => ["x"]),
+        ),
+        "equations" => [
+            Dict("lhs" => _jop("D", "a"; wrt = "t"), "rhs" => _jop("-", "a")),
+            Dict("lhs" => 0, "rhs" => _jop("-", "h", "a")),
+            Dict(
+                "lhs" => _jfaq(_jop("index", "m", "i"), ["i"], [("i", 1, 2)]),
+                "rhs" => _jfaq(_jop("*", "i", "a"), ["i"], [("i", 1, 2)])
+            ),
+        ]
+    )
+    adv = Dict(
+        "variables" => Dict("u" => Dict("type" => "parameter", "default" => 0.5)),
+        "equations" => [Dict("lhs" => _jop("D", "_var"; wrt = "t"), "rhs" => _jop("*", "u", "_var"))]
+    )
+    flat = flatten(
+        EarthSciAST.load_document(
+            Dict(
+                "esm" => EarthSciAST.SCHEMA_VERSION, "metadata" => Dict("name" => "ode_states_only"),
+                "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 2)),
+                "models" => Dict("Chem" => chem, "Adv" => adv),
+                "coupling" => [Dict("type" => "operator_compose", "systems" => ["Chem", "Adv"])]
+            )
+        )
+    )
+    @test length(flat.equations) == 3
+    @test [EarthSciAST.lhs_dependent_variable(eq.lhs) for eq in flat.equations] == ["Chem.a", nothing, "Chem.m"]
+    @test collect(keys(flat.algebraic_variables)) == ["Chem.h"]
+    @test collect(keys(flat.observed_variables)) == ["Chem.m"]
+end
