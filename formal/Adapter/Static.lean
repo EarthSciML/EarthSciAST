@@ -545,7 +545,7 @@ def readModel (doc component : Json) (modelName : String)
   for field in ["coupling", "subsystems"] do
     if (doc.getObjVal? field).isOk then unsupported s!"document uses {field}"
   let importFields := if imports.isSome then [] else ["operator_imports", "expression_template_imports"]
-  for field in ["events", "subsystems"] ++ importFields do
+  for field in ["events"] ++ importFields do
     if (component.getObjVal? field).isOk then unsupported s!"model uses {field}"
   let (importedTemplates, importedBodies) := imports.getD ([], [])
   let templates := (← templateScope component) ++ importedTemplates
@@ -558,7 +558,20 @@ def readModel (doc component : Json) (modelName : String)
   let sizes := axes.map fun (name, size, _) => (name, size)
   let intervalAxes := axes.filterMap fun (name, _, isInterval) => if isInterval then some name else none
   let indexBindings ← Templates.raggedSetBindings sets
-  let vars ← (← component.getObjVal? "variables").getObj?
+  let mut vars ← (← component.getObjVal? "variables").getObj?
+  -- Inline subsystem parameters are visible by their relative dotted name.
+  -- Keep child equations out of the parent's scope.
+  if let .ok subsystems := component.getObjVal? "subsystems" then
+    for (child, submodel) in (← subsystems.getObj?).toArray do
+      if (submodel.getObjVal? "ref").isOk || (submodel.getObjVal? "subsystems").isOk then
+        unsupported s!"mounted or nested subsystem {child}"
+      let .ok declarations := submodel.getObjVal? "variables"
+        | unsupported s!"subsystem {child} without inline variables"
+      for (localName, decl) in (← declarations.getObj?).toArray do
+        if (decl.getObjValAs? String "type").toOption == some "parameter" then
+          let qualified := child ++ "." ++ localName
+          if vars.contains qualified then unsupported s!"ambiguous variable {qualified}"
+          vars := vars.insert qualified decl
   let mut parameters := []
   let mut shapes := []
   let mut float32 := []
