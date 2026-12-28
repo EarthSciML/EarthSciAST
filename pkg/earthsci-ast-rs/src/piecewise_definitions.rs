@@ -170,6 +170,19 @@ impl<'m> Piece<'m> {
         self.frame.iter().copied().eq(0..self.axes.len()) && self.axes.iter().all(plain)
     }
 
+    /// Whether no output index of `arrays` has the name of the symbol of another axis.
+    fn keeps_symbols(&self, arrays: &[&Arc<ExpressionNode>]) -> bool {
+        let axis_of = |s: &String| {
+            let own = |a: &WrittenAxis| a.symbol.as_ref().is_some_and(|(own, _)| own == s);
+            self.axes.iter().position(own)
+        };
+        arrays.iter().all(|array| {
+            let outputs = array.output_idx.iter().flatten().enumerate();
+            let mut placed = outputs.filter_map(|(d, s)| axis_of(s).map(|axis| (d, axis)));
+            placed.all(|(d, axis)| d == axis)
+        })
+    }
+
     fn symbols(&self) -> impl Iterator<Item = &(String, i64)> {
         self.axes.iter().filter_map(|a| a.symbol.as_ref())
     }
@@ -418,9 +431,13 @@ impl Reader<'_, '_, '_> {
         if named.is_empty() && !unnamed {
             return !stepped || !self.reads_symbol(piece);
         }
-        // An array is read at the cell, not evaluated there.
-        if unnamed || !arrays(&piece.rhs).is_empty() {
+        if !piece.keeps_symbols(&arrays(&piece.rhs))
+            || unnamed && !self.over_own_box(piece, &piece.rhs, &bound, &mut HashSet::new())
+        {
             return false;
+        }
+        if named.is_empty() {
+            return piece.in_order();
         }
         let sets = piece.sets.iter().map(Option::as_ref);
         piece.is_identity()
@@ -429,6 +446,40 @@ impl Reader<'_, '_, '_> {
                 let size = set.as_deref().and_then(self.set_size);
                 size.is_none_or(|n| n == piece.count(d))
             })
+    }
+
+    /// Whether every array without named axes that `e` combines is a `faq` over
+    /// the bounds of the loops of `piece`, and so has its value at the cell.
+    fn over_own_box(
+        &mut self,
+        piece: &Piece<'_>,
+        e: &Expr,
+        bound: &BTreeSet<String>,
+        seen: &mut HashSet<*const ExpressionNode>,
+    ) -> bool {
+        let Expr::Operator(node) = e else {
+            return true;
+        };
+        if !seen.insert(Arc::as_ptr(node)) {
+            return true;
+        }
+        if is_faq_op(&node.op) && producer_index_sets(node).is_none() {
+            let range = |s: &String| node.ranges.as_ref()?.get(s)?.bounds();
+            let own =
+                (piece.axes.iter()).map(|a| (a.axis.step == 1).then_some([a.axis.lo, a.axis.hi]));
+            let outputs = node.output_idx.as_deref().unwrap_or_default();
+            return outputs.is_empty()
+                || outputs.len() == piece.axes.len()
+                    && outputs
+                        .iter()
+                        .map(range)
+                        .zip(own)
+                        .all(|(r, own)| r.is_some() && r == own);
+        }
+        if crate::op_registry::is_elementwise_node(node) {
+            return (node.args.iter()).all(|arg| self.over_own_box(piece, arg, bound, seen));
+        }
+        !self.ctx.arrays_combined(e, bound, self.shapes).1
     }
 
     /// Whether an array the right-hand side combines reads a symbol of the
@@ -1424,7 +1475,6 @@ pub(crate) fn read_nested_arrays(
         ..Default::default()
     };
     let mut ctx = EwContext::with_sizes(registry, set_size);
-    ctx.read_computed_arrays();
     let mut reader = Reader {
         ctx: &mut ctx,
         shapes: &none,
@@ -1471,7 +1521,21 @@ pub(crate) fn read_nested_arrays(
             },
         };
         let scope = varies.into_iter().collect();
-        eq.rhs = reader.read_nested(&name, &eq.rhs, &scope, &mut HashMap::new())?;
+        let rhs = reader.read_nested(&name, &eq.rhs, &scope, &mut HashMap::new())?;
+        // A bare-index left-hand side names the output indices of its `faq`.
+        if let (Expr::Operator(lhs), Some(old), Some(new)) =
+            (&eq.lhs, array_faq(&eq.rhs), array_faq(&rhs))
+            && lhs.op == "index"
+        {
+            let (old, new) = (
+                old.output_idx.iter().flatten(),
+                new.output_idx.iter().flatten(),
+            );
+            let names: HashMap<&String, &String> = old.zip(new).collect();
+            let rename = |s: &str| names.get(&s.to_string()).map(|s| (*s).clone());
+            eq.lhs = crate::binders::rename_free_names(&eq.lhs, Binders::SCOPE, &rename);
+        }
+        eq.rhs = rhs;
     }
     Ok(())
 }

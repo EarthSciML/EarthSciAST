@@ -3198,6 +3198,8 @@ pub(super) struct CellBox<'a> {
     pub names: &'a [String],
     /// The lower bound of each output axis, in the same order.
     pub origin: &'a [i64],
+    /// The `(lo, hi)` range of each output axis, in the same order.
+    pub ranges: &'a [(i64, i64)],
     /// The variable the rule being evaluated defines, when there is one, for
     /// a diagnostic to name.
     pub rule: Option<&'a str>,
@@ -3295,33 +3297,65 @@ pub(super) fn filter_excludes(
     }
 }
 
-/// One cell's term: the body's value at the current output cell, a scalar.
-///
-/// The build reads every array a body combines at the cell (esm-spec §4.3.4,
-/// [`crate::piecewise_definitions::read_nested_arrays`]), so an array here is one it
-/// did not see: the cell latches a fault, for no element of it is known to belong to
-/// this cell.
-pub(super) fn cell_term(v: Value, cell: Option<&CellBox>) -> f64 {
-    match v {
-        Value::Scalar(s) => s,
-        Value::Array(a) if a.ndim() == 0 => a[IxDyn(&[])],
-        Value::Array(a) => {
-            let rule = cell.and_then(|c| c.rule);
-            let rule = rule.map_or_else(
-                || "a `faq`".to_string(),
-                |r| format!("the equation for '{r}'"),
-            );
-            latch_fault(
-                crate::diagnostic::codes::UNSUPPORTED_CONSTRUCT,
-                format!(
-                    "unsupported_construct: the body of {rule} evaluated to an array of \
-                     shape {:?} at one cell. Read the array through `index` (esm-spec §4.3.4).",
-                    a.shape()
-                ),
-            );
-            f64::NAN
-        }
+/// The element of an output-box-shaped `a` at the current output cell, aligned
+/// as `VecBox` aligns an array operand to its box
+/// (`element = a[idx - lo]` per output axis). `None` when the rank differs from
+/// the box's or the cell lies outside `a`.
+fn cell_element(a: &ArrayD<f64>, cell: &CellBox, ctx: &EvalCtx) -> Option<f64> {
+    if a.ndim() != cell.names.len() || cell.origin.len() != cell.names.len() {
+        return None;
     }
+    let ix: DimU = cell
+        .names
+        .iter()
+        .zip(cell.origin.iter())
+        .map(|(n, &lo)| {
+            let bound = ctx.loop_binds.get(n).copied().unwrap_or(lo);
+            (bound - lo).max(0) as usize
+        })
+        .collect();
+    a.get(IxDyn(&ix)).copied()
+}
+
+/// One cell's term: the body's value at the current output cell.
+///
+/// The build reads the arrays a body combines at the cell (esm-spec §4.3.4,
+/// [`crate::piecewise_definitions`]) and leaves only those with one element per cell of
+/// the output box, in its order, which the tape evaluates whole. Their element is read
+/// here ([`cell_element`]). No element of any other array is known to belong to this
+/// cell, so it latches a fault.
+pub(super) fn cell_term(v: Value, cell: Option<&CellBox>, ctx: &EvalCtx) -> f64 {
+    let a = match v {
+        Value::Scalar(s) => return s,
+        Value::Array(a) => a,
+    };
+    if a.ndim() == 0 {
+        return a[IxDyn(&[])];
+    }
+    if let Some(cell) = cell
+        && (cell
+            .ranges
+            .iter()
+            .map(|(lo, hi)| (hi - lo + 1).max(0) as usize))
+        .eq(a.shape().iter().copied())
+        && let Some(element) = cell_element(&a, cell, ctx)
+    {
+        return element;
+    }
+    let rule = cell.and_then(|c| c.rule);
+    let rule = rule.map_or_else(
+        || "a `faq`".to_string(),
+        |r| format!("the equation for '{r}'"),
+    );
+    latch_fault(
+        crate::diagnostic::codes::UNSUPPORTED_CONSTRUCT,
+        format!(
+            "unsupported_construct: the body of {rule} evaluated to an array of shape {:?} at \
+             one cell. Read the array through `index` (esm-spec §4.3.4).",
+            a.shape()
+        ),
+    );
+    f64::NAN
 }
 
 /// Evaluate one output cell's value: the pointwise body when there are no
@@ -3353,7 +3387,7 @@ pub(super) fn reduce_contraction(
             reduce.identity()
         } else {
             let v = eval(body, ctx);
-            cell_term(v, cell)
+            cell_term(v, cell, ctx)
         };
     }
     // A ragged dim whose parent is itself CONTRACTED (esm-spec §4.3.1 "Ragged
@@ -3391,7 +3425,7 @@ pub(super) fn reduce_contraction(
                 continue;
             }
             let v = eval(body, ctx);
-            let term = cell_term(v, Some(cell));
+            let term = cell_term(v, Some(cell), ctx);
             acc = reduce.combine(acc, term);
         }
         return acc;
@@ -3408,7 +3442,7 @@ pub(super) fn reduce_contraction(
             continue;
         }
         let v = eval(body, ctx);
-        let term = cell_term(v, cell);
+        let term = cell_term(v, cell, ctx);
         acc = reduce.combine(acc, term);
     }
     acc
@@ -4729,7 +4763,7 @@ impl TupleSink for EvalSink<'_, '_, '_, '_> {
         crate::broad_phase::bump_overlap_enum_visits(1);
         if !filter_excludes(filter, cell, self.ctx) {
             let v = eval(body, self.ctx);
-            let term = cell_term(v, cell);
+            let term = cell_term(v, cell, self.ctx);
             // Pointwise (no contracted index): the body itself, as
             // `reduce_contraction` returns it, not `0̄ ⊕ body`, so a `-0.0`
             // term stays `-0.0`.
@@ -5090,7 +5124,7 @@ fn fold_dependent_nest(
             return;
         }
         let v = eval(spec.body, ctx);
-        let term = cell_term(v, spec.cell);
+        let term = cell_term(v, spec.cell, ctx);
         *acc = spec.reduce.combine(*acc, term);
         return;
     }
@@ -5532,6 +5566,7 @@ impl<'s> FaqCells<'s> {
             let cellbox = CellBox {
                 names: idx_names,
                 origin: &origin,
+                ranges,
                 rule,
             };
             let spec = ReduceSpec {

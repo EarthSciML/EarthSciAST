@@ -89,6 +89,204 @@
         ]
       }
     ],
+    "body_array_axes": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 16
+          },
+          "passes": {
+            "const_dedup": 4,
+            "fuse": 4,
+            "kept_reach": 20,
+            "simplification": 1,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed BodyArrayAxes.a: const, taped",
+            "observed BodyArrayAxes.contracted: const, taped",
+            "observed BodyArrayAxes.first: const, taped",
+            "observed BodyArrayAxes.m: const, taped",
+            "observed BodyArrayAxes.same_set: const, taped",
+            "observed BodyArrayAxes.subset: const, taped",
+            "observed BodyArrayAxes.turned: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_beside_recurrence": [
+      {
+        "lowering": {
+          "fusion": {},
+          "passes": {
+            "kept_reach": 5,
+            "simplification": 1
+          },
+          "rules": [
+            "observed BodyArrayBesideRecurrence.a: const, taped",
+            "observed BodyArrayBesideRecurrence.total: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_operator": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 13,
+            "fuse": 2,
+            "kept_reach": 10,
+            "shared_constants": 2,
+            "simplification": 1
+          },
+          "rules": [
+            "observed BodyArrayOperator.a: const, taped",
+            "observed BodyArrayOperator.bound: const, taped",
+            "observed BodyArrayOperator.held: const, taped",
+            "observed BodyArrayOperator.named: const, taped",
+            "observed BodyArrayOperator.over: const, taped",
+            "observed BodyArrayOperator.positional: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_positions": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 19
+          },
+          "passes": {
+            "const_dedup": 8,
+            "fuse": 2,
+            "kept_reach": 19,
+            "shared_constants": 10,
+            "simplification": 2,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed BodyArrayPositions.a: const, taped",
+            "observed BodyArrayPositions.assembled: const, taped",
+            "observed BodyArrayPositions.b: const, taped",
+            "observed BodyArrayPositions.inline: const, taped",
+            "observed BodyArrayPositions.joined: const, taped",
+            "observed BodyArrayPositions.literal: const, taped",
+            "observed BodyArrayPositions.one_literal: const, taped",
+            "observed BodyArrayPositions.shifted: const, taped",
+            "observed BodyArrayPositions.stepped: const, taped",
+            "observed BodyArrayPositions.transposed: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_reads_outer": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 5,
+            "instructions": 29
+          },
+          "passes": {
+            "const_dedup": 18,
+            "fuse": 5,
+            "kept_reach": 23,
+            "simplification": 2
+          },
+          "rules": [
+            "observed BodyArrayReadsOuter.a: const, taped",
+            "observed BodyArrayReadsOuter.contracted: const, taped",
+            "observed BodyArrayReadsOuter.indexed: const, taped",
+            "observed BodyArrayReadsOuter.m: const, taped",
+            "observed BodyArrayReadsOuter.rebound: const, taped",
+            "observed BodyArrayReadsOuter.scaled: const, taped",
+            "observed BodyArrayReadsOuter.summed: const, taped",
+            "observed BodyArrayReadsOuter.three_levels: const, taped",
+            "observed BodyArrayReadsOuter.two_levels: const, taped",
+            "observed BodyArrayReadsOuter.windowed: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_same_axis": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 19
+          },
+          "passes": {
+            "const_dedup": 22,
+            "fuse": 3,
+            "kept_reach": 15,
+            "simplification": 1
+          },
+          "rules": [
+            "observed BodyArraySameAxis.a: const, taped",
+            "observed BodyArraySameAxis.alone: const, taped",
+            "observed BodyArraySameAxis.chosen: const, taped",
+            "observed BodyArraySameAxis.gathered: const, taped",
+            "observed BodyArraySameAxis.kept: const, taped",
+            "observed BodyArraySameAxis.other_symbol: const, taped",
+            "observed BodyArraySameAxis.repeated: const, taped",
+            "observed BodyArraySameAxis.running: const, taped",
+            "observed BodyArraySameAxis.same_symbol: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
+    "body_array_state": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 9
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 2,
+            "kept_reach": 4,
+            "simplification": 1
+          },
+          "rules": [
+            "initial condition BodyArrayState.indexed: const, vectorized",
+            "initial condition BodyArrayState.initial: const, taped",
+            "initial condition BodyArrayState.whole: const, vectorized",
+            "initial-condition scope BodyArrayState.a: const, taped",
+            "observed BodyArrayState.a: const, taped",
+            "state derivative D(BodyArrayState.indexed): continuous, taped",
+            "state derivative D(BodyArrayState.initial): continuous, taped",
+            "state derivative D(BodyArrayState.whole): continuous, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "broadcast_node_mixed_rank": [
       {
         "lowering": {
@@ -464,7 +662,7 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 13
+            "instructions": 14
           },
           "passes": {
             "const_dedup": 8,
