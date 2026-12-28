@@ -1,5 +1,5 @@
-"""The forcing that run-time data providers give a program of the ``jax`` compiler
-(``tests/conformance/provider_forcing``; API_SPEC §5.8, "Forcing sets")."""
+"""The forcing that run-time data providers give a Problem, and a program of the
+``jax`` compiler (``tests/conformance/provider_forcing``; API_SPEC §5.8, "Forcing sets")."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def _providers(case: dict) -> dict[str, _Const]:
 
 def _problem(case: dict, compiler: str = "jax"):
     return esa.esm_problem(
-        str(SUITE / MANIFEST["document"]),
+        str(SUITE / case.get("document", MANIFEST["document"])),
         tuple(MANIFEST["tspan"]),
         providers=_providers(case),
         sample_time=case.get("sample_time"),
@@ -92,6 +92,20 @@ def test_a_program_holds_the_data_of_the_providers(jax, case: dict) -> None:
         build = problem.build or problem.segment_seed.build
         found = build.rhs_function(MANIFEST["tspan"][0], esa.initial_state(problem))
         assert_field(found, case["du_default"], ALGEBRAIC)
+
+
+@pytest.mark.parametrize("compiler", MANIFEST["reads_outside_extent"]["compilers"]["python"])
+def test_a_refreshed_field_reads_zero_outside_its_extent(
+    request: pytest.FixtureRequest, compiler: str
+) -> None:
+    if compiler == "jax":
+        request.getfixturevalue("jax")
+    case = MANIFEST["reads_outside_extent"]
+    problem = _problem(case, compiler)
+    build = problem.build or problem.segment_seed.build
+    found = build.rhs_function(MANIFEST["tspan"][0], build.y0)
+    # Copies of elements, times 8, and one sum: exact.
+    assert np.asarray(found).tolist() == case["problem_du"]
 
 
 def test_a_caller_makes_the_forcing_of_a_later_stop(jax, compilations: list[float]) -> None:

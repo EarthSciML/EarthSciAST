@@ -29,7 +29,8 @@ function _shape_mismatch_text(m::_ShapeMismatch, name, shape, initial::Bool)
         ) :
         (
             "the right-hand side defining it",
-            "a right-hand side covers its declared shape exactly (esm-spec §6.3)",
+            "each axis has the declared extent or one element, and only trailing axes may be " *
+            "left out (esm-spec §6.3, §4.3.4)",
         )
     return "'$name' declares shape [$(join(shape, ", "))] with extents " *
         "[$(join(m.declared, ", "))], but $what covers [$covered]; $rule"
@@ -37,7 +38,7 @@ end
 
 """
 What a template application binds to one parameter, as far as the cover reads
-it: the mismatch it has as a whole right-hand side and as an operand (`nothing`
+it: the mismatch it has as a whole initial condition and as an operand (`nothing`
 for a binding that covers), and the index set it names. The mismatches are kept
 by value because a refusal shows their extents.
 """
@@ -82,10 +83,9 @@ the body of a definition it applies. An aggregation over distinct index sets is
 placed by name (esm-spec §4.3.4 rule 1), so it covers the shape in any order and
 repeats along the axes it leaves out; one the shape lacks is refused where it is
 placed ([`_place_named_producers`](@ref)). Any other array, a `makearray` and a
-literal one included, is placed by position. As the whole right-hand side it has
-the declared extents, or for an initial condition (`initial`) lies within them, a
-singleton output index repeating along its axis; as an operand it may also have
-one element on an axis or leave out trailing axes (§4.3.4 rule 2).
+literal one included, is placed by position: it has the declared extents, or one
+element on an axis, along which it repeats, and may leave out trailing axes (§4.3.4
+rule 2). As a whole initial condition (`initial`) it lies within them.
 
 A definition is read once for each distinct contribution of its parameters
 ([`_CoverParam`](@ref)): a chain of definitions that each apply the next twice
@@ -138,7 +138,7 @@ function _shape_cover_mismatch(
         end
         return nothing
     end
-    return find(rhs, false, _CoverFrame())
+    return find(rhs, !initial, _CoverFrame())
 end
 
 # The extents of an array written out in place, a `makearray` (esm-spec §4.3.2) or

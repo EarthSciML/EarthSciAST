@@ -747,3 +747,123 @@ end
         @test rates(Dict("sample" => definition(ix(profile, "i"))), grid(ref("sample"))) == [-Inf, 20, 30]
     end
 end
+
+# A scalar argument that a body uses as a subscript: at one site the cell's own
+# index, which is always on the axis, at another a parameter, which may not be.
+# The body is emitted once for each: the first reads without a range test, the
+# second keeps it.
+@testset "a subscript argument known to be on its axis" begin
+    N = _TA_N
+    ix(a, s...) = _ta_op("index", a, s...)
+    doc = Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "subscript_argument"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => N)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "row" => Dict(
+                        "params" => Any["K", "q", "r"], "body" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("m" => Any[1, N]),
+                            "expr" => _ta_op("*", ix("K", "r", "m"), ix("q", "m")),
+                        )
+                    ),
+                ),
+                "variables" => Dict(
+                    "q" => Dict("type" => "unknown", "units" => "1", "shape" => Any["x"], "default" => 1.0),
+                    "kr" => Dict("type" => "parameter", "units" => "1", "default" => 2.0),
+                    "K" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => Any["x", "x"],
+                        "default" => Any[Any[0.1 * sin(i + 3.0 * m) for m in 1:N] for i in 1:N]
+                    ),
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Any[1, N]),
+                            "expr" => Dict("op" => "D", "args" => Any[ix("q", "i")], "wrt" => "t")
+                        ),
+                        "rhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Any[1, N]),
+                            "expr" => _ta_op(
+                                "+", _ta_ref("row", Dict("K" => "K", "q" => "q", "r" => "i")),
+                                _ta_op("*", ix("q", "i"), _ta_ref("row", Dict("K" => "K", "q" => "q", "r" => "kr")))
+                            )
+                        ),
+                    ),
+                ],
+            )
+        ),
+    )
+    mktempdir() do dir
+        fix = joinpath(dir, "subscript_argument.esm")
+        open(io -> JSON3.write(io, doc), fix, "w")
+        fast, counts, alloc = _ta_build_and_probe(fix)
+        atload, _, _ = _ta_build_and_probe(fix; atload = true)
+        interp, _, _ = _ta_build_and_probe(fix; compiler = :interpreter)
+        @test alloc == 0
+        @test fast == atload == interp
+        @test all(du -> sum(abs, du) > 0, fast)
+        @test get(counts, :call_targets, 0) == 1
+        @test get(counts, :call_subscripts_in_range, 0) == 1
+        @test get(counts, :cg_call_fn, 0) == 2
+
+        # Each body proves m for K[r,m] and q[m]. Only the specialized
+        # body also proves r. Pass kr at both sites for a checked baseline.
+        model = doc["models"]["M"]
+        rhs = model["equations"][1]["rhs"]
+        bindings = rhs["expr"]["args"][1]["bindings"]
+        bindings["r"] = "kr"
+        open(io -> JSON3.write(io, doc), fix, "w")
+        _, baseline, _ = _ta_build_and_probe(fix)
+        @test baseline[:gather_in_range] == 2
+        @test counts[:gather_in_range] == 2 * baseline[:gather_in_range] + 1
+        bindings["r"] = "i"
+
+        # A subscript that leaves the axis is refused, as before, by every
+        # form: the tested body's call raises it, never a silent read.
+        doc["models"]["M"]["variables"]["kr"]["default"] = N + 1.0
+        off = joinpath(dir, "subscript_off_axis.esm")
+        open(io -> JSON3.write(io, doc), off, "w")
+        faults = map(((false, :native), (true, :native), (false, :interpreter))) do (atload, compiler)
+            try
+                _ta_build_and_probe(off; atload = atload, compiler = compiler)
+                nothing
+            catch err
+                (typeof(err), sprint(showerror, err))
+            end
+        end
+        @test faults[1] !== nothing
+        @test faults[1] == faults[2] == faults[3]
+
+        @testset "nested calls share a checked body beyond the variant limit" begin
+            model["variables"]["kr"]["default"] = 2.0
+            ops = Dict{String, Any}()
+            params = ["K", "a", "b", "c", "runtime"]
+            ops["leaf"] = Dict(
+                "params" => params, "body" => _ta_op(
+                    "+",
+                    ix("K", "a", "b"), ix("K", "b", "c"), ix("K", "c", "runtime")
+                )
+            )
+            target = "leaf"
+            for arg in ("a", "b", "c")
+                forward = Dict(p => p for p in params)
+                body = _ta_op(
+                    "+", _ta_ref(target, forward),
+                    _ta_ref(target, merge(forward, Dict(arg => "runtime")))
+                )
+                target = "wrap_" * arg
+                ops[target] = Dict("params" => params, "body" => body)
+            end
+            model["operators"] = ops
+            rhs["expr"] = _ta_ref(target, Dict("K" => "K", "a" => "i", "b" => "i", "c" => "i", "runtime" => "kr"))
+            open(io -> JSON3.write(io, doc), fix, "w")
+            nested, stats, _ = _ta_build_and_probe(fix)
+            @test nested == first(_ta_build_and_probe(fix; compiler = :interpreter))
+            @test stats[:call_targets] == 4
+            # Each wrapper doubles the masks reaching its callee. The
+            # leaf receives eight masks but emits only four bodies.
+            @test stats[:cg_call_fn] == 1 + 2 + 4 + 4
+        end
+    end
+end

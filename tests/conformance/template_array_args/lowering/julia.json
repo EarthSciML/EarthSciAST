@@ -637,6 +637,67 @@
         ]
       }
     ],
+    "parameter_named_as_loop": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 4,
+            "affine_reduce": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "codegen_kernel": 2,
+            "scalar_codegen": 1
+          },
+          "kernels": {
+            "listed cells": 1
+          },
+          "parameters": {
+            "structural": [
+              "M.c",
+              "M.d"
+            ]
+          },
+          "passes": {
+            "class_merge": 2,
+            "interning": 16,
+            "simplification": 1
+          },
+          "rules": [
+            "equation D(M.started) (hoisted reduction)[_mo0=1]: affine",
+            "equation D(M.started)[_lp0=4]: affine",
+            "equation D(M.u)[_lp0=4]: affine",
+            "equation D(M.w)[_lp0=4]: affine",
+            "equation M.k: scalar_codegen",
+            "equation ic(M.started): setup_codegen",
+            "equation ic(M.u): setup_codegen",
+            "equation ic(M.w): setup_codegen",
+            "observed M.array_argument: output_compiled",
+            "observed M.array_in_loop_around: output_compiled",
+            "observed M.computed_argument: output_compiled",
+            "observed M.in_filter: output_compiled",
+            "observed M.loop_around: output_compiled",
+            "observed M.nested: output_compiled",
+            "observed M.offset_reads: output_compiled",
+            "observed M.own_loop_symbol: output_compiled",
+            "observed M.scalar_argument: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 3,
+            "n_mat_array_cells": 1,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1,
+            "n_obs_inlined": 11,
+            "n_scalar_entries": 1
+          }
+        },
+        "tests": [
+          "values_by_hand"
+        ]
+      }
+    ],
     "searchsorted_array": [
       {
         "lowering": {

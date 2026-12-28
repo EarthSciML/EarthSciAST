@@ -75,30 +75,37 @@ _is_operand_field(node, field::String) =
     field in _OPERAND_FIELDS && !(field == "args" && _raw_get(node, "op") == "enum")
 
 """
-    _structural_params(body, params) -> Set{String}
+    _structural_params(body, params; as_written = nothing) -> Set{String}
 
 The parameters of a template that occur in a structural position of `body`
 (esm-spec §9.6.4 rule 3): anywhere but an operand position — a scalar field
 (`wrt`, `dim`, `fn`, …), a `ranges` bound or `from`, an `enum` argument. An
 operand position is an element of `args` or `values` (but not an `enum` op's
 `args`), the value of `expr`, `filter`, `key`, `lower` or `upper`, a value of a
-nested reference's `bindings`, or the body itself.
+nested reference's `bindings`, or the body itself. If supplied, `as_written` collects
+the same parameters excluding occurrences in a `join`.
 """
-function _structural_params(body, params)::Set{String}
+function _structural_params(body, params; as_written = nothing)::Set{String}
     P = Set{String}(params)
     out = Set{String}()
-    _structural_walk!(out, body, P, true)
+    _structural_walk!(out, body, P, true; as_written)
     return out
 end
 
 # Without `dense_bounds`, the bounds of a dense `ranges` entry are operands too,
 # which leaves the scalar fields.
-function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool; dense_bounds::Bool = true)
+function _structural_walk!(
+        out::Set{String}, x, P::Set{String}, operand::Bool;
+        dense_bounds::Bool = true, as_written = nothing
+    )
     if x isa AbstractString
-        (!operand && String(x) in P) && push!(out, String(x))
+        if !operand && String(x) in P
+            push!(out, String(x))
+            as_written === nothing || push!(as_written, String(x))
+        end
     elseif _is_array(x)
         for v in x
-            _structural_walk!(out, v, P, operand; dense_bounds)
+            _structural_walk!(out, v, P, operand; dense_bounds, as_written)
         end
     elseif _is_object(x)
         op = _raw_get(x, "op")
@@ -107,20 +114,22 @@ function _structural_walk!(out::Set{String}, x, P::Set{String}, operand::Bool; d
             ks = string(k)
             if ks == "op" || (ks == "name" && ops == APPLY_EXPRESSION_TEMPLATE_OP)
                 continue
+            elseif ks == "join" && op !== nothing
+                _structural_walk!(out, v, P, false; dense_bounds)
             elseif ks == "bindings" && ops == APPLY_EXPRESSION_TEMPLATE_OP && _is_object(v)
                 for (_, bvv) in pairs(v)
-                    _structural_walk!(out, bvv, P, true; dense_bounds)
+                    _structural_walk!(out, bvv, P, true; dense_bounds, as_written)
                 end
             elseif ks == "attrs" && _is_object(v)
                 for (_, value) in pairs(v)
-                    _structural_walk!(out, value, P, false; dense_bounds)
+                    _structural_walk!(out, value, P, false; dense_bounds, as_written)
                 end
-            elseif ks == "ranges" && !dense_bounds && _is_object(v)
+            elseif ks == "ranges" && _is_object(v)
                 for (_, entry) in pairs(v)
-                    _structural_walk!(out, entry, P, _is_array(entry); dense_bounds)
+                    _structural_walk!(out, entry, P, !dense_bounds && _is_array(entry); dense_bounds, as_written)
                 end
             else
-                _structural_walk!(out, v, P, _is_operand_field(x, ks); dense_bounds)
+                _structural_walk!(out, v, P, _is_operand_field(x, ks); dense_bounds, as_written)
             end
         end
     end
@@ -189,11 +198,14 @@ _Rule3State(L::_Lowering) =
 # a structural position of the expansion.
 _template_structural!(st::_Rule3State, name::String, decl) =
     _template_structural!(st.structural, st.L.named, name, decl)
-function _template_structural!(structural::Dict{String, Set{String}}, named, name::String, decl)
+function _template_structural!(
+        structural::Dict{String, Set{String}}, named, name::String, decl; as_written = nothing
+    )
     r = get(structural, name, nothing)
     r === nothing || return r
     td = _TemplateDecl(decl)
-    S = _structural_params(td.body, td.params)
+    written = as_written === nothing ? nothing : (as_written[name] = Set{String}())
+    S = _structural_params(td.body, td.params; as_written = written)
     structural[name] = S          # a cycle reads the direct set
     P = Set{String}(td.params)
     _visit_json(td.body) do _, n
@@ -203,9 +215,14 @@ function _template_structural!(structural::Dict{String, Set{String}}, named, nam
         (inner isa AbstractString && _is_object(b)) || return true
         idecl = _raw_get(named, String(inner))
         idecl === nothing && return true
-        IS = _template_structural!(structural, named, String(inner), idecl)
+        IS = _template_structural!(structural, named, String(inner), idecl; as_written)
         for (k, v) in pairs(b)
-            v isa AbstractString && String(v) in P && string(k) in IS && push!(S, String(v))
+            if v isa AbstractString && String(v) in P && string(k) in IS
+                push!(S, String(v))
+                if written !== nothing && string(k) in as_written[String(inner)]
+                    push!(written, String(v))
+                end
+            end
         end
         return true
     end

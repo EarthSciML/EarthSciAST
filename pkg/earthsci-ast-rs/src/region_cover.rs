@@ -40,13 +40,13 @@ pub(crate) fn lhs_target(lhs: &Expr) -> Option<(&str, bool)> {
 /// `hi < lo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Axis {
-    lo: i64,
-    hi: i64,
-    step: i64,
+    pub(crate) lo: i64,
+    pub(crate) hi: i64,
+    pub(crate) step: i64,
 }
 
 impl Axis {
-    const fn dense(lo: i64, hi: i64) -> Self {
+    pub(crate) const fn dense(lo: i64, hi: i64) -> Self {
         Self { lo, hi, step: 1 }
     }
 
@@ -72,7 +72,7 @@ impl Axis {
         })
     }
 
-    fn shifted(self, offset: i64) -> Option<Self> {
+    pub(crate) fn shifted(self, offset: i64) -> Option<Self> {
         Some(Self {
             lo: self.lo.checked_add(offset)?,
             hi: self.hi.checked_add(offset)?,
@@ -80,12 +80,12 @@ impl Axis {
         })
     }
 
-    const fn is_empty(self) -> bool {
+    pub(crate) const fn is_empty(self) -> bool {
         self.hi < self.lo
     }
 
     /// How many indices the axis holds, up to `upto`.
-    fn count(self, upto: i64) -> u128 {
+    pub(crate) fn count(self, upto: i64) -> u128 {
         let last = i128::from(self.hi.min(upto));
         let span = last - i128::from(self.lo);
         if span < 0 {
@@ -93,6 +93,22 @@ impl Axis {
         } else {
             (span / i128::from(self.step) + 1) as u128
         }
+    }
+
+    /// Its indices from `lo` to `hi`.
+    pub(crate) fn within(self, lo: i64, hi: i64) -> Self {
+        let up = |from: i64| match (from - self.lo).rem_euclid(self.step) {
+            0 => from,
+            past => from + self.step - past,
+        };
+        let lo = if lo > self.lo { up(lo) } else { self.lo };
+        let hi = self.hi.min(hi);
+        if hi < lo {
+            return Self::dense(lo, lo - 1);
+        }
+        let hi = hi - (hi - lo) % self.step;
+        let step = if hi == lo { 1 } else { self.step };
+        Self { lo, hi, step }
     }
 
     /// The axes' extents meet; when neither has a step, so do the axes.
@@ -189,7 +205,7 @@ fn element_box(node: &ExpressionNode) -> Region {
 
 /// A subscript `s`, `s + c`, `c + s` or `s - c` over a `faq` output index:
 /// the index and the offset.
-fn shifted_index(subscript: &Expr) -> Option<(&str, i64)> {
+pub(crate) fn shifted_index(subscript: &Expr) -> Option<(&str, i64)> {
     match subscript {
         Expr::Variable(s) => Some((s, 0)),
         Expr::Operator(op) if op.args.len() == 2 => match (op.op.as_str(), &op.args[..]) {
@@ -204,61 +220,100 @@ fn shifted_index(subscript: &Expr) -> Option<(&str, i64)> {
     }
 }
 
-/// The box a `faq` left-hand side writes: its `expr` is `index(u, …)` (or
-/// its `D`), each subscript an output index shifted by an integer literal,
-/// every output index used exactly once and ranging over `[start, stop]`,
-/// `[start, step, stop]`, or a declared `interval` index set without `of`.
-fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -> Region {
-    fn analyse(
-        node: &ExpressionNode,
-        interval_size: &dyn Fn(&str) -> Option<i64>,
-    ) -> Option<Vec<Axis>> {
-        if !node.args.is_empty() {
-            return None;
+/// The indices a `faq` left-hand side writes along one axis of its variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WrittenAxis {
+    pub(crate) axis: Axis,
+    /// The output index in the subscript and the offset added to it; `None` for
+    /// an integer literal.
+    pub(crate) symbol: Option<(String, i64)>,
+    /// The index written first, and the signed step to the next.
+    pub(crate) first: i64,
+    pub(crate) step: i64,
+}
+
+impl WrittenAxis {
+    pub(crate) fn literal(k: i64) -> Self {
+        Self {
+            axis: Axis::dense(k, k),
+            symbol: None,
+            first: k,
+            step: 1,
         }
-        let mut target = node.expr.as_deref()?;
-        while let Expr::Operator(op) = target
-            && op.op == "D"
-        {
-            target = op.args.first()?;
-        }
-        let Expr::Operator(index) = target else {
-            return None;
-        };
-        if index.op != "index" {
-            return None;
-        }
-        let (Expr::Variable(_), subscripts) = index.args.split_first()? else {
-            return None;
-        };
-        let outputs = node.output_idx.as_ref()?;
-        let ranges = node.ranges.as_ref()?;
-        let mut used: HashSet<&str> = HashSet::new();
-        let mut boxed = Vec::with_capacity(subscripts.len());
-        for subscript in subscripts {
-            let (s, c) = shifted_index(subscript)?;
-            if !outputs.iter().any(|o| o == s) || !used.insert(s) {
-                return None;
-            }
-            let axis = match *ranges.get(s)? {
-                RangeSpec::Interval([start, stop]) => Axis::stepped(start, 1, stop)?,
-                RangeSpec::Strided([start, step, stop]) => Axis::stepped(start, step, stop)?,
-                RangeSpec::IndexSetRef { ref from, of: None } => {
-                    Axis::dense(1, interval_size(from)?)
-                }
-                _ => return None,
-            };
-            boxed.push(axis.shifted(c)?);
-        }
-        (used.len() == outputs.len()).then_some(boxed)
     }
-    analyse(node, interval_size).map_or(Region::Unanalysable, Region::Box)
+}
+
+/// What a `faq` left-hand side writes along each axis: its `expr` is
+/// `index(u, …)` (or its `D`), each subscript an integer literal or an output
+/// index shifted by one, every output index used exactly once and ranging over
+/// `[start, stop]`, `[start, step, stop]`, or an index set without `of` whose
+/// size `set_size` knows.
+pub(crate) fn written_axes(
+    node: &ExpressionNode,
+    set_size: &dyn Fn(&str) -> Option<i64>,
+) -> Option<Vec<WrittenAxis>> {
+    if !node.args.is_empty() {
+        return None;
+    }
+    let mut target = node.expr.as_deref()?;
+    while let Expr::Operator(op) = target
+        && op.op == "D"
+    {
+        target = op.args.first()?;
+    }
+    let Expr::Operator(index) = target else {
+        return None;
+    };
+    if index.op != "index" {
+        return None;
+    }
+    let (Expr::Variable(_), subscripts) = index.args.split_first()? else {
+        return None;
+    };
+    let outputs = node.output_idx.as_ref()?;
+    let ranges = node.ranges.as_ref()?;
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut written = Vec::with_capacity(subscripts.len());
+    for subscript in subscripts {
+        if let Expr::Integer(k) = subscript {
+            written.push(WrittenAxis::literal(*k));
+            continue;
+        }
+        let (s, offset) = shifted_index(subscript)?;
+        if !outputs.iter().any(|o| o == s) || !used.insert(s) {
+            return None;
+        }
+        let (start, step, stop) = match *ranges.get(s)? {
+            RangeSpec::Interval([start, stop]) => (start, 1, stop),
+            RangeSpec::Strided([start, step, stop]) => (start, step, stop),
+            RangeSpec::IndexSetRef { ref from, of: None } => (1, 1, set_size(from)?),
+            _ => return None,
+        };
+        written.push(WrittenAxis {
+            axis: Axis::stepped(start, step, stop)?.shifted(offset)?,
+            symbol: Some((s.to_string(), offset)),
+            first: start.checked_add(offset)?,
+            step,
+        });
+    }
+    (used.len() == outputs.len()).then_some(written)
+}
+
+/// The box a `faq` left-hand side writes ([`written_axes`]) through subscripts
+/// that are all output indices.
+fn faq_box(node: &ExpressionNode, interval_size: &dyn Fn(&str) -> Option<i64>) -> Region {
+    let boxed = written_axes(node, interval_size).and_then(|axes| {
+        let axis = |a: WrittenAxis| a.symbol.map(|_| a.axis);
+        axes.into_iter().map(axis).collect()
+    });
+    boxed.map_or(Region::Unanalysable, Region::Box)
 }
 
 /// `lhs` with its loops written on it, or `None` when it has none to write. The
 /// subscripts of a bare-index definition `index(u, k…) ~ faq{k…}(…)` are bound by
 /// its right-hand side, read through references (esm-spec §6.3.1), so its left-hand
-/// side alone is `faq{k…}(index(u, k…))`. Any other form is already complete, unless a
+/// side alone is `faq{k…}(index(u, k…))`; a subscript may also be an integer
+/// literal. Any other form is already complete, unless a
 /// subscript reads a loop symbol, a name with no dot, that nothing binds this way.
 pub(crate) fn with_own_loops<'e>(
     lhs: &'e Expr,
@@ -277,14 +332,15 @@ pub(crate) fn with_own_loops<'e>(
         return None;
     };
     let outputs = faq.output_idx.as_ref()?;
+    let symbols = || (subscripts.iter()).filter(|s| !matches!(s, Expr::Integer(_)));
     if !crate::faq::is_faq_op(&faq.op)
         || !matches!(index.args[0], Expr::Variable(_))
-        || outputs.len() != subscripts.len()
+        || outputs.len() != symbols().count()
     {
         return None;
     }
     let declared = faq.ranges.as_ref()?;
-    let ranges = (outputs.iter().zip(subscripts))
+    let ranges = (outputs.iter().zip(symbols()))
         .map(|(s, subscript)| {
             let named = matches!(subscript, Expr::Variable(name) if name == s);
             named.then(|| Some((s.clone(), declared.get(s)?.clone())))?
@@ -527,6 +583,45 @@ pub(crate) enum CoverDefect {
     },
     /// The equation `equation` writes `element`, outside the index space.
     Outside { element: Vec<i64>, equation: usize },
+}
+
+impl CoverDefect {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Gap { .. } => "gap",
+            Self::Overlap { .. } => "overlap",
+            Self::Outside { .. } => "outside",
+        }
+    }
+
+    pub(crate) fn element(&self) -> &[i64] {
+        match self {
+            Self::Gap { element }
+            | Self::Overlap { element, .. }
+            | Self::Outside { element, .. } => element,
+        }
+    }
+
+    /// The refusal's text for the unknown `name`, whose equations write `regions`.
+    pub(crate) fn message(&self, name: &str, regions: &[Region]) -> String {
+        let element = element_label(name, self.element());
+        let what = match self {
+            Self::Gap { .. } => format!("no equation writes {element}"),
+            Self::Overlap { first, second, .. } => format!(
+                "{element} is written twice, by the regions {} and {}",
+                region_label(&regions[*first]),
+                region_label(&regions[*second])
+            ),
+            Self::Outside { equation, .. } => format!(
+                "the region {} writes {element}, outside its index space",
+                region_label(&regions[*equation])
+            ),
+        };
+        format!(
+            "the equations writing the arrayed unknown {name} do not cover it exactly once: \
+             {what} (esm-spec §4.9.4)"
+        )
+    }
 }
 
 /// Check that `regions` cover the index space exactly once. `declared` is
@@ -809,7 +904,7 @@ fn first_gap(mut boxes: Vec<&[Axis]>, space: &[Axis]) -> Vec<i64> {
 }
 
 /// `u[9]`, `u[2, 3]`, or `u` for an element of unknown rank.
-pub(crate) fn element_label(name: &str, element: &[i64]) -> String {
+fn element_label(name: &str, element: &[i64]) -> String {
     if element.is_empty() {
         return name.to_string();
     }
@@ -819,7 +914,7 @@ pub(crate) fn element_label(name: &str, element: &[i64]) -> String {
 
 /// A region as written in a message: `[2..9]`, `[1..3, 4..4]`,
 /// `[1..9 step 2]`, or `whole`.
-pub(crate) fn region_label(region: &Region) -> String {
+fn region_label(region: &Region) -> String {
     match region {
         Region::Whole => "whole".to_string(),
         Region::Box(b) => {

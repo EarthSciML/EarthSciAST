@@ -71,7 +71,9 @@
 //! * [`Instr::LoadForcing`] is `lookup_variable`'s forcing arm: the entry the
 //!   forcing buffer holds for the name, copied in row-major order (a 0-d entry
 //!   read as a scalar, rounded to the active precision), and the same
-//!   fail-closed fault when the buffer holds none.
+//!   fail-closed fault when the buffer holds none. For a read inside a
+//!   conditional branch the entry is loaded ahead of the branch and
+//!   [`Instr::CheckForcing`] raises the fault inside it.
 //! * [`Instr::Reshape`] is a row-major reinterpretation: the source's
 //!   elements, in row-major order, under the output slot's box.
 //! * [`Instr::Sweep`] is `sweep_recurrence`: its body runs once per cell of
@@ -391,7 +393,19 @@ pub(crate) enum Instr {
     /// the fault the interpreter's lookup raises and fills `out` with `NaN`;
     /// an entry whose shape is not the one the program was built against
     /// latches a fault naming both.
-    LoadForcing { forcing: u32, out: SlotId },
+    ///
+    /// A `quiet` load latches neither: it is made ahead of a conditional read,
+    /// which holds an [`Instr::CheckForcing`] of its own.
+    LoadForcing {
+        forcing: u32,
+        quiet: bool,
+        out: SlotId,
+    },
+    /// Latch the fault a [`Instr::LoadForcing`] of `forcings[forcing]` would
+    /// latch now, if any: what a read inside a conditional branch keeps in the
+    /// branch, where it runs only when the read does. The values come from a
+    /// `quiet` load ahead of it.
+    CheckForcing { forcing: u32 },
     /// Reduce `src` over `axes` with `op`'s kernel, from `init`:
     ///
     /// ```text
@@ -647,6 +661,7 @@ impl Instr {
             | Instr::Sweep { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. }
             | Instr::Fused { .. }
@@ -804,10 +819,13 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond),
             Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
+                    if let Some(s) = c.read {
+                        op(&Operand::Slot(s));
+                    }
                 }
             }
             Instr::Export { slot, .. } => f(*slot),
@@ -897,6 +915,9 @@ impl Instr {
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
                     c.operands().for_each(&mut op);
+                    if let Some(s) = c.read {
+                        op(&Operand::Slot(s));
+                    }
                 }
             }
             Instr::Fused { spec } => {
@@ -915,6 +936,7 @@ impl Instr {
             | Instr::ConstArray { .. }
             | Instr::LoadForcing { .. }
             | Instr::Fault { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. } => {}
         }
@@ -1036,7 +1058,7 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
             Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
                     let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
@@ -1049,6 +1071,9 @@ impl Instr {
                                 op(o, f);
                             }
                         }
+                    }
+                    if let Some(s) = &mut c.read {
+                        f(s);
                     }
                 }
             }
@@ -1172,7 +1197,7 @@ impl Instr {
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
             Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
-            Instr::Fault { .. } => {}
+            Instr::Fault { .. } | Instr::CheckForcing { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
                     let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
@@ -1185,6 +1210,9 @@ impl Instr {
                                 op(o, f);
                             }
                         }
+                    }
+                    if let Some(s) = &mut c.read {
+                        f(ReadRef::Raw(*s));
                     }
                 }
             }
@@ -1239,6 +1267,7 @@ impl Instr {
             Instr::Assemble { .. } => "Assemble",
             Instr::ConstArray { .. } => "ConstArray",
             Instr::LoadForcing { .. } => "LoadForcing",
+            Instr::CheckForcing { .. } => "CheckForcing",
             Instr::Count { .. } => "Count",
             Instr::Reduce { .. } => "Reduce",
             Instr::Scan { .. } => "Scan",
@@ -1284,8 +1313,10 @@ impl Instr {
             | Instr::SegReduce { .. }
             | Instr::Reshape { .. }
             | Instr::Fused { .. }
+            | Instr::LoadForcing { quiet: true, .. }
             | Instr::Call { .. } => Effect::Pure,
-            Instr::LoadForcing { .. }
+            Instr::LoadForcing { quiet: false, .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
@@ -1330,6 +1361,7 @@ impl Instr {
             | Instr::Reshape { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
+            | Instr::CheckForcing { .. }
             | Instr::ScalarRead { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. }
@@ -1357,6 +1389,7 @@ impl Instr {
             | Instr::Copy { .. }
             | Instr::ConstArray { .. }
             | Instr::LoadForcing { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::JmpIfZero { .. }
@@ -1412,6 +1445,7 @@ impl Instr {
             | Instr::Fused { .. } => true,
             // Latches a fault, which the calling thread orders.
             Instr::LoadForcing { .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
@@ -1434,7 +1468,8 @@ impl Instr {
     /// call table).
     pub(crate) fn can_fault(&self, calls: &[CallSpec], funcs_fault: &[bool]) -> bool {
         match self {
-            Instr::LoadForcing { .. }
+            Instr::LoadForcing { quiet: false, .. }
+            | Instr::CheckForcing { .. }
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
@@ -2626,6 +2661,10 @@ pub(crate) struct FaultCand {
     /// What leads the oracle to the read, outermost first.
     pub path: Vec<PathCond>,
     pub what: FaultWhat,
+    /// The slot an [`Instr::DataGather`] over the candidate's box wrote,
+    /// `NaN` wherever a subscript fell outside its source: a cell where it
+    /// holds a number does not fault, whatever its conditions.
+    pub read: Option<SlotId>,
 }
 
 /// A parent whose per-cell conditions control the entire nested evaluation.
@@ -2786,11 +2825,13 @@ impl FaultCand {
     /// visiting order that faults and that every condition on `path` admits.
     /// `cond(op, at)` reads a condition operand: with `at = (shape, cell)`,
     /// the element at the 0-based logical `cell` of a slot over the logical
-    /// box `shape` (see [`slab_flat`]); otherwise the scalar.
+    /// box `shape` (see [`slab_flat`]); otherwise the scalar. `missed(slot)`
+    /// says whether [`Self::read`] holds a `NaN` anywhere.
     fn first(
         &self,
         faults: &[String],
         cond: &mut impl FnMut(&Operand, Option<(&[usize], &[usize])>) -> f64,
+        missed: &mut impl FnMut(SlotId) -> bool,
     ) -> Option<(FaultOrderKey, String)> {
         // Scalars first, outermost first: an inner condition may sit in a
         // branch an outer scalar one skipped, and is read only past it.
@@ -2798,6 +2839,10 @@ impl FaultCand {
             if (cond(&pc.op, None) != 0.0) != pc.want {
                 return None;
             }
+        }
+        // A skipped scalar branch may never have written the gather slot.
+        if self.read.is_some_and(|s| !missed(s)) {
+            return None;
         }
         // A nested whole evaluation is the same at every reached cell of
         // its parent. Place its faults at the first cell that admits it.
@@ -2916,10 +2961,11 @@ impl FaultScanSpec {
         &self,
         faults: &[String],
         mut cond: impl FnMut(&Operand, Option<(&[usize], &[usize])>) -> f64,
+        mut missed: impl FnMut(SlotId) -> bool,
     ) -> Option<(FaultOrderKey, String)> {
         self.cands
             .iter()
-            .filter_map(|c| c.first(faults, &mut cond))
+            .filter_map(|c| c.first(faults, &mut cond, &mut missed))
             .min_by(|a, b| a.0.cmp(&b.0))
     }
 }
@@ -3438,22 +3484,27 @@ impl DataGatherSpec {
         let mut flat = 0usize;
         let mut inside = true;
         for d in 0..M {
-            let x = v[d];
-            // In range first (false for NaN), so the conversion is exact and
-            // needs no saturation; then a whole number.
-            let ok = x >= 1.0 && x <= ext[d] as f64;
-            let i = if ok {
-                // SAFETY: `x` is finite and inside `1 ..= ext[d]`.
-                unsafe { x.to_int_unchecked::<i64>() }
-            } else {
-                1
-            };
-            inside &= ok && i as f64 == x;
-            flat = flat
-                .wrapping_mul(ext[d])
-                .wrapping_add((i as usize).wrapping_sub(1));
+            let (ok, i) = Self::whole_offset(ext[d], v[d]);
+            inside &= ok;
+            flat = flat.wrapping_mul(ext[d]).wrapping_add(i);
         }
         inside.then_some(flat)
+    }
+
+    /// Whether subscript `x` is a whole number inside `1 ..= n`, and if so its
+    /// 0-based position (otherwise any number).
+    #[inline(always)]
+    pub(crate) fn whole_offset(n: usize, x: f64) -> (bool, usize) {
+        // In range first (false for NaN), so the conversion is exact and
+        // needs no saturation; then a whole number.
+        let ok = x >= 1.0 && x <= n as f64;
+        let i = if ok {
+            // SAFETY: `x` is finite and inside `1 ..= n`.
+            unsafe { x.to_int_unchecked::<i64>() }
+        } else {
+            1
+        };
+        (ok && i as f64 == x, (i as usize).wrapping_sub(1))
     }
 
     /// The message of a fault [`Self::at`] reports on LOGICAL axis `d`.
@@ -3933,6 +3984,8 @@ impl ProgramTables {
 
 /// The compiled tape program.
 pub(crate) struct TapeProgram {
+    /// Scalar parameters used to build join matches, retained for RHS validation.
+    pub baked_params: rustc_hash::FxHashMap<String, f64>,
     /// All instructions: CONST section, then SEGMENT, then CONTINUOUS.
     pub instrs: Vec<Instr>,
     /// Per instruction, the precision its kernels run at (esm-spec §11.3.1):
@@ -3968,6 +4021,9 @@ pub(crate) struct TapeProgram {
     pub provenance: Vec<u32>,
     /// Length of the positional parameter vector this program binds.
     pub params_len: usize,
+    /// Whether the program may read each entry of that vector. One lowered
+    /// and dropped by a later pass counts as read.
+    pub params_read: Vec<bool>,
     /// Step 4: fused elementwise groups (`Instr::Fused` indexes here).
     pub fused: Vec<FusedSpec>,
     /// Lane programs (`Instr::Lanes` indexes here).

@@ -230,6 +230,7 @@ function _geom_sweep_map!(
         arr::Array{Float64, N}, body, gates, filt,
         u::Vector{Float64}, ov = nothing
     ) where {N}
+    _count!(:geom_sweep_map)
     for I in CartesianIndices(arr)
         @inbounds for k in 1:N
             u[k] = Float64(I[k])

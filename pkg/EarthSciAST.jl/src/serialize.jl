@@ -280,8 +280,8 @@ Serialize ReactionSystem to JSON-compatible format.
 """
 function serialize_reaction_system(rs::ReactionSystem)::Dict{String, Any}
     result = Dict{String, Any}(
-        "species" => Dict(s.name => serialize_species(s) for s in rs.species),
-        "parameters" => Dict(p.name => serialize_parameter(p) for p in rs.parameters),
+        "species" => OrderedDict(s.name => serialize_species(s) for s in rs.species),
+        "parameters" => OrderedDict(p.name => serialize_parameter(p) for p in rs.parameters),
         "reactions" => [serialize_reaction(r) for r in rs.reactions]
     )
 
@@ -296,7 +296,7 @@ function serialize_reaction_system(rs::ReactionSystem)::Dict{String, Any}
     end
     # Hierarchy: `coerce_reaction_system` recurses, so this does too.
     if !isempty(rs.subsystems)
-        result["subsystems"] = Dict{String, Any}(
+        result["subsystems"] = OrderedDict{String, Any}(
             k => serialize_reaction_system(v) for (k, v) in rs.subsystems
         )
     end
@@ -417,11 +417,12 @@ function serialize_esm_file(file::EsmFile)::Dict{String, Any}
         "metadata" => serialize_metadata(file.metadata)
     )
 
+    # In document order: flattening orders the equations by it.
     if file.models !== nothing
-        result["models"] = Dict(k => serialize_model(v) for (k, v) in file.models)
+        result["models"] = OrderedDict(k => serialize_model(v) for (k, v) in file.models)
     end
     if file.reaction_systems !== nothing
-        result["reaction_systems"] = Dict(k => serialize_reaction_system(v) for (k, v) in file.reaction_systems)
+        result["reaction_systems"] = OrderedDict(k => serialize_reaction_system(v) for (k, v) in file.reaction_systems)
     end
     if file.data_sources !== nothing
         result["data_sources"] = Dict(k => serialize_data_source(v) for (k, v) in file.data_sources)
@@ -442,7 +443,7 @@ function serialize_esm_file(file::EsmFile)::Dict{String, Any}
     # Document-scoped index-set registry (RFC semiring-faq-unified-ir §5.2;
     # esm-spec v0.8.0) — serialized at the top level, a sibling of `models`.
     if !isempty(file.index_sets)
-        result["index_sets"] = Dict{String, Any}(
+        result["index_sets"] = OrderedDict{String, Any}(
             k => serialize_index_set(v) for (k, v) in file.index_sets
         )
     end
@@ -617,7 +618,7 @@ function _record_emit_expr(row, v)
     elseif kind === :record_vec
         :([$(Symbol(:serialize_, row.of))(x) for x in $v])
     elseif kind === :record_map
-        :(Dict{String, Any}(k => $(Symbol(:serialize_, row.of))(x) for (k, x) in $v))
+        :(OrderedDict{String, Any}(k => $(Symbol(:serialize_, row.of))(x) for (k, x) in $v))
     else
         v
     end
@@ -693,7 +694,7 @@ _emit_index_set_members(is::IndexSet) =
 # Model `subsystems`: emitted when non-empty; each entry dispatches on its
 # §4.7 union arm (`_serialize_subsystem`).
 _emit_model_subsystems(m::Model) = isempty(m.subsystems) ? nothing :
-    Dict{String, Any}(k => _serialize_subsystem(v) for (k, v) in m.subsystems)
+    OrderedDict{String, Any}(k => _serialize_subsystem(v) for (k, v) in m.subsystems)
 
 # Model `guesses`: number-or-Expression map.
 function _emit_model_guesses(m::Model)

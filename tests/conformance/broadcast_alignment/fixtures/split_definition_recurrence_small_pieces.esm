@@ -1,0 +1,411 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionRecurrenceSmallPieces",
+    "description": "Pieces of one cell, and pieces over interleaved steps, that read other cells of the array they define (esm-spec §6.3.1, §4.3.1.1). `single` has one equation per cell; the only element of a right-hand side is the cell written, whatever its index. `alternating` has a base case and two stepped ranges, each reading the cells the other writes.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SplitDefinitionRecurrenceSmallPieces": {
+      "variables": {
+        "single": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "alternating": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "single",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "single",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "index",
+                "args": [
+                  "single",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "single",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                3,
+                3
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                3,
+                {
+                  "op": "index",
+                  "args": [
+                    "single",
+                    {
+                      "op": "-",
+                      "args": [
+                        "i",
+                        1
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                3
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "single",
+                {
+                  "op": "+",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                }
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "single",
+                  "k"
+                ]
+              },
+              1
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                5,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "single",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                1
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2,
+                {
+                  "op": "index",
+                  "args": [
+                    "single",
+                    {
+                      "op": "+",
+                      "args": [
+                        "i",
+                        3
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "alternating",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                2,
+                4
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "alternating",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              {
+                "op": "index",
+                "args": [
+                  "alternating",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "alternating",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "alternating",
+                    {
+                      "op": "-",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "single[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "single[2]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "single[3]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "single[4]",
+              "time": 0,
+              "expected": 7
+            },
+            {
+              "variable": "single[5]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "alternating[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "alternating[2]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "alternating[3]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "alternating[4]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "alternating[5]",
+              "time": 0,
+              "expected": 7
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

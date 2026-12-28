@@ -254,6 +254,7 @@ mod portable;
 fn whole_columns_as_lanes() {
     portable::lanes::check_whole_columns();
     portable::lanes::check_lanes_of_many_columns();
+    portable::lanes::check_lanes_with_own_scalars();
 }
 
 #[wasm_bindgen_test]
@@ -264,6 +265,11 @@ fn referenced_array_projections() {
 #[wasm_bindgen_test]
 fn lane_forms_beyond_a_column() {
     portable::lanes::check_forms_beyond_a_column();
+}
+
+#[wasm_bindgen_test]
+fn guarded_table_reads() {
+    portable::check_guarded_table_reads();
 }
 
 /// One wasm test per scaling family, over its committed small fixtures.

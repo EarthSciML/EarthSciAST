@@ -30,6 +30,15 @@ Four forms name elements of an array without computing anything new:
 * a complete gather of a `makearray` outside its extent reads the zero ghost,
   0 (§4.3.3): `makearray_past_extent` reads position 3 above and position 0
   below a two-element array, singly and per cell.
+* a gather of a state or a computed array outside its extent reads 0 as well
+  (§4.3.3, CONFORMANCE_SPEC §5.5.5): `reads_outside_extent` reads before the start
+  and past the end, at subscripts known at build and at run time, along one axis
+  and two, in a conditional and in a sum. The same for a
+  field refreshed during the run is in `../provider_forcing`.
+* a gather of an expression that also reads a loop symbol (§4.3.1, §4.3.3) reads
+  an array that is different at each cell: `index_of_cell_value` pins that the
+  subscripts choose an element of the arrays in it, while each number stays the
+  reading cell's own.
 * a `faq` on an equation's left-hand side binds its loop over the whole equation
   (§4.3), so `faq{k}(w[k]) ~ 2*k` needs no `faq` on the right-hand side, and a
   declared `k` is shadowed there: `left_hand_loop_symbols` (definitions, one and
@@ -83,10 +92,9 @@ the reference is not expanded. Julia refused it until it learned to (an
 internal array observed the call reads as its argument); Rust and Python
 already passed it.
 
-A symbolic subscript through a `reshape` that reorders elements, or on the
-joined axis of a `concat`, needs integer division or a per-cell choice of
-operand, which has no gather form; Julia refuses both by name
-(`E_TREEWALK_SHAPE_OP`), and no fixture here asks for them.
+A symbolic subscript through a `reshape` that reorders elements needs integer
+division, which has no gather form; Julia refuses it by name
+(`E_TREEWALK_SHAPE_OP`), and no fixture here asks for it.
 
 ## Named exclusions
 

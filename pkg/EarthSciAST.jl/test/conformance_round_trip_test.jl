@@ -172,6 +172,19 @@ end
                 @test emitted_v["esm"] == String(fixture.saved_esm)
             end
 
+            # 2c. SAVED DOCUMENT: the whole of what a required rewrite saves.
+            if haskey(fixture, :saves_as)
+                want = _normalize(
+                    JSON3.read(
+                        read(joinpath(_TESTS_DIR, String(fixture.saves_as)), String),
+                        OrderedDict{String, Any}
+                    )
+                )
+                changed = _json_diff(want, emitted_v)
+                @test isempty(changed) ||
+                    error("$(id): save(load(F)) is not `saves_as`:\n  " * join(changed, "\n  "))
+            end
+
             # 3. IDEMPOTENCE (esm-spec §9.6.4 rule 5) — required alongside load preservation.
             second_json = to_json_compact(
                 EarthSciAST.load_document(

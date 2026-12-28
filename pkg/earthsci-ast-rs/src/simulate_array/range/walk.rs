@@ -334,8 +334,8 @@ pub(crate) struct RestrictedDef {
 enum Ctx<'e> {
     /// An ordinary operand, over the box.
     Plain,
-    /// The base of an `index` at these subscripts.
-    Indexed(&'e [Expr]),
+    /// The base of an `index` at these subscripts in their caller's frame.
+    Indexed(&'e [Expr], &'e Frame),
     /// A makearray region value, the region clipped from `ro` to `rc`, its
     /// axes along `sets`.
     Region {
@@ -392,6 +392,24 @@ impl<'a> Walker<'a> {
             None if self.frame.in_body => Leaf::Plain,
             None if self.vars.contains_key(v) => Leaf::Array(v.to_string()),
             None => Leaf::Plain,
+        }
+    }
+
+    /// The subscript `e` over `sc`, with each parameter bound to a binding read
+    /// at its use, as `k + 1` is in a call inside the loop `k`, spelled as that
+    /// binding: the loop symbols say which cells it reads.
+    fn subscript(&self, e: &Expr, frame: &Frame, sc: &Scope) -> Expr {
+        match e {
+            Expr::Variable(v) if !sc.syms.contains(v) && !sc.contracted.contains(v) => {
+                match frame.params.get(v) {
+                    Some(Bound::Inline(b, fr)) => self.subscript(b, fr, sc),
+                    _ => e.clone(),
+                }
+            }
+            Expr::Operator(node) => {
+                Expr::operator(node.map_children(&mut |c| self.subscript(c, frame, sc)))
+            }
+            _ => e.clone(),
         }
     }
 
@@ -511,12 +529,14 @@ impl<'a> Walker<'a> {
     fn image_box(
         &self,
         subs: &[Expr],
+        caller: &Frame,
         sc: &Scope,
         what: &str,
     ) -> WResult<(Vec<(i64, i64)>, Vec<Option<String>>)> {
         let mut bx = Vec::with_capacity(subs.len());
         let mut sets = Vec::with_capacity(subs.len());
         for s in subs {
+            let s = &self.subscript(s, caller, sc);
             if mentions_any(s, &sc.contracted) {
                 return self.refuse(format_args!("subscripts {what} with a reduction index"));
             }
@@ -571,11 +591,12 @@ impl<'a> Walker<'a> {
             }
         }
         if let Expr::Operator(inner) = base {
+            let caller = Rc::clone(&self.frame);
             if inner.op == APPLY_OP {
-                let r = self.reference(inner, Ctx::Indexed(subs), sc)?;
+                let r = self.reference(inner, Ctx::Indexed(subs, &caller), sc)?;
                 return Ok(rebuilt(r, new_subs));
             }
-            if let Some(b) = self.indexed_base(inner, subs, sc)? {
+            if let Some(b) = self.indexed_base(inner, subs, &caller, sc)? {
                 return Ok(rebuilt(b, new_subs));
             }
         }
@@ -601,6 +622,7 @@ impl<'a> Walker<'a> {
             let runs = match &info.axes[d] {
                 AxisSpec::Whole { .. } => vec![info.extent[d]],
                 AxisSpec::Cut { cell, set, .. } => {
+                    let s = &self.subscript(s, &self.frame, sc);
                     if mentions_any(s, &sc.contracted) {
                         return self.global(format_args!("contracts `{v}`"), set);
                     }
@@ -645,16 +667,17 @@ impl<'a> Walker<'a> {
         &mut self,
         inner: &Arc<ExpressionNode>,
         subs: &[Expr],
+        caller: &Frame,
         sc: &Scope,
     ) -> WResult<Option<Expr>> {
         if inner.op == "makearray" {
-            let (bx, sets) = self.image_box(subs, sc, "a makearray")?;
+            let (bx, sets) = self.image_box(subs, caller, sc, "a makearray")?;
             return self.makearray(inner, &bx, &sets, sc).map(Some);
         }
         if inner.op != "faq" || inner.output_idx.as_ref().is_none_or(|o| o.is_empty()) {
             return Ok(None);
         }
-        let (bx, sets) = self.image_box(subs, sc, "an array-valued faq")?;
+        let (bx, sets) = self.image_box(subs, caller, sc, "an array-valued faq")?;
         let out_idx = inner.output_idx.clone().unwrap_or_default();
         let Some(ranges) = faq_ranges(inner, &out_idx) else {
             return self.refuse("holds a faq whose output ranges do not resolve");
@@ -787,12 +810,12 @@ impl<'a> Walker<'a> {
     fn body_root(&mut self, e: &Expr, ctx: Ctx<'_>, sc: &Scope) -> WResult<Expr> {
         match ctx {
             Ctx::Plain => self.expr(e, sc),
-            Ctx::Indexed(subs) => {
+            Ctx::Indexed(subs, caller) => {
                 if let Expr::Operator(node) = e {
                     if node.op == APPLY_OP {
                         return self.reference(node, ctx, sc);
                     }
-                    if let Some(b) = self.indexed_base(node, subs, sc)? {
+                    if let Some(b) = self.indexed_base(node, subs, caller, sc)? {
                         return Ok(b);
                     }
                 }

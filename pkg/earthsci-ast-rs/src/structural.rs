@@ -14,7 +14,8 @@
 use crate::EsmFile;
 use crate::binders::{Binders, collect_bare_symbols};
 use crate::causal_self_read::{
-    AxisDefect, SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance,
+    AxisDefect, CellAxis, SelfReadDefect, SelfReads, cell_axes, classify_self_reads,
+    data_lag_guidance,
 };
 use crate::json_visit::pointer_token;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
@@ -2965,14 +2966,6 @@ fn validate_aggregate_constraints(
     // A join key may name a DATA COLUMN, whose range symbol comes from its
     // declared 1-D shape — so the side checks below need the model's shapes.
     let var_shapes = crate::join::declared_var_shapes(model);
-    // Array-shaped unknowns: the only variables a causal self-reference can
-    // define (esm-spec §4.3.1.1).
-    let array_shaped: HashSet<&str> = model
-        .variables
-        .iter()
-        .filter(|(_, v)| v.shape.as_ref().is_some_and(|s| !s.is_empty()))
-        .map(|(n, _)| n.as_str())
-        .collect();
     // esm-spec §4.3.1.2: each member of a recurrence group is checked with its
     // peers' `index` reads counted as causal reads, and the members' frames
     // are compared once every member has one.
@@ -3045,15 +3038,13 @@ fn validate_aggregate_constraints(
                 }
             }
         }
-        if let Some((var, _)) = recurrence_lhs_target(&equation.lhs)
-            && array_shaped.contains(var)
-        {
+        if let Some((var, _)) = recurrence_lhs_target(&equation.lhs) {
             let group = groups.iter().find(|g| g.contains(var));
             if let Some(frame) = check_recurrence_equation(
                 equation,
                 &format!("{model_path}/equations/{eq_idx}/rhs"),
                 esm_file,
-                &array_shaped,
+                &var_shapes,
                 group,
                 &recurrence_ops,
                 &named,
@@ -3199,16 +3190,15 @@ fn check_recurrence_equation(
     equation: &crate::types::Equation,
     field_path: &str,
     esm_file: &EsmFile,
-    array_shaped: &HashSet<&str>,
+    shapes: &HashMap<String, Vec<String>>,
     group: Option<&std::collections::BTreeSet<String>>,
     ops: &crate::operator_refs::Instances,
     named: &dyn Fn(&str) -> String,
     errors: &mut Vec<StructuralError>,
 ) -> Option<RecurrenceFrame> {
     let (var, lhs_idx) = recurrence_lhs_target(&equation.lhs)?;
-    if !array_shaped.contains(var) {
-        return None;
-    }
+    // Only an array-shaped unknown can be defined by a causal self-reference.
+    let shape = shapes.get(var).filter(|s| !s.is_empty())?;
     // The names whose `index` reads are causal reads here: the variable
     // itself, plus — for a member of a §4.3.1.2 recurrence group — every peer.
     let mut vars: Vec<&str> = vec![var];
@@ -3318,10 +3308,20 @@ fn check_recurrence_equation(
         _ => HashMap::new(),
     };
 
-    let fold = match classify_self_reads(&reads, var, idx_names, &frame_env, None) {
+    let set_size = |set: &str| {
+        let extent = esm_file.index_sets.as_ref()?.get(set)?;
+        i64::try_from(crate::initialization::index_set_size(extent)?).ok()
+    };
+    let written = cell_axes(&equation.lhs, &rhs, shape, &set_size);
+    // An indexed left-hand side over known ranges may write some of the array's
+    // cells (esm-spec §6.3.1): the recurrence axis is the array's, and the range
+    // only says which cells.
+    let is_piece = written.is_some();
+    let axes = written.unwrap_or_else(|| idx_names.iter().map(|n| CellAxis::own(n)).collect());
+    let fold = match classify_self_reads(&reads, var, &axes, &frame_env, None) {
         Ok(fold) => fold,
         Err(defect) => {
-            let (message, axis) = recurrence_defect_message(var, idx_names, defect, named);
+            let (message, axis) = recurrence_defect_message(var, &axes, defect, named);
             push(
                 errors,
                 StructuralErrorCode::RecurrenceNotWellfounded,
@@ -3357,7 +3357,7 @@ fn check_recurrence_equation(
             ),
         ))
     } else {
-        fold.axis.and_then(|d| {
+        fold.axis.filter(|_| !is_piece).and_then(|d| {
             let n = &idx_names[d];
             let defect = recurrence_axis_defect(declared(n)?, esm_file)?;
             Some((n, defect.message(&shown, n)))
@@ -3399,12 +3399,12 @@ fn check_recurrence_equation(
 /// and the recurrence axis it names, if any.
 fn recurrence_defect_message<'a>(
     var: &str,
-    idx_names: &'a [String],
+    axes: &'a [CellAxis],
     defect: SelfReadDefect,
     named: &dyn Fn(&str) -> String,
 ) -> (String, Option<&'a str>) {
     let shown = named(var);
-    let sym = |d: usize| idx_names[d].as_str();
+    let sym = |d: usize| axes[d].symbol.as_deref().unwrap_or("1");
     match defect {
         SelfReadDefect::Arity { supplied, axes } => (
             format!(

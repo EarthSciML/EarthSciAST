@@ -11,6 +11,7 @@ use crate::portable;
 fn whole_columns_as_lanes() {
     portable::lanes::check_whole_columns();
     portable::lanes::check_lanes_of_many_columns();
+    portable::lanes::check_lanes_with_own_scalars();
 }
 
 #[test]
@@ -81,4 +82,9 @@ fn tuple_list_contractions_and_element_types() {
     for (id, text) in portable::TUPLE_LIST_AND_PRECISION_DOCS {
         portable::check_native_rhs_doc(id, text);
     }
+}
+
+#[test]
+fn guarded_table_reads() {
+    portable::check_guarded_table_reads();
 }

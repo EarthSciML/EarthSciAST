@@ -115,22 +115,22 @@ _model_has_setup_join_reduction(equations) =
 
 # An ungated array `faq` whose body holds a nested reduction over build
 # constants (a `rank_of_set` lookup's count, an `argmin` template's min and
-# index search, any reduction the observed's cells cannot change) is, over
-# inputs that read no state, no time and no scalar parameter, a build-once
-# table: the setup sweep fills it once and its readers gather it (an indicator sum in it is a
-# binary search, `_geo_count_node`). Every range of it and of its nested
-# reductions must be one the sweep loops over: a dense `[1, n]` range or an
-# interval or derived index set (`_setup_range_ok`; without the registry, any
-# index set). Under a plan without the
-# construction-time compiled forms (the interpreter) it stays an observed.
-function _is_setup_const_reduction(e, index_sets, scalar_params)
+# index search, any reduction the observed's cells cannot change) is a
+# build-once table when it reads no state, no time and no scalar parameter,
+# directly or through other observeds (the callers' part: `_dynamic_names`,
+# `_parameter_readers`): the setup sweep fills it once and its readers gather it
+# (an indicator sum in it is a binary search, `_geo_count_node`). Every range of
+# it and of its nested reductions must be one the sweep loops over: a dense
+# `[1, n]` range or an interval or derived index set (`_setup_range_ok`; without
+# the registry, any index set). Under a plan without the construction-time
+# compiled forms (the interpreter) it stays an observed.
+function _is_setup_const_reduction(e, index_sets)
     (e isa OpExpr && _is_faq_op(e.op) && e.expr_body isa OpExpr) || return false
     (e.join === nothing && e.join_gates === nothing) || return false
     (e.output_idx !== nothing && !isempty(e.output_idx)) || return false
     _setup_compile_once_enabled() || return false
     _body_needs_general_eval(e) && return false
     _faq_nesting(e.expr_body::OpExpr, IdDict{OpExpr, Int}()) >= 1 || return false
-    _anyof(n -> n in scalar_params, _referenced_var_names(e)) && return false
     return _setup_ranges_ok(e, index_sets, IdDict{OpExpr, Nothing}())
 end
 function _setup_ranges_ok(e::OpExpr, index_sets, seen::IdDict{OpExpr, Nothing})
@@ -159,14 +159,13 @@ function _setup_range_ok(r, index_sets)
 end
 
 function _model_has_setup_const_reduction(
-        model::Model, g::_DefGraph, index_sets, state_var_names::Set{String}
+        g::_DefGraph, index_sets, state_var_names::Set{String}
     )
-    sp = Set{String}(
-        n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)
-    )
-    dynamic = _dynamic_names(g, state_var_names)
+    # Inspection also publishes parameter-dependent tables. Only the runtime
+    # closure in _geometry_setup_vars excludes scalar parameter readers.
+    moving = _dynamic_names(g, state_var_names)
     return _anyof(
-        n -> !(n in dynamic) && _is_setup_const_reduction(g.defs[n], index_sets, sp),
+        n -> !(n in moving) && _is_setup_const_reduction(g.defs[n], index_sets),
         collect(keys(g.defs))
     )
 end
@@ -176,25 +175,50 @@ end
 # definition whose `faq` binds a loop index named `t` does not read time, so the
 # direct readers of `t` are found with `free_variables` (which subtracts binders)
 # and seeded themselves, rather than seeding `"t"` into the graph, whose reads
-# count bound loop symbols.
+# count bound loop symbols. In a lane build, so do the parameters each lane has
+# its own value of (`_range_lane_parameters`).
 function _dynamic_names(g::_DefGraph, state_var_names::Set{String})
-    time_readers = Set{String}(n for (n, rhs) in g.defs if "t" in free_variables(rhs))
+    own = _range_lane_parameters(_range_spec_now())
+    moves(free) = "t" in free || _anyof(in(free), own)
+    time_readers = Set{String}(n for (n, rhs) in g.defs if moves(free_variables(rhs)))
     return union!(_readers_of(g, union(state_var_names, time_readers)), time_readers)
 end
+
+# The defined names that read a scalar parameter, directly or through other
+# definitions. A call may bring another value of it than the build had (`p` of
+# `rhs!`, a `remake`), so none of them is filled at setup. A reduction gated by
+# a `join` is the exception: no right-hand-side tier takes one, so it is filled
+# at setup with the build's value of every parameter it reads. It and what reads
+# a parameter through it alone are not among the names; the build records the
+# parameter as read at the build (`_record_param_read`), and `rhs!` refuses
+# another value of it (`_check_parameters`).
+function _parameter_readers(g::_DefGraph, model::Model)
+    out = Set{String}()
+    stack = String[n for (n, v) in model.variables if v.type == ParameterVariable && !_is_array_shape(v.shape)]
+    while !isempty(stack)
+        for n in get(g.readers, pop!(stack), String[])
+            (n in out || _is_gated_faq(g.defs[n])) && continue
+            push!(out, n)
+            push!(stack, n)
+        end
+    end
+    return out
+end
+_is_gated_faq(e) = e isa OpExpr && _is_faq_op(e.op) && (e.join !== nothing || e.join_gates !== nothing)
 
 # Build-once ARRAY observeds to materialize at setup: the gated / nested
 # reductions (`_is_setup_join_reduction`, `_is_setup_const_reduction`) over
 # inputs that read no state, plus the closure of array observeds that depend on
-# them WITHOUT touching a state variable. Returns the set, the name → RHS map and
-# the live-tainted names.
+# them WITHOUT touching a state variable. Returns the set, the name → RHS map,
+# the live-tainted names, and the names that a scalar parameter alone keeps out
+# of the set (`_parameter_readers`), with what filling them would need: the
+# right-hand side computes these, and the build publishes their values at its
+# own parameters (`BuildInspection.setup_arrays`).
 function _geometry_setup_vars(
         model::Model, g::_DefGraph, state_var_names::Set{String},
         live_params::Set{String}; index_sets = nothing
     )
-    scalar_params = Set{String}(
-        n for (n, v) in model.variables
-            if v.type == ParameterVariable && !_is_array_shape(v.shape)
-    )
+    parametric = _parameter_readers(g, model)
     defs = g.defs
     refs_of(n) = g.reads[n]
     observed_here = Set{String}(observed_unknowns(model))
@@ -259,26 +283,40 @@ function _geometry_setup_vars(
         end
         changed
     end
+    excluded = union(tainted, dynamic, blocked)
+    closure(following) = _setup_closure(g, mvars, is_arr_obs, excluded, following, index_sets)
+    setup = closure(parametric)
+    unmoved = isempty(parametric) ? setup : closure(Set{String}())
+    return setup, copy(defs), tainted, setdiff(unmoved, setup)
+end
+
+# The setup seeds among the array observeds outside `excluded`, with their
+# dependents (forward) and the array observeds they read (backward). A name in
+# `following` is neither a seed nor a dependent; it is filled where a seed or a
+# dependent reads it.
+function _setup_closure(
+        g::_DefGraph, mvars::Set{String}, is_arr_obs, excluded::Set{String},
+        following::Set{String}, index_sets
+    )
+    defs = g.defs
+    refs_of(n) = g.reads[n]
     setup = Set{String}()
     for (n, _) in defs
-        (
-            is_arr_obs(n) && !(n in tainted) && !(n in dynamic) && !(n in blocked)
-        ) || continue
+        (is_arr_obs(n) && !(n in excluded) && !(n in following)) || continue
         # A recurrence (esm-spec §4.3.1.1) reads its own earlier cells, so it is
         # materialized by its ordered sweep, never by a setup-time evaluation.
         n in refs_of(n) && continue
-        # The pure-AST overlap area, or a rank table, over inputs that read no state.
-        (
-            _is_setup_join_reduction(defs[n]) ||
-                _is_setup_const_reduction(defs[n], index_sets, scalar_params)
-        ) && push!(setup, n)
+        # The pure-AST overlap area, or a rank table, over inputs that move with
+        # no state, no time and no scalar parameter.
+        (_is_setup_join_reduction(defs[n]) || _is_setup_const_reduction(defs[n], index_sets)) &&
+            push!(setup, n)
     end
     _saturate!() do   # SETUP-FORWARD pass: state-free dependents of setup vars
         changed = false
         for (n, rhs) in defs
             (
-                is_arr_obs(n) && !(n in setup) && !(n in tainted) &&
-                    !(n in dynamic) && !(n in blocked) && !(n in refs_of(n))
+                is_arr_obs(n) && !(n in setup) && !(n in excluded) && !(n in following) &&
+                    !(n in refs_of(n))
             ) || continue
             if _anyof(f -> f in setup, intersect(refs_of(n), mvars))
                 push!(setup, n); changed = true
@@ -305,8 +343,7 @@ function _geometry_setup_vars(
         for n in collect(setup)
             for r in intersect(refs_of(n), mvars)
                 (
-                    is_arr_obs(r) && !(r in setup) &&
-                        !(r in tainted) && !(r in dynamic) && !(r in blocked) && haskey(defs, r) &&
+                    is_arr_obs(r) && !(r in setup) && !(r in excluded) && haskey(defs, r) &&
                         !(r in refs_of(r)) &&
                         !_is_const_op(defs[r]) && !(defs[r] isa VarExpr)
                 ) || continue
@@ -315,7 +352,7 @@ function _geometry_setup_vars(
         end
         changed
     end
-    return setup, copy(defs), tainted
+    return setup
 end
 
 # Whether `e` reads an `index` whose array operand the setup compiler cannot

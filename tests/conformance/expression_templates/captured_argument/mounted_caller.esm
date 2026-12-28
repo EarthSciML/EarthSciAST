@@ -1,0 +1,41 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "mounted_caller",
+    "description": "Passes its own `k` to `f`, and leaves `f` to the component that mounts it (mounted_component.esm)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "L": {
+      "variables": {
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "A scalar with the name of a loop"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "f",
+            "args": [
+              "k"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

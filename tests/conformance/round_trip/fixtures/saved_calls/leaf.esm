@@ -1,0 +1,33 @@
+{
+  "esm": "2.7.0",
+  "metadata": {"name": "leaf"},
+  "models": {
+    "L": {
+      "variables": {"x": {"type": "unknown", "default": 1.0}, "k": {"type": "parameter", "default": 2.0}},
+      "operators": {
+        "half": {"defines": "half", "params": ["a"], "body": {"op": "*", "args": [0.5, "a"]}},
+        "quarter": {
+          "defines": "quarter",
+          "params": ["a"],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {"a": {"op": "apply_operator", "args": [], "name": "half", "bindings": {"a": "a"}}}
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "quarter",
+            "bindings": {"a": {"op": "+", "args": ["x", "k"]}}
+          }
+        }
+      ]
+    }
+  }
+}

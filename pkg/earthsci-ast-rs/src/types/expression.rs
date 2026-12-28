@@ -662,6 +662,16 @@ impl RangeSpec {
         }
     }
 
+    /// The first index the range takes and the step to the next, where it says.
+    pub(crate) fn first_and_step(&self) -> Option<(i64, i64)> {
+        match self {
+            RangeSpec::Interval([lo, _]) => Some((*lo, 1)),
+            RangeSpec::Strided([first, step, _]) => Some((*first, *step)),
+            RangeSpec::IndexSetRef { of: None, .. } => Some((1, 1)),
+            _ => None,
+        }
+    }
+
     /// The `(offsets-factor-name, parent-index-names)` pair if this is a
     /// resolved ragged range; `None` otherwise. The evaluator uses this to
     /// compute the dynamic per-output-tuple upper bound `offsets[of…]`.
@@ -1037,9 +1047,9 @@ pub struct ExpressionNode {
     /// argument of a call that flattening wrote out as its expansion
     /// ([`Self::template_origin`]). The elementwise lift reads an array a call
     /// was given and one its definition computes differently, and the expansion
-    /// alone does not tell them apart.
+    /// alone does not tell them apart. Only presence matters now.
     #[serde(skip)]
-    pub template_argument: bool,
+    pub template_argument: Option<usize>,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

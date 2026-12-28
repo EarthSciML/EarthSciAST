@@ -18,21 +18,23 @@ const _NsMemos = Dict{Set{String}, _NsMemo}
 What namespacing a component's references needs of its `operators` block (raw
 JSON): `block` itself; `added`, the parameters closing each body added
 (`_tpl_explicit_free`); `captures`, per definition the loop symbols its body
-binds ([`template_captures`](@ref)); and two memos, `structural` of
-`_template_structural!` and `marked` of `_marked_argument!`.
+binds ([`template_captures`](@ref)); `structural`, a memo of
+`_template_structural!`, `as_written`, one of it without the names a `join`
+spells; and `marked`, a memo of `_marked_argument!`.
 """
 struct _ComponentTemplates
     block::Any
     added::Dict{String, Vector{String}}
     captures::Dict{String, Set{String}}
     structural::Dict{String, Set{String}}
+    as_written::Dict{String, Set{String}}
     marked::IdDict{OpExpr, OpExpr}
 end
 _ComponentTemplates(block, added) = _ComponentTemplates(
     block, something(added, Dict{String, Vector{String}}()), template_captures(block),
-    Dict{String, Set{String}}(), IdDict{OpExpr, OpExpr}()
+    Dict{String, Set{String}}(), Dict{String, Set{String}}(), IdDict{OpExpr, OpExpr}()
 )
-const _NO_REFS = _ComponentTemplates(nothing, Dict(), Dict(), Dict(), IdDict())
+const _NO_REFS = _ComponentTemplates(nothing, Dict(), Dict(), Dict(), Dict(), IdDict())
 
 """
     namespace_expr(expr, prefix, local_names; subsystem_names) -> ASTExpr
@@ -262,18 +264,24 @@ The root of the expansion of `e`, when `e` is a reference that no one spelling o
 a name it binds could stand for (esm-spec §9.6.4 rule 2); else `e` itself. The
 body may read that name both as its own loop symbol and as the site's variable
 (esm-spec §4.3, "Shadowing"), or in a field that stays as written (an
-`integral`'s `var`, a `ranges` `from`).
+`integral`'s `var`, a `ranges` `from`). A name a `join` spells takes the prefix
+of a local as an operand does (`_namespace_join`), so one spelling serves both
+and the reference stays.
 """
 function _apart_from_reference(e::OpExpr, local_names::Set{String}, shadowed::Set{String}, refs::_ComponentTemplates)
     (e.op == APPLY_EXPRESSION_TEMPLATE_OP && e.name !== nothing) || return e
     decl = refs.block === nothing ? nothing : _raw_get(refs.block, e.name)
     decl === nothing && return e
     renamed(n) = n in local_names && !(n in shadowed)
-    structural = _template_structural!(refs.structural, refs.block, String(e.name), decl)
-    in_field = any(something(e.bindings, Dict{String, ASTExpr}())) do (p, v)
-        v isa VarExpr && p in structural && renamed(v.name)
-    end
     captured = filter(renamed, get(refs.captures, e.name, _NO_SHADOW))
+    structural = _template_structural!(
+        refs.structural, refs.block, String(e.name), decl; as_written = refs.as_written
+    )
+    as_written = refs.as_written[String(e.name)]
+    in_field = any(something(e.bindings, Dict{String, ASTExpr}())) do (p, v)
+        v isa VarExpr && renamed(v.name) &&
+            p in (v.name in captured ? structural : as_written)
+    end
     in_part = !isempty(captured) &&
         !isdisjoint(captured, free_variables(_expand_expr_refs(e, refs.block)))
     in_field || in_part || return e

@@ -483,6 +483,12 @@ mutable struct _RhsShared
     const slots::Vector{ForcingSlot}
     const default::ForcingSet
     const factory::_WsFactory
+    # The parameters whose value the build put into the program: slot => value.
+    const fixed::Vector{Pair{Int, Float64}}
+end
+
+function _fixed_slots(params::Vector{ParamSlot}, fixed::Dict{String, Float64})
+    return Pair{Int, Float64}[k => fixed[s.name] for (k, s) in enumerate(params) if haskey(fixed, s.name)]
 end
 
 function _ws_refuse(what)
@@ -836,16 +842,30 @@ end
 )
 
 function _check_parameters(shared::_RhsShared, p, call::AbstractString)
-    p isa AbstractVector || return nothing
+    p isa Union{AbstractVector, NamedTuple} || return nothing
     n = length(shared.params)
-    length(p) == n || throw(
+    p isa AbstractVector && length(p) != n && throw(
         DimensionMismatch(
             "$call: `p` has $(length(p)) elements; the program has $n parameters" *
                 (n == 0 ? "" : " ($(join((s.name for s in shared.params), ", ")))")
         )
     )
+    # A parameter that decided something of the program at its build (an index
+    # set, a join's rows, an array filled at setup) has no other value there.
+    @inbounds for (k, built) in shared.fixed
+        v = _parameter_value(p isa NamedTuple ? p[Symbol(shared.params[k].name)] : p[k])
+        isequal(v, built) || v == built || _refuse_fixed(shared.params[k].name, v, built, call)
+    end
     return nothing
 end
+_parameter_value(x) = x isa Float64 ? x : Float64(x)
+@noinline _refuse_fixed(name, v, built, call) = throw(
+    ArgumentError(
+        "$call: `p` gives '$name' the value $v, but this program was built with $built and the " *
+            "build read it (it decides an index set, the rows of a join or an array filled at " *
+            "setup); build the problem again with that value, `esm_problem(…; p = Dict(\"$name\" => $v))`"
+    )
+)
 
 # Load `fs` into the workspace when it is not the set the workspace holds: the
 # one copy per (workspace, set), never one per call.
@@ -951,6 +971,7 @@ struct RhsProgram{F}
     compiler::Symbol
     writes::Vector{String}          # W, flat-layout order
     aux_names::Vector{String}       # R \ W, flat-layout order
+    reads::Set{String}              # the states its equations read (`_program_reads`)
     flat::FlattenedSystem           # the selected flattened system
     front::Any                      # (file, model_name, BuildOptions) the front door produced
     f!::F
@@ -966,10 +987,10 @@ struct RhsProgram{F}
 
     # Compiled once, not once per type of `f!`.
     Base.@nospecializeinfer RhsProgram(
-        seed, compiler, writes, aux_names, flat, front, @nospecialize(f!), internal,
+        seed, compiler, writes, aux_names, reads, flat, front, @nospecialize(f!), internal,
         shapes, layout, maps, shared, memo, passes
     ) = new{typeof(f!)}(
-        seed, compiler, writes, aux_names, flat, front, f!, internal, shapes, layout,
+        seed, compiler, writes, aux_names, reads, flat, front, f!, internal, shapes, layout,
         maps, shared, memo, passes
     )
 end
@@ -1113,7 +1134,9 @@ function _program_shared(seed::_ProgramSeed, p, pa, f!, n::Int, cap::_WsCapture)
         slots, Vector{Float64}[vec(copy(a)) for a in bufs],
         _next_set_epoch()
     )
-    return _RhsShared(params, slots, default, _ws_factory(f!, n, cap, slots, bufs))
+    return _RhsShared(
+        params, slots, default, _ws_factory(f!, n, cap, slots, bufs), _fixed_slots(params, cap.fixed)
+    )
 end
 
 # A derived program's: its parent's signatures and default set, and a factory
@@ -1129,7 +1152,8 @@ _derived_shared(
     _ws_factory(
         f!, n, cap, parent.slots, _slot_buffers(parent.slots, pa),
         lane_bufs, geo_bufs, lepoch
-    )
+    ),
+    union(parent.fixed, _fixed_slots(parent.params, cap.fixed))
 )
 
 # Re-lower a program's recorded front-door product under `spec`, under the
@@ -1320,7 +1344,7 @@ function _whole_program_built(
     layout = TileLayout(ublocks, ablocks, nu, na)
     maps = _copy_maps(layout, internal, (n, d, x) -> x; whole_domain = true)
     prog = RhsProgram(
-        seed, seed.compiler, unames, anames, flat, front, f!,
+        seed, seed.compiler, unames, anames, _program_reads(flat), flat, front, f!,
         internal, shapes, layout, maps,
         parent === nothing ?
             _program_shared(seed, p, pa, f!, length(internal), cap) :
@@ -1410,9 +1434,9 @@ function _current_program(b::_ProblemBuild, live::AbstractDict)
                 for (k, s) in enumerate(sh.slots)
         ]
         cur = RhsProgram(
-            prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.flat,
+            prog.seed, prog.compiler, prog.writes, prog.aux_names, prog.reads, prog.flat,
             prog.front, prog.f!, prog.internal, prog.shapes, prog.layout, prog.maps,
-            _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory),
+            _RhsShared(sh.params, sh.slots, ForcingSet(sh.slots, bufs, _next_set_epoch()), sh.factory, sh.fixed),
             prog.memo, prog.passes
         )
         b.program[] = cur
@@ -1492,6 +1516,30 @@ parameters(x::Union{RhsProgram, TileProgram}) = x.shared.params
 The length of `u` (API_SPEC §5.8, "States and parameters").
 """
 n_states(x::Union{RhsProgram, TileProgram}) = x.layout.n_u
+
+"""
+    state_reads(prog::RhsProgram) -> Union{Nothing, Vector{UnitRange{Int}}}
+
+The ranges of `u` the program reads, ascending, or `nothing` when it may read
+all of it (a program of the interpreter) (API_SPEC §5.8, "States and
+parameters"). They are whole blocks of [`state_layout`](@ref), found when the
+program is built. The values of `u` outside them change nothing that
+[`rhs!`](@ref) writes, so a caller may leave them stale.
+"""
+function state_reads(prog::RhsProgram)
+    prog.compiler === :native || return nothing
+    out = UnitRange{Int}[]
+    for b in state_layout(prog)
+        r = b.offset:(b.offset + prod(b.shape; init = 1) - 1)
+        (isempty(r) || !(b.name in prog.reads)) && continue
+        if !isempty(out) && last(out[end]) + 1 == first(r)
+            out[end] = first(out[end]):last(r)
+        else
+            push!(out, r)
+        end
+    end
+    return out
+end
 
 """
     state_layout(prog) -> Vector{StateBlock}

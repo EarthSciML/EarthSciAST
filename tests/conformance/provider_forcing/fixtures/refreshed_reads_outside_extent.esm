@@ -1,0 +1,129 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "refreshed_reads_outside_extent",
+    "description": "Reads outside the extent of a field that a provider refreshes during the run: D(w[i]) = E[i - 2] + 8 E[i - 1 - w[i]] over i = 1 to 7, with E of extent 3 and w = 1, so that both terms read E at -1 to 5, the second at a subscript known only at run time.",
+    "authors": [
+      "EarthSciAST test suite"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "z": {
+      "kind": "interval",
+      "size": 7
+    }
+  },
+  "data_sources": {
+    "met": {
+      "kind": "grid",
+      "source": {
+        "url_template": "file:///data/met/fields.nc"
+      }
+    }
+  },
+  "models": {
+    "Fed": {
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "z"
+          ],
+          "default": 1.0
+        },
+        "E": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": 0.5,
+          "update": {
+            "kind": "data",
+            "source": "met",
+            "from": {
+              "file_variable": "E"
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "z"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "E",
+                    {
+                      "op": "-",
+                      "args": [
+                        "i",
+                        2
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    8.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "E",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "-",
+                              "args": [
+                                "i",
+                                1
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "w",
+                                "i"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

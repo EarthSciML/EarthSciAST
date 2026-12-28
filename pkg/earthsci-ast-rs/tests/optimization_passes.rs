@@ -188,6 +188,15 @@ fn switches_name_passes_and_nothing_else() {
     );
     assert_eq!(PassSwitches::parse(&s.to_string()).unwrap(), s);
     for text in [
+        "read_axes.min_saved=256",
+        "fuse=off,read_axes.min_saved=256",
+    ] {
+        let s = PassSwitches::parse(text).unwrap();
+        assert_eq!(s.read_axes_min_saved(), 256);
+        assert_eq!(s.to_string(), text);
+    }
+    assert!(PassSwitches::parse("read_axes.min_saved=few").is_err());
+    for text in [
         "state_layout.min_row=64",
         "fuse=off,state_layout.min_row=64",
     ] {
@@ -196,6 +205,15 @@ fn switches_name_passes_and_nothing_else() {
         assert_eq!(s.to_string(), text);
     }
     assert!(PassSwitches::parse("state_layout.min_row=few").is_err());
+    for text in [
+        "read_axes.min_saved=256,state_layout.min_row=64",
+        "fuse=off,read_axes.min_saved=256,state_layout.min_row=64",
+    ] {
+        let s = PassSwitches::parse(text).unwrap();
+        assert_eq!(s.read_axes_min_saved(), 256);
+        assert_eq!(s.state_layout_min_row(), 64);
+        assert_eq!(s.to_string(), text);
+    }
     assert_eq!(PassSwitches::default(), PassSwitches::new());
 }
 

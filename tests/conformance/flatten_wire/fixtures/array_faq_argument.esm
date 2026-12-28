@@ -18,6 +18,92 @@
     }
   },
   "models": {
+    "Fed": {
+      "operators": {
+        "half": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "p"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "p": {
+          "type": "parameter",
+          "default": 1.0
+        },
+        "y": {
+          "type": "unknown"
+        },
+        "z": {
+          "type": "unknown",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "half",
+            "bindings": {
+              "p": "p"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    0.125,
+                    {
+                      "op": "*",
+                      "args": [
+                        "i",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
     "M": {
       "operators": {
         "add": {
@@ -1571,92 +1657,6 @@
                   "args": [
                     "x",
                     "l"
-                  ]
-                }
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "Fed": {
-      "operators": {
-        "half": {
-          "params": [
-            "p"
-          ],
-          "body": {
-            "op": "*",
-            "args": [
-              0.5,
-              "p"
-            ]
-          }
-        }
-      },
-      "variables": {
-        "p": {
-          "type": "parameter",
-          "default": 1.0
-        },
-        "y": {
-          "type": "unknown"
-        },
-        "z": {
-          "type": "unknown",
-          "default": 0.0
-        }
-      },
-      "equations": [
-        {
-          "lhs": "y",
-          "rhs": {
-            "op": "apply_operator",
-            "args": [],
-            "name": "half",
-            "bindings": {
-              "p": "p"
-            }
-          }
-        },
-        {
-          "lhs": {
-            "op": "D",
-            "args": [
-              "z"
-            ],
-            "wrt": "t"
-          },
-          "rhs": {
-            "op": "faq",
-            "args": [],
-            "output_idx": [],
-            "ranges": {
-              "i": {
-                "from": "lev"
-              }
-            },
-            "expr": {
-              "op": "*",
-              "args": [
-                {
-                  "op": "+",
-                  "args": [
-                    0.125,
-                    {
-                      "op": "*",
-                      "args": [
-                        "i",
-                        "i"
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "y",
-                    "i"
                   ]
                 }
               ]

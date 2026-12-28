@@ -7,7 +7,7 @@ import json
 
 import numpy as np
 import pytest
-from array_program_helpers import REDUCTION, TRANSCENDENTAL, op
+from array_program_helpers import REDUCTION, TRANSCENDENTAL, document, op, problem
 from public_program_helpers import CONFORMANCE, GRIDDED, assert_same_fields
 from tile_helpers import global_fields, packed, whole
 
@@ -220,3 +220,30 @@ def test_a_kept_term_of_a_state_left_out_is_refused(jax) -> None:
 def test_writes_is_a_list_of_names(jax) -> None:
     with pytest.raises(TypeError, match="'all' or a list of state names"):
         esa.select(program_of(TWO_OPERATORS), writes="Chem.O3")
+
+
+def test_selection_reuses_operand_shapes(jax, monkeypatch):
+    from earthsci_ast import prepared_system
+
+    infer = prepared_system.operand_shapes
+    calls = 0
+
+    def counted(*args):
+        nonlocal calls
+        calls += 1
+        return infer(*args)
+
+    scaled = op("*", "k", op("const", value=[1, 2]))
+    joined = op("concat", scaled, op("const", value=[3, 4]), axis=0)
+    built = problem(document(rhs=joined))
+
+    # rhs_program prepares its own system for derivative selection.
+    monkeypatch.setattr(prepared_system, "operand_shapes", counted)
+    prog = esa.rhs_program(built)
+    part = esa.select(prog, terms=[esa.TermOrigin(component="M")])
+    values = {}
+    for block in part.state_layout:
+        values[block.name] = np.zeros(block.shape)
+    add(values, part, whole(part, global_fields(part)))
+    np.testing.assert_allclose(values["M.u"], [-0.3, -0.6, 3, 4])
+    assert calls == 1

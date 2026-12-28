@@ -42,18 +42,21 @@ from .flatten import (
     UnsupportedDimensionalityError,
     _expand_range,
     flatten,
+    normalize_indexed_definitions,
 )
 from .index_alignment import (
     align_expression,
     axis_sizes,
 )
 from .numpy_interpreter import (
+    DocumentFaultError,
     EvalContext,
     NumpyInterpreterError,
     _RaggedRange,
     _resolve_range_spec,
     eval_expr,
 )
+from .piecewise_definitions import combine_piecewise_definitions, read_arrays_at_cells
 from .precision import effective_element_types
 from .prepared_system import prepare_system, refuse_unset_states
 from .simulation_common import (
@@ -77,6 +80,7 @@ from .system_resolution import (  # noqa: F401
     _bare_index_definition_rhs,
     _binning_coord_arrays,
     _collect_algebraic_substitutions,
+    _const_array_observed_names,
     _const_factor_alias_names,
     _const_input_boundaries,
     _declared_shape_lookup,
@@ -512,12 +516,13 @@ def _apply_equation_to_dy(
                     # result for a 3-D state has the wrong rank and still errors
                     # rather than being right-aligned onto the last axis.
                     dy[start : start + n] = np.broadcast_to(arr, shape).reshape(-1)
-                elif arr.size == n and arr.ndim != len(shape):
+                elif arr.size == n and arr.shape == shape[: arr.ndim]:
+                    # It leaves out trailing axes of one cell (esm-spec §4.3.4 rule 2).
                     dy[start : start + n] = arr.reshape(-1)
                 else:
                     raise SimulationError(
-                        f"array_shape_mismatch: D({inner}): RHS produced {arr.size} elements for a "
-                        f"state of shape {shape} ({n} cells)"
+                        f"array_shape_mismatch: D({inner}): the right-hand side has the shape "
+                        f"{arr.shape} and the state has the shape {shape}"
                     )
                 return
             val = float(eval_expr(rhs, ctx))
@@ -637,16 +642,6 @@ def rule_label(eq: FlattenedEquation) -> str:
     if target is not None:
         return f"equation D({target})"
     return f"equation {show_expr(eq.lhs)}"
-
-
-def _const_array_observed_names(ordered_observed: list[tuple[str, Expr]]) -> frozenset[str]:
-    """The observeds defined by a ``const`` array: an ``index`` on one is a
-    const-array gather (esm-spec §4.3.3, ``EvalContext.const_array_names``)."""
-    return frozenset(
-        name
-        for name, rhs in ordered_observed
-        if isinstance(rhs, ExprNode) and rhs.op == "const" and isinstance(rhs.value, (list, tuple))
-    )
 
 
 @dataclass
@@ -831,6 +826,8 @@ def _resolve_field_ic(
                 observed_values=observed_values,
                 const_array_boundaries=const_array_boundaries,
             )
+        except DocumentFaultError:
+            raise
         except (NumpyInterpreterError, SimulationError, ValueError):
             # An expression the build-time interpreter cannot resolve (unresolved
             # symbol / bad shape) falls through to the hard error below; other
@@ -1137,6 +1134,8 @@ def _buildtime_observed_arrays(
                 observed_values=scalars,
                 const_array_boundaries=const_array_boundaries,
             )
+        except DocumentFaultError:
+            raise
         except (NumpyInterpreterError, SimulationError, ValueError, TypeError, KeyError):
             continue
         if value is None:
@@ -1883,7 +1882,8 @@ def _evaluate_rhs_under(
             "(pre-discretized) systems; got independent variables "
             f"{sorted(flat.independent_variables)} — an unlowered spatial operator"
         )
-    build = build_rhs(flat, dict(parameters or {}), dict(state))
+    flat = combine_piecewise_definitions(normalize_indexed_definitions(flat))
+    build = build_rhs(read_arrays_at_cells(flat), dict(parameters or {}), dict(state))
     dy = build.rhs_function(float(t), build.y0)
     return {name: float(val) for name, val in zip(build.elem_names, dy)}
 

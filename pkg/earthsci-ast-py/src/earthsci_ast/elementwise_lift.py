@@ -47,7 +47,7 @@ from .flatten import (
     _union_origins,
 )
 from .op_registry import resolve_alias, scalar_fn_names
-from .shape_cover import positional_extents
+from .shape_cover import operand_shapes, positional_extents
 
 
 class ElementwiseLiftError(ValueError):
@@ -271,7 +271,7 @@ class _Cell:
         produced = faq_axes(expr)
         if produced is not None:
             return self._gather(expr, produced, "a `faq` operand")
-        extents = positional_extents(expr, self.sizes)
+        extents = positional_extents(expr, self.sizes, self.shapes)
         if extents is not None:
             return self._gather_by_position(expr, extents)
         if op == "index":
@@ -364,6 +364,7 @@ def _lift(
         if isinstance(eq.lhs, str) and _declared_shape(variables, eq.lhs) is None:
             defs.setdefault(eq.lhs, operands)
     _infer_shapes(shapes, defs)
+    shapes = operand_shapes(flat, sizes, shapes)
 
     def applied(operands: list[tuple[Operand, bool]]) -> bool:
         return any(inside and _operand_axes(operand, shapes) for operand, inside in operands)

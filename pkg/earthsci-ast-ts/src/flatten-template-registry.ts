@@ -49,7 +49,7 @@ function hasMatch(decl: unknown): boolean {
  * `expr`, `filter`, `key`, the values of `bindings` and the bounds of a dense
  * `ranges` entry. Scalar fields such as `wrt` are not reads.
  */
-function exprChildren(node: Record<string, unknown>): unknown[] {
+export function exprChildren(node: Record<string, unknown>): unknown[] {
   const out: unknown[] = []
   for (const k of ['args', 'values'] as const) {
     const v = node[k]
@@ -70,7 +70,7 @@ function exprChildren(node: Record<string, unknown>): unknown[] {
  * key columns and each `overlap` clause's `src_env` / `tgt_env` envelope
  * factors (a clause's `syms` are binders, not reads).
  */
-function joinNames(node: Record<string, unknown>): string[] {
+export function joinNames(node: Record<string, unknown>): string[] {
   const out: string[] = []
   if (!Array.isArray(node.join)) return out
   for (const clause of node.join as unknown[]) {

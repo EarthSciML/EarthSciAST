@@ -6,7 +6,7 @@
 //! cannot mask a lowering bug, and it clones freely.
 
 use super::super::*;
-use super::exec::{eval_micro_op, forcing_len, load_forcing};
+use super::exec::{check_forcing, eval_micro_op, forcing_len, load_forcing};
 use super::ir::*;
 use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn, Slice};
 
@@ -267,7 +267,11 @@ fn run_program(
                     .expect("ConstArray payload matches its shape");
                 slots[*out as usize] = Some(RefVal::Arr(arr));
             }
-            Instr::LoadForcing { forcing, out } => {
+            Instr::LoadForcing {
+                forcing,
+                quiet,
+                out,
+            } => {
                 let fr = &prog.forcings[*forcing as usize];
                 let mut buf = vec![0.0f64; forcing_len(fr)];
                 load_forcing(
@@ -275,6 +279,7 @@ fn run_program(
                     &compiled.forcing.borrow(),
                     &compiled.declared_names,
                     prog.col_major,
+                    *quiet,
                     &mut buf,
                 );
                 let shape: Vec<usize> = if prog.col_major {
@@ -534,6 +539,11 @@ fn run_program(
                     .expect("Reshape keeps the element count");
                 slots[*out as usize] = Some(RefVal::Arr(arr));
             }
+            Instr::CheckForcing { forcing } => check_forcing(
+                &prog.forcings[*forcing as usize],
+                &compiled.forcing.borrow(),
+                &compiled.declared_names,
+            ),
             Instr::Fault { fault } => {
                 let (rule, key) = &prog.tables.fault_order[*fault as usize];
                 crate::simulate_array::eval::latch_ordered_fault(*rule, key, || {
@@ -578,7 +588,7 @@ fn run_program(
             }
             Instr::FaultScan { spec } => {
                 let scan = &prog.tables.fault_scans[*spec as usize];
-                let first = scan.first(&prog.tables.faults, |op, at| match (op, at) {
+                let cond = |op: &Operand, at: Option<(&[usize], &[usize])>| match (op, at) {
                     (Operand::Const(d), Some((shape, cell))) => {
                         prog.tables.const_data[*d as usize].values
                             [super::ir::slab_flat(shape, cell, prog.col_major)]
@@ -608,7 +618,14 @@ fn run_program(
                         RefVal::Scalar(v) => v,
                         RefVal::Arr(_) => panic!("a scalar condition reads a scalar"),
                     },
-                });
+                };
+                let missed = |s: SlotId| match &slots[s as usize] {
+                    Some(RefVal::Arr(a)) => a.iter().any(|v| v.is_nan()),
+                    Some(RefVal::Scalar(v)) => v.is_nan(),
+                    // Its branch was not taken.
+                    None => false,
+                };
+                let first = scan.first(&prog.tables.faults, cond, missed);
                 if let Some((key, msg)) = first {
                     crate::simulate_array::eval::latch_ordered_fault(scan.rule, &key, || msg);
                 }

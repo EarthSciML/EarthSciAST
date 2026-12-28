@@ -233,3 +233,14 @@ fn an_array_bound_to_an_unread_parameter_builds_under_both_compilers() {
         }
     }
 }
+
+#[test]
+fn template_argument_remains_optional_and_off_wire() {
+    let mut node = earthsci_ast::ExpressionNode {
+        template_argument: None,
+        ..Default::default()
+    };
+    let unmarked = serde_json::to_value(&node).unwrap();
+    node.template_argument = Some(1usize);
+    assert_eq!(serde_json::to_value(&node).unwrap(), unmarked);
+}

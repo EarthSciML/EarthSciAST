@@ -1,0 +1,187 @@
+{
+  "fixture": "indexed_rhs_named_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "cells",
+      "assertion_idx": 1,
+      "variable": "transposed[1,1]",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 2,
+      "variable": "transposed[1,2]",
+      "actual": 20.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 3,
+      "variable": "transposed[1,3]",
+      "actual": 30.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 4,
+      "variable": "transposed[2,1]",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 5,
+      "variable": "transposed[2,2]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 6,
+      "variable": "transposed[2,3]",
+      "actual": 31.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 7,
+      "variable": "doubled[1,1]",
+      "actual": 21.999999999999993
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 8,
+      "variable": "doubled[1,2]",
+      "actual": 41.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 9,
+      "variable": "doubled[1,3]",
+      "actual": 61.99999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 10,
+      "variable": "doubled[2,1]",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 11,
+      "variable": "doubled[2,2]",
+      "actual": 43.999999999999986
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 12,
+      "variable": "doubled[2,3]",
+      "actual": 63.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 13,
+      "variable": "rows[1,1]",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 14,
+      "variable": "rows[1,2]",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 15,
+      "variable": "rows[1,3]",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 16,
+      "variable": "rows[2,1]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 17,
+      "variable": "rows[2,2]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 18,
+      "variable": "rows[2,3]",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 19,
+      "variable": "columns[1,1]",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 20,
+      "variable": "columns[1,2]",
+      "actual": 7.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "columns[1,3]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 22,
+      "variable": "columns[2,1]",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 23,
+      "variable": "columns[2,2]",
+      "actual": 7.999999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 24,
+      "variable": "columns[2,3]",
+      "actual": 9.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 25,
+      "variable": "mixed[1,1]",
+      "actual": 110.99999999999999
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 26,
+      "variable": "mixed[1,2]",
+      "actual": 121.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 27,
+      "variable": "mixed[1,3]",
+      "actual": 130.99999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 28,
+      "variable": "mixed[2,1]",
+      "actual": 211.99999999999994
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 29,
+      "variable": "mixed[2,2]",
+      "actual": 221.99999999999997
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 30,
+      "variable": "mixed[2,3]",
+      "actual": 231.99999999999994
+    }
+  ]
+}

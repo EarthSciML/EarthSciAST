@@ -192,6 +192,7 @@ fn detect_indicator_count<'e>(spec: &ArrayOpSpec<'e>) -> Option<IndicatorCount<'
 }
 
 mod calls;
+mod cell_value;
 mod contraction;
 mod index;
 mod known;
@@ -1179,6 +1180,8 @@ pub(crate) struct TapeBuilder<'m> {
     /// Per `state_vars` entry: whether the lowering resolved a read of it
     /// ([`StateRef::read`]), set through [`Self::state_read_ix`].
     state_read: Vec<std::cell::Cell<bool>>,
+    /// Whether each of `param_names` has been read.
+    param_read: Vec<std::cell::Cell<bool>>,
     /// Every name the forcing buffer can serve, with the box a read of it
     /// compiles against ([`ForcingInputs`]).
     forcing_shapes: FxHashMap<String, DimU>,
@@ -1188,11 +1191,12 @@ pub(crate) struct TapeBuilder<'m> {
     discrete_forcing: &'m HashSet<String>,
     forcings: Vec<ForcingRef>,
     forcing_ix: FxHashMap<String, u32>,
-    /// The slot an UNCONDITIONAL load of `forcings[i]` defined, so every later
-    /// read shares it; `forcing_journal` records the insertions of the current
-    /// rule for rollback.
-    forcing_loaded: FxHashMap<u32, LV>,
-    forcing_journal: Vec<u32>,
+    /// The slot the load of `forcings[i]` defined, which every later read
+    /// shares, and whether that load or a later check has latched the entry's
+    /// fault on every path; `forcing_journal` records what the current rule
+    /// replaced, for rollback.
+    forcing_loaded: FxHashMap<u32, (LV, bool)>,
+    forcing_journal: Vec<(u32, Option<(LV, bool)>)>,
     rules: Vec<RuleInfo>,
     /// Parallel to `rules`: the deepest decline reason of each rule that did
     /// not lower. Any `Some` means the build yields no program.
@@ -1540,6 +1544,13 @@ impl<'m> TapeBuilder<'m> {
         Some(ix)
     }
 
+    /// The position of parameter `name`, which the program then reads.
+    fn param_read_ix(&self, name: &str) -> Option<usize> {
+        let ix = *self.param_ix.get(name)?;
+        self.param_read[ix].set(true);
+        Some(ix)
+    }
+
     fn new(
         var_shapes: &'m IndexMap<String, VarShape>,
         param_names: &'m [String],
@@ -1560,6 +1571,7 @@ impl<'m> TapeBuilder<'m> {
             });
         }
         let state_read = vec![std::cell::Cell::new(false); state_vars.len()];
+        let param_read = vec![std::cell::Cell::new(false); param_names.len()];
         let mut param_ix = FxHashMap::default();
         for (i, name) in param_names.iter().enumerate() {
             param_ix.entry(name.as_str()).or_insert(i);
@@ -1593,6 +1605,7 @@ impl<'m> TapeBuilder<'m> {
             state_vars,
             state_ix,
             state_read,
+            param_read,
             forcing_shapes: forcing.shapes.clone(),
             forcing_unsized: forcing.unsized_.clone(),
             discrete_forcing: forcing.discrete,
@@ -2295,8 +2308,10 @@ impl<'m> TapeBuilder<'m> {
     /// name.
     ///
     /// One [`Instr::LoadForcing`] per forcing, in the section its cadence
-    /// allows, shared by every later read. A load made inside a conditional
-    /// branch is not shared, since the branch may not run.
+    /// allows, shared by every later read. A read inside a conditional branch
+    /// faults only when the branch runs, so there the load goes ahead of the
+    /// branch (and of the recurrence whose body holds it) and latches nothing,
+    /// and the branch keeps an [`Instr::CheckForcing`].
     fn forcing_read(&mut self, name: &str) -> LResult<Option<LV>> {
         let Some(shape) = self.forcing_shapes.get(name).cloned() else {
             if self.forcing_unsized.contains(name) {
@@ -2316,28 +2331,56 @@ impl<'m> TapeBuilder<'m> {
                 ix
             }
         };
-        if let Some(lv) = self.forcing_loaded.get(&ix) {
-            return Ok(Some(lv.clone()));
-        }
         let cadence = if self.discrete_forcing.contains(name) {
             Cadence::Segment
         } else {
             Cadence::Const
         };
-        let sec = self.placement(cadence);
-        let scalar = shape.is_empty();
-        let out = self.new_slot(&shape, &DimI::from_elem(1, shape.len()), scalar, sec);
-        self.emit(Instr::LoadForcing { forcing: ix, out }, sec);
-        let lv = if scalar {
-            LV::Scalar(out)
-        } else {
-            LV::Arr(out)
+        let conditional = self.in_branch();
+        let held = self.forcing_loaded.get(&ix).cloned();
+        if let Some((lv, true)) = held {
+            return Ok(Some(lv));
+        }
+        let lv = match held {
+            Some((lv, _)) => lv,
+            None => {
+                debug_assert!(
+                    cadence <= self.home,
+                    "a rule reads a later section's forcing"
+                );
+                let sec = cadence.min(self.home);
+                let scalar = shape.is_empty();
+                let out = self.new_slot(&shape, &DimI::from_elem(1, shape.len()), scalar, sec);
+                let load = Instr::LoadForcing {
+                    forcing: ix,
+                    quiet: conditional,
+                    out,
+                };
+                // Past the open branch's buffer: the load runs whether or not
+                // the branch does.
+                self.push_stream(load, crate::precision::active(), sec);
+                let lv = if scalar {
+                    LV::Scalar(out)
+                } else {
+                    LV::Arr(out)
+                };
+                self.set_forcing_loaded(ix, lv.clone(), !conditional);
+                if !conditional {
+                    return Ok(Some(lv));
+                }
+                lv
+            }
         };
-        if !self.in_branch() {
-            self.forcing_loaded.insert(ix, lv.clone());
-            self.forcing_journal.push(ix);
+        self.emit(Instr::CheckForcing { forcing: ix }, self.placement(cadence));
+        if !conditional {
+            self.set_forcing_loaded(ix, lv.clone(), true);
         }
         Ok(Some(lv))
+    }
+
+    fn set_forcing_loaded(&mut self, ix: u32, lv: LV, checked: bool) {
+        let prev = self.forcing_loaded.insert(ix, (lv, checked));
+        self.forcing_journal.push((ix, prev));
     }
 
     // -- scopes / VN ----------------------------------------------------------
@@ -2721,6 +2764,7 @@ impl<'m> TapeBuilder<'m> {
                 .expect("a fault key ends with its sequence number"),
             path,
             what,
+            read: None,
         })
     }
 
@@ -2875,7 +2919,7 @@ impl<'m> TapeBuilder<'m> {
                 }
             };
         }
-        if let Some(&i) = self.param_ix.get(name) {
+        if let Some(i) = self.param_read_ix(name) {
             return Ok(LV::Param(tape_index(i, "parameters")?));
         }
         if let Some(lv) = self.forcing_read(name)? {
@@ -4487,7 +4531,9 @@ impl<'m> TapeBuilder<'m> {
 /// `compiled` reads, directly or through observeds
 /// ([`crate::join::join_key_cone`]), at their baked values (their defaults,
 /// which the build set from the caller's `p`).
-fn baked_join_key_params(compiled: &ArrayCompiled) -> FxHashMap<String, f64> {
+pub(in crate::simulate_array) fn baked_join_key_params(
+    compiled: &ArrayCompiled,
+) -> FxHashMap<String, f64> {
     let bodies: FxHashMap<&str, &Expr> = compiled
         .observed_rules
         .iter()

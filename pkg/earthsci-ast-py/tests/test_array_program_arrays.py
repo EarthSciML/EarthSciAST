@@ -184,8 +184,7 @@ def test_inline_test_documents_agree_with_native(tier: str, manifest, fixture: d
 
 
 def test_run_time_subscripts_round_half_away_from_zero() -> None:
-    """Against the golden values, since ``native`` rounds a half to even. Every
-    value is a copy of an element, so it is exact."""
+    """Against the golden values: every one is a copy of an element, so it is exact."""
     tier = CONFORMANCE_DIR / "runtime_gather_rounding"
     built = esm_problem(
         str(tier / "fixtures" / "runtime_gather_rounding.esm"), (0.0, 1.0), compiler="jax"
@@ -241,7 +240,7 @@ CASES = {
     "run-time subscript": (["x"], faq(u(op("+", op("*", u("i"), 1.2), 1.0)), ["i"], X)),
     "partial read": ([], index(op("+", index("w", 2), 1.0), 3)),
     "transpose": (["y", "x"], op("transpose", "w")),
-    "transposed vector": ([], index(op("transpose", "u"), 1, 3)),
+    "transposed vector": ([], index(op("transpose", "u"), 3)),
     "reshape": (["y", "x"], op("reshape", "w", shape=[3, 4])),
     "concat": ([], index(op("concat", "w", PRODUCT, axis=1), 2, 5)),
     "broadcast from the first axis": (["x", "y"], op("broadcast", "w", "u", fn="*")),
@@ -490,7 +489,7 @@ def test_an_observed_repeats_a_value_with_fewer_elements() -> None:
     [
         (faq(index("s", "i"), ["i"], X), "0 axes and is read at 1 subscripts"),
         (faq(index("w", "i"), ["i"], X), "2 axes and is read at 1 subscripts"),
-        (op("reshape", "w", shape=[5, 2]), "cannot be reshaped"),
+        (op("index", op("reshape", "w", shape=[5, 2]), 1, 1), "cannot be reshaped"),
     ],
 )
 def test_what_cannot_be_lowered_is_refused(body: dict, reason: str) -> None:

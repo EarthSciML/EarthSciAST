@@ -1,0 +1,418 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "SplitDefinitionRecurrenceArrays",
+    "description": "Recurrences that read whole arrays (esm-spec §4.3.1.1, §4.3.4, §6.3.1). Each step of `forced` adds an element of an array, and `seeded` starts from one; `chained` is forced by an array over `forced`, itself a recurrence.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "SplitDefinitionRecurrenceArrays": {
+      "variables": {
+        "forced": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "seeded": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "chained": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "forced",
+              1
+            ]
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "forced",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "forced",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      4
+                    ]
+                  ]
+                ],
+                "values": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "i"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        4
+                      ]
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        "i",
+                        "i"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "seeded",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  2
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    2
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    3,
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                3,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "seeded",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "seeded",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "seeded",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      2
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "chained",
+              1
+            ]
+          },
+          "rhs": 1
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                5
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "chained",
+                "k"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "chained",
+                  {
+                    "op": "-",
+                    "args": [
+                      "k",
+                      1
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      4
+                    ]
+                  ]
+                ],
+                "values": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "i"
+                    ],
+                    "ranges": {
+                      "i": [
+                        1,
+                        4
+                      ]
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        2,
+                        {
+                          "op": "index",
+                          "args": [
+                            "forced",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "cells",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "forced[1]",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "forced[2]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "forced[3]",
+              "time": 0,
+              "expected": 5
+            },
+            {
+              "variable": "forced[4]",
+              "time": 0,
+              "expected": 14
+            },
+            {
+              "variable": "forced[5]",
+              "time": 0,
+              "expected": 30
+            },
+            {
+              "variable": "seeded[1]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "seeded[2]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "seeded[3]",
+              "time": 0,
+              "expected": 9
+            },
+            {
+              "variable": "seeded[4]",
+              "time": 0,
+              "expected": 15
+            },
+            {
+              "variable": "seeded[5]",
+              "time": 0,
+              "expected": 24
+            },
+            {
+              "variable": "chained[1]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "chained[2]",
+              "time": 0,
+              "expected": 1
+            },
+            {
+              "variable": "chained[3]",
+              "time": 0,
+              "expected": 3
+            },
+            {
+              "variable": "chained[4]",
+              "time": 0,
+              "expected": 13
+            },
+            {
+              "variable": "chained[5]",
+              "time": 0,
+              "expected": 41
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

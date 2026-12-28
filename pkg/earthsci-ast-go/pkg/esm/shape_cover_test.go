@@ -10,12 +10,20 @@ import (
 	"testing"
 )
 
-// Flatten over the shared declared_shape_cover documents (esm-spec §6.3
-// `shape`, §4.3.1, §11.4.3). The evaluating bindings run them for values; here
-// each refused one is refused with its code, and each legal one flattens with
-// its initial conditions in the unknown's frame.
-func TestDeclaredShapeCoverFlatten(t *testing.T) {
-	tier := filepath.Join("..", "..", "..", "..", "tests", "conformance", "declared_shape_cover")
+// Validate and Flatten over the shared declared_shape_cover and
+// broadcast_alignment documents (esm-spec §4.3.4, §6.3, §6.3.1, §11.4.3). The
+// evaluating bindings run them for values; here each refused one is refused with
+// its code, and each legal one is valid and flattens with its initial conditions
+// in the unknown's frame.
+func TestShapeCoverCorpora(t *testing.T) {
+	for _, tier := range []string{"declared_shape_cover", "broadcast_alignment"} {
+		t.Run(tier, func(t *testing.T) { runShapeCoverCorpus(t, tier) })
+	}
+}
+
+func runShapeCoverCorpus(t *testing.T, name string) {
+	tests := filepath.Join("..", "..", "..", "..", "tests")
+	tier := filepath.Join(tests, "conformance", name)
 	raw, err := os.ReadFile(filepath.Join(tier, "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -36,16 +44,25 @@ func TestDeclaredShapeCoverFlatten(t *testing.T) {
 		t.Fatal("no fixtures")
 	}
 	for _, fixture := range manifest.Fixtures {
-		if fixture.ExpectedFault == nil && !strings.HasSuffix(fixture.ID, "_covers") {
-			continue
+		switch fixture.ID {
+		case "unread_param_foreign_index_set":
+			continue // refused by a build, on the application it lifts
+		case "initial_condition_some_cells":
+			continue // two initial conditions over different cells of one state are not supported here
 		}
 		t.Run(fixture.ID, func(t *testing.T) {
-			file, err := LoadPath(filepath.Join(tier, fixture.Path))
+			path := filepath.Join(tier, fixture.Path)
+			if !strings.HasPrefix(fixture.Path, "fixtures/") {
+				path = filepath.Join(tests, fixture.Path)
+			}
+			file, err := LoadPath(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			flat, err := Flatten(file)
-			if fixture.ExpectedFault != nil {
+			// An executing binding may refuse to build a structurally valid
+			// split definition. Go still validates and flattens it below.
+			if fixture.ExpectedFault != nil && fixture.ExpectedFault.Code != "unsupported_construct" {
 				var coded *ExpressionTemplateError
 				var conflict *ConflictingDerivativeError
 				code := ""
@@ -54,6 +71,13 @@ func TestDeclaredShapeCoverFlatten(t *testing.T) {
 					code = coded.Code
 				case errors.As(err, &conflict):
 					code = "conflicting_derivative"
+				case err == nil:
+					// Some rules are validation's alone.
+					for _, e := range Validate(file).StructuralErrors {
+						if e.Code == fixture.ExpectedFault.Code {
+							return
+						}
+					}
 				}
 				if code != fixture.ExpectedFault.Code {
 					t.Fatalf("got %v, want %s", err, fixture.ExpectedFault.Code)
@@ -63,8 +87,11 @@ func TestDeclaredShapeCoverFlatten(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if result := Validate(file); !result.IsValid {
+				t.Errorf("%+v %+v", result.SchemaErrors, result.StructuralErrors)
+			}
 			for _, ic := range flat.FieldICs {
-				if node, ok := asExprNode(ic.Expr); ok && node.Op == opAggregate && len(node.OutputIdx) != 2 {
+				if node, ok := asExprNode(ic.Expr); ok && node.Op == opAggregate && strings.HasSuffix(fixture.ID, "_covers") && len(node.OutputIdx) != 2 {
 					t.Errorf("%s: output_idx %v", ic.State, node.OutputIdx)
 				}
 			}
@@ -124,4 +151,24 @@ func TestProducerSpansReportRangesAsWritten(t *testing.T) {
 			t.Errorf("range %v: spans %+v, want %v", c.rng, spans, c.want)
 		}
 	}
+}
+
+func TestJoinedArrayShapeDiagnostics(t *testing.T) {
+	file, err := LoadPath(filepath.Join("..", "..", "..", "..", "tests", "conformance",
+		"broadcast_alignment", "fixtures", "whole_rhs_scalar_operand_extents.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Flatten(file)
+	var coded *ExpressionTemplateError
+	if !errors.As(err, &coded) || coded.Code != CodeArrayShapeMismatch {
+		t.Errorf("flatten: got %v, want array_shape_mismatch", err)
+	}
+	diagnostics := Validate(file).StructuralErrors
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Code == CodeArrayShapeMismatch {
+			return
+		}
+	}
+	t.Fatalf("missing joined array shape diagnostic in %v", diagnostics)
 }

@@ -382,26 +382,6 @@ fn interpreter_reuses_broadcast_faq_arrays() {
 }
 
 #[test]
-fn shifted_definition_cannot_use_implicit_zero_fill() {
-    let doc = model(
-        json!({"x":{"kind":"interval","size":4}}),
-        json!({
-            "u":{"type":"unknown","units":"1","shape":["x"],"default":0},
-            "F":{"type":"unknown","units":"1","shape":["x"]}
-        }),
-        json!([
-            {"lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":[2,4]},
-                "expr":ix("F",vec![json!({"op":"-","args":["i",1]})])},"rhs":7},
-            {"lhs":ix("F",vec![json!(4)]),"rhs":0},
-            faq_eq(d_of(ix("u",vec![json!("i")])),ix("F",vec![json!("i")]),json!({"i":[1,4]}),&["i"])
-        ]),
-    );
-    let err = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default())
-        .expect_err("shifted split definition");
-    assert_eq!(err.code(), Some("indexed_definition_unsupported_form"));
-}
-
-#[test]
 fn select_follows_an_observed_defined_over_part_of_its_set() {
     // `F` is defined over `x` in two parts, `F[2:4] ~ G * u[i]` and `F[1] ~ 0`.
     let n = 4;
@@ -2826,6 +2806,104 @@ fn an_inferred_observed_over_shared_sizes_tiles_along_its_set() {
         &[((1, 3), (1, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
         0.7,
     );
+}
+
+#[test]
+fn indexed_operator_uses_the_callers_subscript() {
+    let mut doc = model(
+        json!({"x": {"kind": "interval", "size": 8}}),
+        json!({"u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0}}),
+        json!([faq_eq(
+            d_of(ix("u", vec![json!("i")])),
+            json!({"op": "apply_operator", "args": [], "name": "outer",
+                "bindings": {"v": "u", "p": {"op": "-", "args": ["i", 1]}}}),
+            json!({"i": {"from": "x"}}),
+            &["i"]
+        )]),
+    );
+    doc["esm"] = json!("2.4.0");
+    // outer indexes at p = i - 1, while inner binds its own p to 2.
+    doc["models"]["M"]["operators"] = json!({
+        "outer": {"params": ["v", "p"], "body": {"op": "index", "args": [
+            {"op": "apply_operator", "args": [], "name": "inner",
+             "bindings": {"v": "v", "p": 2}}, "p"]}},
+        "inner": {"params": ["v", "p"], "body": {"op": "faq", "args": [],
+            "output_idx": ["j"], "ranges": {"j": [1, 8]},
+            "expr": {"op": "+", "args": [ix("v", vec![json!("j")]), "p"]}}}
+    });
+    tiles_match_whole(
+        &program(&doc, Compiler::Native),
+        &cut("x"),
+        "x",
+        &[((1, 3), (0, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
+        0.0,
+    );
+}
+
+/// A definition's parameter `i` that shadows a loop symbol `i`, of its own body
+/// (`held`) or around the call (`at`, called at `i - 1`), is the argument
+/// (esm-spec §9.6.3 constraint 5): the whole-domain program, its tiles and its
+/// lanes all read the array at it.
+#[test]
+fn a_parameter_that_shadows_a_loop_symbol_is_read_at_its_argument() {
+    let n = 8;
+    let call = |name: &str, i: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"v": "u", "i": i}});
+    let built = |rhs: serde_json::Value| {
+        let mut doc = model(
+            json!({"x": {"kind": "interval", "size": n}}),
+            json!({
+                "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+                "k": {"type": "parameter", "units": "1", "default": 0.5}
+            }),
+            json!([faq_eq(
+                d_of(ix("u", vec![json!("i")])),
+                rhs,
+                json!({"i": {"from": "x"}}),
+                &["i"]
+            )]),
+        );
+        doc["esm"] = json!("2.4.0");
+        doc["models"]["M"]["operators"] = json!({
+            "at": {"params": ["v", "i"], "body": ix("v", vec![json!("i")])},
+            "held": {"params": ["v", "i"], "body": {"op": "+", "args": [
+                ix("v", vec![json!("i")]),
+                {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]}, "expr": 3.0}
+            ]}}
+        });
+        // Only the outer call binds i to an offset. Each body forwards i by name.
+        for (name, next) in [("first", "second"), ("second", "at")] {
+            doc["models"]["M"]["operators"][name] = json!({
+                "params": ["v", "i"], "body": {"op": "apply_operator", "args": [],
+                    "name": next, "bindings": {"v": "v", "i": "i"}}
+            });
+        }
+        program(&doc, Compiler::Native)
+    };
+    let prog = built(json!({"op": "-", "args": [
+        call("held", json!("i")),
+        {"op": "*", "args": ["k", call("at", json!({"op": "-", "args": ["i", 1]}))]}
+    ]}));
+    let u = varied(n);
+    let want: Vec<f64> = (0..n)
+        .map(|c| u[c] + 6.0 - 0.5 * if c == 0 { 0.0 } else { u[c - 1] })
+        .collect();
+    assert_eq!(whole_du(&prog, &u, &[]), want);
+    tiles_match_whole(
+        &prog,
+        &cut("x"),
+        "x",
+        &[((1, 3), (0, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
+        0.0,
+    );
+    let forwarded = built(call("first", json!({"op": "-", "args": ["i", 1]})));
+    let mut shifted = vec![0.0];
+    shifted.extend_from_slice(&u[..n - 1]);
+    assert_eq!(whole_du(&forwarded, &u, &[]), shifted);
+
+    // A cell lane reads its own cell alone.
+    let prog = built(call("held", json!("i")));
+    let lanes = prog.lanes(cells_x(), 3).expect("lanes");
+    assert_lanes_match(&prog, &lanes, &[n as i64], 0.0);
 }
 
 /// An array over one lane set read where another lane set carries the lane

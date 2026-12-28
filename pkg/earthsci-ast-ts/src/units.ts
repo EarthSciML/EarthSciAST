@@ -2268,14 +2268,18 @@ function formatUnit(u: ParsedUnit): string {
 
 /**
  * Every declared `const` unit string in `expr` that does not resolve against the
- * registry (esm-spec §4.8.5 item 2), in walk order.
+ * registry (esm-spec §4.8.5 item 2), in walk order. A node an expansion shares
+ * is read once.
  */
 function unresolvableConstUnits(expr: unknown): string[] {
   const out: string[] = []
+  const seen = new Set<object>()
   const walk = (node: unknown): void => {
+    if (node === null || typeof node !== 'object' || seen.has(node)) return
+    seen.add(node)
     if (Array.isArray(node)) {
       for (const child of node) walk(child)
-    } else if (node !== null && typeof node === 'object') {
+    } else {
       const obj = node as Record<string, unknown>
       if (obj.op === 'const' && typeof obj.units === 'string' && tryParseUnit(obj.units) === null) {
         out.push(obj.units)

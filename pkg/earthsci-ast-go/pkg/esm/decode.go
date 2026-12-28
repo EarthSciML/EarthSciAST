@@ -56,13 +56,15 @@ func UnmarshalExpression(data []byte) (Expression, error) {
 		Origin   *templateOrigin `json:"__esm_template_origin"`
 		Argument bool            `json:"__esm_template_argument"`
 		Applied  appliedNames    `json:"__esm_applied_names"`
+		Leaves   leafCalls       `json:"__esm_leaf_calls"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("expression must be number, string, or object: %w", err)
 	}
-	decoded.origin, decoded.argument, decoded.applied = decoded.Origin, decoded.Argument, decoded.Applied
+	decoded.origin, decoded.applied, decoded.leafCalls = decoded.Origin, decoded.Applied, decoded.Leaves
+	decoded.argument = decoded.Argument
 
 	return normalizeExprNode(decoded.ExprNode)
 }
@@ -210,6 +212,7 @@ func (e *Equation) UnmarshalJSON(data []byte) error {
 		RHS     json.RawMessage `json:"rhs"`
 		Comment *string         `json:"_comment,omitempty"`
 		Applied appliedNames    `json:"__esm_applied_names"`
+		Leaves  leafCalls       `json:"__esm_leaf_calls"`
 	}
 
 	var temp TempEquation
@@ -218,7 +221,7 @@ func (e *Equation) UnmarshalJSON(data []byte) error {
 	}
 
 	e.Comment = temp.Comment
-	e.applied = temp.Applied
+	e.applied, e.leafCalls = temp.Applied, temp.Leaves
 
 	// Unmarshal LHS
 	lhs, err := UnmarshalExpression(temp.LHS)
@@ -624,7 +627,7 @@ func (v *VariableMapCoupling) UnmarshalJSON(data []byte) error {
 		To          string          `json:"to"`
 		Transform   json.RawMessage `json:"transform"`
 		Applied     appliedNames    `json:"__esm_applied_names"`
-		Source      json.RawMessage `json:"__esm_transform_source"`
+		Leaves      leafCalls       `json:"__esm_leaf_calls"`
 		Factor      *float64        `json:"factor,omitempty"`
 		Lifting     *string         `json:"lifting,omitempty"`
 		Description *string         `json:"description,omitempty"`
@@ -641,10 +644,7 @@ func (v *VariableMapCoupling) UnmarshalJSON(data []byte) error {
 	v.Description = temp.Description
 	v.Transform = nil
 	v.applied = temp.Applied["transform"]
-	v.source = nil
-	if temp.Source != nil {
-		v.source = &transformSource{to: temp.To, call: temp.Source}
-	}
+	v.leafCalls = temp.Leaves
 	if rawIsPresent(temp.Transform) {
 		raw := bytes.TrimSpace(temp.Transform)
 		switch {

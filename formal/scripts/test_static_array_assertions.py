@@ -40,6 +40,45 @@ class StaticArrayAssertions(unittest.TestCase):
         for assertion in result["assertions"]:
             self.assertTrue(assertion["passed"], assertion)
 
+    def test_inline_subsystem_parameter(self):
+        model = {
+            "variables": {"k": {"type": "parameter", "default": 2}, "y": {"type": "unknown"}},
+            "subsystems": {"S": {"variables": {"k": {"type": "parameter", "default": 7}}}},
+            "equations": [{"lhs": "y", "rhs": {"op": "*", "args": ["k", "S.k"]}}],
+            "tests": [
+                {"id": "probe", "assertions": [{"variable": "y", "time": 0, "expected": 14}]}
+            ],
+        }
+        (result,) = self.request_static("M", [{"models": {"M": model}}])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 14)
+
+    def test_subsystem_parameter_in_loop(self):
+        model = {
+            "variables": {
+                "k": {"type": "parameter", "default": 10},
+                "y": {"type": "unknown"},
+            },
+            "subsystems": {
+                "S": {"variables": {"k": {"type": "parameter", "default": 7}}, "equations": []}
+            },
+            "equations": [
+                {
+                    "lhs": "y",
+                    "rhs": {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [],
+                        "ranges": {"k": {"from": "cells"}},
+                        "expr": {"op": "*", "args": ["S.k", "k"]},
+                    },
+                }
+            ],
+            "tests": [{"id": "probe", "assertions": [{"variable": "y", "time": 0}]}],
+        }
+        doc = {"models": {"M": model}, "index_sets": {"cells": {"kind": "interval", "size": 3}}}
+        (result,) = self.request_static("M", [doc])
+        self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 42)
+
     def test_constant_gather_bounds(self):
         manifest_path = CONFORMANCE / "const_array_gather_bounds" / "manifest.json"
         fixtures = json.loads(manifest_path.read_text())["fixtures"]
@@ -160,6 +199,26 @@ class StaticArrayAssertions(unittest.TestCase):
                 self.assertEqual(result.get("status"), "refused", result)
                 self.assertEqual(result.get("code"), fixture["diagnostic"], result)
                 self.assertIn(fixture["names_variable"], result.get("reason", ""), result)
+
+    def test_expected_faults(self):
+        # The shared runner holds only the bindings in `required` to a fault. Lean
+        # is held to it here, unless the asserted variable needs a solve.
+        for tier in ("broadcast_alignment", "declared_shape_cover"):
+            manifest_path = CONFORMANCE / tier / "manifest.json"
+            refused = 0
+            for fixture in json.loads(manifest_path.read_text())["fixtures"]:
+                code = fixture.get("expected_fault", {}).get("code")
+                # The adapter reads the document only as far as its values need, so
+                # it leaves a repeated output index to validation.
+                if code in (None, "repeated_output_index"):
+                    continue
+                with self.subTest(tier=tier, fixture=fixture["id"]):
+                    result = ADAPTER.run_fixture(manifest_path, fixture)
+                    self.assertEqual(result.get("status"), "refused", result)
+                    if not result["reason"].startswith("requires integrated state"):
+                        self.assertEqual(result.get("code"), code, result)
+                        refused += 1
+            self.assertGreater(refused, 0, tier)
 
     def test_unbound_gather_fails_closed(self):
         fixture = {

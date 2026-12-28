@@ -94,6 +94,9 @@ mod makearray_index_tests;
 mod narrow;
 #[cfg(test)]
 mod narrow_tests;
+mod narrow_work;
+#[cfg(test)]
+mod narrow_work_tests;
 #[cfg(test)]
 mod passes_tests;
 mod prepared;
@@ -113,6 +116,8 @@ mod sink;
 mod slab;
 #[cfg(test)]
 mod sweep_rows_tests;
+#[cfg(test)]
+mod table_read_rows_tests;
 mod taken_branch;
 #[cfg(test)]
 mod taken_branch_tests;
@@ -152,6 +157,7 @@ pub(crate) use ir::*;
 #[doc(hidden)]
 pub use lower::MAX_PROMOTED_ELEMS;
 pub(crate) use lower::StandaloneError;
+pub(in crate::simulate_array) use lower::baked_join_key_params;
 use lower::build_tape_program;
 #[cfg(test)]
 pub(in crate::simulate_array) use lower::take_sub_box_key_comparisons;
@@ -541,7 +547,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    passes: (u32, u32),
+    passes: (u32, u32, u32),
 }
 
 impl TapeCache {

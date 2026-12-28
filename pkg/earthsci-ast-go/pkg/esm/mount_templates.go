@@ -774,38 +774,43 @@ func tplFreeLeaves(node any, bound map[string]bool, out map[string]bool) {
 				out[j] = true
 			}
 		}
-		for k, v := range n {
-			if !tplExprChildKeys[k] {
-				continue
+		tplEachChild(n, func(c any) { tplFreeLeaves(c, inner, out) })
+	}
+}
+
+// tplEachChild calls fn on each expression child of the raw operator node n
+// (tplExprChildKeys).
+func tplEachChild(n map[string]any, fn func(any)) {
+	each := func(v any) {
+		if items, ok := v.([]any); ok {
+			for _, it := range items {
+				fn(it)
 			}
-			switch k {
-			case "args", "values":
-				if items, ok := v.([]any); ok {
-					for _, it := range items {
-						tplFreeLeaves(it, inner, out)
-					}
+		}
+	}
+	for k, v := range n {
+		if !tplExprChildKeys[k] {
+			continue
+		}
+		switch k {
+		case "args", "values":
+			each(v)
+		case "bindings":
+			if m, ok := v.(map[string]any); ok {
+				for _, it := range m {
+					fn(it)
 				}
-			case "bindings":
-				if m, ok := v.(map[string]any); ok {
-					for _, it := range m {
-						tplFreeLeaves(it, inner, out)
-					}
-				}
-			case "ranges":
-				// An entry is an index-set name (no reads) or a dense bound
-				// vector whose entries may be expressions.
-				if m, ok := v.(map[string]any); ok {
-					for _, r := range m {
-						if items, ok := r.([]any); ok {
-							for _, it := range items {
-								tplFreeLeaves(it, inner, out)
-							}
-						}
-					}
-				}
-			default:
-				tplFreeLeaves(v, inner, out)
 			}
+		case "ranges":
+			// An entry is an index-set name (no reads) or a dense bound
+			// vector whose entries may be expressions.
+			if m, ok := v.(map[string]any); ok {
+				for _, r := range m {
+					each(r)
+				}
+			}
+		default:
+			fn(v)
 		}
 	}
 }
@@ -843,6 +848,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	block, renames, byOwner := mergeMountedBlocks(own, ownOrder, name, mounts, esm.keyOrders)
 	renameSubsystemRefs(map[string]any{"subsystems": subsystems}, renames, registryRenames{}, renames[""], "")
 	received.rename(renames)
+	esm.renameDefinitions(key, renames[""])
 	named := make(map[string]any, block.len())
 	for _, n := range block.keys {
 		named[n] = block.get(n)
@@ -900,6 +906,10 @@ func (esm *ESMFile) landTypedTopLevelTemplates(section, name string, comp map[st
 		}
 		comp[k] = res
 	}
+	if esm.leafCalls == nil {
+		esm.leafCalls = map[string]map[string]leafCalls{}
+	}
+	esm.leafCalls[key] = takeLeafCalls(comp)
 	block := matchlessBlock(tpl, order)
 	if block.len() == 0 {
 		return nil

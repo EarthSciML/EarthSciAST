@@ -27,6 +27,7 @@ that element's argument as a scalar, at tolerance 0.
 | `searchsorted_array` | `searchsorted` on a `[c]` parameter |
 | `unread_param` | `double_b(a, b) = 2 b`, whose `a` the body never reads, with arrays bound to `a` and `b` over `[c]` (3 cells) and over `[one]` (1 cell). `a` is scalar-role, so the lift reads its binding at the cell as well and the per-cell `faq` holds no whole array |
 | `written_out_application` | the `flatten_wire` fixture of that name: calls flattening writes out as their expansion, some elementwise and some not |
+| `parameter_named_as_loop` | the `flatten_wire` fixture of that name: parameters that have the name of a loop symbol, of a definition the body references, of the body itself and of the loop around the call. Each is the argument (§9.6.3 constraint 5) |
 | `array_call_beside_application`, `own_array_beside_parameter`, `array_call_spread_over_grid`, `array_faq_argument` | the `flatten_wire` fixtures of those names: calls whose value is an array, definitions that compute one, and an array-valued `faq` as an argument |
 | `union_axis_order` | the `flatten_wire` fixture of that name: the axis order of a result that declares no shape |
 | `interval_faq_beside_application` | array-valued `faq`s over inline intervals where they are legal beside applications: an operand, an array the definition's own body computes, and an argument of a parameter that nothing reads |
