@@ -463,7 +463,7 @@ function _call_target(ct::_CallTable, call::OpExpr)
     for (sn, v) in ainl
         named[sn] = _output_ranges(_ranges_dict(v::OpExpr), v.output_idx)
     end
-    isempty(named) || (ibody = _guard_computed_reads(_ReadGuards(ct.tt; named), ibody))
+    isempty(named) || (ibody = _guard_computed_reads(_ReadGuards(ct.tt; named), ibody, _forget!(_body_scope(ct.tt, def.name), outs)))
     if !isempty(ainl)
         ibody = _call_subst_arrays(ibody, _call_array_skels(ainl), IdDict{OpExpr, ASTExpr}())
     end
@@ -2421,6 +2421,7 @@ function _tpl_prepare_model!(
     calls.tt.root_memos[:vi_extents] = vi_extents
     calls.tt.root_memos[:factor_scope] = _ragged_factor_scope(index_sets, model.variables)
     _build_state().calls = calls
+    _record_call_sites!(calls.tt, model)
     _expand_bare_index_definitions!(model, reg)
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)
     _tpl_capture_model!(calls.tt, model)

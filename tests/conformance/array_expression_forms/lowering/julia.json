@@ -575,7 +575,7 @@
           "passes": {
             "class_merge": 1,
             "interning": 5,
-            "taken_branch": 5
+            "taken_branch": 4
           },
           "rules": [
             "equation D(ComputedArrayPastExtent.in_operator)[_lp0=3]: affine",
@@ -589,6 +589,71 @@
             "n_acc_cse_slots": 1,
             "n_acc_kernels": 5,
             "n_classmerge_in": 6
+          }
+        },
+        "tests": [
+          "past_extent"
+        ]
+      }
+    ],
+    "computed_array_past_extent_operands": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 8,
+            "array_contraction_codegen": 2,
+            "cg_shared_nest": 7,
+            "cg_split_by_value": 1,
+            "classmerge_round1_merge": 1,
+            "classmerge_round2_merge": 1,
+            "codegen_kernel": 10,
+            "scalar_codegen": 1,
+            "share_subtrees": 2
+          },
+          "kernels": {
+            "box of rank 1": 3,
+            "box of rank 1: const box x1, loop loop x1": 1,
+            "box of rank 1: const box x1, loop loop x1, state affine x1": 1,
+            "box of rank 1: const box x1, loop loop x2, state affine x1": 1,
+            "box of rank 1: const box x2, loop loop x1": 1,
+            "box of rank 1: loop loop x1, state affine x2": 1,
+            "box of rank 1: state affine x1": 1,
+            "listed cells: const box x2": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "ComputedArrayPastExtentOperands.nb",
+              "ComputedArrayPastExtentOperands.x"
+            ]
+          },
+          "passes": {
+            "class_merge": 3,
+            "interning": 21,
+            "taken_branch": 15
+          },
+          "rules": [
+            "equation ComputedArrayPastExtentOperands.step: scalar_codegen",
+            "equation D(ComputedArrayPastExtentOperands.above)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.below)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.by_state)[_lp0=3]: array_contraction_codegen (declined: affine:subscript_not_static)",
+            "equation D(ComputedArrayPastExtentOperands.by_table)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.nested)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.of_branch)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.of_broadcast)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.of_reshape)[_lp0=3]: array_contraction_codegen (declined: affine:unknown_array)",
+            "equation D(ComputedArrayPastExtentOperands.u)[_lp0=3]: affine",
+            "equation D(ComputedArrayPastExtentOperands.with_cell_value)[_lp0=3]: affine",
+            "equation ic(ComputedArrayPastExtentOperands.u): setup_codegen",
+            "observed ComputedArrayPastExtentOperands.defined: output_compiled"
+          ],
+          "structure": {
+            "n_acc_cse_slots": 1,
+            "n_acc_inv_slots": 8,
+            "n_acc_kernels": 10,
+            "n_array_contractions": 2,
+            "n_classmerge_in": 13,
+            "n_obs_inlined": 1,
+            "n_scalar_entries": 1
           }
         },
         "tests": [

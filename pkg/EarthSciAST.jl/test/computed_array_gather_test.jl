@@ -143,6 +143,41 @@ end
     @test guards(_cg_over("i", _cg_ix(arr, _cg("+", "i", 1)))) == 1
 end
 
+@testset "what a template's body reads is proved from its calls ($c)" for c in (:interpreter, :native)
+    arr = _cg_over("k", _cg("*", 2, _cg_ix("x", "k")))
+    next = Dict("params" => ["at"], "body" => _cg("+", _cg_ix(arr, "at"), _cg_ix("u", "at")))
+    outer = Dict(
+        "params" => ["at"],
+        "body" => _cg("apply_operator"; name = "next", bindings = Dict("at" => _cg("+", "at", 1)))
+    )
+    ops = Dict{String, Any}("next" => next, "outer" => outer)
+    call(name, at) = _cg("apply_operator"; name = name, bindings = Dict("at" => at))
+    run(rhs; ops = ops) = _cg_rhs(_cg_file(rhs; operators = ops), c)
+    at(k) = 1 <= k <= _CG_N ? 2 * _CG_X[k] + _CG_U[k] : 0.0
+
+    got, n = run(_cg_over("i", call("next", "i")))
+    @test (got, n) == (at.(1:_CG_N), 0)
+    got, n = run(_cg_over("i", call("outer", _cg("max", _cg("-", "i", 1), 0))))
+    @test (got, n) == ([at(max(i, 1)) for i in 1:_CG_N], 0)
+    # One call outside is enough, also through another body.
+    got, n = run(_cg_over("i", _cg("+", call("next", "i"), call("next", _cg("+", "i", 1)))))
+    @test got == [at(i) + at(i + 1) for i in 1:_CG_N]
+    @test n > 0
+    got, n = run(_cg_over("i", call("outer", "i")))
+    @test got == [at(i + 1) for i in 1:_CG_N]
+    @test n > 0
+    # An argument's name that the body binds is the body's: `j` is 1 or 2 at the
+    # call and runs past the array inside.
+    past = Dict(
+        "params" => ["at"],
+        "body" => _cg_faq([], ["j" => [1, _CG_N + 1]], _cg_ix(_cg_over("k", _cg("*", 3, "k")), "at"))
+    )
+    both = _cg_over("i", _cg_faq([], ["j" => "col"], call("past", "j")))
+    got, n = run(both; ops = Dict{String, Any}("past" => past))
+    @test got == fill(2 * 3.0 * sum(1:_CG_N), _CG_N)
+    @test n > 0
+end
+
 @testset "tiles and cell programs" begin
     # `x` is a constant array, so no halo of a state is involved.
     rhs = _cg_over("i", _cg("+", _cg_ix(_cg("*", 2, "x"), _cg("+", "i", 1)), _cg_ix("u", "i")))

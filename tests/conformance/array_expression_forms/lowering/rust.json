@@ -414,6 +414,43 @@
         ]
       }
     ],
+    "computed_array_past_extent_operands": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 5,
+            "instructions": 22
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 5,
+            "kept_reach": 16,
+            "static_select": 2,
+            "value_numbering": 6
+          },
+          "rules": [
+            "initial condition ComputedArrayPastExtentOperands.u: const, taped",
+            "observed ComputedArrayPastExtentOperands.defined: const, taped",
+            "observed ComputedArrayPastExtentOperands.nb: const, taped",
+            "observed ComputedArrayPastExtentOperands.x: const, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.above): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.below): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.by_state): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.by_table): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.nested): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.of_branch): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.of_broadcast): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.of_reshape): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.step): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.u): continuous, taped",
+            "state derivative D(ComputedArrayPastExtentOperands.with_cell_value): continuous, taped"
+          ]
+        },
+        "tests": [
+          "past_extent"
+        ]
+      }
+    ],
     "concat_1d": [
       {
         "lowering": {

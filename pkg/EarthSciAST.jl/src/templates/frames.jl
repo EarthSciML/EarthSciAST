@@ -200,7 +200,7 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
     typed = _tpl_lower_broadcast(typed, IdDict{OpExpr, ASTExpr}())
     typed = _tpl_augment(tt, typed)
     # An element of a computed array past its extent is 0 (esm-spec §4.3.3).
-    lift_arrays && (typed = _guard_computed_reads(_ReadGuards(tt), typed, _part_scope(tt, name)))
+    lift_arrays && (typed = _guard_computed_reads(_ReadGuards(tt), typed, _body_scope(tt, name)))
     typed = _tpl_elem_reads(tt, typed)
     if lift_arrays
         # (Not for a skeleton, whose typed tree stays parallel to the raw

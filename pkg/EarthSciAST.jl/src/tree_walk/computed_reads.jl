@@ -40,9 +40,12 @@ mutable struct _ReadScope
     const cells::Dict{String, UnitRange{Int}}
     const ranges::Dict{String, Any}
     const bounds::Vector{Tuple{ASTExpr, Float64, Float64}}
+    # In a template body, the names the arguments of each parameter mention.
+    const mentions::Dict{String, Set{String}}
 end
-_ReadScope() = _ReadScope(Dict{String, UnitRange{Int}}(), Dict{String, Any}(), Tuple{ASTExpr, Float64, Float64}[])
-_sub_scope(s::_ReadScope) = _ReadScope(copy(s.cells), copy(s.ranges), copy(s.bounds))
+_ReadScope(mentions = Dict{String, Set{String}}()) =
+    _ReadScope(Dict{String, UnitRange{Int}}(), Dict{String, Any}(), Tuple{ASTExpr, Float64, Float64}[], mentions)
+_sub_scope(s::_ReadScope) = _ReadScope(copy(s.cells), copy(s.ranges), copy(s.bounds), s.mentions)
 
 # One application of the rule. `axes()` gives what fixes the axes of an
 # elementwise expression or shape operator (`_AxisScope`), or `nothing` where
@@ -304,6 +307,14 @@ function _forget!(s::_ReadScope, names)
         delete!(s.cells, n)
         delete!(s.ranges, n)
     end
+    # An argument that mentions a name is another value where the body binds it
+    # (`_tpl_capture_names`).
+    if !isempty(s.mentions)
+        names = copy(names)
+        for (p, m) in s.mentions
+            isdisjoint(m, names) || (delete!(s.cells, p); push!(names, p))
+        end
+    end
     filter!(((e, _, _),) -> isdisjoint(names, free_variables(e)), s.bounds)
     return s
 end
@@ -357,7 +368,7 @@ function _guard_bindings(g::_ReadGuards, e::OpExpr, s::_ReadScope)
         at = s
         if g.tt !== nothing && !startswith(k, _TPL_OUT) && !startswith(k, _TPL_LANE)
             names = _tpl_capture_names(g.tt, e.name, _tpl_binding_sentinel(k))
-            isdisjoint(names, keys(s.ranges)) || (at = _forget!(_sub_scope(s), names))
+            (isempty(s.mentions) && isdisjoint(names, keys(s.ranges))) || (at = _forget!(_sub_scope(s), names))
         end
         r = _guard_computed_reads(g, v, at)
         r === v && continue
@@ -409,16 +420,125 @@ function _record_part_loops!(tt::_TplTable, name::AbstractString, h::ASTExpr)
     return
 end
 
-# The scope the body of the template `name` stands in.
-function _part_scope(tt::_TplTable, name::String)
+# The scope the body of the template `name` stands in: the loops around it, if it
+# is a part, and the integers its parameters take.
+function _body_scope(tt::_TplTable, name::String)
     s = _ReadScope()
-    loops = get(tt.root_memos, :part_loops, nothing)
-    loops === nothing && return s
+    sites = get(tt.root_memos, :call_sites, nothing)
+    if sites !== nothing
+        given = _tpl_memo(tt, nothing, :argument_ints, () -> _argument_ints(tt, sites))
+        s = _argument_scope(given, String(first(eachsplit(name, _TPL_PART))))
+    end
     g = _ReadGuards(tt)
-    for e in get(loops, name, OpExpr[])
+    for e in get(get(tt.root_memos, :part_loops, Dict{String, Vector{OpExpr}}()), name, OpExpr[])
         s = _bind_ranges(g, s, e)
     end
     return s
+end
+
+# ---- What the call sites pass ------------------------------------------------------------
+
+# A body reads its parameters as names, so what the build proves of a subscript
+# in them it proves from the arguments: the integers `(lo, hi)` a parameter takes
+# over every call the model makes, `nothing` where one call's argument is not
+# known, and the names its arguments mention. The model's calls are recorded before any is prepared, and read only if
+# a body holds a read this file decides.
+struct _Arguments
+    ints::Dict{String, Union{Nothing, Tuple{Int, Int}}}
+    mentions::Dict{String, Set{String}}
+end
+_Arguments() = _Arguments(Dict{String, Union{Nothing, Tuple{Int, Int}}}(), Dict{String, Set{String}}())
+
+function _record_call_sites!(tt::_TplTable, model::Model)
+    sites = Tuple{ASTExpr, Any}[]
+    foreach_expression(model) do e, path, _
+        startswith(path, r"/(initialization_)?equations/\d+/rhs$") || push!(sites, (e, nothing))
+    end
+    for eq in Iterators.flatten((model.equations, model.initialization_equations))
+        push!(sites, (eq.rhs, eq.lhs))
+    end
+    tt.root_memos[:call_sites] = sites
+    return
+end
+
+function _argument_scope(given::Dict{String, _Arguments}, name::String)
+    haskey(given, name) || return _ReadScope()
+    s = _ReadScope(given[name].mentions)
+    for (p, b) in given[name].ints
+        b === nothing || (s.cells[p] = b[1]:b[2])
+    end
+    return s
+end
+
+function _argument_ints(tt::_TplTable, sites)
+    g = _ReadGuards(tt)
+    bodies = Dict{String, ASTExpr}()
+    order = String[]                        # a body after every body it calls
+    callee(e) = _tpl_is_call(e) && e.name isa AbstractString && tt.reg !== nothing && haskey(tt.reg, e.name) ?
+        String(e.name) : nothing
+    function reach(e)
+        foreach_subexpr_once(e) do x
+            n = callee(x)
+            (n === nothing || haskey(bodies, n)) && return
+            decl = _TemplateDecl(tt.reg[n])
+            body = expression_from_json(
+                _substitute(decl.body, Dict{String, Any}(p => _TPL_ARG * p for p in decl.params))
+            )
+            bodies[n] = body
+            reach(body)
+            push!(order, n)
+        end
+        return
+    end
+    foreach(((e, _),) -> reach(e), sites)
+    given = Dict{String, _Arguments}()
+    isempty(order) && return given
+    calls = IdDict{OpExpr, Bool}()
+    holds(e) = e isa OpExpr && get!(() -> _tpl_is_call(e) || any(holds, child_exprs(e)), calls, e)
+    seen = IdDict{_ReadScope, IdDict{OpExpr, Nothing}}()
+    function visit(e, s::_ReadScope)
+        holds(e) || return
+        here = get!(() -> IdDict{OpExpr, Nothing}(), seen, s)
+        haskey(here, e) && return
+        here[e] = nothing
+        n = callee(e)
+        if n !== nothing && e.bindings !== nothing
+            args = get!(_Arguments, given, n)
+            for (k, v) in e.bindings
+                p = _TPL_ARG * k
+                b = _subscript_ints(g, s, v)
+                was = get(args.ints, p, b)
+                args.ints[p] = b === nothing || was === nothing ? nothing : (min(b[1], was[1]), max(b[2], was[2]))
+                m = get!(() -> Set{String}(), args.mentions, p)
+                for x in free_variables(v)
+                    push!(m, x)
+                    union!(m, get(s.mentions, x, ()))
+                end
+            end
+        end
+        _each_in_scope(visit, g, e, s)
+        return
+    end
+    foreach(((e, lhs),) -> visit(e, lhs isa OpExpr ? _bind_ranges(g, _ReadScope(), lhs) : _ReadScope()), sites)
+    for n in Iterators.reverse(order)       # each body once every call of it is counted
+        visit(bodies[n], _argument_scope(given, n))
+    end
+    return given
+end
+
+# `f(child, scope)` for each child of `e`, which stands in `s`.
+function _each_in_scope(f, g::_ReadGuards, e::OpExpr, s::_ReadScope)
+    if e.op == "ifelse" && length(e.args) == 3
+        c, a, b = e.args
+        f(c, s)
+        f(a, _under_condition(g, s, c, true))
+        f(b, _under_condition(g, s, c, false))
+        return
+    end
+    inner = _bind_ranges(g, s, e)
+    term = e.filter === nothing ? inner : _under_condition(g, inner, e.filter, true)
+    foreach_child(c -> f(c, c === e.expr_body && c !== e.filter ? term : inner), e)
+    return
 end
 
 # ---- Models ----------------------------------------------------------------------------

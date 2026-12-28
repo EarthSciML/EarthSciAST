@@ -769,7 +769,7 @@
             ]
           },
           "passes": {
-            "interning": 38
+            "interning": 36
           },
           "rules": [
             "equation D(Spread.spread)[_p0=2,_p1=3]: affine",
