@@ -322,12 +322,19 @@ function _cell_rhs!(du, cp::CellProgram, cw::CellWorkspace, u, aux, p, t, fs::Fo
         _check_cell_repeats!(cw, dest, t, inputs, n)
     end
     overlap = Base.mightalias(du, u) || Base.mightalias(du, aux)
-    out = overlap ? Vector{Float64}(undef, lp.layout.n_u * n) : dest
-    _lane_rhs!(
+    # One call per kind of output: `dest` and `packed` in one variable would be a
+    # union, and storing `dest` in it allocates on every call.
+    run!(out) = _lane_rhs!(
         out, lp, cw.ws, buf(u, cp.u, cp.n_u), buf(aux, cp.aux, cp.n_aux),
         p, t isa Real ? (_ -> Float64(t)) : (l -> Float64(t[l])), fs, cells, n, n,
         _LaneValues(lp, p, inputs)
     )
-    overlap && _scatter_cells!(dest, out, n)
+    if overlap
+        packed = Vector{Float64}(undef, lp.layout.n_u * n)
+        run!(packed)
+        _scatter_cells!(dest, packed, n)
+    else
+        run!(dest)
+    end
     return du
 end
