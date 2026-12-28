@@ -959,13 +959,17 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    // Packing checks the forcing before execution and returns the fault directly.
+    // Checked packing rejects missing forcing before execution or upload.
     let err = program.eval(&u, &param_vec, 0.0).unwrap_err();
     let CompileRhsError::Runtime(fault) = err else {
         panic!("expected a missing forcing runtime error, got {err:?}");
     };
     assert_eq!(fault, want);
-    assert_eq!(earthsci_ast::simulate_array::take_const_array_oob(), None);
+    let Err(CompileRhsError::Runtime(fault)) = program.on_device(&u, &param_vec) else {
+        panic!("expected a forcing fault during upload");
+    };
+    assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first

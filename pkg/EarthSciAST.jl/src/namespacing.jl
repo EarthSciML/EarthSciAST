@@ -138,7 +138,7 @@ function template_captures(block)::Dict{String, Set{String}}
         foreach_subexpr(visit, body)
         return bound
     end
-    _each(tname -> captures(string(tname)), _dynamic(keys, block))
+    foreach(captures, _key_names(block))
     return filter!(((_, bound),) -> !isempty(bound), out)
 end
 
