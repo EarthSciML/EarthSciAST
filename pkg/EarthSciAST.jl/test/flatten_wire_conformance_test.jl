@@ -308,7 +308,7 @@ end
     two = op(
         "*", "p", Dict(
             "op" => "faq", "args" => Any[], "output_idx" => Any[],
-            "ranges" => Dict("q" => Dict("from" => "lev")), "expr" => "p"
+            "ranges" => Dict("q" => Dict("from" => "lev")), "expr" => "q"
         )
     )
     fan(w) = merge(call("fan", w), Dict("bindings" => Dict("p" => "p", "w" => w)))
