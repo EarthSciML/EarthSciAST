@@ -959,10 +959,11 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    let got = program.eval(&u, &param_vec, 0.0).expect("compiled eval");
-    let fault = earthsci_ast::simulate_array::take_const_array_oob().expect("the program faults");
-    assert_eq!(fault, want);
-    assert!(got.iter().any(|v| v.is_nan()));
+    match program.eval(&u, &param_vec, 0.0) {
+        Err(CompileRhsError::Runtime(fault)) => assert_eq!(fault, want),
+        other => panic!("expected a runtime error for missing M.bc, got {other:?}"),
+    }
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
