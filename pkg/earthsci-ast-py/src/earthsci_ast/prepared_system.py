@@ -119,6 +119,8 @@ class PreparedSystem:
     var_index_sets: dict[str, str]
     #: Variable -> the index sets of its axes.
     var_axes: dict[str, tuple[str, ...]]
+    #: What is known of the axes of an operand (:func:`.shape_cover.operand_shapes`).
+    operands: Mapping[str, Sequence[str]]
     #: Variable -> its effective ``element_type``. Empty when all are binary64.
     element_types: dict[str, str]
     #: The binary32 variables whose value reaches an equality or a join key.
@@ -209,13 +211,14 @@ def _array_parameters(
 def resolve_driver_equations(
     equations: list[FlattenedEquation],
     var_axes: dict[str, tuple[str, ...]],
+    operands: Mapping[str, Sequence[str]],
     flat: FlattenedSystem,
 ) -> list[FlattenedEquation]:
     """``equations`` with their named operands aligned, and the variables that a
     simple ``v[i] = <body>`` among them defines replaced by that body."""
-    sizes = axis_sizes(flat.index_sets)
-    operands = operand_shapes(flat, sizes, var_axes)
-    aligned, _ = _align_named_operands(equations, [], var_axes, sizes, operands)
+    aligned, _ = _align_named_operands(
+        equations, [], var_axes, axis_sizes(flat.index_sets), operands
+    )
     remaining, eliminated = _collect_algebraic_substitutions(aligned)
     if not eliminated:
         return remaining
@@ -435,7 +438,7 @@ def prepare_system(
     _, ordered_observed = _align_named_operands(
         [], ordered_observed, var_axes, axis_sizes(flat.index_sets), operands
     )
-    working_equations = resolve_driver_equations(source_equations, var_axes, flat)
+    working_equations = resolve_driver_equations(source_equations, var_axes, operands, flat)
 
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
@@ -788,6 +791,7 @@ def prepare_system(
         factor_scope=factor_scope,
         var_index_sets=var_index_sets,
         var_axes=var_axes,
+        operands=operands,
         element_types=element_types,
         narrow_keys=narrow_keys,
         inexact_inputs=inexact_inputs,
