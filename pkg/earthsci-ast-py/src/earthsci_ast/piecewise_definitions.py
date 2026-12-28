@@ -14,14 +14,15 @@ single ``w ~ …``:
 :func:`read_arrays_at_cells` does the per-cell reading alone, for an indexed
 derivative ``faq(D(w[k])) ~ rhs`` whose right-hand side combines an array: the
 array aligns with the cells the left-hand side names, by index set or by
-position (esm-spec §4.3.4).
+position (esm-spec §4.3.4). It then does the same for every array that the body
+of a ``faq`` combines, whose cells are those of that ``faq``.
 
 Mirrors ``piecewise_definitions.jl`` and ``piecewise_definitions.rs``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any
@@ -29,7 +30,15 @@ from typing import Any
 from .classification import index_set_extent
 from .errors import SimulationError
 from .esm_types import Expr, ExprNode, is_aggregate_op
-from .expr_walk import fresh_loops, iter_free_names, mentions_free, walk_once
+from .expr_walk import (
+    fresh_loops,
+    iter_children,
+    iter_free_names,
+    loop_symbols,
+    map_children,
+    mentions_free,
+    walk_once,
+)
 from .expression import UnsupportedConstructError
 from .flatten import (
     Contribution,
@@ -305,15 +314,23 @@ def cell_expression(lhs: Expr, rhs: Expr) -> Expr | None:
 class _CellReader:
     """Reads the right-hand side of one piece at a cell of its unknown."""
 
-    def __init__(self, name: str, piece: _Piece, system: _System) -> None:
+    def __init__(
+        self,
+        name: str,
+        piece: _Piece,
+        system: _System,
+        over: list[str | None] | None = None,
+    ) -> None:
         self.name = name
         self.loops = piece.loops
         self.frame = piece.frame
         self.system = system
         shape = system.shapes.get(name)
-        # The index set each axis of the unknown is over: the one its left-hand
-        # side names, else the declared one.
-        self.sets = [a.source or (shape[d] if shape else None) for d, a in enumerate(self.loops)]
+        # The index set each axis is over: the one the left-hand side names, else
+        # the one the unknown declares, unless ``over`` gives them.
+        self.sets = over or [
+            a.source or (shape[d] if shape else None) for d, a in enumerate(self.loops)
+        ]
         self.symbols = {a.symbol for a in self.loops if a.symbol is not None}
 
     def placement(self, array: ExprNode) -> list[tuple[int | None, int, bool]]:
@@ -414,7 +431,7 @@ class _CellReader:
         names ``array`` does not bind."""
         if not is_aggregate_op(array.op) or array.expr is None:
             return None
-        if not array.output_idx or array.join or array.filter is not None:
+        if not array.output_idx or array.join:
             return None
         ranges = array.ranges or {}
         values = {s: v for s, v in self.renamed(cell).items() if s not in ranges}
@@ -440,7 +457,13 @@ class _CellReader:
         if any(isinstance(r, dict) and r.get("of") for r in kept.values()):
             return None
         body = substitute(array.expr, values)
-        return replace(array, output_idx=[], ranges=kept, expr=body) if kept else body
+        if not kept and array.filter is None:
+            return body
+        keep = None if array.filter is None else substitute(array.filter, values)
+        # What the cells share is built once around them, not here.
+        return replace(
+            array, output_idx=[], ranges=kept, expr=body, filter=keep, share_operands=False
+        )
 
     def renamed(self, cell: list[Expr]) -> dict[str, Expr]:
         """What the left-hand side's symbols are at ``cell``."""
@@ -848,10 +871,181 @@ def _derivative_value(rhs: Expr, lhs: ExprNode, piece: _Piece, reader: _CellRead
     return ExprNode(op="faq", args=[], output_idx=outputs, ranges=ranges, expr=body)
 
 
+def _body_arrays(node: Expr) -> list[ExprNode]:
+    """The arrays that the body and filter of the ``faq`` ``node`` combine."""
+    if not isinstance(node, ExprNode) or not is_aggregate_op(node.op):
+        return []
+    return [a for e in (node.expr, node.filter) if e is not None for a in _arrays(e)]
+
+
+def _holds_nested_array(expr: Expr, seen: dict[int, bool]) -> bool:
+    if not isinstance(expr, ExprNode):
+        return False
+    found = seen.get(id(expr))
+    if found is None:
+        found = bool(_body_arrays(expr)) or any(
+            _holds_nested_array(child, seen) for child in iter_children(expr)
+        )
+        seen[id(expr)] = found
+    return found
+
+
+def _read_nested_arrays(flat: FlattenedSystem) -> FlattenedSystem:
+    """``flat`` with every array that the body of a ``faq`` combines read at that
+    ``faq``'s cell."""
+    seen: dict[int, bool] = {}
+    system: _System | None = None
+
+    def reader(lhs: Expr) -> Callable[[Expr], Expr]:
+        name = next((e for e in walk_once(lhs) if isinstance(e, str)), "?")
+        derivative = any(isinstance(e, ExprNode) and e.op == "D" for e in walk_once(lhs))
+        # An array that reads the unknown being defined differs between its cells too.
+        scope = frozenset() if derivative else frozenset({name})
+        memo: dict[tuple[int, frozenset[str]], Expr] = {}
+
+        def read(expr: Expr) -> Expr:
+            nonlocal system
+            if not _holds_nested_array(expr, seen):
+                return expr
+            system = system or _System(flat)
+            return _read_nested(expr, name, system, scope, memo)
+
+        return read
+
+    def equation(eq: FlattenedEquation) -> FlattenedEquation:
+        if not _holds_nested_array(eq.rhs, seen):
+            return eq
+        read = reader(eq.lhs)
+        contributions = [replace(c, expr=read(c.expr)) for c in eq.contributions]
+        return replace(eq, rhs=read(eq.rhs), contributions=contributions)
+
+    equations = [equation(eq) for eq in flat.equations]
+    initial = [equation(eq) for eq in flat.initialization_equations]
+    values = [(name, reader(name)(value)) for name, value in flat.field_ics]
+    if system is None:
+        return flat
+    return replace(
+        flat,
+        equations=equations,
+        initialization_equations=initial,
+        field_ics=values,
+        _infer_shapes_cache=None,
+    )
+
+
+def _read_nested(
+    expr: Expr,
+    name: str,
+    system: _System,
+    scope: frozenset[str],
+    memo: dict[tuple[int, frozenset[str]], Expr],
+) -> Expr:
+    """``expr``, in an equation for ``name``, with every array that the body of a
+    ``faq`` combines read at that ``faq``'s cell, innermost first. ``scope`` holds
+    the names whose value differs between cells: the loop symbols bound around ``expr``."""
+    if not isinstance(expr, ExprNode):
+        return expr
+    key = (id(expr), scope)
+    if key not in memo:
+        inner = scope | set(loop_symbols(expr))
+        out = map_children(expr, lambda e: _read_nested(e, name, system, inner, memo))
+        if arrays := _body_arrays(out):
+            out = _read_body(out, arrays, name, system, inner)
+        memo[key] = out
+    return memo[key]
+
+
+def _read_body(
+    node: ExprNode, arrays: list[ExprNode], name: str, system: _System, scope: frozenset[str]
+) -> ExprNode:
+    """The ``faq`` ``node`` with ``arrays``, which its body combines, read at its
+    cell: the axes they align with are its output axes (esm-spec §4.3.4). One that
+    reads no name of ``scope`` is the same at every cell, so it is built once; any
+    other is inlined."""
+
+    def refusal(why: str) -> UnsupportedConstructError:
+        return UnsupportedConstructError(
+            "faq",
+            f"in an equation for '{name}', that reads an array at its cells {why},",
+            _EVALUATOR,
+        )
+
+    if node.distinct or node.key is not None:
+        raise refusal("while it invents them")
+    ranges = node.ranges or {}
+    loops: list[_Loop] = []
+    for slot in node.output_idx or []:
+        if isinstance(slot, int):
+            loops.append(_Loop((slot, slot, 1), slot))
+            continue
+        loop = _range_loop(ranges.get(slot), 0, slot, system.index_sets)
+        if loop is None:
+            raise refusal(f"over a range of '{slot}' that is not static")
+        loops.append(loop)
+    piece = _Piece(None, tuple(loops), tuple(range(len(loops))))  # type: ignore[arg-type]
+    reader = _CellReader(name, piece, system, over=[a.source for a in loops])
+    outputs = reader.symbols
+    reader.symbols = outputs | scope
+    cell = piece.cell()
+    varying = [a for a in arrays if _reads_loop(a, scope)]
+    fresh: dict[str, Expr] = {}
+    if varying:
+        # The names of the cell must occur nowhere in what is inlined.
+        if node.join or _names_parent(node, outputs):
+            raise refusal("that depends on the cell beside a join or a ragged range")
+        names = [a.symbol for a in loops if a.symbol is not None]
+        fresh = dict(zip(names, fresh_loops([node], len(names))))
+        cell = [z if a.symbol is None else fresh[a.symbol] for a, z in zip(loops, cell)]
+    done: dict[int, Expr] = {}
+    for array in arrays:
+        done[id(array)] = reader.element(replace(array, shared_operand=True), cell)
+    for array in varying:
+        element = reader.inlined(array, cell)
+        if element is None:
+            raise refusal(
+                f"where a `{array.op}` that is not a `faq` over plain ranges depends on it"
+            )
+        done[id(array)] = element
+
+    def read(expr: Expr) -> Expr:
+        return reader._read(expr, cell, done, fresh)
+
+    return replace(
+        node,
+        output_idx=[fresh.get(s, s) for s in node.output_idx or []],
+        ranges={fresh.get(s, s): r for s, r in ranges.items()},
+        expr=read(node.expr),
+        filter=None if node.filter is None else read(node.filter),
+        share_operands=True,
+    )
+
+
+def _names_parent(expr: Expr, names: set[str] | frozenset[str]) -> bool:
+    """Whether a ragged range in ``expr`` has a symbol of ``names`` for its parent."""
+    return any(
+        isinstance(r, dict) and not names.isdisjoint(r.get("of") or ())
+        for node in walk_once(expr)
+        if isinstance(node, ExprNode)
+        for r in (node.ranges or {}).values()
+    )
+
+
+def _reads_loop(array: ExprNode, scope: frozenset[str]) -> bool:
+    """Whether ``array`` reads a symbol of ``scope``, by name or as the parent of a
+    ragged range."""
+    free = iter_free_names(array, seen=set())
+    return not scope.isdisjoint(free) or _names_parent(array, scope)
+
+
 def read_arrays_at_cells(flat: FlattenedSystem) -> FlattenedSystem:
     """Rewrite each ``faq(D(w[k])) ~ rhs`` whose ``rhs`` is or combines an array,
     other than one with an element per cell in the left-hand side's order, as a
-    ``faq`` over the same cells that reads the array's element at each."""
+    ``faq`` over the same cells that reads the array's element at each; then read
+    every array in the body of a ``faq`` at that ``faq``'s cell."""
+    return _read_nested_arrays(_read_derivatives_at_cells(flat))
+
+
+def _read_derivatives_at_cells(flat: FlattenedSystem) -> FlattenedSystem:
     system: _System | None = None
     equations: list[FlattenedEquation] = []
     changed = False

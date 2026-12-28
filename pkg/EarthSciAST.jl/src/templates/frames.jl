@@ -713,7 +713,20 @@ function _tpl_capture_refs(tt::_TplTable, e::ASTExpr, bound::Set{String}, params
     return walk(e, bound, get!(IdDict{OpExpr, ASTExpr}, memos, bound))
 end
 
-# The same in the declaration of `name`, whose replacement is the table's own.
+# Whether a `faq` in `e` ranges over an index set that one of `params` names.
+function _ranges_over(e::ASTExpr, params::Vector{String})
+    found = false
+    foreach_subexpr_once(e) do x
+        (x isa OpExpr && x.ranges !== nothing) || return nothing
+        found |= any(r -> r isa IndexSetRef && r.from in params, values(x.ranges))
+        return nothing
+    end
+    return found
+end
+
+# The same in the declaration of `name`, whose replacement is the table's own, and
+# with each array that the body of a `faq` combines read at the cell
+# (piecewise_definitions.jl), as in the model's own expressions.
 function _tpl_capture_decl!(tt::_TplTable, name::String)
     raw = tt.reg[name]
     decl = _TemplateDecl(raw)
@@ -721,6 +734,11 @@ function _tpl_capture_decl!(tt::_TplTable, name::String)
     reads = _tpl_memo(tt, nothing, :instance_reads, () -> Dict{String, Set{String}}())
     typed = expression_from_json(decl.body)
     body = _tpl_capture_refs(tt, typed, get(reads, name, Set{String}()), decl.params)
+    # A parameter that names an index set has its value in an instance only.
+    if haskey(tt.root_memos, :operands) && !_ranges_over(body, decl.params)
+        operands, sets, extents = (tt.root_memos[k] for k in (:operands, :index_sets, :vi_extents))
+        body = _read_nested_arrays(body, IdDict{OpExpr, ASTExpr}(), operands, sets, extents)
+    end
     body === typed && return nothing
     nd = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(raw))
     nd["body"] = serialize_expression(body)

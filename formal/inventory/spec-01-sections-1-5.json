@@ -653,6 +653,15 @@
       "note": "Rule 1 under an indexed left-hand side, for definitions and derivatives, the faq whole or an operand. Pinned by indexed_rhs_foreign_* in tests/conformance/broadcast_alignment; the Lean static adapter refuses the definitions (Adapter/Pieces.lean, atCell; Adapter/Static.lean, alignNamed)."
     },
     {
+      "id": "spec.4.3.4.body-array-read-at-cell",
+      "section": "4.3.4",
+      "quote": "Which element follows from the two rules, with the output axes of the enclosing `faq`, in `output_idx` order, in the place of the result's axes.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Q-185 ruling 2026-12-27: an array that the expr or filter of a faq is or combines elementwise is read at that faq's cell, by index-set name or by position, and refused with array_shape_mismatch where it does not align. The Lean static adapter rewrites it so (Adapter/Pieces.lean, readNested); body_array_* in tests/conformance/broadcast_alignment."
+    },
+    {
       "id": "spec.4.3.4.named-broadcast-equals-faq",
       "section": "4.3.4",
       "quote": "The two spellings MUST agree bit for bit.",

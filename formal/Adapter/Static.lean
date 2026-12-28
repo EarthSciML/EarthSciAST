@@ -662,7 +662,11 @@ def readModel (doc component : Json) (modelName : String)
     (spans.filter (!·.2.isEmpty)).map Prod.fst ++ undeclared.filter (spans.lookup · |>.isNone)
   sides.reverse.forM fun (defined, lhs, rhs) => checkBareArrays arrays defined lhs rhs
   let authored ← equations.mapM fun (name, several) => do
-    return (name, several, ← definition scope bodies readRhs name several)
+    let defined ← definition scope bodies readRhs name several
+    return (name, several, do
+      let defined ← defined
+      return ({ rhs := ← Pieces.readNested scope 0 defined.rhs
+                parts := ← defined.parts.mapM (Pieces.readNested scope 0) } : Pieces.Definition))
   let definitions := recurrenceDefinitions shapes (authored.map fun (name, _, defined) =>
     (name, defined.map (·.rhs)))
   let parts := authored.map fun (name, several, defined) =>

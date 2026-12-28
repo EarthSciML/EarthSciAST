@@ -1542,7 +1542,11 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         // The outer lift needs one cell of a FAQ in a value position. Its
         // output index names are local, so align by the index sets they range over.
         if let Some(axes) = self.ctx.faq_axes(node) {
-            return self.gather(expr, &axes);
+            if !self.has_unnamed_axis() || axes.iter().all(|a| self.loop_over(a).is_some()) {
+                return self.gather(expr, &axes);
+            }
+            let extents: Vec<_> = axes.iter().map(|a| (self.ctx.set_size)(a)).collect();
+            return self.gather_by_position(expr, &extents);
         }
         let axes = if self.positions.is_some() {
             &[]
@@ -1552,9 +1556,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         if let Some(extents) =
             crate::shape_cover::unnamed_extents(node, axes, self.ctx.set_size, self.shapes)
         {
-            self.fits(expr, &spread(&extents))?;
-            let at = self.position_loops();
-            return Ok(crate::shape_cover::read_by_position(expr, &extents, &at));
+            return self.gather_by_position(expr, &extents);
         }
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
@@ -1734,6 +1736,19 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             })
             .collect::<Result<_, _>>()?;
         Ok(index_at(expr, at))
+    }
+
+    /// `expr`, of the extents `extents`, read by position.
+    fn gather_by_position(&self, expr: &Expr, extents: &[Option<i64>]) -> Result<Expr, String> {
+        self.fits(expr, &spread(extents))?;
+        let at = self.position_loops();
+        Ok(crate::shape_cover::read_by_position(expr, extents, &at))
+    }
+
+    /// Whether an axis of the result has no index set, so that the names of an array
+    /// it lacks decide nothing.
+    fn has_unnamed_axis(&self) -> bool {
+        self.axes.iter().any(String::is_empty)
     }
 
     /// The loop over the index set `axis`, when the result has exactly one.

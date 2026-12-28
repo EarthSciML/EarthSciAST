@@ -51,6 +51,8 @@ struct Piece<'m> {
     /// The left-hand side's own range on each axis. Where it names the index set,
     /// that set's index is the output index and not the cell.
     ranges: Vec<Option<RangeSpec>>,
+    /// Loop symbols bound around the right-hand side besides those of the left.
+    scope: BTreeSet<String>,
 }
 
 impl<'m> Piece<'m> {
@@ -80,6 +82,7 @@ impl<'m> Piece<'m> {
                 frame: Vec::new(),
                 sets,
                 ranges,
+                scope: BTreeSet::new(),
             });
         }
         if !is_faq_op(&node.op) || is_gated(node) || node.filter.is_some() {
@@ -108,6 +111,41 @@ impl<'m> Piece<'m> {
             frame,
             sets,
             ranges,
+            scope: BTreeSet::new(),
+        })
+    }
+
+    /// The cells of the `faq` `node`, one per output index, as the frame of `body`,
+    /// its `expr` or `filter`, inside loops that bind `scope`. `None` when an output
+    /// range is not static.
+    fn of_body(
+        node: &ExpressionNode,
+        body: &'m Expr,
+        scope: &BTreeSet<String>,
+        set_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> Option<Self> {
+        let outputs = node.output_idx.as_deref().unwrap_or_default();
+        let range = |s: &String| node.ranges.as_ref()?.get(s).cloned();
+        let ranges: Vec<Option<RangeSpec>> = outputs.iter().map(range).collect();
+        let axis = |(s, range): (&String, &Option<RangeSpec>)| match range {
+            None => (s == "1").then(|| WrittenAxis::literal(1)),
+            Some(range) => WrittenAxis::over(s, 0, range, set_size),
+        };
+        let source = |range: &Option<RangeSpec>| match range {
+            Some(RangeSpec::IndexSetRef { from, .. }) => Some(from.clone()),
+            _ => None,
+        };
+        Some(Self {
+            rhs: Cow::Borrowed(body),
+            axes: outputs
+                .iter()
+                .zip(&ranges)
+                .map(axis)
+                .collect::<Option<_>>()?,
+            frame: (0..outputs.len()).collect(),
+            sets: ranges.iter().map(source).collect(),
+            ranges,
+            scope: scope.clone(),
         })
     }
 
@@ -252,10 +290,25 @@ fn reads(rhs: &Expr, name: &str) -> bool {
     found
 }
 
-/// Whether `array` reads a symbol of the left-hand side of `piece`.
+/// Whether `array` reads a symbol of the left-hand side of `piece`, or of a loop
+/// around it, by name or as the parent of a ragged range.
 fn reads_symbol_in(array: &Arc<ExpressionNode>, piece: &Piece<'_>) -> bool {
-    let free = crate::binders::free_names(&Expr::Operator(array.clone()), Binders::SCOPE);
-    piece.symbols().any(|(s, _)| free.contains(s))
+    let array = Expr::Operator(array.clone());
+    let free = crate::binders::free_names(&array, Binders::SCOPE);
+    let mut symbols = piece.symbols().map(|(s, _)| s).chain(&piece.scope);
+    symbols.any(|s| free.contains(s) || names_parent(&array, s))
+}
+
+/// Whether a ragged range in `e` has `s` for its parent.
+fn names_parent(e: &Expr, s: &String) -> bool {
+    let mut found = false;
+    crate::binders::for_each_distinct_expr(e, &mut |e| {
+        let Expr::Operator(node) = e else { return };
+        found |= node.ranges.iter().flat_map(|r| r.values()).any(
+            |range| matches!(range, RangeSpec::IndexSetRef { of: Some(of), .. } if of.contains(s)),
+        );
+    });
+    found
 }
 
 fn mismatch(name: &str, detail: &str) -> CompileError {
@@ -287,7 +340,12 @@ struct Loops {
 impl Loops {
     fn new(ctx: &mut EwContext<'_>, rank: usize, pieces: &[&Piece<'_>]) -> Self {
         let read = op("+", pieces.iter().map(|p| p.rhs.as_ref().clone()).collect());
-        let mut cell = fresh_loops(ctx, &read, 3 * rank);
+        Self::not_in(ctx, rank, &read)
+    }
+
+    /// Loops no name in `read` uses.
+    fn not_in(ctx: &mut EwContext<'_>, rank: usize, read: &Expr) -> Self {
+        let mut cell = fresh_loops(ctx, read, 3 * rank);
         let position = cell.split_off(2 * rank);
         let index = cell.split_off(rank);
         Self {
@@ -307,6 +365,15 @@ struct Reader<'c, 'r, 'a> {
     ctx: &'c mut EwContext<'r>,
     shapes: &'a Shapes,
     set_size: &'a dyn Fn(&str) -> Option<i64>,
+    applied: Applied,
+}
+
+/// The definitions a model applies.
+#[derive(Default)]
+struct Applied {
+    instances: crate::operator_refs::Instances,
+    /// Whether the body of each combines an array in the body of a `faq`.
+    nested: HashMap<String, bool>,
 }
 
 impl Reader<'_, '_, '_> {
@@ -400,7 +467,7 @@ impl Reader<'_, '_, '_> {
     /// left-hand side, which names the cell written there too (esm-spec §6.3.1),
     /// so that no one array holds the elements of every cell.
     fn varies_with_cell(&self, piece: &Piece<'_>) -> bool {
-        piece.symbols().next().is_some()
+        (piece.symbols().next().is_some() || !piece.scope.is_empty())
             && (arrays(&piece.rhs).into_iter()).any(|array| reads_symbol_in(array, piece))
     }
 
@@ -435,16 +502,27 @@ impl Reader<'_, '_, '_> {
         piece: &Piece<'_>,
         loops: &Loops,
     ) -> Result<Expr, CompileError> {
+        if let Some(node) = array_faq(&piece.rhs)
+            && let Some(element) = self.inlined(name, node, piece, loops)?
+        {
+            return Ok(element);
+        }
+        self.combined(name, piece, loops)
+    }
+
+    /// The right-hand side of `piece` at the cell `loops` names, with an array that
+    /// is the same at every cell read as it stands.
+    fn combined(
+        &mut self,
+        name: &str,
+        piece: &Piece<'_>,
+        loops: &Loops,
+    ) -> Result<Expr, CompileError> {
         if let Some(array) = self.array_of_unknown_extents(piece) {
             return Err(unsupported(format!(
                 "of '{name}' that reads a `{}` whose extents are not known at build time",
                 array.op
             )));
-        }
-        if let Some(node) = array_faq(&piece.rhs)
-            && let Some(element) = self.inlined(name, node, piece, loops)?
-        {
-            return Ok(element);
         }
         let mut elements: HashMap<*const ExpressionNode, Expr> = HashMap::new();
         for array in arrays(&piece.rhs) {
@@ -472,7 +550,7 @@ impl Reader<'_, '_, '_> {
         }
         let rhs = with_elements(&piece.rhs, &mut elements);
         let mut bound: BTreeSet<String> = piece.symbols().map(|(s, _)| s.clone()).collect();
-        bound.extend(loops.cell.iter().cloned());
+        bound.extend(loops.cell.iter().chain(&piece.scope).cloned());
         let sets: Vec<String> = (piece.sets.iter())
             .map(|s| s.clone().unwrap_or_default())
             .collect();
@@ -689,6 +767,182 @@ fn cell_faq(body: Expr, loops: &Loops, ranges: impl Iterator<Item = RangeSpec>) 
         expr: Some(Box::new(body)),
         ..Default::default()
     })
+}
+
+// ---- arrays in the body of a `faq` -------------------------------------------
+
+/// Results of [`Reader::read_nested`], by node and the loop symbols bound around it.
+type NestedMemo = HashMap<(*const ExpressionNode, BTreeSet<String>), Expr>;
+
+impl Reader<'_, '_, '_> {
+    /// Whether `e`, the `expr` or `filter` of a `faq`, is or combines an array.
+    fn combines_arrays(&mut self, e: &Expr) -> bool {
+        if !arrays(e).is_empty() {
+            return true;
+        }
+        // An operator reference may compute one.
+        crate::operator_refs::has_reference(e) && {
+            let (named, unnamed) = self
+                .ctx
+                .arrays_combined(e, &BTreeSet::new(), &HashMap::new());
+            unnamed || !named.is_empty()
+        }
+    }
+
+    /// Whether a `faq` in `e`, or in a definition it applies, has an array in its
+    /// body.
+    fn holds_nested(&mut self, e: &Expr) -> bool {
+        let (mut bodies, mut references) = (Vec::new(), Vec::new());
+        crate::binders::for_each_distinct_expr(e, &mut |e| {
+            let Expr::Operator(node) = e else { return };
+            if is_faq_op(&node.op) {
+                let parts = node.expr.iter().chain(&node.filter);
+                bodies.extend(parts.map(|body| body.as_ref().clone()));
+            } else if crate::operator_refs::reference(e).is_some() {
+                references.push(e.clone());
+            }
+        });
+        bodies.iter().any(|body| self.combines_arrays(body))
+            || references.iter().any(|r| self.nested_body(r).is_some())
+    }
+
+    /// What the reference `e` denotes when its definition holds an array in the body
+    /// of a `faq`. Which axes such an array lies along is decided where the index
+    /// sets bound to the definition's parameters are known.
+    fn nested_body(&mut self, e: &Expr) -> Option<Expr> {
+        let reference = crate::operator_refs::reference(e)?;
+        if self.applied.nested.get(reference.name) == Some(&false) {
+            return None;
+        }
+        let instance = self.applied.instances.instance(&reference).ok()?;
+        if !self.applied.nested.contains_key(reference.name) {
+            let holds = self.holds_nested(&instance.body);
+            self.applied
+                .nested
+                .insert(reference.name.to_string(), holds);
+            if !holds {
+                return None;
+            }
+        }
+        Some(instance.bound_body(&reference))
+    }
+
+    /// `e`, part of an equation for `name`, with every array that the body of a
+    /// `faq` combines read at the cell of that `faq` (esm-spec §4.3.4), innermost
+    /// first. `scope` holds the loop symbols bound around `e`.
+    fn read_nested(
+        &mut self,
+        name: &str,
+        e: &Expr,
+        scope: &BTreeSet<String>,
+        memo: &mut NestedMemo,
+    ) -> Result<Expr, CompileError> {
+        let Expr::Operator(node) = e else {
+            return Ok(e.clone());
+        };
+        let key = (Arc::as_ptr(node), scope.clone());
+        if let Some(done) = memo.get(&key) {
+            return Ok(done.clone());
+        }
+        if let Some(body) = self.nested_body(e) {
+            let read = self.read_nested(name, &body, scope, memo)?;
+            memo.insert(key, read.clone());
+            return Ok(read);
+        }
+        let mut inner = scope.clone();
+        node.for_each_binder(Binders::SCOPE, |s| {
+            inner.insert(s.to_string());
+        });
+        let mut failed = None;
+        let mut out = node.map_children(&mut |child| {
+            let read = match failed {
+                None => self.read_nested(name, child, &inner, memo),
+                Some(_) => return child.clone(),
+            };
+            read.unwrap_or_else(|e| {
+                failed = Some(e);
+                child.clone()
+            })
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if is_faq_op(&out.op) {
+            let mut parts = out.expr.iter().chain(&out.filter);
+            if parts.any(|body| self.combines_arrays(body)) {
+                out = self.read_body(name, &out, &inner)?;
+            }
+        }
+        let out = Expr::operator(out);
+        memo.insert(key, out.clone());
+        Ok(out)
+    }
+
+    /// The `faq` `node` with the arrays its body combines read at its cell: the axes
+    /// they align with are its output axes.
+    fn read_body(
+        &mut self,
+        name: &str,
+        node: &ExpressionNode,
+        scope: &BTreeSet<String>,
+    ) -> Result<ExpressionNode, CompileError> {
+        let refusal = |why: &str| {
+            unsupported(format!(
+                "of '{name}', where a `faq` reads an array at each of its cells {why}"
+            ))
+        };
+        if node.key.is_some() || node.distinct == Some(true) {
+            return Err(refusal("and invents them"));
+        }
+        let outputs = node.output_idx.as_deref().unwrap_or_default();
+        let whole = Expr::operator(node.clone());
+        let mut loops = Loops::not_in(self.ctx, outputs.len(), &whole);
+        // A join names the loops of its `faq`, so there the cell keeps their names.
+        let joined = node.join.is_some();
+        if joined {
+            loops.cell = outputs.to_vec();
+        }
+        let mut read = |body: &Option<Box<Expr>>| -> Result<Option<Box<Expr>>, CompileError> {
+            let Some(body) = body else {
+                return Ok(None);
+            };
+            let piece = Piece::of_body(node, body, scope, self.set_size)
+                .ok_or_else(|| refusal("over a range that is not static"))?;
+            if joined && self.varies_with_cell(&piece) {
+                return Err(refusal("that depends on the cell, and has a join"));
+            }
+            let value = match joined {
+                true => self.combined(name, &piece, &loops),
+                false => self.value(name, &piece, &loops),
+            };
+            Ok(Some(Box::new(value?)))
+        };
+        let (expr, filter) = (read(&node.expr)?, read(&node.filter)?);
+        let named = |s: &String| match outputs.iter().position(|o| o == s) {
+            Some(d) if s != "1" => loops.cell[d].clone(),
+            _ => s.clone(),
+        };
+        let ranges = node.ranges.as_ref().map(|ranges| {
+            let mut ranges: HashMap<String, RangeSpec> =
+                ranges.iter().map(|(s, r)| (named(s), r.clone())).collect();
+            for range in ranges.values_mut() {
+                if let RangeSpec::IndexSetRef { of: Some(of), .. } = range {
+                    of.iter_mut().for_each(|parent| *parent = named(parent));
+                }
+            }
+            ranges
+        });
+        Ok(ExpressionNode {
+            output_idx: node
+                .output_idx
+                .as_ref()
+                .map(|o| o.iter().map(named).collect()),
+            ranges,
+            expr,
+            filter,
+            ..node.clone()
+        })
+    }
 }
 
 // ---- the piece of a cell -----------------------------------------------------
@@ -984,7 +1238,7 @@ fn whole_set(from: &str) -> RangeSpec {
 }
 
 /// Where an indexed left-hand side writes: the array, and whether its derivative.
-fn indexed_lhs(eq: &Equation) -> Option<(&str, bool)> {
+fn indexed_lhs(lhs: &Expr) -> Option<(&str, bool)> {
     fn target(e: &Expr) -> Option<(&str, bool)> {
         let Expr::Operator(node) = e else {
             return None;
@@ -998,13 +1252,13 @@ fn indexed_lhs(eq: &Equation) -> Option<(&str, bool)> {
             _ => None,
         }
     }
-    let Expr::Operator(node) = &eq.lhs else {
+    let Expr::Operator(node) = lhs else {
         return None;
     };
     if is_faq_op(&node.op) {
         target(node.expr.as_deref()?)
     } else {
-        target(&eq.lhs)
+        target(lhs)
     }
 }
 
@@ -1029,7 +1283,7 @@ pub(crate) fn place_indexed_equations(
     let mut integrated: HashSet<&str> = HashSet::new();
     for (i, eq) in model.equations.iter().enumerate() {
         // The left-hand side alone rules out most equations.
-        let Some((name, derivative)) = indexed_lhs(eq) else {
+        let Some((name, derivative)) = indexed_lhs(&eq.lhs) else {
             continue;
         };
         if crate::initialization::is_initialization_equation(eq) {
@@ -1063,6 +1317,7 @@ pub(crate) fn place_indexed_equations(
         ctx: &mut ctx,
         shapes: &shapes,
         set_size,
+        applied: Applied::default(),
     };
     let declared = |name: &str| {
         let axes = shapes.get(name).map(Vec::as_slice);
@@ -1129,6 +1384,80 @@ pub(crate) fn place_indexed_equations(
         }
         !dropped.contains(&at)
     });
+    Ok(())
+}
+
+/// Read every array that the body of a `faq` combines at the cell of that `faq`
+/// (esm-spec §4.3.4), in the equations of `model` from the `first` on. The ones before
+/// it only give the variables their shapes.
+///
+/// # Errors
+///
+/// `array_shape_mismatch` when an array does not align with those cells.
+pub(crate) fn read_nested_arrays(
+    first: usize,
+    model: &mut Model,
+    index_sets: &IndexSets,
+    set_size: &dyn Fn(&str) -> Option<i64>,
+    registry: &mut IndexMap<String, Value>,
+) -> Result<(), CompileError> {
+    let none = HashMap::new();
+    let applied = Applied {
+        instances: crate::operator_refs::Instances::new(
+            crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
+        ),
+        ..Default::default()
+    };
+    let mut ctx = EwContext::with_sizes(registry, set_size);
+    ctx.read_computed_arrays();
+    let mut reader = Reader {
+        ctx: &mut ctx,
+        shapes: &none,
+        set_size,
+        applied,
+    };
+    let nested: Vec<usize> = (first..model.equations.len())
+        .filter(|&i| reader.holds_nested(&model.equations[i].rhs))
+        .collect();
+    if nested.is_empty() {
+        return Ok(());
+    }
+    let mut shapes = crate::structural::promoted_var_shapes(model);
+    shapes.retain(|_, axes| !axes.is_empty() && axes.iter().all(|a| index_sets.contains_key(a)));
+    // A variable read by bare name in the body is refused, not read at the cell.
+    for &i in &nested {
+        let (eq, mut errors) = (&model.equations[i], Vec::new());
+        crate::structural::faq_bare_array_operand_errors(
+            &eq.lhs,
+            &eq.rhs,
+            "",
+            &shapes,
+            &str::to_string,
+            &mut errors,
+        );
+        if let Some(e) = errors.first() {
+            return Err(CompileError::build_err(format!(
+                "[{}] the equation defining `{}`: {}",
+                e.code, eq.lhs, e.message
+            )));
+        }
+    }
+    let shapes = operand_shapes(model, set_size, shapes);
+    reader.shapes = &shapes;
+    for i in nested {
+        let eq = &mut model.equations[i];
+        // What a refusal calls the equation. An array that reads the unknown being
+        // defined differs between its cells too.
+        let (name, varies) = match &eq.lhs {
+            Expr::Variable(name) => (name.clone(), Some(name.clone())),
+            lhs => match indexed_lhs(lhs) {
+                Some((name, false)) => (name.to_string(), Some(name.to_string())),
+                _ => (lhs.to_string(), None),
+            },
+        };
+        let scope = varies.into_iter().collect();
+        eq.rhs = reader.read_nested(&name, &eq.rhs, &scope, &mut HashMap::new())?;
+    }
     Ok(())
 }
 

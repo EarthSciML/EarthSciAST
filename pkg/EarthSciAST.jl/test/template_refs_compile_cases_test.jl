@@ -633,7 +633,7 @@ end
     f = _TC.OpExpr(
         "faq", _TC.ASTExpr[]; output_idx = Any["k"], ranges = _tc_d("k" => _TC.IndexSetRef("lev")), expr_body = e
     )
-    cell = _TC._cell_read_producers(f, index_sets, Dict{String, Int}()).expr_body
+    cell = _TC._read_body_arrays(f, Returns(nothing), index_sets, Dict{String, Int}()).expr_body
     for _ in 1:depth
         @test cell.args[1] === cell.args[2]
         cell = cell.args[1]

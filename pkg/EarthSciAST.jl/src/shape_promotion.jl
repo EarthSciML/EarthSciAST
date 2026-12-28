@@ -536,7 +536,7 @@ end
 # The reference `e` as a `faq` over `shape`: its body is `e` read at the cell.
 # A shaped binding is gathered there, a binding that computes an array is put over
 # `shape` and gathered there, and the build reads each array the definition
-# computes at the cell by its index sets (`_cell_read_producers`).
+# computes at the cell by its index sets (`_read_body_arrays`).
 function _reference_over(
         e::OpExpr, target::String, shape::Vector{String},
         shapes::Dict{String, Vector{String}}, ctx

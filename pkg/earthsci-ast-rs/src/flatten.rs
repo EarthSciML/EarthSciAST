@@ -477,6 +477,12 @@ pub enum FlattenError {
     #[error("{0}")]
     Migration(crate::diagnostic::DiagnosticError),
 
+    /// An array in the body of a `faq` in an initialization equation does not lie
+    /// along the axes of that `faq` (esm-spec §4.3.4: `array_shape_mismatch`), or
+    /// cannot be read at its cells (`unsupported_construct`).
+    #[error("{0}")]
+    InitialArray(crate::diagnostic::DiagnosticError),
+
     /// A model and a reaction system share a top-level key.
     #[error("[duplicate_component_key] {path}: {message}")]
     DuplicateComponentKey { path: String, message: String },
@@ -520,7 +526,8 @@ impl FlattenError {
             FlattenError::DomainUnitMismatch { .. } => codes::DOMAIN_UNIT_MISMATCH,
             FlattenError::CouplingImport(d)
             | FlattenError::RecordsPerSample(d)
-            | FlattenError::Migration(d) => d.code,
+            | FlattenError::Migration(d)
+            | FlattenError::InitialArray(d) => d.code,
             FlattenError::CoupleMultiplicativeNoTendency { .. } => {
                 "couple_multiplicative_no_tendency"
             }
@@ -1685,6 +1692,7 @@ pub(crate) fn flatten_with_original_maps(
     // `field_ics` (esm-libraries-spec §4.7.5 step 4). After 5b′, so an
     // `ic(y) ~ D(x, t)` reaches `field_ics` as `x`'s resolved tendency (step
     // 3a), and before 5c, so classification never sees an `ic` equation.
+    read_initial_nested_arrays(&mut parts, &index_sets, &mut flat_reg.registry)?;
     place_initial_references(&mut parts, &index_sets, &mut flat_reg.registry)?;
     extract_field_ics(&mut parts, &index_sets)?;
 
@@ -3417,6 +3425,52 @@ fn place_initial_value(
             },
         ))),
     }
+}
+
+/// Read every array that the body of a `faq` in an initialization equation combines at
+/// the cell of that `faq`, as the build does for the other equations
+/// ([`crate::piecewise_definitions::read_nested_arrays`]).
+fn read_initial_nested_arrays(
+    parts: &mut AssembledParts,
+    index_sets: &IndexMap<String, IndexSet>,
+    registry: &mut IndexMap<String, serde_json::Value>,
+) -> Result<(), FlattenError> {
+    let initial: Vec<usize> = (parts.equations.iter().enumerate())
+        .filter(|(_, fe)| crate::initialization::is_initialization_equation(&fe.eq))
+        .map(|(k, _)| k)
+        .collect();
+    if initial.is_empty() {
+        return Ok(());
+    }
+    let mut model = shapes_model(parts);
+    let first = model.equations.len();
+    for &k in &initial {
+        let eq = &parts.equations[k].eq;
+        for (side, other) in [(&eq.lhs, &eq.rhs), (&eq.rhs, &eq.lhs)] {
+            model.equations.push(Equation {
+                lhs: other.clone(),
+                rhs: side.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    let size = |set: &str| index_set_extent(index_sets, set);
+    let sets = index_sets.clone().into_iter().collect();
+    crate::piecewise_definitions::read_nested_arrays(first, &mut model, &sets, &size, registry)
+        .map_err(|e| {
+            let code = e
+                .code()
+                .unwrap_or(crate::diagnostic::codes::UNSUPPORTED_CONSTRUCT);
+            FlattenError::InitialArray(crate::diagnostic::err(code, e.to_string()))
+        })?;
+    let mut sides = model.equations.drain(first..).map(|eq| eq.rhs);
+    for k in initial {
+        let eq = &mut parts.equations[k].eq;
+        if let (Some(lhs), Some(rhs)) = (sides.next(), sides.next()) {
+            (eq.lhs, eq.rhs) = (lhs, rhs);
+        }
+    }
+    Ok(())
 }
 
 /// Put each operator reference in the value of an initial condition in the

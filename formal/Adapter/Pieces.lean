@@ -8,7 +8,8 @@ equations may define the cells of one unknown between them: `w[1] ~ a` beside
 `faq{k in 2..5}(w[k]) ~ b`. `define` writes them as the one `faq` over the whole
 array that they denote. Its body picks the equation that writes the cell and reads
 that equation's right-hand side there, so equations that read the array they
-define are an ordinary recurrence (§4.3.1.1). -/
+define are an ordinary recurrence (§4.3.1.1). `readNested` reads the arrays in the
+body of a `faq` at its cells in the same way. -/
 
 namespace Adapter.Pieces
 
@@ -267,6 +268,82 @@ private partial def readsArray (scope : Scope) : Ast → Bool
   | .array .. | .const (.arr _) => true
   | .faq output .. | .faqWhere output .. | .faqJoin output .. => !output.isEmpty
   | _ => false
+
+/-! ## Arrays in the body of a `faq` -/
+
+/-- The loops of a `faq` that stands in `depth` others, by output index. -/
+private def loopSymbol (depth axis : Nat) : String := s!"\x00loop_{depth}_{axis}"
+
+private def renameRanges (names : String → String) : Ranges → Ranges
+  | .nil => .nil
+  | .cons name tuple rest => .cons (names name) tuple (renameRanges names rest)
+  | .fromSet name set rest => .fromSet (names name) set (renameRanges names rest)
+  | .fromRagged name set parents rest =>
+    .fromRagged (names name) set (parents.map names) (renameRanges names rest)
+
+/-- The cells of a `faq` as the frame its body is read in, and how to read a part of
+the body there. -/
+private def frameOf (scope : Scope) (depth : Nat) (output : List OutputIndex) (ranges : Ranges) :
+    Except String ((String → String) × (Ast → Except String Ast)) := do
+  let spans ← output.mapM fun
+    | .singleton => pure { axis := { start := 1, stop := 1 } }
+    | .symbol name => match range? scope.sizes name ranges with
+      | some span => pure span
+      | none => unsupported s!"a faq reads an array at its cells, but the range of {name} is not static"
+  let piece : Piece := {
+    subscripts := output.map fun | .symbol name => .shifted name 0 | .singleton => .literal 1
+    grid := spans.map (·.axis)
+    visits := spans.map fun span => (span.first, span.step)
+    sets := spans.map (·.set)
+    frame := List.range output.length
+    rhs := .num 0 0 }
+  let fresh := output.zipIdx.filterMap fun
+    | (.symbol name, axis) => some (name, loopSymbol depth axis)
+    | (.singleton, _) => none
+  let cells := output.zipIdx.map fun
+    | (.symbol _, axis) => (cellSymbol axis, Ast.var (loopSymbol depth axis))
+    | (.singleton, axis) => (cellSymbol axis, .num 1 0)
+  let read (e : Ast) : Except String Ast := do
+    let e ← replace (fresh.map fun (name, symbol) => (name, .var symbol)) e
+    replace cells (← atCell scope "a faq" piece e)
+  return (fun name => (fresh.lookup name).getD name, read)
+
+/-- An expression with every array that the body or filter of a `faq` combines read
+at the cell of that `faq`, whose axes are its output indices (esm-spec §4.3.4). -/
+partial def readNested (scope : Scope) (depth : Nat) : Ast → Except String Ast
+  | .node op args => .node op <$> args.mapM (readNested scope depth)
+  | .array op args => .array op <$> args.mapM (readNested scope depth)
+  | .faq output red ranges body args => do
+    let (scope, body) ← inside output ranges body
+    if !readsArray scope body then return .faq output red ranges body args
+    let (names, read) ← frameOf scope depth output ranges
+    return .faq (renamed names output) red (renameRanges names ranges) (← read body) args
+  | .faqWhere output red ranges filter body args => do
+    let (scope, body) ← inside output ranges body
+    let filter ← readNested scope (depth + 1) filter
+    if !(readsArray scope body || readsArray scope filter) then
+      return .faqWhere output red ranges filter body args
+    let (names, read) ← frameOf scope depth output ranges
+    return .faqWhere (renamed names output) red (renameRanges names ranges) (← read filter)
+      (← read body) args
+  | .faqJoin output red ranges gates filter body args => do
+    let (scope, body) ← inside output ranges body
+    let filter ← readNested scope (depth + 1) filter
+    if !(readsArray scope body || readsArray scope filter) then
+      return .faqJoin output red ranges gates filter body args
+    let (names, read) ← frameOf scope depth output ranges
+    return .faqJoin (renamed names output) red (renameRanges names ranges)
+      (gates.map (JoinGate.mapNames names)) (← read filter) (← read body) args
+  | e => pure e
+where
+  renamed (names : String → String) (output : List OutputIndex) : List OutputIndex :=
+    output.map fun | .symbol name => .symbol (names name) | .singleton => .singleton
+  /-- The body of a `faq`, itself read so, and the scope there: a loop symbol hides
+  the variable of its name. -/
+  inside (output : List OutputIndex) (ranges : Ranges) (body : Ast) : Except String (Scope × Ast) := do
+    let bound := outputNames output ++ ranges.names
+    let scope := { scope with shapes := scope.shapes.filter fun (name, _) => !bound.contains name }
+    return (scope, ← readNested scope (depth + 1) body)
 
 /-! ## The whole array -/
 

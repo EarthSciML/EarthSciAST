@@ -348,8 +348,11 @@ function _CellReader(name::String, piece::_Piece, shapes, operands, index_sets, 
     return _CellReader(name, piece, sets, shapes, operands, index_sets, derived_extents)
 end
 
+# What a refusal calls the cells: those of an unknown, or of a `faq` that has no name.
+_cells_of(name) = isempty(name) ? "a `faq`" : "an equation for '$name'"
+
 _throw_cell_mismatch(name, detail) = throw(
-    TreeWalkError(ERROR_CODES.ARRAY_SHAPE_MISMATCH, "an equation for '$name' $detail (esm-spec §4.3.4)")
+    TreeWalkError(ERROR_CODES.ARRAY_SHAPE_MISMATCH, "$(_cells_of(name)) $detail (esm-spec §4.3.4)")
 )
 
 # The 1-based position, in the order `a` visits its cells, of the cell `z`.
@@ -381,12 +384,12 @@ function _array_placement(r::_CellReader, e::OpExpr)
     extents === nothing && throw(
         TreeWalkError(
             ERROR_CODES.UNSUPPORTED_CONSTRUCT,
-            "an equation for some cells of '$(r.name)' reads a `$(e.op)` whose extents are not static"
+            "$(_cells_of(r.name)) reads a `$(e.op)` at each cell, but its extents are not static"
         )
     )
     written = Int[length(axes[d].cells) for d in frame]
     _broadcasts_onto(extents, written) || _throw_cell_mismatch(
-        r.name, "writes cells over extents $written, but its right-hand side reads an array of extents $extents"
+        r.name, "writes cells over extents $written, but reads an array of extents $extents"
     )
     return Tuple{Int, Int, Bool}[(n, d, false) for (n, d) in zip(extents, frame)]
 end
@@ -534,6 +537,53 @@ function _region_value(r::_CellReader, box::Vector{_CoverAxis})::ASTExpr
     )
     out = Any[a.symbol === nothing ? 1 : a.symbol for a in axes]
     return OpExpr("faq", ASTExpr[]; output_idx = out, ranges, expr_body = body)
+end
+
+# ---- arrays in the body of a `faq` ------------------------------------------------
+
+# Whether the `expr` or `filter` of the `faq` `f` combines an array.
+_combines_arrays(f::OpExpr) = any((f.expr_body, f.filter)) do e
+    e !== nothing && !isempty(_combined_arrays(e))
+end
+
+# The `faq` `f` with every array its `expr` and `filter` combine read at the cell of
+# `f`, whose axes are its output indices (esm-spec §4.3.4). A body is evaluated once
+# per index tuple (§4.3.1), so an array there is never folded, nor read at an index
+# `f` contracts.
+function _read_body_arrays(f::OpExpr, operands, index_sets, derived_extents)::OpExpr
+    _combines_arrays(f) || return f
+    refuse(why) = throw(
+        TreeWalkError(
+            ERROR_CODES.UNSUPPORTED_CONSTRUCT,
+            "a `faq` over $(f.output_idx) reads an array at each of its cells, but $why"
+        )
+    )
+    (f.distinct === true || f.key !== nothing) && refuse("it invents its cells")
+    ranges = _ranges_dict(f)
+    axes = map(something(f.output_idx, Any[])) do slot
+        slot isa AbstractString || return _PieceAxis(_cover_axis(1, 1), nothing, 0, nothing)
+        spec = get(ranges, String(slot), nothing)
+        cells = _cell_static_range(spec, index_sets, derived_extents)
+        cells === nothing && refuse("the range of '$slot' is not static")
+        source = spec isa IndexSetRef ? spec.from : nothing
+        return _PieceAxis(StepRange{Int, Int}(cells), String(slot), 0, source)
+    end
+    axes = convert(Vector{_PieceAxis}, axes)
+    sets = Union{Nothing, String}[a.source for a in axes]
+    piece = _Piece(Equation(f, f), axes, collect(eachindex(axes)), true)
+    # A shaped variable read by its bare name is refused before (§4.3.1).
+    reader = _CellReader("", piece, sets, Returns(nothing), operands, index_sets, derived_extents)
+    read(e) = e === nothing ? nothing : _read_piece(reader, e, _piece_cell(piece))
+    return reconstruct(f; expr_body = read(f.expr_body), filter = read(f.filter))
+end
+
+# `e` with the arrays in the body of every `faq` read at its cell, innermost first.
+function _read_nested_arrays(e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}, operands, index_sets, derived_extents)
+    e isa OpExpr || return e
+    return get!(memo, e) do
+        r = map_children(c -> _read_nested_arrays(c, memo, operands, index_sets, derived_extents), e)
+        r isa OpExpr && _is_faq_op(r.op) ? _read_body_arrays(r, operands, index_sets, derived_extents) : r
+    end
 end
 
 # Whether the piece writes the whole of the index set axis `d` is over.

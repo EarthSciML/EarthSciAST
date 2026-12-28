@@ -117,8 +117,8 @@ pub(super) fn scalar_combine_op(reduce: ReduceKind) -> BinCode {
 
 /// An operator resolved to the whole-array family that handles it, plus (for
 /// the kernel families) the element kernel's code. The tape lowering
-/// (`TapeBuilder::lower_op`) and the oracle's `nested_faq_box` dispatch on
-/// this code, so an operator name is matched once per AST node.
+/// (`TapeBuilder::lower_op`) dispatches on this code, so an operator name is
+/// matched once per AST node.
 ///
 /// The mapping is pinned operator by operator by
 /// `vec_op_code_matches_the_dispatch_arms`, and each kernel code is pinned to

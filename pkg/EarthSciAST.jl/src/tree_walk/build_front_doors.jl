@@ -676,19 +676,6 @@ function evaluate_expr(
 end
 
 
-# Refuse a bare array producer whose cell cannot be determined.
-function _refuse_unread_body_producer(path, f, p)
-    throw(
-        _unevaluable_operator(
-            p.op,
-            "$(path): an array `faq` over $(p.output_idx) stands in an " *
-                "elementwise position of a body evaluated at each cell of a `faq` over " *
-                "$(f.output_idx), whose ranges do not identify an element to read. " *
-                "Use index(faq(...), k1, k2, ...) (esm-spec §4.3.1, §4.3.4)"
-        )
-    )
-end
-
 function _read_body_producers_at_cells(model::Model, index_sets, derived_extents, vi_vars)
     _refuse_unbound_derivative_subscripts(model)
     # An indexed observed definition can have a whole-array RHS. Normalize the
@@ -696,21 +683,13 @@ function _read_body_producers_at_cells(model::Model, index_sets, derived_extents
     equations = _normalize_indexed_observed_lhs(model.equations, model; vi_vars, index_sets, derived_extents)
     equations === model.equations || (model = reconstruct(model; equations))
     memo = IdDict{OpExpr, ASTExpr}()
-    model = map_expressions(e -> _cell_read_nested_producers(e, memo, index_sets, derived_extents), model)
-    seen = IdDict{OpExpr, Nothing}()
-    foreach_expression(model) do e, path, _
-        r = _first_unread_producer(e, seen)
-        r === nothing || _refuse_unread_body_producer(path, r...)
-    end
     operands = _operand_shapes(model.equations, model, index_sets, derived_extents)
+    model = map_expressions(e -> _read_nested_arrays(e, memo, operands, index_sets, derived_extents), model)
     for (i, eq) in enumerate(model.equations)
         (eq.lhs isa OpExpr && _is_faq_op(eq.lhs.op)) || continue
         rhs = _cell_read_rhs_producers(
             eq.lhs, eq.rhs, model.variables, operands, index_sets, derived_extents
         )
-        rhs isa OpExpr && _is_faq_op(rhs.op) && continue
-        p = _first_elementwise_faq(rhs)
-        p === nothing || _refuse_unread_body_producer("/equations/$(i - 1)/rhs", eq.lhs, p)
         rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
     end
     return _guard_model_inline_gathers(model, index_sets, derived_extents)

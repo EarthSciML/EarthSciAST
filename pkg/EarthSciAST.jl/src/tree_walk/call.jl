@@ -1600,9 +1600,11 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, scopes = _tpl_view_memo(), 
             r = _tpl_with_lanes(tt, r::OpExpr)
         end
         # A view in an elementwise position of a cell `faq`'s body is read at the
-        # cell, as any array producer there is (cell_read.jl).
+        # cell, as any array there is (piecewise_definitions.jl).
         if r isa OpExpr && _is_faq_op(r.op)
-            r = _cell_read_producers(r, tt.root_memos[:index_sets], tt.root_memos[:vi_extents])
+            r = _read_body_arrays(
+                r, tt.root_memos[:operands], tt.root_memos[:index_sets], tt.root_memos[:vi_extents]
+            )
         end
     end
     memo[e] = r
@@ -2382,6 +2384,7 @@ function _tpl_prepare_model!(model, reg, index_sets, vi_extents; refuse::Bool = 
     # The index-set registry a call body's `{"from": S}` range reads.
     calls.tt.root_memos[:index_sets] = index_sets
     calls.tt.root_memos[:vi_extents] = vi_extents
+    calls.tt.root_memos[:operands] = _operand_shapes(model.equations, model, index_sets, vi_extents)
     _build_state().calls = calls
     _expand_bare_index_definitions!(model, reg)
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)

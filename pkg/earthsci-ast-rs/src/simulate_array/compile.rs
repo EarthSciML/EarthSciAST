@@ -298,7 +298,8 @@ pub(super) fn scoped_ragged_factor<V>(
 ///    unshaped state with no `D` equation has no rank the inference can read;
 /// 2. an array defined in pieces takes the one whole-array definition they make
 ///    up (esm-spec §6.3.1), and an indexed derivative reads its arrays at the
-///    cells it writes ([`crate::piecewise_definitions`]);
+///    cells it writes ([`crate::piecewise_definitions`]), as does the body of every
+///    `faq` at its own cells;
 /// 3. an expression template applied elementwise over an array argument
 ///    (esm-spec §9.6.11) is lifted to a per-cell `faq`
 ///    ([`crate::elementwise_lift`]); a variable declared without a `shape`
@@ -342,6 +343,7 @@ pub(crate) fn apply_shape_rewrites_with(
         i64::try_from(extent).ok()
     };
     crate::piecewise_definitions::place_indexed_equations(model, index_sets, &size, registry)?;
+    crate::piecewise_definitions::read_nested_arrays(0, model, index_sets, &size, registry)?;
     let lifted =
         crate::elementwise_lift::lift_elementwise_applications_with(model, &size, registry)
             .map_err(CompileError::build_err)?;

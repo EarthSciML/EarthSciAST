@@ -3,9 +3,7 @@
 # index-set name (esm-spec §4.3.1, §4.3.4): `faq(k, prefix + g[k])` is
 # `prefix[k] + g[k]`. The native build used to fold such a producer to the sum
 # over its whole range (a plausible wrong number, with `validate()` accepting
-# the document) while the interpreter refused it. Both now read it at the cell,
-# and one that does not say which element each cell reads is refused under
-# both compilers, never folded.
+# the document) while the interpreter refused it.
 using Test
 include("testutils.jl")
 
@@ -192,14 +190,10 @@ end
     end
 end
 
-@testset "an ambiguous producer read is refused" begin
-    # Both k and j range over lev, so the producer's lev axis is ambiguous.
+@testset "a contracted index over the producer's set does not take its axis" begin
+    # Both k and j range over lev; the cell is the output index k alone.
     contracting = _fbp_faq(
         jop("*", _fbp_prefix(), jidx("f", "j")), ["k"], Dict("k" => _fbp_lev, "j" => _fbp_lev)
     )
-    for compiler in (:native, :interpreter)
-        err = caught(() -> esm_problem(_fbp_doc(contracting), (0.0, 1.0); compiler))
-        @test err isa EarthSciAST.TreeWalkError
-        @test err.code == "unevaluable_operator"
-    end
+    _fbp_check(_fbp_doc(contracting), cumsum(_FBP_F) .* sum(_FBP_F))
 end

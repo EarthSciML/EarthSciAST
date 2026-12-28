@@ -1302,3 +1302,12 @@ with a pending question among its own clauses.
 - Readings: (a) the expanded form decides, so the call is valid, and an argument is expanded before it is placed in a scalar field; (b) the bound value itself must be a literal, so the call is refused where it stands.
 - Recommendation: (b). It is what "MUST be a literal" says, and the order of expansion then does not matter.
 - Ruling: Ruled 2026-12-26: reading (b). A call bound to a parameter that fills a scalar field, directly or through a nested call, is refused with `operator_field_bound_to_call`. It holds for calls in equations, definition bodies (used or not), subsystems, mounted components, references a rule writes and coupling transforms. Operands and the bounds of a dense range still take calls. Clause `spec.9.6.3.field-takes-no-call`; fixtures in `tests/conformance/expression_templates/call_in_scalar_field/`.
+
+## Q-185 esm-spec.md §4.3.1, §4.3.4: what does an array `faq` mean in the body of another `faq`?
+- Clauses: `spec.4.3.4.body-array-read-at-cell`
+- Phase: 3
+- Found by: the review of arrays defined in pieces (#1283)
+- Problem: §4.3.1 evaluates the body of a `faq` once per index tuple, as a scalar. It does not say what an array in it means, as in `v ~ faq{g in y}(faq{h in y}(10*a[h]) - a[g])`. Rust, Julia and Python's native compiler read the inner array at the outer cell when both range over the same index set; Python's interpreter crashed and Lean refused. Over another index set of equal size Rust and Python's native compiler accepted it and Julia refused. An inner array of one element was repeated by Julia and Python's native compiler and refused by Rust.
+- Readings: (a) the inner array is read at the outer cell by the rules of §4.3.4 for a right-hand side; (b) it is refused, and the author writes `index(faq(…), g)`.
+- Recommendation: (a). Three existing model files use the form, all with one index set inside and outside.
+- Ruling: Ruled 2026-12-27: reading (a). By index-set name where both sides have names, by position otherwise; one element repeats; anything else is `array_shape_mismatch`. The operand of `index` stays a whole array. Clause `spec.4.3.4.body-array-read-at-cell`; fixtures `body_array_*` in `tests/conformance/broadcast_alignment/`; `readNested` in `Adapter/Pieces.lean`.

@@ -241,6 +241,27 @@ impl WrittenAxis {
             step: 1,
         }
     }
+
+    /// What `s + offset` takes when the output index `s` ranges over `range`.
+    pub(crate) fn over(
+        s: &str,
+        offset: i64,
+        range: &RangeSpec,
+        set_size: &dyn Fn(&str) -> Option<i64>,
+    ) -> Option<Self> {
+        let (start, step, stop) = match *range {
+            RangeSpec::Interval([start, stop]) => (start, 1, stop),
+            RangeSpec::Strided([start, step, stop]) => (start, step, stop),
+            RangeSpec::IndexSetRef { ref from, of: None } => (1, 1, set_size(from)?),
+            _ => return None,
+        };
+        Some(Self {
+            axis: Axis::stepped(start, step, stop)?.shifted(offset)?,
+            symbol: Some((s.to_string(), offset)),
+            first: start.checked_add(offset)?,
+            step,
+        })
+    }
 }
 
 /// What a `faq` left-hand side writes along each axis: its `expr` is
@@ -283,18 +304,7 @@ pub(crate) fn written_axes(
         if !outputs.iter().any(|o| o == s) || !used.insert(s) {
             return None;
         }
-        let (start, step, stop) = match *ranges.get(s)? {
-            RangeSpec::Interval([start, stop]) => (start, 1, stop),
-            RangeSpec::Strided([start, step, stop]) => (start, step, stop),
-            RangeSpec::IndexSetRef { ref from, of: None } => (1, 1, set_size(from)?),
-            _ => return None,
-        };
-        written.push(WrittenAxis {
-            axis: Axis::stepped(start, step, stop)?.shifted(offset)?,
-            symbol: Some((s.to_string(), offset)),
-            first: start.checked_add(offset)?,
-            step,
-        });
+        written.push(WrittenAxis::over(s, offset, ranges.get(s)?, set_size)?);
     }
     (used.len() == outputs.len()).then_some(written)
 }
