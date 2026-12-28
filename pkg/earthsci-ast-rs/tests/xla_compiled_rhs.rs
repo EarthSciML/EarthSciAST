@@ -959,10 +959,20 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    let got = program.eval(&u, &param_vec, 0.0).expect("compiled eval");
-    let fault = earthsci_ast::simulate_array::take_const_array_oob().expect("the program faults");
-    assert_eq!(fault, want);
-    assert!(got.iter().any(|v| v.is_nan()));
+    // Both paths check the forcing buffer before handing it to XLA.
+    for err in [
+        program.eval(&u, &param_vec, 0.0).expect_err("missing M.bc"),
+        program
+            .on_device(&u, &param_vec)
+            .err()
+            .expect("missing M.bc"),
+    ] {
+        let CompileRhsError::Runtime(fault) = err else {
+            panic!("expected a runtime fault, got {err:?}");
+        };
+        assert_eq!(fault, want);
+    }
+    assert_eq!(earthsci_ast::simulate_array::take_const_array_oob(), None);
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
