@@ -783,6 +783,9 @@ fn the_host_may_give_the_start_values() {
         let started: Vec<&str> = flat.field_ics.iter().map(|(x, _)| x.as_str()).collect();
         assert_eq!(started, ["Chem.b"]);
         assert_eq!(flat.state_variables.contains_key("Chem.a"), composed);
+        // The host has the state it starts: its declaration and its equation.
+        let shape = flat.state_variables["Chem.b"].shape.as_ref().unwrap();
+        assert_eq!(shape, &["x", "y", "lev"]);
         assert_eq!(tendency(&flat, "Chem.b"), &Expr::Number(0.0));
         assert!(flat.lifted[0].system.field_ics.is_empty());
     }
