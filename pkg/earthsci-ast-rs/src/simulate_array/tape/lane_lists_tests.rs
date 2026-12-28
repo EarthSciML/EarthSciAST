@@ -2,10 +2,12 @@
 //! axis-reversed ([`super::layout`], [`super::lane_lists`]): the oracle's
 //! bits, and the row length from which the program is stored so.
 
+use super::super::ArrayCompiled;
 use super::ir::*;
 use super::lower::with_kept_permille;
-use super::test_support::{ab_check_compiled, compile, d_eq_over, ix, op, opcount};
+use super::test_support::{ab_check_compiled, compile, d_eq_over, ix, op, opcount, superop_cfg};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// The lanes.
 const NC: usize = 40;
@@ -20,7 +22,7 @@ fn at(v: &str, subs: &[&str]) -> Value {
 /// `D(u[c, a]) = sum over b and e of term`, over the states `x[c, b]` and
 /// `y[c, e]` and the array `k` of build-time coefficients, over `axis` (`a` or
 /// `c`), `b` and `e`.
-fn doc(term: Value, axis: &str) -> Value {
+pub(super) fn doc(term: Value, axis: &str) -> Value {
     let n = if axis == "a" { NA } else { NC };
     let zero = |v: &str, a: &str, n: usize| {
         d_eq_over(v, &["c", a], json!({"c": [1, NC], a: [1, n]}), json!(0))
@@ -70,7 +72,7 @@ fn coefficients(n: usize) -> Vec<Vec<Vec<f64>>> {
         .collect()
 }
 
-fn pair() -> Value {
+pub(super) fn pair() -> Value {
     op("*", vec![at("x", &["c", "b"]), at("y", &["c", "e"])])
 }
 
@@ -171,6 +173,24 @@ fn grouped_terms_obey_each_lanes_runtime_mask() {
             if prog.tables.seg_tables[*table as usize].lanes as usize == NC
         )));
     });
+}
+
+/// The rows are the tape executor's: the program the XLA emitter lowers keeps
+/// its layout, as the tape does with the pass off.
+#[test]
+fn only_the_tape_reverses_a_program_with_sums() {
+    let mut compiled = compile(doc(pair(), "a"));
+    compiled.passes = compiled.passes.with_state_layout_min_row(1);
+    let none = HashSet::new();
+    let reversed = |c: &ArrayCompiled, backend| {
+        let (prog, report) = c.build_tape_backend(&none, backend, superop_cfg(), true);
+        let fired = report.passes.iter().find(|r| r.name == "sum_layout");
+        (prog.expect("tape").col_major, fired.map(|r| r.fired))
+    };
+    assert_eq!(reversed(&compiled, "tape"), (true, Some(1)));
+    assert_eq!(reversed(&compiled, "xla"), (false, None));
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
+    assert_eq!(reversed(&compiled, "tape"), (false, Some(0)));
 }
 
 /// Folds outside the calls cost a call nothing, so their rows, however short,

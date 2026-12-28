@@ -38,26 +38,31 @@ use smallvec::SmallVec;
 /// Rewrite `prog` axis-reversed and set [`TapeProgram::col_major`], when the
 /// state layout gains from it and every instruction keeps its meaning;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
-/// then see an ordinary program.
+/// then see an ordinary program. `sum_min_row` is the shortest row at which a
+/// program with folds in logical order is rewritten ([`rows_pay`]), `None`
+/// when the `sum_layout` pass is off and none is. Returns whether such a
+/// program was rewritten.
 pub(super) fn align_state_layout(
     prog: &mut TapeProgram,
-    min_row: usize,
+    sum_min_row: Option<usize>,
     payloads: &mut PayloadHashes,
-) {
+) -> bool {
     if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !each_reversible(prog) {
-        return;
+        return false;
     }
-    if prog.instrs.iter().any(|i| walks_in_order(prog, i)) {
-        if !rows_pay(prog, min_row) {
-            return;
+    let sums = prog.instrs.iter().any(|i| walks_in_order(prog, i));
+    if sums {
+        if !sum_min_row.is_some_and(|min_row| rows_pay(prog, min_row)) {
+            return false;
         }
         let Some(lists) = lane_lists::plan(prog) else {
-            return;
+            return false;
         };
         lane_lists::apply(prog, lists);
     }
     reverse(prog, payloads);
     prog.col_major = true;
+    sums
 }
 
 /// Lay `prog` out axis-reversed whatever its state needs (a function

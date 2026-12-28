@@ -110,6 +110,7 @@ pub(crate) enum Pass {
     ConstDedup,
     ScanReads,
     StateLayout,
+    SumLayout,
     Reroll,
     Narrow,
     ReadAxes,
@@ -124,7 +125,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 20] = [
+    pub(crate) const ALL: [Pass; 21] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -135,6 +136,7 @@ impl Pass {
         Pass::ConstDedup,
         Pass::ScanReads,
         Pass::StateLayout,
+        Pass::SumLayout,
         Pass::Reroll,
         Pass::Narrow,
         Pass::ReadAxes,
@@ -169,7 +171,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 20] = [
+pub const PASSES: [PassInfo; 21] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -264,6 +266,18 @@ pub const PASSES: [PassInfo; 20] = [
         may_change: PassEffect::Nothing,
         summary: "the program is stored axis-reversed so its boxes agree with the \
                   column-major state vector",
+    },
+    PassInfo {
+        name: "sum_layout",
+        level: PassLevel::Backend,
+        // The sums run term by term over rows of lanes, which suits a central
+        // processor's executor. XLA compiles and runs the program slower for
+        // it (EarthSciIntegrator#521), so the emitter keeps the lowered form.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "`state_layout` also applies to a program that sums over several axes or \
+                  over a list of terms, when its rows are long enough (needs `state_layout`)",
     },
     PassInfo {
         name: "reroll",
@@ -528,7 +542,9 @@ impl PassSwitches {
     /// program with a sum over several axes, or over a list of terms, is stored
     /// axis-reversed. The row is the lanes of a lane program; such a sum then
     /// runs a row at a time, at a fixed cost per row, which a short row does not
-    /// earn back. A program without one is reversed at any length.
+    /// earn back. A program without one is reversed at any length. Read only
+    /// where the pass `sum_layout` runs; without it no program with such a sum
+    /// is reversed.
     pub fn state_layout_min_row(&self) -> u32 {
         self.state_layout_min_row
     }
