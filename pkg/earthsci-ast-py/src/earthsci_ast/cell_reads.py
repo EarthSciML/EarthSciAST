@@ -58,8 +58,7 @@ class CellReader:
             if self._within(s, n):
                 inside.append(s)
                 continue
-            # Subscripts round half to even, so n + 0.5 is outside where n is odd.
-            checks += [_node(">", s, 0.5), _node("<=" if n % 2 == 0 else "<", s, n + 0.5)]
+            checks += [_node(">=", s, 0.5), _node("<", s, n + 0.5)]
             inside.append(_node("min", _node("max", s, 1), max(n, 1)))
         if 0 in shape:
             return 0.0
@@ -178,10 +177,6 @@ def _shifted(e: Expr, by: int) -> Expr:
 
 
 def _whole(e: Expr) -> Expr:
-    """The position the subscript ``e`` names: the nearest, a half to the even."""
-    if isinstance(e, (str, int)):
-        return e
-    up = _node("floor", _node("+", e, 0.5))
-    tie = _node("==", _node("-", up, e), 0.5)
-    odd = _node("!=", _node("*", 2, _node("floor", _node("/", up, 2))), up)
-    return _node("ifelse", _node("and", tie, odd), _shifted(up, -1), up)
+    """The position the subscript ``e``, inside its axis, names: the nearest, a
+    half to the one above."""
+    return e if isinstance(e, (str, int)) else _node("floor", _node("+", e, 0.5))

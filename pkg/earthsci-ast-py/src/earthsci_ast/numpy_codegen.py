@@ -15,7 +15,7 @@ tree in the identical order:
   (subscript arithmetic above all) is CONSTANT-FOLDED at codegen time — by
   evaluating the same compiled closure once — and an ``index`` gather over
   folded subscripts precomputes its 0-based intp index tuple outright
-  (:func:`_gather_hoisted`);
+  (:class:`_LoopGather`);
 * each remaining (state-dependent) node uses the same NumPy operations and
   ``_apply_*`` kernels as the closure tier. The emitter inlines the left folds
   for ``+``/``-``/``*`` and calls ``_apply_pow`` for powers so both tiers
@@ -42,7 +42,6 @@ diffed bitwise on any model by building the same document twice.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 import numpy as np
@@ -53,7 +52,6 @@ from .numpy_interpreter import (
     _COMPILED_OPS,
     _SCALAR_FUNCS,
     EvalContext,
-    IndexOnScalarError,
     NumpyInterpreterError,
     _apply_atan2,
     _apply_bool_reduce,
@@ -63,13 +61,11 @@ from .numpy_interpreter import (
     _apply_not,
     _apply_pow,
     _compile_expr,
-    _computed_gather_base,
     _const_gather_name,
-    _const_gather_subscripts,
     _free_names,
     _gather_index,
     _has_cell_conditional,
-    _index_count_error,
+    _LoopGather,
     _reads_box,
     _resolve_symbol,
     eval_expr,
@@ -80,35 +76,6 @@ from .numpy_interpreter import (
 _MAX_LINES = 20000
 
 
-def _gather_hoisted(
-    arr_val: Any,
-    zi: tuple[np.ndarray, ...],
-    const_name: str | None = None,
-    boundaries: Mapping[str, Sequence[str]] | None = None,
-    spans: tuple[tuple[int, int], ...] | None = None,
-) -> np.ndarray:
-    """The vectorized branch of :func:`_gather_index` with the 0-based intp
-    index tuple ``zi`` precomputed at codegen time (every subscript was
-    constant-folded, and at least one is an ndarray). Identical values and
-    identical errors: ``zi`` was produced by the same rint → intp → −1
-    conversion the per-call branch performs. ``spans`` holds the least and
-    greatest entry of each of ``zi`` for the gather of a computed array, whose
-    cells outside the array read 0."""
-    if not isinstance(arr_val, np.ndarray):
-        # _gather_index's scalar branch with a non-empty subscript list.
-        raise IndexOnScalarError
-    if const_name is not None:
-        idxs = [z + 1 for z in zi]
-        resolved = _const_gather_subscripts(arr_val, idxs, const_name, boundaries)
-        if resolved is not idxs:
-            zi = tuple(np.asarray(z, dtype=np.intp) - 1 for z in resolved)
-    if len(zi) != arr_val.ndim:
-        raise _index_count_error(len(zi), arr_val)
-    if spans is not None and any(lo < 0 or hi >= n for (lo, hi), n in zip(spans, arr_val.shape)):
-        return np.asarray(_gather_index(arr_val, [z + 1 for z in zi], zero_ghost=True))
-    return arr_val[zi]
-
-
 #: Names every generated function body may reference. Copied per function (the
 #: constants join the copy), so one body's constants never leak into another's.
 _BASE_NS: dict[str, Any] = {
@@ -116,7 +83,6 @@ _BASE_NS: dict[str, Any] = {
     "eval_expr": eval_expr,
     "_resolve_symbol": _resolve_symbol,
     "_gather_index": _gather_index,
-    "_gather_hoisted": _gather_hoisted,
     "_const_gather_name": _const_gather_name,
     "_apply_div": _apply_div,
     "_apply_pow": _apply_pow,
@@ -298,41 +264,29 @@ class _Emitter:
             # Resolved per call like the closure tier: whether a NAMED base is a
             # const array is a property of the context that runs the body.
             cname = f"_const_gather_name({self.intern(args[0])}, ctx)"
-            zero_ghost = _computed_gather_base(base)
             if not subs:
                 self.line(f"{var} = _gather_index({self.ref(arr)}, [])")
             elif all(k == "const" for k, _ in subs):
                 vals = [v for _, v in subs]
                 if any(isinstance(x, np.ndarray) for x in vals):
-                    # Hoist the vectorized branch's conversion: the same
-                    # rint → intp → in-place −1 _gather_index performs, once.
-                    zi = []
-                    for i in vals:
-                        if not (isinstance(i, np.ndarray) and i.dtype == np.float64):
-                            i = np.asarray(i, dtype=float)
-                        z = np.rint(i).astype(np.intp)
-                        z -= 1
-                        zi.append(z)
-                    spans = None
-                    if zero_ghost and all(z.size for z in zi):
-                        spans = tuple((int(z.min()), int(z.max())) for z in zi)
+                    # Hoist the vectorized branch's conversion and its test of
+                    # the subscripts, once for each shape of the array.
                     self.line(
-                        f"{var} = _gather_hoisted({self.ref(arr)}, "
-                        f"{self.intern(tuple(zi))}, {cname}, ctx.const_array_boundaries, {spans})"
+                        f"{var} = {self.intern(_LoopGather(vals))}.read({self.ref(arr)}, "
+                        f"{self.intern(base)}, ctx)"
                     )
                 else:
                     # All-scalar constant subscripts: the scalar branch (with
                     # its partial-index semantics) is cheap; keep it verbatim.
                     self.line(
                         f"{var} = _gather_index({self.ref(arr)}, "
-                        f"{self.intern(list(vals))}, {cname}, ctx.const_array_boundaries, "
-                        f"{zero_ghost})"
+                        f"{self.intern(list(vals))}, {cname}, ctx.const_array_boundaries)"
                     )
             else:
                 items = ", ".join(self.ref(p) for p in subs)
                 self.line(
                     f"{var} = _gather_index({self.ref(arr)}, [{items}], "
-                    f"{cname}, ctx.const_array_boundaries, {zero_ghost})"
+                    f"{cname}, ctx.const_array_boundaries)"
                 )
             self.release(arr, *subs)
             return ("dyn", var)
