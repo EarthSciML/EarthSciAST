@@ -288,7 +288,7 @@ def positional_extents(
 ) -> list[int | None] | None:
     """The extents of an array without named axes, ``None`` where one is not a
     count: an array written out in place (:func:`assembled_extents`), a concrete reshape, an
-    aggregation with an output index over an inline interval, or a ``transpose`` or
+    aggregation with a singleton or inline output axis, or a ``transpose`` or
     ``concat`` of arrays of known extents, a variable's from the index sets ``shapes``
     gives it (:func:`operand_shapes`). ``None`` for any other node."""
     op = _op(node)
@@ -305,7 +305,9 @@ def positional_extents(
         return None
     ranges = _slot(node, "ranges", "ranges") or {}
     spans = [_span(sym, ranges, sizes, False) for sym in _outputs(node)]
-    if not any(isinstance(ranges.get(sym), (list, tuple)) for sym in _outputs(node)):
+    if not any(
+        _is_singleton(sym) or isinstance(ranges.get(sym), (list, tuple)) for sym in _outputs(node)
+    ):
         return None
     return [
         1 if isinstance(span, str) else None if span is None else max(span[1] - span[0] + 1, 0)

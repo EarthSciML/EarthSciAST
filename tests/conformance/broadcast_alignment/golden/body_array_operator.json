@@ -122,6 +122,12 @@
       "assertion_idx": 20,
       "variable": "over[4]",
       "actual": 36.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 21,
+      "variable": "pair[3]",
+      "actual": 270.0
     }
   ]
 }

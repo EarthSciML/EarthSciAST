@@ -194,6 +194,24 @@
       "assertion_idx": 32,
       "variable": "indexed[4]",
       "actual": 17.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 33,
+      "variable": "inferred[3]",
+      "actual": 33.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 34,
+      "variable": "singleton[4,2]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "cells",
+      "assertion_idx": 35,
+      "variable": "reshaped[3]",
+      "actual": 10.0
     }
   ]
 }

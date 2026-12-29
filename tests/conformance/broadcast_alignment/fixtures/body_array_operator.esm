@@ -65,6 +65,13 @@
           "shape": [
             "y"
           ]
+        },
+        "pair": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
         }
       },
       "operators": {
@@ -399,6 +406,30 @@
               "s": "y"
             }
           }
+        },
+        {
+          "lhs": "pair",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "ninefold_of",
+                "bindings": {
+                  "u": "a"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "ninefold_of",
+                "bindings": {
+                  "u": "bound"
+                }
+              }
+            ]
+          }
         }
       ],
       "tolerance": {
@@ -512,6 +543,11 @@
               "variable": "over[4]",
               "time": 0,
               "expected": 36
+            },
+            {
+              "variable": "pair[3]",
+              "time": 0,
+              "expected": 270
             }
           ]
         }

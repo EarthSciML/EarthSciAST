@@ -1001,6 +1001,26 @@ def _read_nested(
     return memo[key]
 
 
+def _operand_axis(node: ExprNode, symbol: str, system: _System) -> str | None:
+    """The unique operand axis indexed by an unshadowed output symbol."""
+    axes: set[str] = set()
+    seen: set[int] = set()
+
+    def visit(e: Expr) -> None:
+        if not isinstance(e, ExprNode) or id(e) in seen or symbol in loop_symbols(e):
+            return
+        seen.add(id(e))
+        if e.op == "index" and e.args and isinstance(e.args[0], str):
+            shape = system.operands.get(e.args[0], ())
+            axes.update(axis for idx, axis in zip(e.args[1:], shape) if idx == symbol)
+        for child in iter_children(e):
+            visit(child)
+
+    visit(node.expr)
+    visit(node.filter)
+    return next(iter(axes)) if len(axes) == 1 else None
+
+
 def _read_body(
     node: ExprNode, arrays: list[ExprNode], name: str, system: _System, scope: frozenset[str]
 ) -> ExprNode:
@@ -1024,6 +1044,8 @@ def _read_body(
         if isinstance(slot, int):
             loops.append(_Loop((slot, slot, 1), slot))
             continue
+        if slot not in ranges and (axis := _operand_axis(node, slot, system)):
+            ranges = {**ranges, slot: {"from": axis}}
         loop = _range_loop(ranges.get(slot), 0, slot, system.index_sets)
         if loop is None:
             raise refusal(f"over a range of '{slot}' that is not static")
@@ -1046,6 +1068,10 @@ def _read_body(
     for array in arrays:
         done[id(array)] = reader.element(replace(array, shared_operand=True), cell)
     for array in varying:
+        if array.op in ("reshape", "transpose", "concat"):
+            # Index the transformed array inside the loop, without sharing it across cells.
+            done[id(array)] = substitute(reader.element(array, cell), fresh)
+            continue
         element = reader.inlined(array, cell)
         if element is None:
             raise refusal(

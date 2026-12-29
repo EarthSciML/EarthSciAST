@@ -561,7 +561,12 @@ impl Reader<'_, '_, '_> {
         let mut elements: HashMap<*const ExpressionNode, Expr> = HashMap::new();
         for array in arrays(&piece.rhs) {
             let own = reads(&Expr::Operator(array.clone()), name);
-            if !own && !reads_symbol_in(array, piece) {
+            // Lift indexes shape operators at the cell. The final substitution
+            // also reaches loop symbols inside their operands.
+            if !own
+                && (matches!(array.op.as_str(), "reshape" | "transpose" | "concat")
+                    || !reads_symbol_in(array, piece))
+            {
                 continue;
             }
             let element = match array_faq(&Expr::Operator(array.clone())) {
@@ -798,6 +803,44 @@ fn cell_faq(body: Expr, loops: &Loops, ranges: impl Iterator<Item = RangeSpec>) 
 
 // ---- arrays in the body of a `faq` -------------------------------------------
 
+/// The unique operand axis indexed by an unshadowed output symbol.
+fn operand_axis(node: &ExpressionNode, symbol: &str, shapes: &Shapes) -> Option<String> {
+    fn visit(
+        e: &Expr,
+        symbol: &str,
+        shapes: &Shapes,
+        seen: &mut HashSet<*const ExpressionNode>,
+        axes: &mut HashSet<String>,
+    ) {
+        let Expr::Operator(n) = e else { return };
+        if !seen.insert(Arc::as_ptr(n)) {
+            return;
+        }
+        let mut bound = false;
+        n.for_each_binder(Binders::SCOPE, |s| bound |= s == symbol);
+        if bound {
+            return;
+        }
+        if n.op == "index"
+            && let Some(Expr::Variable(v)) = n.args.first()
+            && let Some(shape) = shapes.get(v)
+        {
+            for (idx, axis) in n.args[1..].iter().zip(shape) {
+                if matches!(idx, Expr::Variable(s) if s == symbol) {
+                    axes.insert(axis.clone());
+                }
+            }
+        }
+        n.for_each_child(&mut |child| visit(child, symbol, shapes, seen, axes));
+    }
+    let mut axes = HashSet::new();
+    let mut seen = HashSet::new();
+    for e in node.expr.iter().chain(&node.filter) {
+        visit(e, symbol, shapes, &mut seen, &mut axes);
+    }
+    (axes.len() == 1).then(|| axes.into_iter().next().unwrap())
+}
+
 /// Results of [`Reader::read_nested`], by node and the loop symbols bound around it.
 type NestedMemo = HashMap<(*const ExpressionNode, BTreeSet<String>), Expr>;
 
@@ -872,7 +915,8 @@ impl Reader<'_, '_, '_> {
             return Ok(done.clone());
         }
         if let Some(body) = self.nested_body(e) {
-            let read = self.read_nested(name, &body, scope, memo)?;
+            // The temporary expansion owns its nodes only until this branch returns.
+            let read = self.read_nested(name, &body, scope, &mut NestedMemo::new())?;
             memo.insert(key, read.clone());
             return Ok(read);
         }
@@ -897,6 +941,16 @@ impl Reader<'_, '_, '_> {
         if is_faq_op(&out.op) {
             let mut parts = out.expr.iter().chain(&out.filter);
             if parts.any(|body| self.combines_arrays(body)) {
+                for s in out.output_idx.iter().flatten() {
+                    if s != "1"
+                        && !out.ranges.as_ref().is_some_and(|r| r.contains_key(s))
+                        && let Some(axis) = operand_axis(&out, s, self.shapes)
+                    {
+                        out.ranges
+                            .get_or_insert_default()
+                            .insert(s.clone(), whole_set(&axis));
+                    }
+                }
                 out = self.read_body(name, &out, &inner)?;
             }
         }

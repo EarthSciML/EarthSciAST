@@ -2185,6 +2185,7 @@ def _faq_shape(faq: ExprNode, ctx: EvalContext) -> Shape | None:
     extents = []
     for symbol in faq.output_idx or []:
         if not isinstance(symbol, str):
+            extents.append(1)
             continue
         try:
             spec = _resolve_range_spec((faq.ranges or {})[symbol], ctx)

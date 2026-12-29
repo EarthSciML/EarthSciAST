@@ -1155,8 +1155,8 @@ fn interval_extents(
 ) -> Option<Vec<Option<i64>>> {
     let outputs = node.output_idx.as_ref()?;
     let ranges = node.ranges.as_ref()?;
-    let inline = |s: &String| ranges.get(s).is_some_and(|r| r.count().is_some());
-    if !outputs.iter().any(inline) {
+    let positional = |s: &String| s == "1" || ranges.get(s).is_some_and(|r| r.count().is_some());
+    if !outputs.iter().any(positional) {
         return None;
     }
     let extent = |(d, s): (usize, &String)| match ranges.get(s) {

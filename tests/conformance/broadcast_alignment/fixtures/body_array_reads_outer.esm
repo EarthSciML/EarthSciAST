@@ -94,6 +94,28 @@
           "shape": [
             "y"
           ]
+        },
+        "inferred": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
+        },
+        "singleton": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y",
+            "x"
+          ]
+        },
+        "reshaped": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "y"
+          ]
         }
       },
       "equations": [
@@ -660,6 +682,126 @@
               ]
             }
           }
+        },
+        {
+          "lhs": "inferred",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "const",
+                  "args": [],
+                  "value": [
+                    10,
+                    20,
+                    30,
+                    40
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "singleton",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "k"
+            ],
+            "expr": {
+              "op": "+",
+              "args": [
+                "i",
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    1,
+                    "j"
+                  ],
+                  "expr": "j",
+                  "ranges": {
+                    "j": {
+                      "from": "x"
+                    }
+                  }
+                }
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "y"
+              },
+              "k": {
+                "from": "x"
+              }
+            }
+          }
+        },
+        {
+          "lhs": "reshaped",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "+",
+              "args": [
+                1,
+                {
+                  "op": "reshape",
+                  "args": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "j",
+                        1
+                      ],
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          "i",
+                          "j"
+                        ]
+                      },
+                      "ranges": {
+                        "j": {
+                          "from": "y"
+                        }
+                      }
+                    }
+                  ],
+                  "shape": [
+                    4
+                  ]
+                }
+              ]
+            },
+            "ranges": {
+              "i": {
+                "from": "y"
+              }
+            }
+          }
         }
       ],
       "tolerance": {
@@ -833,6 +975,21 @@
               "variable": "indexed[4]",
               "time": 0,
               "expected": 17
+            },
+            {
+              "variable": "inferred[3]",
+              "time": 0,
+              "expected": 33
+            },
+            {
+              "variable": "singleton[4,2]",
+              "time": 0,
+              "expected": 6
+            },
+            {
+              "variable": "reshaped[3]",
+              "time": 0,
+              "expected": 10
             }
           ]
         }

@@ -582,6 +582,28 @@ _combines_arrays(f::OpExpr) = any((f.expr_body, f.filter)) do e
     e !== nothing && !isempty(_combined_arrays(e))
 end
 
+# The unique operand axis indexed by an unshadowed output symbol.
+function _body_operand_axis(f, symbol, operands)
+    axes = Set{String}()
+    seen = Base.IdSet{OpExpr}()
+    function visit(e)
+        e isa OpExpr && !(e in seen) && !(symbol in _bound_symbols(e)) || return
+        push!(seen, e)
+        if e.op == "index" && !isempty(e.args) && e.args[1] isa VarExpr
+            shape = operands(e.args[1].name)
+            if shape !== nothing
+                for (idx, axis) in zip(Iterators.drop(e.args, 1), shape)
+                    idx isa VarExpr && idx.name == symbol && push!(axes, axis)
+                end
+            end
+        end
+        foreach_child(visit, e)
+    end
+    visit(f.expr_body)
+    visit(f.filter)
+    return length(axes) == 1 ? only(axes) : nothing
+end
+
 # The `faq` `f` with every array its `expr` and `filter` combine read at the cell of
 # `f`, whose axes are its output indices (esm-spec §4.3.4). A body is evaluated once
 # per index tuple (§4.3.1), so an array there is never folded, nor read at an index
@@ -596,6 +618,13 @@ function _read_body_arrays(f::OpExpr, operands, index_sets, derived_extents)::Op
     )
     (f.distinct === true || f.key !== nothing) && refuse("it invents its cells")
     ranges = _ranges_dict(f)
+    for slot in something(f.output_idx, Any[])
+        slot isa AbstractString && !haskey(ranges, slot) || continue
+        axis = _body_operand_axis(f, slot, operands)
+        axis === nothing && continue
+        ranges = merge(ranges, Dict(slot => IndexSetRef(axis)))
+    end
+    ranges === f.ranges || (f = reconstruct(f; ranges = ranges))
     axes = map(something(f.output_idx, Any[])) do slot
         slot isa AbstractString || return _PieceAxis(_cover_axis(1, 1), nothing, 0, nothing)
         spec = get(ranges, String(slot), nothing)
