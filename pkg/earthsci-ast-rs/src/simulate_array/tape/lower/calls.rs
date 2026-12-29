@@ -307,12 +307,12 @@ pub(super) enum Layout {
 
 /// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
-/// state layout, rerolling, narrowing, pruning, fusion (with the sinking of
-/// build-time broadcasts it folds, and the spans of `taken_branch` inside
-/// each group, and the marking of the whole reads the executor keeps
-/// across calls), and call batching;
-/// then liveness and slab
-/// coloring, which give every slot its storage and are not optional.
+/// state layout (of a program with sums in order only with `sum_layout`),
+/// rerolling, narrowing, pruning, fusion (with the sinking of build-time
+/// broadcasts it folds, and the spans of `taken_branch` inside each group, and
+/// the marking of the whole reads the executor keeps across calls), and call
+/// batching; then liveness and slab coloring, which give every slot its storage
+/// and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
 /// fault. What each pass did is added to `counts`.
 pub(super) fn finish_program(
@@ -333,12 +333,13 @@ pub(super) fn finish_program(
     }
     match layout {
         Layout::Chosen(true) => {
-            super::super::layout::align_state_layout(
-                prog,
-                passes.state_layout_min_row() as usize,
-                payloads,
-            );
+            let sums = passes.on(Pass::SumLayout);
+            let min_row = sums.then(|| passes.state_layout_min_row() as usize);
+            let with_sums = super::super::layout::align_state_layout(prog, min_row, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
+            if sums {
+                counts.note(Pass::SumLayout, usize::from(with_sums));
+            }
         }
         Layout::Chosen(false) | Layout::Forced(false) => {}
         Layout::Forced(true) => {
@@ -362,10 +363,16 @@ pub(super) fn finish_program(
             + super::super::narrow::narrow_call_subscripts(prog);
         counts.note(Pass::Narrow, n);
     }
-    // Narrowed values rely on fusion to absorb their broadcast gathers.
-    if passes.on(Pass::ReadAxes) && passes.on(Pass::Fuse) {
+    // Like `narrow`, this runs whether or not `fuse` does: without fusion a
+    // moved value's broadcast is written out, which costs time and changes no
+    // value.
+    if passes.on(Pass::ReadAxes) {
         let min_saved = passes.read_axes_min_saved() as usize;
-        let n = super::super::narrow_work::compute_over_read_axes(prog, min_saved);
+        let n = super::super::narrow_work::compute_over_read_axes(
+            prog,
+            min_saved,
+            passes.on(Pass::Fuse),
+        );
         counts.note(Pass::ReadAxes, n);
     }
     if passes.on(Pass::SharedConstants) {

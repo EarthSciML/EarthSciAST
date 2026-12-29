@@ -83,7 +83,10 @@ end
 
 function _name_operand_axes(w::_AxisScope, name::String)
     v = get(w.model.variables, name, nothing)
-    v === nothing && return _Axis[]  # a loop symbol
+    if v === nothing
+        haskey(w.sizes, name) && return _Axis[w.sizes[name]...]
+        return _Axis[]  # a loop symbol
+    end
     v.shape === nothing || return _Axis[String(s) for s in v.shape]
     haskey(w.sizes, name) && return _Axis[w.sizes[name]...]
     haskey(w.memo, name) && return w.memo[name]

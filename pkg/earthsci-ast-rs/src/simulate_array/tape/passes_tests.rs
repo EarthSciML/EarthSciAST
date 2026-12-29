@@ -41,7 +41,10 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
         ),
         (
             "read axes",
-            super::narrow_work_tests::mixing_doc(),
+            // Dropping a saves 38 * 11 * (11 - 1) = 4180 elements,
+            // just above the default 4096. Only the separate chain
+            // test needs enough cells to drop e from [c, e] as well.
+            super::narrow_work_tests::mixing_doc(38),
             0.5,
             2.0,
         ),
@@ -70,6 +73,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "sums",
+            super::lane_lists_tests::doc(super::lane_lists_tests::pair(), "a"),
+            -2.0,
+            2.0,
+        ),
+        (
             "known zeros",
             super::known_at_build_tests::fixture("sparse_zero_inside"),
             0.25,
@@ -78,7 +87,7 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
     ]
 }
 
-fn harness(compiled: &ArrayCompiled, lo: f64, hi: f64) {
+pub(super) fn harness(compiled: &ArrayCompiled, lo: f64, hi: f64) {
     let opts = AbOptions {
         params: &no_params(),
         seeds: 3,
@@ -207,6 +216,39 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// The passes that act on what another pass makes and so do not run without
+/// it, each with that pass; its summary in the registry says so.
+const NEEDS: [(&str, &str); 2] = [("taken_branch", "fuse"), ("sum_layout", "state_layout")];
+
+#[test]
+fn a_pass_switched_off_leaves_every_other_pass_running() {
+    for (needing, needed) in NEEDS {
+        let p = optimization_passes().iter().find(|p| p.name == needing);
+        let says = format!("needs `{needed}`");
+        assert!(p.is_some_and(|p| p.summary.contains(&says)), "{needing}");
+    }
+    for (label, doc, _, _) in fixtures() {
+        let mut compiled = compile(doc);
+        for base in [PassSwitches::new(), all_backend_on()] {
+            compiled.passes = base;
+            let with_all = records(&compiled, true);
+            for off in backend_passes() {
+                compiled.passes = base.with(off, false).expect("a pass");
+                for (a, b) in with_all.iter().zip(&records(&compiled, true)) {
+                    assert_eq!(a.name, b.name);
+                    let without = b.name == off || NEEDS.contains(&(b.name, off));
+                    assert_eq!(
+                        b.ran,
+                        a.ran && !without,
+                        "{label}: {} with {off} off",
+                        b.name
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Every backend pass switched on, those off by default included.
 fn all_backend_on() -> PassSwitches {
     backend_passes().fold(PassSwitches::new(), |s, name| {
@@ -216,27 +258,24 @@ fn all_backend_on() -> PassSwitches {
 
 #[test]
 fn each_backend_pass_on_keeps_the_oracle_bits() {
-    // A pass off by default is checked switched on, alone and with the
-    // others.
+    // The combined configuration is identical for every pass.
+    let alone = backend_passes().map(|name| {
+        let switches = PassSwitches::new()
+            .all_off(PassLevel::Backend)
+            .with(name, true)
+            .expect("a pass");
+        (name, switches)
+    });
     let mut failed = Vec::new();
-    for name in backend_passes() {
+    for (name, switches) in alone.chain([("all backend passes", all_backend_on())]) {
         for (label, doc, lo, hi) in fixtures() {
-            for alone in [true, false] {
-                let run = std::panic::catch_unwind(|| {
-                    let mut compiled = compile(doc.clone());
-                    compiled.passes = if alone {
-                        PassSwitches::new()
-                            .all_off(PassLevel::Backend)
-                            .with(name, true)
-                            .expect("a pass")
-                    } else {
-                        all_backend_on()
-                    };
-                    harness(&compiled, lo, hi);
-                });
-                if run.is_err() {
-                    failed.push(format!("{name} on (alone: {alone}) on {label}"));
-                }
+            let run = std::panic::catch_unwind(|| {
+                let mut compiled = compile(doc);
+                compiled.passes = switches;
+                harness(&compiled, lo, hi);
+            });
+            if run.is_err() {
+                failed.push(format!("{name} on with {label}"));
             }
         }
     }

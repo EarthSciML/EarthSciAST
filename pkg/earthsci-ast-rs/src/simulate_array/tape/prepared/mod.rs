@@ -165,6 +165,12 @@ impl Prepared {
                 block_cuts[pc + 1] = true;
                 block_cuts[(pc + 1 + len).min(n)] = true;
             }
+            // A cell of a recurrence group runs its member's body alone.
+            if let Instr::Sweep { spec } = ins {
+                for b in &prog.tables.sweeps[*spec as usize].bodies {
+                    block_cuts[(pc + 1 + b.end as usize).min(n)] = true;
+                }
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         for ch in &seg_chains {

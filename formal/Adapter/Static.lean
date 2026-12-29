@@ -185,14 +185,22 @@ private def templateBodies (component : Json) : List (String × Json) :=
     | .error _ => []
 
 /-- A component's own match-less templates (§9.6.1). A rewrite rule is refused. -/
-private def templateScope (component : Json) : Except String TemplateScope := do
-  let mut scope := []
-  for (name, entry) in ← Templates.definitionEntries component do
+private def templateScope (component : Json) (imports : TemplateScope := []) :
+    Except String TemplateScope := do
+  -- Collect signatures first so bodies can call definitions in any order.
+  let entries ← Templates.definitionEntries component
+  let localParams ← entries.mapM fun (name, entry) => do
+    return (name, ← Templates.paramsOf entry)
+  let signatures := localParams ++ imports.map fun (name, t) => (name, t.params)
+  let signatures := Std.HashMap.ofList signatures.reverse
+  let mut scope : TemplateScope := []
+  for ((name, entry), (_, params)) in entries.zip localParams do
     for (key, _) in (← entry.getObj?).toArray do
       unless ["params", "body", "description"].contains key do
         unsupported s!"template {name} has the field {key}"
     checkConstantUnits s!"template {name}" (entry.getObjValD "body")
-    scope := (name, ← Templates.templateOf entry) :: scope
+    let body ← Templates.astOf (← entry.getObjVal? "body") none signatures
+    scope := (name, { params, body }) :: scope
   return scope
 
 /-- The names of the definitions an expression applies. -/
@@ -282,9 +290,9 @@ private def importedScope (dir : System.FilePath) (component : Json) :
   return ⟨← liftExcept (templateScope library), imported, Std.HashSet.ofList admitted⟩
 
 /-- A definition as authored, with its template references expanded (§9.6.4). -/
-private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (expression : Json) :
+private def readExpression (scope : Joins.Scope) (templates : TemplateScope) (signatures : CallParams) (expression : Json) :
     Except String Ast := do
-  let ast ← Templates.astOf expression (some (Joins.resolve scope))
+  let ast ← Templates.astOf expression (some (Joins.resolve scope)) signatures
   (expandRefs templates 64 ast).mapError fun err => Templates.errorString (.expand err)
 
 private def lowerExpression (shapes : Shapes) (name : String) (ast : Ast) :
@@ -646,7 +654,7 @@ def readModel (doc component : Json) (modelName : String)
       for name in appliedNames expr do
         unless admitted.contains name do
           unsupported s!"operator {name} is not defined or imported"
-  let templates := (← templateScope component) ++ importedTemplates
+  let templates := (← templateScope component importedTemplates) ++ importedTemplates
   let bodies := ownBodies ++ imported.map fun (name, entry) => (name, entry.getObjValD "body")
   let domain := doc.getObjValD "domain"
   if isFloat32 domain then refuseFloat32 "domain.element_type"
@@ -719,7 +727,7 @@ def readModel (doc component : Json) (modelName : String)
     | _ => none
   let declaredData := parameters.map Prod.fst ++ constants.map Prod.fst
   let nonconstant := Joins.nonconstantColumns sets (independent :: differentialStates) rightSides
-  let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates
+  let readRhs := readExpression ⟨sets, shapes, declaredData, nonconstant⟩ templates params
   let equations := written.map fun (name, several) =>
     (name, several.map fun (position, lhs, rhs) => (⟨position, lhs, rhs, readRhs rhs⟩ : Equation))
   let whole := equations.filterMap fun

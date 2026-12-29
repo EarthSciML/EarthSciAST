@@ -1347,7 +1347,8 @@ fn propagate_operator_dim(
             | O::Enum
             | O::ApplyExpressionTemplate
             | O::Distinct
-            | O::Precision,
+            | O::Precision
+            | O::MemberBody,
         ) => Dim::Unknown,
     }
 }

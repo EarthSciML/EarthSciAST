@@ -50,18 +50,18 @@ PFC.provider_supports_selection(::_PFCSelectable) = true
 PFC.provider_gate_spec(::_PFCSelectable) = Dict("axes" => Any["all"])
 PFC.provider_extent_metaparameter(::_PFCSelectable) = "n"
 
-function _pfc_problem(M, c)
+function _pfc_problem(M, c; document = M.document, compiler = :native)
     provs = Dict{String, Any}(
         String(p.key) => _PFCProvider(
             String(p.key), Float64[x for x in p.refresh_times],
             Int[x for x in p.shape], copy(p.base), Float64(p.slope)
         ) for p in c.providers
     )
-    kw = Dict{Symbol, Any}(:compiler => :native)
+    kw = Dict{Symbol, Any}(:compiler => compiler)
     isempty(provs) || (kw[:providers] = provs)
     get(c, :sample_time, nothing) === nothing || (kw[:sample_time] = Float64(c.sample_time))
     tspan = (Float64(M.tspan[1]), Float64(M.tspan[2]))
-    return PFC.esm_problem(joinpath(_PFC_DIR, M.document), tspan; kw...), tspan
+    return PFC.esm_problem(joinpath(_PFC_DIR, document), tspan; kw...), tspan
 end
 
 @testset "provider_forcing conformance" begin
@@ -128,6 +128,17 @@ end
             @test PFC.parameter_classes(prob)["Fed.s"] == want
             @test haskey(prob.p, Symbol("Fed.s")) == (want == :numeric)
         end
+    end
+end
+
+@testset "provider_forcing: reads outside the extent" begin
+    M = JSON3.read(read(joinpath(_PFC_DIR, "manifest.json"), String))
+    c = M.reads_outside_extent
+    for compiler in Symbol.(c.compilers.julia)
+        prob, tspan = _pfc_problem(M, c; document = c.document, compiler)
+        du = fill(NaN, length(prob.u0))
+        prob.f!(du, prob.u0, prob.p, tspan[1])
+        @test du == c.problem_du
     end
 end
 

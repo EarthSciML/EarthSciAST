@@ -721,7 +721,7 @@ end
         @test fresh != before
         @test isapprox(Array(xla(ur, pr, tr, dev)), fresh; rtol = 1.0e-12)
 
-        # The host can read F[k + m] and check its bounds at run time. The
+        # The host can read F[k + m], 0 outside F, at run time. The
         # direct emitter must report that it cannot use the traced subscript.
         shifted = deepcopy(doc)
         mvars = shifted["models"]["M"]["variables"]
@@ -733,7 +733,8 @@ end
         @test _de_ip(fi_shift!, u_shift, p_shift, 0.0)[map_shift["M.s"]] ≈ only(fresh) rtol = 1.0e-12
         outside = copy(u_shift)
         outside[map_shift["M.m"]] = 1.0
-        @test_throws "E_TREEWALK_PGATHER_OOB" _de_ip(fi_shift!, outside, p_shift, 0.0)
+        @test _de_ip(fi_shift!, outside, p_shift, 0.0)[map_shift["M.s"]] ≈
+            sum(k * F[k + 1] for k in 1:(n - 1)) rtol = 1.0e-12
 
         fo_shift, _, _, _, _ = EarthSciAST.Internal.build(shifted; form = :oop, param_arrays = pa)
         d_shift = EXT_DE.direct_rhs_with_buffers(fo_shift)

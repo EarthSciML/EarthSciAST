@@ -1,0 +1,187 @@
+{
+  "fixture": "computed_array_past_extent_operands",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 1,
+      "variable": "defined",
+      "actual": 5.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 2,
+      "variable": "defined",
+      "actual": 7.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 3,
+      "variable": "defined",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 4,
+      "variable": "above",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 5,
+      "variable": "above",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 6,
+      "variable": "above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 7,
+      "variable": "below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 8,
+      "variable": "below",
+      "actual": 5.499999999999998
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 9,
+      "variable": "below",
+      "actual": 9.5
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 10,
+      "variable": "with_cell_value",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 11,
+      "variable": "with_cell_value",
+      "actual": 19.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 12,
+      "variable": "with_cell_value",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 13,
+      "variable": "nested",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 14,
+      "variable": "nested",
+      "actual": 6.499999999999998
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 15,
+      "variable": "nested",
+      "actual": 9.5
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 16,
+      "variable": "by_table",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 17,
+      "variable": "by_table",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 18,
+      "variable": "by_table",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 19,
+      "variable": "by_state",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 20,
+      "variable": "by_state",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 21,
+      "variable": "by_state",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 22,
+      "variable": "of_branch",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 23,
+      "variable": "of_branch",
+      "actual": 3.4999999999999987
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 24,
+      "variable": "of_branch",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 25,
+      "variable": "of_broadcast",
+      "actual": 3.4999999999999987
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 26,
+      "variable": "of_broadcast",
+      "actual": 4.5
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 27,
+      "variable": "of_broadcast",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 28,
+      "variable": "of_reshape",
+      "actual": 2.4999999999999996
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 29,
+      "variable": "of_reshape",
+      "actual": 3.4999999999999987
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 30,
+      "variable": "of_reshape",
+      "actual": 0.0
+    }
+  ]
+}

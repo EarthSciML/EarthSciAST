@@ -455,6 +455,9 @@ pub fn is_evaluable_op(op: &str) -> bool {
             // A transparent wrapper that evaluates its one operand at a stated
             // element type. Never authored.
             O::Precision => true,
+            // The bodies of a stacked recurrence group, the member's one
+            // evaluated at each cell. Never authored.
+            O::MemberBody => true,
             // An operator reference is evaluated as a call of its instance
             // ([`eval_call`]); the gates check that it names one.
             O::ApplyExpressionTemplate => true,
@@ -673,6 +676,7 @@ fn check_scalar_ops(expr: &Expr) -> Result<(), CompileError> {
             | O::PowWord
             | O::Neg
             | O::Precision
+            | O::MemberBody
             | O::Atan2
             | O::Min
             | O::Max
@@ -751,6 +755,19 @@ fn eval_op_named(op: &str, node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
                 return Value::Scalar(f64::NAN);
             }
             negate(eval(&node.args[0], ctx))
+        }
+
+        // The body of the member this cell of a stacked recurrence group
+        // belongs to (`super::recurrence_group`).
+        CoreOp::Other(O::MemberBody) => {
+            let member = ctx.loop_binds.get(super::recurrence_group::MEMBER_SYM);
+            match member.and_then(|&m| node.args.get(usize::try_from(m - 1).ok()?)) {
+                Some(body) => eval(body, ctx),
+                None => {
+                    latch_gather_fault("a recurrence group's bodies outside its sweep".into());
+                    Value::Scalar(f64::NAN)
+                }
+            }
         }
 
         // The precision-boundary marker inserted by
@@ -1152,6 +1169,7 @@ impl BinCode {
                 O::Or => BinCode::Or,
                 O::Neg
                 | O::Precision
+                | O::MemberBody
                 | O::Ifelse
                 | O::Not
                 | O::D
@@ -2050,9 +2068,8 @@ impl FaultScope {
 
     /// The fault the evaluation latched, if any; the caller's latch is
     /// restored.
-    pub(crate) fn finish(mut self) -> Option<Fault> {
-        let prev = self.prev.take();
-        CONST_OOB.with(|c| std::mem::replace(&mut *c.borrow_mut(), prev).map(|l| l.fault))
+    pub(crate) fn finish(self) -> Option<Fault> {
+        self.take()
     }
 }
 
@@ -2323,7 +2340,9 @@ fn eval_index_args(args: &[Expr], ctx: &mut EvalCtx) -> (DimI, bool) {
 /// Keep the gather AST intact for the tape's scatter and scan lowering.
 pub(super) fn plan_invariant_gathers(expr: &Expr, axes: &[String], ctx: &mut EvalCtx) {
     let Expr::Operator(node) = expr else { return };
-    if crate::op_registry::is_elementwise_node(node) {
+    if crate::op_registry::is_elementwise_node(node)
+        || node.op == crate::op_registry::OtherOp::MemberBody.name()
+    {
         for arg in &node.args {
             plan_invariant_gathers(arg, axes, ctx);
         }

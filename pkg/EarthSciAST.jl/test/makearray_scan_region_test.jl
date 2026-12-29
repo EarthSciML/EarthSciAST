@@ -558,13 +558,14 @@ end
             m, is = _msr_extent_model(empty_regs, empty_vals; kw...)
             @test _msr_assembled(m, merge(is, Dict(n0)), compiler) == [0.0, 0.0, 0.0]
         end
-        # Whole-array arithmetic on it, read at a cell.
+        # Whole-array arithmetic on it is an array of no elements too, so a
+        # read of it is past its extent (esm-spec §4.3.3).
         m, is = _msr_extent_model([[Any[1, 3]]], [_n(0.0)]; inline = true)
         m.equations[1] = ESM_MSR.Equation(
             m.equations[1].lhs,
             _msr_agg(_op("index", _op("+", ma(), _n(1.0)), _v("i")), "i" => "n3")
         )
-        @test _msr_assembled(m, is, compiler) == [1.0, 1.0, 1.0]
+        @test _msr_assembled(m, is, compiler) == [0.0, 0.0, 0.0]
         # A sum over it: inline, over an observed shaped by the size-0 index
         # set, and over `n3` (every read past the extent).
         sum_over(read, set) = ESM_MSR.OpExpr(

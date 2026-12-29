@@ -757,6 +757,20 @@ function _live_array_alias_sources(model::Model, defs, observed_here, live_array
     return sources
 end
 
+# The cells of the states `names`, which declare no shape: the ones their indexed
+# derivatives and initial conditions write.
+function _undeclared_state_cells(equations, model::Model, names, sets, derived_extents, initial_conditions)
+    factor_scope = _ragged_factor_scope(sets, model.variables)
+    source_equations = Equation[]
+    for eq in equations
+        role, name = _lhs_role(eq.lhs)
+        role === :derivative && name in names || continue
+        lhs = _resolve_isr(eq.lhs, sets, derived_extents, factor_scope)
+        push!(source_equations, Equation(lhs, eq.rhs; _comment = eq._comment))
+    end
+    return _discover_array_cells(source_equations, initial_conditions, names)
+end
+
 # ---- Elementwise array definitions (readable PDE-leaf decomposition) ----
 # Write every ARRAY-shaped observed whose (already-discretization-lowered)
 # defining right-hand side is ELEMENTWISE (`_is_elementwise_array_def`) as the
@@ -809,15 +823,9 @@ function _fold_elementwise_array_observeds(
     end
     if !isempty(sources)
         sets = something(index_sets, OrderedDict{String, IndexSet}())
-        factor_scope = _ragged_factor_scope(sets, model.variables)
-        source_equations = Equation[]
-        for eq in equations
-            role, name = _lhs_role(eq.lhs)
-            role === :derivative && name in sources || continue
-            lhs = _resolve_isr(eq.lhs, sets, derived_extents, factor_scope)
-            push!(source_equations, Equation(lhs, eq.rhs; _comment = eq._comment))
-        end
-        cells = _discover_array_cells(source_equations, initial_conditions, sources)
+        cells = _undeclared_state_cells(
+            equations, model, sources, sets, derived_extents, initial_conditions
+        )
         for (n, cs) in cells
             isempty(cs) && continue
             lo, hi = _cellset_bbox(cs)

@@ -66,9 +66,8 @@ with `sample_time` when a case gives one.
 w[i]]` runs over more cells than the refreshed field `E` has, so both terms read
 it before its start and past its end, the second at a subscript known only at
 run time. A field refreshed during the run reads 0 there (esm-spec §4.3.3,
-CONFORMANCE_SPEC §5.5.5). Python's `interpreter` and `native` run it too: it
-needs no `rhs_program`. Julia is not listed: it refuses such a read with
-`E_TREEWALK_PGATHER_OOB`, a known divergence from the rule.
+CONFORMANCE_SPEC §5.5.5). The interpreters run it too: it needs no
+`rhs_program`.
 
 ## Cases
 

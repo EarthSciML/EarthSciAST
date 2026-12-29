@@ -856,3 +856,86 @@ function _build_pgather(param_arrays::AbstractDict)
     end
     return pgather
 end
+
+# ---- What the build knows about the arrays a subscript is proved from ------------------
+# (computed_reads.jl)
+
+# The values of an integer table by name, `nothing` for one the run may change:
+# the caller's constant data, the value a shaped parameter declares or is
+# given, an unknown defined by a `const` equation.
+function _known_integer_tables(
+        model::Model, const_arrays, param_arrays, parameter_overrides, runtime::Union{Bool, Set{String}},
+        live_fed::Bool
+    )
+    data = Ref{Any}(nothing)
+    return function (name::String)
+        v = get(model.variables, name, nothing)
+        v === nothing && return nothing
+        if data[] === nothing
+            defs = Dict{String, OpExpr}()
+            for eq in model.equations
+                eq.lhs isa VarExpr || continue
+                c = _constant_array_operand(eq.rhs)
+                c === nothing || (defs[eq.lhs.name] = c)
+            end
+            data[] = (
+                defs, _normalize_const_array_keys(model, const_arrays),
+                _normalize_param_override_keys(model, parameter_overrides),
+            )
+        end
+        defs, consts, overrides = data[]
+        v.type == ParameterVariable || return haskey(defs, name) ? _constant_array_values(defs[name]) : nothing
+        (haskey(param_arrays, name) || _keeps_runtime_array(runtime, name)) && return nothing
+        live_fed && _externally_fed(v) && return nothing
+        ov = get(overrides, name, nothing)
+        ov === nothing || return is_inline_array(ov) ? ov : nothing
+        haskey(consts, name) && return consts[name]
+        return !_externally_fed(v) && is_inline_array(v.default) ? v.default : nothing
+    end
+end
+
+# The extents of the arrays that declare no shape: the caller's data, and the
+# states their indexed derivatives size.
+function _undeclared_sizes(
+        model::Model, index_sets, vi_extents, initial_conditions, const_arrays, param_arrays
+    )
+    out = Dict{String, Vector{Int}}()
+    for data in (const_arrays, param_arrays), (n, a) in data
+        v = get(model.variables, String(n), nothing)
+        v !== nothing && v.shape === nothing && a isa AbstractArray && (out[String(n)] = collect(Int, size(a)))
+    end
+    states = Set{String}(
+        n for n in _detect_array_vars(model.equations, Set(solver_unknowns(model)), initial_conditions)
+            if model.variables[n].shape === nothing
+    )
+    isempty(states) && return out
+    for (n, cs) in _undeclared_state_cells(
+            model.equations, model, states, index_sets, vi_extents, initial_conditions
+        )
+        isempty(cs) || (out[n] = last(_cellset_bbox(cs)))
+    end
+    return out
+end
+
+# The extents of the fields refreshed during the run: the live buffers other
+# than one that holds a parameter fixed for the run (a run-time input kept by
+# `runtime_array_parameters`, or fixed data a program keeps in a buffer), which
+# is a const array (esm-spec §4.3.3).
+function _refreshed_fields(
+        model::Model, const_arrays, param_arrays, parameter_overrides, runtime::Union{Bool, Set{String}}
+    )
+    out = Dict{String, Vector{Any}}()
+    isempty(param_arrays) && return out
+    fixed = union(
+        Set{String}(_dynamic(keys, _normalize_const_array_keys(model, const_arrays))),
+        _dynamic(keys, _normalize_param_override_keys(model, parameter_overrides))
+    )
+    for (k, a) in param_arrays
+        n = String(k)
+        (a isa AbstractArray && !(n in fixed) && !startswith(n, "__lane_")) || continue
+        v = get(model.variables, n, nothing)
+        v !== nothing && _keeps_runtime_array(runtime, n) && !_externally_fed(v) && continue
+        out[n] = collect(Any, _dynamic(size, a))::Vector{Any}
+    end
+    return out
+end

@@ -915,7 +915,8 @@ fn feed_forced(compiled: &ArrayCompiled, n: usize, scale: f64, k: f64) {
 /// the runtime packs from the model's live buffer on every call: the numbers
 /// agree with the interpreter (to the FMA contraction XLA may make of
 /// `g*k - r*c`), a refreshed buffer is read on the next call, and a missing
-/// entry fails with the interpreter's own fault.
+/// entry is an error that carries the interpreter's own fault, returned before
+/// anything runs or is uploaded.
 #[test]
 fn forcing_reads_lower_and_follow_the_buffer() {
     if !runtime_available() {
@@ -959,10 +960,37 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     earthsci_ast::simulate_array::take_const_array_oob();
     oracle(&compiled, &params).eval(&u, 0.0);
     let want = earthsci_ast::simulate_array::take_const_array_oob().expect("the oracle faults");
-    let got = program.eval(&u, &param_vec, 0.0).expect("compiled eval");
-    let fault = earthsci_ast::simulate_array::take_const_array_oob().expect("the program faults");
+    // Checked packing rejects missing forcing before execution or upload.
+    let err = program.eval(&u, &param_vec, 0.0).unwrap_err();
+    let CompileRhsError::Runtime(fault) = err else {
+        panic!("expected a missing forcing runtime error, got {err:?}");
+    };
     assert_eq!(fault, want);
-    assert!(got.iter().any(|v| v.is_nan()));
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
+    let Err(CompileRhsError::Runtime(fault)) = program.on_device(&u, &param_vec) else {
+        panic!("expected a forcing fault during upload");
+    };
+    assert_eq!(fault, want);
+    assert!(earthsci_ast::simulate_array::take_const_array_oob().is_none());
+
+    // A fault already pending in the caller survives each pack.
+    let latch_missing = || {
+        compiled.forcing_handle().borrow_mut().remove("M.bc");
+        oracle(&compiled, &params).eval(&u, 0.0);
+        feed_forced(&compiled, n, 1.0, 0.7);
+    };
+    latch_missing();
+    program.eval(&u, &param_vec, 0.0).expect("compiled eval");
+    assert_eq!(
+        earthsci_ast::simulate_array::take_const_array_oob(),
+        Some(want.clone())
+    );
+    latch_missing();
+    program.on_device(&u, &param_vec).expect("upload");
+    assert_eq!(
+        earthsci_ast::simulate_array::take_const_array_oob(),
+        Some(want)
+    );
 }
 
 /// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first

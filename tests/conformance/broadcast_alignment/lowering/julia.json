@@ -608,7 +608,7 @@
           "kernels": {},
           "parameters": {},
           "passes": {
-            "interning": 3
+            "interning": 1
           },
           "rules": [
             "observed InlineFaqGatherOutside.plane: output_compiled",

@@ -1,0 +1,115 @@
+{
+  "fixture": "computed_array_past_extent",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 1,
+      "variable": "of_loop_symbol",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 2,
+      "variable": "of_loop_symbol",
+      "actual": 2.9999999999999996
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 3,
+      "variable": "of_loop_symbol",
+      "actual": 5.999999999999999
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 4,
+      "variable": "of_reduction",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 5,
+      "variable": "of_reduction",
+      "actual": 10.999999999999996
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 6,
+      "variable": "of_reduction",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 7,
+      "variable": "in_sum",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 8,
+      "variable": "in_sum",
+      "actual": 23.999999999999996
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 9,
+      "variable": "in_sum",
+      "actual": 36.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 10,
+      "variable": "two_axes",
+      "actual": 7.999999999999998
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 11,
+      "variable": "two_axes",
+      "actual": 11.999999999999998
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 12,
+      "variable": "two_axes",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 13,
+      "variable": "in_operator",
+      "actual": 3.4999999999999987
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 14,
+      "variable": "in_operator",
+      "actual": 4.5
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 15,
+      "variable": "in_operator",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 16,
+      "variable": "operator_argument",
+      "actual": 4.999999999999999
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 17,
+      "variable": "operator_argument",
+      "actual": 6.999999999999997
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 18,
+      "variable": "operator_argument",
+      "actual": 0.0
+    }
+  ]
+}

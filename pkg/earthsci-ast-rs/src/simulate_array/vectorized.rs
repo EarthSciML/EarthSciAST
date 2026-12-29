@@ -141,6 +141,8 @@ pub(super) enum VecOp {
     BoolLit(bool),
     Ifelse,
     Broadcast,
+    /// The bodies of a stacked recurrence group (`super::recurrence_group`).
+    MemberBody,
     /// The precision-boundary marker (`crate::precision_infer::MARKER_OP`).
     Precision,
     /// Everything with no whole-array family here: the tape declines it, and
@@ -172,6 +174,7 @@ pub(super) fn vec_op_code(op: &str) -> VecOp {
             | O::Or => VecOp::Arith(BinCode::from_core(core)),
             O::Not => VecOp::Unary(UnCode::Not),
             O::Precision => VecOp::Precision,
+            O::MemberBody => VecOp::MemberBody,
             O::Neg => VecOp::Neg,
             O::Index => VecOp::Index,
             O::Faq => VecOp::Aggregate,

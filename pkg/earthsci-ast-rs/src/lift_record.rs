@@ -572,8 +572,9 @@ fn stand_in_equations(component: &str, model: &mut Model, unknowns: &[(String, b
 /// Take the zeros of [`stand_in_equations`] out of `flat`. A state that an
 /// operator of the host adds to keeps its equation, with the operator's terms
 /// alone, and a state in `applied` or `started`, which the host gives a start
-/// value, keeps the zero if it has no other term; every other unknown of `components` leaves.
-/// Returns the states with host contributions, excluding start-only states.
+/// value, keeps the zero if it has no other term; every other unknown of
+/// `components` leaves, with its declaration. Returns the states with host
+/// contributions, excluding start-only states.
 fn take_zeros(
     flat: &mut FlattenedSystem,
     components: &IndexMap<String, Vec<(String, bool)>>,
@@ -634,7 +635,9 @@ fn take_zeros(
         &mut flat.observed_variables,
         &mut flat.algebraic_variables,
     ] {
-        map.retain(|name, _| !states.contains_key(name.as_str()) || kept.contains(name));
+        map.retain(|name, _| {
+            !states.contains_key(name.as_str()) || kept.contains(name) || started.contains(name)
+        });
     }
     Ok(kept)
 }

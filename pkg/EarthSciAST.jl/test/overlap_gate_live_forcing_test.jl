@@ -441,17 +441,16 @@ const _APPLY = jop("/", jop("*", _ix("A_ij", "i", "j"), _ix("F", "i")), _ix("A_j
     du = rhs(EA.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = Dict{String, Any}("M.F" => [2.0, -40.0, 6.0])))
     @test du ≈ [2.0 / 1.5, 6.0]
 
-    # A loop-index read past the end of the buffer is the forcing gather's
-    # own error under both compilers.
-    doc = _with_apply(jop("/", jop("*", _ix("A_ij", "i", "j"), _ix("F", jop("+", "i", 1))), _ix("A_j", "j")))
+    # A loop-index read past the end of the buffer is 0 (esm-spec §4.3.3), as
+    # the read with a guard written out gives it.
+    next = _ix("F", jop("+", "i", 1))
+    applied(read) = _with_apply(jop("/", jop("*", _ix("A_ij", "i", "j"), read), _ix("A_j", "j")))
     for c in (:native, :interpreter)
-        err = try
-            rhs(EA.esm_problem(doc, (0.0, 1.0); compiler = c, param_arrays = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])))
-            nothing
-        catch e
-            e
+        past, guarded = map((next, jop("ifelse", jop("<", "i", 3), next, 0.0))) do read
+            rhs(EA.esm_problem(applied(read), (0.0, 1.0); compiler = c, param_arrays = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])))
         end
-        @test err !== nothing && occursin("E_TREEWALK_PGATHER_OOB", sprint(showerror, err))
+        @test past == guarded
+        @test any(!iszero, past)
     end
 end
 

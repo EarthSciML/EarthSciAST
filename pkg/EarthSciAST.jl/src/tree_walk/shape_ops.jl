@@ -175,8 +175,8 @@ function _index_through_shape_op(o::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveC
     ks = Union{Int, Nothing}[_try_const_int(s, rc.const_arrays) for s in subs]
     for d in eachindex(ks)
         k = ks[d]
-        (k === nothing || 1 <= k <= ext[d]) ||
-            _shape_remap_refuse(o, "subscript $(k) is out of range 1:$(ext[d]) on axis $(d)")
+        # A computed array reads 0 past its extent (esm-spec §4.3.3).
+        (k === nothing || 1 <= k <= ext[d]) || return NumExpr(0.0)
     end
     at(d, lo) = ks[d] === nothing ? _remap_shift(subs[d], lo) : IntExpr(Int64(ks[d] - 1 + lo))
     if o.op == "transpose"
