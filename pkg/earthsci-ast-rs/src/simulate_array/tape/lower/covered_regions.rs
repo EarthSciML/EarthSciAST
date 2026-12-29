@@ -16,6 +16,9 @@
 
 use super::*;
 
+// Bound the work per literal even when all regions are disjoint.
+const LOOKAHEAD: usize = 8;
+
 impl TapeBuilder<'_> {
     /// The positions, ascending, of the regions the pass drops.
     pub(super) fn covered_literal_regions(
@@ -33,6 +36,7 @@ impl TapeBuilder<'_> {
                     && !region_is_empty(&regions[at])
                     && regions[at + 1..]
                         .iter()
+                        .take(LOOKAHEAD)
                         .any(|later| covers(later, &regions[at]))
             })
             .collect();

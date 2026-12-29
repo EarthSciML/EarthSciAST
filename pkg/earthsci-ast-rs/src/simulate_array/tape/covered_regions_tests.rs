@@ -87,9 +87,8 @@ fn dropped_and_assembled(doc: &Value) -> (u64, usize) {
             compare_tape_at(&compiled, &HashMap::new(), &state, 0.0);
         }
     }
-    let mut result = (0, 0);
     // The tape executor's build and the XLA emitter's input.
-    for cfg in [Some(super::test_support::superop_cfg()), None] {
+    let counts = |cfg| {
         let (prog, report) = with_pass(doc, true).build_tape_opts(&HashSet::new(), cfg);
         let fired = report
             .passes
@@ -97,12 +96,31 @@ fn dropped_and_assembled(doc: &Value) -> (u64, usize) {
             .find(|r| r.name == "covered_regions")
             .expect("both backends list the pass")
             .fired;
-        result = (
+        (
             fired,
             opcount(&prog.expect("the program lowers"), "Assemble"),
-        );
-    }
-    result
+        )
+    };
+    let tape = counts(Some(super::test_support::superop_cfg()));
+    assert_eq!(tape, counts(None));
+    tape
+}
+
+#[test]
+fn disjoint_cells_bound_the_search_but_adjacent_overwrites_still_drop() {
+    let cells: Vec<_> = (1..=N)
+        .flat_map(|i| (1..=M).map(move |j| json!([[i, i], [j, j]])))
+        .collect();
+    // A distant overwrite of the first cell detects an unbounded scan
+    // without relying on wall-clock timings.
+    let mut regions = cells.clone();
+    regions.push(cells[0].clone());
+    let distant = doc(json!(regions), json!(vec![0; regions.len()]));
+    assert_eq!(dropped_and_assembled(&distant), (0, 0));
+
+    let pairs: Vec<_> = cells.iter().flat_map(|cell| [cell, cell]).collect();
+    let adjacent = doc(json!(pairs), json!(vec![1; pairs.len()]));
+    assert_eq!(dropped_and_assembled(&adjacent), (cells.len() as u64, 0));
 }
 
 #[test]

@@ -3787,9 +3787,10 @@ impl<'m> TapeBuilder<'m> {
     ) -> LResult<LV> {
         let n = bx.shape.len();
         let covered = self.covered_literal_regions(bounds, values);
+        let mut drops = covered.iter().copied().peekable();
         let mut parts: Vec<(LV, u32)> = Vec::with_capacity(values.len());
         for (at, (region, value)) in bounds.regions.iter().zip(values.iter()).enumerate() {
-            if region_is_empty(region) || covered.contains(&at) {
+            if region_is_empty(region) || drops.next_if_eq(&at).is_some() {
                 continue;
             }
             let mut s_lo = bx.lo.clone();
@@ -4228,9 +4229,10 @@ impl<'m> TapeBuilder<'m> {
         // makearray whose values are all literals is a constant array, built
         // here; any other is an `Instr::Assemble`.
         let covered = self.covered_literal_regions(&bounds, values);
+        let mut drops = covered.iter().copied().peekable();
         let mut parts: Vec<(LV, u32)> = Vec::with_capacity(regions.len());
         for (at, (region, value_expr)) in bounds.regions.iter().zip(values.iter()).enumerate() {
-            if covered.contains(&at) {
+            if drops.next_if_eq(&at).is_some() {
                 continue;
             }
             let r_lo: DimI = region.iter().map(|r| r[0]).collect();
