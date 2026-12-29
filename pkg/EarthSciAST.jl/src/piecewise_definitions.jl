@@ -597,7 +597,7 @@ function _body_operand_axis(f, symbol, operands)
                 end
             end
         end
-        foreach_child(visit, e)
+        return foreach_child(visit, e)
     end
     visit(f.expr_body)
     visit(f.filter)
