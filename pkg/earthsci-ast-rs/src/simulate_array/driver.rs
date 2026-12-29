@@ -319,13 +319,20 @@ impl FdJvp {
     }
 }
 
+/// Only moving states constrain the step. A unit direction needs one division.
+#[cfg(feature = "solve")]
+fn fd_rates<'a>(y: &'a [f64], v: &'a [f64]) -> impl Iterator<Item = f64> + 'a {
+    y.iter()
+        .zip(v)
+        .filter(|&(_, &vi)| vi != 0.0)
+        .map(|(yi, vi)| vi.abs() / (1.0 + yi.abs()))
+}
+
 /// The step `h` of [`FdJvp`]: the largest one that moves no state by more than
 /// `root_eps (1 + |yⱼ|)` along `v`. A zero `v` moves nothing at any step.
 #[cfg(feature = "solve")]
 fn fd_step(root_eps: f64, y: &[f64], v: &[f64]) -> f64 {
-    let rate = y.iter().zip(v).fold(0.0_f64, |rate, (yi, vi)| {
-        rate.max(vi.abs() / (1.0 + yi.abs()))
-    });
+    let rate = fd_rates(y, v).fold(0.0, f64::max);
     if rate > 0.0 {
         root_eps / rate
     } else {
@@ -4015,6 +4022,13 @@ mod fd_jvp_tests {
             assert_eq!(jv[0], 0.0);
             assert!((jv[1] + 0.75).abs() < tol, "{precision:?}: {}", jv[1]);
         }
+    }
+
+    #[test]
+    fn a_unit_direction_needs_only_one_rate() {
+        let y = [3.0e8, -3.0, 0.5];
+        let v = [0.0, 1.0, -0.0];
+        assert!(fd_rates(&y, &v).eq([0.25]));
     }
 
     /// The product is `J v` for any direction, not only for the unit vectors
