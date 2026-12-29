@@ -844,7 +844,13 @@ impl<'m> TapeBuilder<'m> {
                 .lowering
                 .note(Pass::SparseContraction, self.sparse_contractions);
         }
+        if self.passes.on(Pass::CoveredRegions) {
+            funcs
+                .lowering
+                .note(Pass::CoveredRegions, self.covered_regions);
+        }
         self.static_selects = 0;
+        self.covered_regions = 0;
         self.sparse_contractions = 0;
         self.vn_scope_hits = 0;
         self.vn_hoist_hits = 0;
