@@ -16,7 +16,8 @@
 
 use super::*;
 
-// Bound the work per literal even when all regions are disjoint.
+/// How many later regions are looked at for one that covers a literal: a bound,
+/// so the search stays linear in the regions when none covers another.
 const LOOKAHEAD: usize = 8;
 
 impl TapeBuilder<'_> {

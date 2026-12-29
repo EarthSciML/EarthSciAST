@@ -641,7 +641,8 @@ every axis. `fired` counts the dropped regions.
 Only literals are dropped. Another covered value could raise a fault, and
 §4.3.2 does not say whether an overwritten value's fault must still be raised,
 so such a value is lowered as before. A literal that only several later regions
-cover together also stays.
+cover together also stays, as does one whose first covering region is more than
+eight regions later: the bound keeps the search linear in the regions.
 
 What is dropped depends on the document's form alone, so the pass serves both
 backends: the XLA emitter reads the same tape and emits fewer operations of the
