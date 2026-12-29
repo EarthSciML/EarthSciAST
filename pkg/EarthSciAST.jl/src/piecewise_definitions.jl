@@ -610,6 +610,11 @@ end
 # `f` contracts.
 function _read_body_arrays(f::OpExpr, operands, index_sets, derived_extents)::OpExpr
     _combines_arrays(f) || return f
+    if f.output_idx === nothing || isempty(f.output_idx)
+        for part in (f.expr_body, f.filter)
+            part === nothing || _map_elementwise_arrays(_refuse_array_body, part)
+        end
+    end
     refuse(why) = throw(
         TreeWalkError(
             ERROR_CODES.UNSUPPORTED_CONSTRUCT,

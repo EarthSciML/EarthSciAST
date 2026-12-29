@@ -1952,6 +1952,20 @@ beside the opaque application); the indexed spelling of the first over two
 output indices is the positive control
 `tests/conformance/faq_pointwise_filter/fixtures/indexed_filter_two_outputs.esm`.
 
+**An array inside a `faq` is read at the cell (normative; esm-spec §4.3.1 "Arrays
+inside a `faq` are read at the cell").** A computed or literal array in an
+elementwise position of a `faq`'s `expr` or `filter` MUST be read at the cell the
+output indices name. Align by index-set name when possible. Use positions for
+an anonymous array or when an anonymous output axis prevents matching the
+array’s sets (esm-spec §4.3.4). A contracted index and the spelling of
+a symbol change nothing. In a `faq` with no output index it MUST be refused at
+build with `faq_array_body`, and where the output indices do not identify an
+element, with `array_shape_mismatch`. Each binding resolves these reads on the AST before
+compilation, so its compilers agree. Values: the
+`faq_body_array_*` fixtures of `tests/conformance/array_expression_forms/`.
+Refusals: the `*_reduction_body`, `*_reduction_filter` and `body_*` fixtures of
+`tests/conformance/build_refusals/`.
+
 The registry a `from` name resolves against is the **effective** one — the
 document's own `index_sets` merged with those of every operator library imported
 into the component's scope (esm-spec §9.7.5), which is settled only once that
@@ -8834,6 +8848,7 @@ ever emitted it, and the code had zero real coverage.
 | `circular_dependency` | Structural | A cycle among OBSERVED unknowns (esm-spec §4.9.7) that crosses a scope boundary: two top-level models, or a model and one of its subsystems. The graph is §4.9.6's, built over the whole document: nodes are observeds by full scoped name, and `V → W` when `W` occurs in `V`'s defining RHS. States, parameters, species, algebraic unknowns and undefined unknowns are not nodes, so reading them is never an edge. A cycle inside one model or subsystem is `observed_cycle`. Hard error in `validate` in EVERY binding; Rust and Python also refuse at load. Pointer: `/models`. `details.cycle` is the scoped names on the cycle with the entry node repeated, found by the pinned depth-first search of §4.9.7. Fixtures: `tests/invalid/circular_coupling.esm`, `tests/invalid/circular_coupling_subsystem.esm` (invalid); `tests/valid/cross_model_state_reads.esm`, `tests/valid/cross_model_mixing_observed_state_cycle.esm`, `tests/valid/cross_model_observed_reads_no_loop.esm` (valid). |
 | `ragged_values_not_gathered` | Structural | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body never reads that set's `values` array (esm-spec §4.3.1 "Ragged ranges", §5.6.4). The range binds the POSITION k in 1..offsets[parent], so the body reads positions where members were meant — a plausible wrong number rather than a failure. Hard error in `validate()` in EVERY binding. Pointer: the containing expression field (`…/equations/i/rhs`). Fixture: `tests/invalid/faq/ragged_values_not_gathered.esm`. |
 | `faq_bare_array_operand` | Structural | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (esm-spec §4.3.1, §5.6.4). The read must say which of the node's symbols the variable's axes are, `index(v, i, …)`. `validate()` in every binding, on the authored equations of every model and inline subsystem, a definition application opaque; refused at build by every evaluating binding on the flattened, definition-expanded system. A derivative's left-hand side exempts nothing. Fixtures: `tests/invalid/faq/bare_array_operand_*.esm`. |
+| `faq_array_body` | Build | A `faq` with no output index has a computed or literal array, of one element included, in an elementwise position of its `expr` or `filter` (esm-spec §4.3.1, §5.6.4). Refused at build by every evaluating binding, a definition application that computes the array included. Fixtures: `tests/conformance/build_refusals/invalid/*_reduction_body.esm`, `array_in_reduction_filter.esm`. |
 | `repeated_output_index` | Structural | A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1). `validate()` in every binding, at the containing expression field; refused at flatten too. Fixture: `tests/invalid/faq/repeated_output_index.esm`. |
 | `recurrence_not_wellfounded` | Structural | A causal self-read (esm-spec §4.3.1.1) that is not strictly earlier along exactly one axis: a read provably at the same cell or later on its axis, an index argument that is not affine in its frame symbol with coefficient 1, an offset on more than one axis, self-reads disagreeing on the axis, a bare read of the variable in its own RHS, a recurrence axis that is ragged / derived / strided or does not start at 1, or an output index with no declared range. Hard error in EVERY binding, executing or not (§5.19.5) — the pre-1.0 behaviour was a plausible wrong number. Pointer: the containing expression field (`…/equations/i/rhs`). |
 | `recurrence_unsupported_form` | Structural | A self-read the runtime cannot restrict to one cell: reached through a `makearray` region value or a `reshape`/`transpose`/`concat` operand, or in an equation whose RHS is not a `faq` over the variable's frame or whose output ranges are not statically resolvable (esm-spec §4.3.1.1). Distinct from `recurrence_not_wellfounded`: the READ is causal, the CARRIER cannot sequence it. |

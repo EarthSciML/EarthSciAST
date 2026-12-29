@@ -1800,6 +1800,7 @@ impl<'o> BuildState<'o> {
         };
         let NormalizedModel {
             model,
+            field_ics: _,
             index_sets,
             shapes,
             operators,

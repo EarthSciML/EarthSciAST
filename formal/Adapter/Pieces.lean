@@ -285,6 +285,7 @@ private def renameRanges (names : String → String) : Ranges → Ranges
 the body there. -/
 private def frameOf (scope : Scope) (depth : Nat) (output : List OutputIndex) (ranges : Ranges) :
     Except String ((String → String) × (Ast → Except String Ast)) := do
+  if output.isEmpty then throw "faq_array_body: a faq with no output index has an array in its body or filter"
   let spans ← output.mapM fun
     | .singleton => pure { axis := { start := 1, stop := 1 } }
     | .symbol name => match range? scope.sizes name ranges with

@@ -66,6 +66,8 @@ mod census;
 mod closed_template_tests;
 mod const_pool;
 #[cfg(test)]
+mod covered_regions_tests;
+#[cfg(test)]
 mod data_gather_tests;
 mod dedup;
 mod exec;

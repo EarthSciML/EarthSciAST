@@ -93,6 +93,7 @@ REFUSAL_CODES = (
     "unlowered_operator",
     "unsupported_construct",
     "equation_defines_parameter",
+    "faq_array_body",
     "join_key_invalid_type",
     "join_side_ambiguous",
     "observed_cycle",

@@ -995,7 +995,7 @@ def _read_nested(
     if key not in memo:
         inner = scope | set(loop_symbols(expr))
         out = map_children(expr, lambda e: _read_nested(e, name, system, inner, memo))
-        if arrays := _body_arrays(out):
+        if out.output_idx and (arrays := _body_arrays(out)):
             out = _read_body(out, arrays, name, system, inner)
         memo[key] = out
     return memo[key]

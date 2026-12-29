@@ -19,7 +19,7 @@ use super::ir::Instr;
 use super::template_fixtures::{argmin_doc, calendar_doc, cells, overlap_doc, relational_doc};
 use super::test_support::{
     ab_check_at_times, apply, compare_tape_at, compile, count_where, d_lhs, document, faq, fast_dy,
-    idx, ix, library, op, oracle_ab, seeded_state,
+    idx, ix, library, op, oracle_ab, seeded_state, typed,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -350,6 +350,56 @@ fn nested_face_sum_through_connectivity_matches_the_oracle() {
             oracle_ab(doc);
         }
     }
+}
+
+/// `D(q[f]) = faq_g(faq_g(w[g]) - q[g])` over faces 1..4, the nested node's `g`
+/// over `nested_range` instead (a sub-range, or the same range by another set).
+/// Beside the left-hand side's own `f` such an array is refused at build
+/// (`indexed_rhs_*_beside_symbol` of `tests/conformance/broadcast_alignment`).
+fn mismatched_nested_box_doc(nested: Value) -> Value {
+    let f = json!({"f": {"from": "faces"}});
+    let mut inner = faq(&["g"], json!({"g": nested}), ix("w", vec![json!("g")]));
+    inner["semiring"] = json!("sum_product");
+    document(
+        "nested_box",
+        json!({
+            "faces": {"kind": "interval", "size": 4},
+            "cells": {"kind": "interval", "size": 4}
+        }),
+        json!({
+            "variables": {
+                "w": {"type": "unknown", "shape": ["faces"], "default": 0.0},
+                "q": {"type": "unknown", "shape": ["faces"], "default": 0.0}
+            },
+            "equations": [
+                {"lhs": d_lhs("w", &["f"], f.clone()),
+                 "rhs": faq(&["f"], f.clone(), op("*", vec![json!(-0.5), ix("w", vec![json!("f")])]))},
+                {"lhs": d_lhs("q", &["f"], f),
+                 "rhs": faq(&["g"], json!({"g": {"from": "faces"}}),
+                            op("-", vec![inner, ix("q", vec![json!("g")])]))}
+            ]
+        }),
+    )
+}
+
+/// A nested `faq` that does not fit the output box, by the extent of an inline
+/// range or by the name of its index set (of the same size), is refused at build
+/// rather than read at another cell. One over the box's own set is read there, and
+/// every evaluator agrees.
+#[test]
+fn nested_faq_over_another_box_is_refused() {
+    for nested in [json!([2, 4]), json!([1, 3]), json!({"from": "cells"})] {
+        let doc = typed(mismatched_nested_box_doc(nested.clone()));
+        let refusal = match crate::simulate_array::ArrayCompiled::from_file(&doc) {
+            Ok(_) => panic!("{nested}: built"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            refusal.contains("array_shape_mismatch"),
+            "{nested}: {refusal}"
+        );
+    }
+    oracle_ab(mismatched_nested_box_doc(json!({"from": "faces"})));
 }
 
 /// One scalar observed `r = rhs` over two const rings (`src`, `tgt`) and a

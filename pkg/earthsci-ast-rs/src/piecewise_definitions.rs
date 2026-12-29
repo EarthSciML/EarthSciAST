@@ -941,6 +941,11 @@ impl Reader<'_, '_, '_> {
         if is_faq_op(&out.op) {
             let mut parts = out.expr.iter().chain(&out.filter);
             if parts.any(|body| self.combines_arrays(body)) {
+                if out.output_idx.as_ref().is_none_or(Vec::is_empty) {
+                    return Err(CompileError::build_err(format!(
+                        "[faq_array_body] a faq without output indices in '{name}' has an array in its body or filter (esm-spec §4.3.1)"
+                    )));
+                }
                 for s in out.output_idx.iter().flatten() {
                     if s != "1"
                         && !out.ranges.as_ref().is_some_and(|r| r.contains_key(s))

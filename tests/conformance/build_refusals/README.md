@@ -43,6 +43,17 @@ tree-walk compiler has in `unsupported_construct`.
 | `index_of_a_gathered_number` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
 | `index_of_a_loop_symbol` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
 | `producer_operands_of_different_extent` | `array_shape_mismatch` | same | same |
+| `array_in_reduction_body` | `faq_array_body` | same | same |
+| `array_in_reduction_filter` | `faq_array_body` | same | same |
+| `literal_array_in_reduction_body` | `faq_array_body` | same | same |
+| `one_element_array_in_reduction_body` | `faq_array_body` | same | same |
+| `array_in_nested_reduction_body` | `faq_array_body` | same | same |
+| `definition_computes_array_in_reduction_body` | `faq_array_body` | same | same |
+| `definition_reduces_array_argument` | `faq_array_body` | same | same |
+| `body_array_on_inline_range` | `array_shape_mismatch` | same | same |
+| `body_array_over_other_index_set` | `array_shape_mismatch` | same | same |
+| `body_array_axis_named_twice` | `array_shape_mismatch` | same | same |
+| `body_literal_of_other_extent` | `array_shape_mismatch` | same | same |
 | `field_ic_reads_coordinate_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | excluded | `E_TREEWALK_MISSING_INITIAL_VALUE` |
 | `missing_initial_value` | `E_TREEWALK_MISSING_INITIAL_VALUE` | same | same |
 | `field_ic_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | `E_TREEWALK_MISSING_INITIAL_VALUE` | `E_TREEWALK_MISSING_INITIAL_VALUE` |

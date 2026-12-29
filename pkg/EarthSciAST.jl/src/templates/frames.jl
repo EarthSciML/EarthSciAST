@@ -664,7 +664,13 @@ function _tpl_capture_ref(tt::_TplTable, call::OpExpr, bound::Set{String}, param
     reads = Dict{String, Set{String}}(p => _tpl_free_leaves(b[p]) for p in declared if haskey(b, p))
     captured(p) = any(n -> n in bound && n in _tpl_param_captures(tt, call.name, p), reads[p])
     S = Set{String}(p for p in keys(reads) if captured(p))
-    isempty(S) && return call
+    return isempty(S) ? call : _tpl_substituted_call(tt, call, S, reads, bound, params)
+end
+
+# `call` re-pointed at the instance that holds its bindings of the parameters `S`.
+# `reads` gives the names each binding reads.
+function _tpl_substituted_call(tt::_TplTable, call::OpExpr, S::Set{String}, reads, bound, params::Vector{String})
+    b = call.bindings
     # A substituted value that reads a caller's name spelled like a parameter
     # would read the parameter, so that parameter is substituted with it.
     pending = collect(S)
@@ -679,7 +685,8 @@ function _tpl_capture_ref(tt::_TplTable, call::OpExpr, bound::Set{String}, param
     passed = String[q for q in params if !(q in bound) && any(p -> q in reads[p], S)]
     added = String[]
     if !isempty(passed)
-        used = _used_names!(Set{String}(declared), expression_from_json(_TemplateDecl(tt.reg[call.name]).body))
+        decl = _TemplateDecl(tt.reg[call.name])
+        used = _used_names!(Set{String}(decl.params), expression_from_json(decl.body))
         foreach(p -> union!(used, reads[p]), S)
         for q in passed
             n = "_" * q

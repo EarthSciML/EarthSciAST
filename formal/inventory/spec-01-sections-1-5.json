@@ -403,6 +403,24 @@
       "note": "validate (authored equations, every model and inline subsystem, template applications opaque) and every evaluating build (flattened, template-expanded, declared and inferred shapes) reject a faq whose expr or filter reads a shaped variable by bare name in an elementwise position; loop symbols and an observed or recurrence definition's own variable are exempt, a derivative's state is not; it is never aligned positionally or by broadcasting."
     },
     {
+      "id": "spec.4.3.1.array-in-reduction-refused",
+      "section": "4.3.1",
+      "quote": "Every evaluating binding MUST refuse it at build with `faq_array_body` (§9.6.6), an array of one element included.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "A faq with no output index whose expr or filter combines a computed or literal array elementwise. `BodyArrays.read` (Adapter/BodyArrays.lean) refuses it with the same code; scored on the build_refusals tier."
+    },
+    {
+      "id": "spec.4.3.1.array-read-at-cell",
+      "section": "4.3.1",
+      "quote": "An array that cannot be placed by the rules of §4.3.4 MUST be refused at build with `array_shape_mismatch`.",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "An array in the expr or filter of a faq with output indices is its element at the cell, by index-set name or by position. `BodyArrays.read` writes that element as an index; scored by the faq_body_array fixtures of the array_expression_forms tier and by the build_refusals tier."
+    },
+    {
       "id": "spec.4.3.1.no-private-cumsum-op",
       "section": "4.3.1",
       "quote": "binding MUST NOT introduce one under a private op name. The `integral` op (§4.2) is *not* the discrete cumulative form",

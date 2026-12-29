@@ -122,7 +122,8 @@ authored here because no shared document covered them:
 | `split_definition_gap`, `split_definition_overlap`, `split_definition_stepped_overlap` | **fault**: pieces that leave a cell unwritten, or write one twice, are `equation_count_mismatch` (esm-spec §4.9.4) | authored here |
 | `body_array_same_axis`, `body_array_reads_outer`, `body_array_axes`, `body_array_positions` | state-free: an array in the body of a `faq` is read at the cell of that `faq`, by index-set name or by position; its own body may read the loops around it, and a contracted loop is no axis | authored here |
 | `body_array_state`, `body_array_beside_recurrence`, `body_array_operator` | the same in a derivative and an initial value, beside a self-read (state-free), and where an applied definition is or holds the array (state-free) | authored here |
-| `body_array_foreign_set`, `body_array_contracted_set`, `body_array_short`, `body_array_more_axes`, `body_array_in_reduction`, `body_array_operator_foreign_set` | **fault**: an array in the body of a `faq` that does not lie along its output axes is `array_shape_mismatch`, in a `faq` without output axes too | authored here |
+| `body_array_foreign_set`, `body_array_contracted_set`, `body_array_short`, `body_array_more_axes`, `body_array_operator_foreign_set` | **fault**: an array in the body of a `faq` that does not lie along its output axes is `array_shape_mismatch` | authored here |
+| `body_array_in_reduction` | **fault**: an array in a `faq` without output axes is `faq_array_body` | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
 Each authored fixture with state integrates a **constant tendency from a zero

@@ -671,8 +671,9 @@
           },
           "passes": {
             "const_dedup": 5,
+            "covered_regions": 2,
             "fuse": 7,
-            "kept_reach": 33,
+            "kept_reach": 31,
             "sparse_contraction": 1,
             "value_numbering": 3
           },
@@ -703,8 +704,9 @@
             "instructions": 26
           },
           "passes": {
+            "covered_regions": 1,
             "fuse": 5,
-            "kept_reach": 30,
+            "kept_reach": 29,
             "sparse_contraction": 1,
             "value_numbering": 3
           },

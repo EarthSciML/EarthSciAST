@@ -79,6 +79,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "a covered region",
+            super::covered_regions_tests::jacobian_entry_doc(),
+            -2.0,
+            2.0,
+        ),
+        (
             "known zeros",
             super::known_at_build_tests::fixture("sparse_zero_inside"),
             0.25,

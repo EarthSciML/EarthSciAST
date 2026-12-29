@@ -74,6 +74,7 @@ from .errors import MissingDataError
 from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, walk_once
 from .expression import DataSourceUnboundError, UnsupportedConstructError, free_variables
+from .faq_body_arrays import read_body_arrays
 from .flatten import (
     EquationCountMismatchError,
     FlattenedSystem,
@@ -1144,6 +1145,9 @@ def _esm_problem_under(
         flat = read_arrays_at_cells(combine_piecewise_definitions(flat))
     except EquationCountMismatchError as e:
         raise _unbalanced(e.detail) from e
+
+    # esm-spec §4.3.1: an array in a `faq` body is read at the cell, or refused.
+    flat = read_body_arrays(flat)
 
     # ---- data-fed parameters: refuse one with nothing bound (§9.6.6) -------
     # Before the engine is chosen and before anything is compiled, so the answer

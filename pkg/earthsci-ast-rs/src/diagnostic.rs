@@ -596,6 +596,10 @@ diagnostic_code_registry! {
     /// "Shaped variables inside a `faq`"): the node names its axes by its
     /// range symbols, so the read must say which ones, `index(v, i, …)`.
     FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand" => FaqBareArrayOperand;
+    /// A `faq` with no output index has a computed or literal array in its
+    /// `expr` or `filter`, and nothing says which element of it a tuple reads
+    /// (esm-spec §4.3.1). Refused when the model is built.
+    FAQ_ARRAY_BODY = "faq_array_body";
     /// An `ic` block inside a reaction system (§4.7).
     IC_IN_REACTION_SYSTEM = "ic_in_reaction_system" => IcInReactionSystem;
     /// A bare-index observed definition (`index(V, k…) ~ rhs`, esm-spec §6.3.1)
@@ -1024,6 +1028,7 @@ mod error_code_tests {
             "event_affects_parameter",
             "event_var_undeclared",
             "factor_with_expression_transform",
+            "faq_array_body",
             "faq_bare_array_operand",
             "faq_version_too_old",
             "float_join_key",

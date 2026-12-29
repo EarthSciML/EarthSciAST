@@ -1,0 +1,43 @@
+{
+  "fixture": "faq_body_array_in_initial_and_derivative",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "u[1]",
+      "actual": 4.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "u[2]",
+      "actual": 7.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "u[3]",
+      "actual": 10.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "seen[1]",
+      "actual": -1.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "seen[2]",
+      "actual": -2.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "seen[3]",
+      "actual": -3.5
+    }
+  ]
+}

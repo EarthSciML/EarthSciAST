@@ -3,7 +3,8 @@
 # index-set name (esm-spec §4.3.1, §4.3.4): `faq(k, prefix + g[k])` is
 # `prefix[k] + g[k]`. The native build used to fold such a producer to the sum
 # over its whole range (a plausible wrong number, with `validate()` accepting
-# the document) while the interpreter refused it.
+# the document) while the interpreter refused it. Both now read it at the cell,
+# and refuse one whose element the output indices do not identify.
 using Test
 include("testutils.jl")
 
@@ -190,10 +191,29 @@ end
     end
 end
 
-@testset "a contracted index over the producer's set does not take its axis" begin
-    # Both k and j range over lev; the cell is the output index k alone.
-    contracting = _fbp_faq(
-        jop("*", _fbp_prefix(), jidx("f", "j")), ["k"], Dict("k" => _fbp_lev, "j" => _fbp_lev)
-    )
-    _fbp_check(_fbp_doc(contracting), cumsum(_FBP_F) .* sum(_FBP_F))
+@testset "a contracted index over the array's index set changes nothing" begin
+    # Only the output index names the cell (esm-spec §4.3.1), whatever the
+    # producer calls its own.
+    for s in ("m", "k")
+        contracting = _fbp_faq(
+            jop("*", _fbp_prefix(s), jidx("f", "j")), ["k"], Dict("k" => _fbp_lev, "j" => _fbp_lev)
+        )
+        _fbp_check(_fbp_doc(contracting), cumsum(_FBP_F) .* sum(_FBP_F))
+    end
+end
+
+@testset "an array the output indices do not place is refused" begin
+    literal(v) = Dict("op" => "const", "args" => [], "value" => v)
+    reduction(body) = _fbp_faq(body, [], Dict("j" => _fbp_lev))
+    refused = [
+        "faq_array_body" => reduction(jop("*", _fbp_prefix(), jidx("f", "j"))),
+        "faq_array_body" => reduction(jop("*", literal([2.0]), jidx("f", "j"))),
+        "faq_array_body" => _fbp_cell(jop("+", reduction(_fbp_prefix()), jidx("g", "k"))),
+        "array_shape_mismatch" => _fbp_cell(jop("+", literal([1.0, 2.0]), jidx("g", "k"))),
+    ]
+    for (code, rhs) in refused, compiler in (:native, :interpreter)
+        err = caught(() -> esm_problem(_fbp_doc(rhs), (0.0, 1.0); compiler))
+        @test err isa EarthSciAST.TreeWalkError
+        @test err.code == code
+    end
 end

@@ -300,13 +300,26 @@ _cell_faq(body::ASTExpr, loops::Vector{String}, ranges::Dict{String, Any})::OpEx
 _cell_ranges(loops::Vector{String}, axes::Vector{String}) =
     Dict{String, Any}(loops[d] => IndexSetRef(axes[d]) for d in eachindex(axes))
 
+# ---- Arrays in a `faq`'s body ------------------------------------------------------
+# A `faq`'s `expr` and `filter` have one value per index tuple (esm-spec §4.3.1). An
+# array standing in an elementwise position there — an operand of the elementwise
+# operators §4.3.4's alignment rule descends through — stands for its element at the
+# cell the output indices name, never for a reduction of the whole array:
+# `faq(k, prefix + g[k])` is `prefix[k] + g[k]`. A `faq` over index sets is aligned with
+# the enclosing output indices by set name, any other array by position (§4.3.4). A
+# contracted index names no cell, so a `faq` without output indices has no element to
+# read and is refused (`faq_array_body`). The same rules apply to authored arrays and
+# views of template references.
+
 _is_array_faq(e::OpExpr) = _is_faq_op(e.op) && _is_array_producer(e)
 
 # Compare an inline range with a declared dense range before the build resolves
 # index-set references. Keep the set identity when both ranges name a set.
 function _cell_static_range(spec, index_sets, derived_extents)
     if spec isa AbstractVector
-        return _is_const_int_range(spec) ? _expand_int_range(spec) : nothing
+        # A definition's parameter leaves an integer literal here.
+        bounds = [b isa IntExpr ? b.value : b for b in spec]
+        return _is_const_int_range(bounds) ? _expand_int_range(bounds) : nothing
     end
     (spec isa IndexSetRef && isempty(spec.of)) || return nothing
     set = get(index_sets, spec.from, nothing)
@@ -331,6 +344,17 @@ function _same_cell_range(a, b, index_sets, derived_extents)
     end
     ar = _cell_static_range(a, index_sets, derived_extents)
     return ar !== nothing && ar == _cell_static_range(b, index_sets, derived_extents)
+end
+
+# The whole index sets on the enclosing output axes, in slot order, `""` for an axis
+# over none; `nothing` when no axis has one, so that there is no name to align by.
+function _cell_faq_align(f::OpExpr)::Union{Nothing, _AxisAlign}
+    axes = String[]
+    for slot in f.output_idx
+        spec = slot isa AbstractString && f.ranges !== nothing ? get(f.ranges, String(slot), nothing) : nothing
+        push!(axes, spec isa IndexSetRef && isempty(spec.of) ? spec.from : "")
+    end
+    return all(isempty, axes) ? nothing : _AxisAlign(axes, Dict{String, Vector{String}}())
 end
 
 # Literal output slots have extent one and bind no symbol.
@@ -456,6 +480,59 @@ function _map_elementwise_arrays(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}
     memo[e] = r
     return r
 end
+
+_body_shape_mismatch(p::OpExpr, detail) = throw(
+    TreeWalkError(
+        ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+        "the body of a faq has $(_operand_name(p)) $detail (esm-spec §4.3.1, §4.3.4)"
+    )
+)
+
+# The element of the array `p` in the cell the output indices of `f` name, aligned by
+# `align` when the producer names index sets and by position otherwise (esm-spec §4.3.4).
+# `shapes` gives the index sets a variable is declared over.
+function _nested_array_at_cell(
+        f::OpExpr, p::OpExpr, align::Union{Nothing, _AxisAlign},
+        index_sets, derived_extents; shapes = Returns(nothing)
+    )::ASTExpr
+    slots = f.output_idx
+    sets = _is_array_faq(p) ? _producer_index_sets(p) : nothing
+    if sets !== nothing && align !== nothing &&
+            (!any(isempty, align.axes) || all(in(align.axes), sets))
+        sets == align.axes && return _index_wrap(p, String[slots...])
+        at(s) = VarExpr(String(slots[findfirst(isequal(s), align.axes)]))
+        all(s -> count(isequal(s), sets) == 1 && count(isequal(s), align.axes) == 1, sets) &&
+            return OpExpr("index", ASTExpr[p; at.(sets)])
+        _body_shape_mismatch(
+            p, "over the index sets $sets, whose element the output axes " *
+                "$([isempty(a) ? "(an inline range)" : a for a in align.axes]) do not identify"
+        )
+    end
+    extents = _array_node_extents(p, shapes, index_sets, derived_extents)
+    cells = map(slots) do slot
+        slot isa AbstractString || return 1
+        r = _cell_static_range(get(_ranges_dict(f), String(slot), nothing), index_sets, derived_extents)
+        return r === nothing ? nothing : length(r)
+    end
+    fits = extents !== nothing && length(extents) <= length(cells) &&
+        all(((n, c),) -> n == 1 || n == c, zip(extents, cells))
+    fits || _body_shape_mismatch(
+        p, "of extents $(something(extents, "that are not known here")), over cells of extents $cells"
+    )
+    at_cell(n, slot) = n == 1 ? IntExpr(1) : _faq_position(f.ranges, String(slot), VarExpr(String(slot)))
+    return OpExpr("index", ASTExpr[p; [at_cell(n, slot) for (n, slot) in zip(extents, slots)]])
+end
+
+_refuse_array_body(p::OpExpr) = throw(
+    TreeWalkError(
+        ERROR_CODES.FAQ_ARRAY_BODY,
+        "a faq with no output index has an array $(_operand_name(p)) in its `expr` or " *
+            "`filter`. The body has one value per index tuple, and with no output index nothing " *
+            "says which element of the array that is. Read the element through " *
+            "`index(array, i, …)`, for an array passed to an operator in the argument " *
+            "itself (esm-spec §4.3.1)"
+    )
+)
 
 # A derivative with a `faq` left-hand side also evaluates its right-hand side
 # at each cell. A `makearray` right-hand side has its own output box, handled by

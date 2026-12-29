@@ -2844,7 +2844,7 @@
       "model": "BodyArrayInReduction",
       "golden": null,
       "expected_fault": {
-        "code": "array_shape_mismatch",
+        "code": "faq_array_body",
         "reason": "A `faq` without output indices has no axis for the inner array (esm-spec §4.3.4)."
       },
       "tags": [
@@ -2853,7 +2853,7 @@
         "esm-spec-4.3.1",
         "esm-spec-4.3.4"
       ],
-      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with faq_array_body.",
       "required": {
         "julia": [
           "interpreter",
