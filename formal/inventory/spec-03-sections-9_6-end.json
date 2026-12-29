@@ -133,11 +133,11 @@
     {
       "id": "spec.9.6.3.field-takes-no-call",
       "section": "9.6.3",
-      "quote": "A call bound to such a parameter MUST be refused with `operator_field_bound_to_call`, even when it expands to a name the field admits: the field takes a literal, and a call is none.",
+      "quote": "A call or any other expression node bound to such a parameter MUST be refused with `operator_field_bound_to_call`, even when it expands or evaluates to a value the field admits: the field takes a literal, and a node is none.",
       "class": "semantic",
       "phase": 5,
       "area": "rewrite",
-      "note": "Such a parameter is spelled in a scalar field or as an enum argument of the body, or passed on to a parameter that is. Operands and dense range bounds are not scalar fields. Order independence of expansion (section 9.6.4 rule 2) relies on it (Q-183)."
+      "note": "Such a parameter is spelled in a scalar field or as an enum argument of the body, or passed on to a parameter that is. Operands and dense range bounds are not scalar fields. A node is a call, an arithmetic expression or a `const`. Order independence of expansion (section 9.6.4 rule 2) relies on it (Q-183)."
     },
     {
       "id": "spec.9.6.3.expansion-no-evaluation",

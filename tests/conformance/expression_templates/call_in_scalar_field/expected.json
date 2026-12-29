@@ -8,6 +8,12 @@
     "definition_body.esm",
     "derivative_variable.esm",
     "enum_argument.esm",
+    "expression_constant.esm",
+    "expression_index_set.esm",
+    "expression_passed_on.esm",
+    "expression_rule_fires.esm",
+    "expression_size.esm",
+    "expression_unused_definition.esm",
     "mounted_component.esm",
     "passed_on.esm",
     "passed_on_by_operator.esm",
@@ -22,6 +28,7 @@
   ],
   "valid": [
     "admitted.esm",
+    "expression_admitted.esm",
     "mounted_caller.esm",
     "receiver.esm"
   ]

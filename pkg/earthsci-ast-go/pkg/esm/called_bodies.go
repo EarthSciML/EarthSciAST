@@ -22,9 +22,9 @@ import (
 // loop's index, which a call may pass.
 //
 // "Calls in scalar fields". A parameter fills a scalar field when the body
-// spells it there, or passes it on to a parameter that does. A call bound to it
-// is refused with operator_field_bound_to_call: the field takes a literal, and a
-// call is none, even one whose body is just a name.
+// spells it there, or passes it on to a parameter that does. A call or any other
+// expression node bound to it is refused with operator_field_bound_to_call: the
+// field takes a literal, and a node is none, whatever its value.
 
 // capture is a loop and the free name it captures. `param` is empty when the
 // loop has that name, else the parameter of the definition that names the loop.
@@ -198,12 +198,14 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 					out.fields[given] = struct{}{}
 				}
 			case map[string]any:
+				what := fmt.Sprintf("an expression ('%v')", given["op"])
 				if isApplyMap(given) {
-					out.refuse(newETErr(codeOperatorFieldBoundToCall, fmt.Sprintf(
-						"%s: a call of '%v' is bound to the parameter '%s' of definition '%s', which "+
-							"fills a scalar field, where only a literal may stand. Write the literal in "+
-							"place of the call (esm-spec §9.6.3 constraint 5)", scope, given["name"], param, name)))
+					what = fmt.Sprintf("a call of '%v'", given["name"])
 				}
+				out.refuse(newETErr(codeOperatorFieldBoundToCall, fmt.Sprintf(
+					"%s: %s is bound to the parameter '%s' of definition '%s', which "+
+						"fills a scalar field, where only a literal may stand. Write the literal in "+
+						"its place (esm-spec §9.6.3 constraint 5)", scope, what, param, name)))
 			}
 		}
 		for free, definition := range inner.free {

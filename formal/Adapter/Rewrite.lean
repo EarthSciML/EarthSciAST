@@ -73,8 +73,8 @@ private structure Arguments where
   expanded : Values := []
   -- A reference stays opaque even when its explicit expansion is a bare variable.
   instanceArgs : InstanceEnv := []
-  -- The parameters bound to a call, by the use or by the uses around it.
-  calls : List String := []
+  -- The parameters bound to an expression node, by the use or by the uses around it.
+  nodes : List String := []
   deriving Inhabited
 
 private structure Scope where
@@ -212,15 +212,15 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
-/-- Refuse a use of `rule` that binds a call to a parameter which `body` spells
-in a scalar field (§9.6.3 constraint 5). A parameter that `body` passes on is
-bound to a call in that use too (`Arguments.calls`). -/
+/-- Refuse a use of `rule` that binds a call or another expression node to a
+parameter which `body` spells in a scalar field (§9.6.3 constraint 5). A parameter
+that `body` passes on is bound to a node in that use too (`Arguments.nodes`). -/
 private def checkFieldArguments (arguments : Arguments) (rule : Rule) (body : Json) :
     Except Failure Unit := do
-  if arguments.calls.isEmpty then return
-  if let some param := (fieldNames body).find? arguments.calls.contains then
+  if arguments.nodes.isEmpty then return
+  if let some param := (fieldNames body).find? arguments.nodes.contains then
     throw ⟨"operator_field_bound_to_call",
-      s!"a call is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
+      s!"an expression is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
 
 /-- The symbols of `loops`, bound by nodes of a body, as they read where the body
 is used: a parameter names the loop its argument spells. -/
@@ -436,8 +436,8 @@ private structure VisitKey where
   remaining : Nat
   /-- The variables whose names loops around the use bind. -/
   loops : List String
-  /-- The parameters bound to a call. -/
-  calls : List String
+  /-- The parameters bound to an expression node. -/
+  nodes : List String
   deriving BEq, Hashable
 
 private inductive Projection where
@@ -584,10 +584,10 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let views ← bindings.mapM fun (param, value) => do
         return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
-      let calls := (bindings.filter fun (_, value) =>
-        isReference value || (Imports.string? value).any arguments.calls.contains).map Prod.fst
+      let nodes := (bindings.filter fun (_, value) =>
+        (value matches .obj _) || (Imports.string? value).any arguments.nodes.contains).map Prod.fst
       let passed : Arguments := {
-        instanceArgs, calls, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
+        instanceArgs, nodes, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
       let depth := max depth ((origin.map (·.depth)).getD 0)
       let currentInstance := instanceKey name instanceArgs
       let targets := if track then (path, currentInstance) :: views.flatMap (·.2.targets) else []
@@ -597,7 +597,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let loops := (arguments.loops shadowed ++ around).filter scope.declared.contains
         |>.eraseDups.mergeSort fun a b => decide (a ≤ b)
       let key : Option VisitKey := if materialize then none else
-        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops, calls⟩
+        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops, nodes⟩
       if let some key := key then
         if (← get).completed.contains key then return ⟨tree, targets⟩
       let symbols := instanceArgs.filterMap fun (param, arg) =>

@@ -1,0 +1,186 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_admitted",
+    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range; the body of `unused`, which nothing calls, calls `which` as an operator, which writes the name `cells` in place of the call (esm-spec §9.6.3 constraint 5)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        },
+        "operand": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        },
+        "bound": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "literal",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "a",
+              "n": 6
+            }
+          }
+        },
+        {
+          "lhs": "operand",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": {
+                "op": "+",
+                "args": [
+                  "a",
+                  1
+                ]
+              },
+              "n": 6
+            }
+          }
+        },
+        {
+          "lhs": "bound",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "first",
+            "bindings": {
+              "v": "a",
+              "n": {
+                "op": "+",
+                "args": [
+                  1,
+                  1
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "first": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                "n"
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "total",
+            "args": [
+              "w",
+              {
+                "op": "which",
+                "args": []
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

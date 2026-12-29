@@ -168,8 +168,8 @@ diagnostic_code_registry! {
     /// A call passes a declared variable for a parameter that the definition's
     /// body reads inside a loop of that name (esm-spec §9.6.3 constraint 5).
     OPERATOR_ARGUMENT_CAPTURED = "operator_argument_captured";
-    /// A call is passed for a parameter that fills a scalar field of the
-    /// definition's body (esm-spec §9.6.3 constraint 5).
+    /// A call or another expression is passed for a parameter that fills a scalar
+    /// field of the definition's body (esm-spec §9.6.3 constraint 5).
     OPERATOR_FIELD_BOUND_TO_CALL = "operator_field_bound_to_call";
     /// esm 2.4.0 (esm-spec §9.6.12 "Core names are reserved"): a definition
     /// whose `defines`, written or inferred, is a core operator's name.

@@ -1,0 +1,88 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_passed_on",
+    "description": "`outer` passes its parameter `m` on to the size of `shaped`. The call of `outer` passes `3 + 3` for `m` (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "w": "a",
+              "m": {
+                "op": "+",
+                "args": [
+                  3,
+                  3
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "outer": {
+          "params": [
+            "w",
+            "m"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": "m"
+            }
+          }
+        }
+      }
+    }
+  }
+}

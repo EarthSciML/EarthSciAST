@@ -16,9 +16,9 @@
 //! around the call binds is that loop's index, which a call may pass.
 //!
 //! "Calls in scalar fields". A parameter fills a scalar field when the body
-//! spells it there, or passes it on to a parameter that does. A call bound to it
-//! is refused with `operator_field_bound_to_call`: the field takes a literal,
-//! and a call is none, even one whose body is just a name.
+//! spells it there, or passes it on to a parameter that does. A call or any other
+//! expression node bound to it is refused with `operator_field_bound_to_call`:
+//! the field takes a literal, and a node is none, whatever its value.
 
 use super::captured_arguments::{Captured, CapturedArguments};
 use super::*;
@@ -216,17 +216,22 @@ impl<'a> CalledBodies<'a> {
                     SNode::Str(s) if is_param(s) => {
                         out.fields.insert(s.clone());
                     }
-                    SNode::Obj(call) if obj_op(call) == Some(APPLY_OP) => {
-                        let called = obj_get(call, "name").and_then(as_name);
+                    SNode::Obj(node) => {
                         out.refused.get_or_insert_with(|| {
+                            let op = obj_op(node).unwrap_or_default();
+                            let what = if op == APPLY_OP {
+                                let called = obj_get(node, "name").and_then(as_name);
+                                format!("a call of '{}'", called.map_or("", String::as_str))
+                            } else {
+                                format!("an expression ('{op}')")
+                            };
                             err(
                                 codes::OPERATOR_FIELD_BOUND_TO_CALL,
                                 format!(
-                                    "{scope}: a call of '{}' is bound to the parameter '{param}' \
+                                    "{scope}: {what} is bound to the parameter '{param}' \
                                      of definition '{callee}', which fills a scalar field, where \
-                                     only a literal may stand. Write the literal in place of the \
-                                     call (esm-spec §9.6.3 constraint 5)",
-                                    called.map_or("", String::as_str)
+                                     only a literal may stand. Write the literal in its place \
+                                     (esm-spec §9.6.3 constraint 5)"
                                 ),
                             )
                         });

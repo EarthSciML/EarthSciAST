@@ -16,9 +16,9 @@
 # around the call binds is that loop's index, which a call may pass.
 #
 # "Calls in scalar fields". A parameter fills a scalar field when the body spells
-# it there, or passes it on to a parameter that does. A call bound to it is
-# refused with `operator_field_bound_to_call`: the field takes a literal, and a
-# call is none, even one whose body is just a name.
+# it there, or passes it on to a parameter that does. A call or any other
+# expression node bound to it is refused with `operator_field_bound_to_call`: the
+# field takes a literal, and a node is none, whatever its value.
 
 """
     _CalledReads
@@ -106,14 +106,17 @@ _refuse_argument(scope, name, definition, param) = throw(
     )
 )
 
-_refuse_field_call(scope, call, param, callee) = throw(
+_refuse_field_node(scope, node, param, callee) = throw(
     ExpressionTemplateError(
         ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
-        "$scope: a call of '$(_raw_get(call, "name"))' is bound to the parameter '$param' of " *
+        "$scope: $(_node_text(node)) is bound to the parameter '$param' of " *
             "definition '$callee', which fills a scalar field, where only a literal may stand. " *
-            "Write the literal in place of the call (esm-spec §9.6.3 constraint 5)"
+            "Write the literal in its place (esm-spec §9.6.3 constraint 5)"
     )
 )
+
+_node_text(node) = _is_apply_node(node) ? "a call of '$(_raw_get(node, "name"))'" :
+    "an expression ('$(_raw_get(node, "op"))')"
 
 # What the body of the definition `name` reads.
 function _body_reads(c::_CalledBodies, name::String)
@@ -147,7 +150,7 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         _is_object(bindings) || (bindings = Dict{String, Any}())
         for (param, given) in pairs(bindings)
             string(param) in inner.fields || continue
-            _is_apply_node(given) && _refuse_field_call(scope, given, param, callee)
+            _is_object(given) && _refuse_field_node(scope, given, param, callee)
             given isa AbstractString && is_param(given) && push!(out.fields, String(given))
         end
         for (name, definition) in inner.free

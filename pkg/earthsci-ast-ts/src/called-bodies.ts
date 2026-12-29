@@ -17,9 +17,9 @@
  * around the call binds is that loop's index, which a call may pass.
  *
  * "Calls in scalar fields". A parameter fills a scalar field when the body
- * spells it there, or passes it on to a parameter that does. A call bound to it
- * is refused with `operator_field_bound_to_call`: the field takes a literal, and
- * a call is none, even one whose body is just a name.
+ * spells it there, or passes it on to a parameter that does. A call or any other
+ * expression node bound to it is refused with `operator_field_bound_to_call`: the
+ * field takes a literal, and a node is none, whatever its value.
  */
 
 import { CapturedArguments } from './captured-arguments.js'
@@ -139,12 +139,16 @@ export class CalledBodies {
       const bindings = isObject(n.bindings) ? n.bindings : {}
       for (const [param, given] of Object.entries(bindings)) {
         if (!inner.fields.has(param)) continue
-        if (isObject(given) && given.op === 'apply_operator') {
+        if (isObject(given)) {
+          const what =
+            given.op === 'apply_operator'
+              ? `a call of '${String(given.name)}'`
+              : `an expression ('${String(given.op)}')`
           throw new EsmMachineryError(
             ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
-            `${scope}: a call of '${String(given.name)}' is bound to the parameter '${param}' of ` +
+            `${scope}: ${what} is bound to the parameter '${param}' of ` +
               `definition '${n.name}', which fills a scalar field, where only a literal may stand. ` +
-              `Write the literal in place of the call (esm-spec §9.6.3 constraint 5)`,
+              `Write the literal in its place (esm-spec §9.6.3 constraint 5)`,
           )
         }
         if (typeof given === 'string' && params.has(given)) out.fields.add(given)
