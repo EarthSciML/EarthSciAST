@@ -67,12 +67,11 @@ private def placed (cells : List Axis) (named : Option (List String)) (extents :
     Except String (List Ast) := do
   let sets := cells.map (·.set)
   if let some own := named then
-    if sets.any (·.isSome) then
-      if own.map some == sets then return cells.map (·.position)
-      return ← own.mapM fun set => do
-        let some cell := cells.find? (·.set == some set) | mismatch s!"an array over {own}"
-        unless sets.count (some set) == 1 && own.count set == 1 do mismatch s!"an array over {own}"
-        return cell.position
+    if own.map some == sets then return cells.map (·.position)
+    return ← own.mapM fun set => do
+      let some cell := cells.find? (·.set == some set) | mismatch s!"an array over {own}"
+      unless sets.count (some set) == 1 && own.count set == 1 do mismatch s!"an array over {own}"
+      return cell.position
   unless extents.length ≤ cells.length &&
       (extents.zip cells).all (fun (n, cell) => n == 1 || cell.count == some n) do
     mismatch s!"an array of extents {extents}"

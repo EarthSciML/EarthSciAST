@@ -521,6 +521,32 @@
       "named_exclusions": []
     },
     {
+      "id": "body_array_on_inline_range",
+      "path": "invalid/body_array_on_inline_range.esm",
+      "model": "BodyArrayOnInlineRange",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "The inline output range [1, 3] has the same length as lev but does not identify its elements (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
       "id": "body_array_over_other_index_set",
       "path": "invalid/body_array_over_other_index_set.esm",
       "model": "BodyArrayOverOtherIndexSet",

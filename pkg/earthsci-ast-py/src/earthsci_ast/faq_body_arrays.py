@@ -25,8 +25,8 @@ from .esm_types import Expr, ExprNode
 from .expr_walk import iter_children, map_children
 from .flatten import FlattenedSystem
 from .index_alignment import ELEMENTWISE_OPS, axis_sizes, promoted_axes
-from .index_ranges import expand_range
-from .shape_cover import _named_sets, _outputs, positional_extents
+from .index_ranges import index_values
+from .shape_cover import _named_sets, _outputs, operand_shapes, positional_extents
 
 
 def read_body_arrays(flat: FlattenedSystem) -> FlattenedSystem:
@@ -39,7 +39,9 @@ def read_body_arrays(flat: FlattenedSystem) -> FlattenedSystem:
     ]
     if not _has_body_array(sides):
         return flat
-    read = _BodyReader(axis_sizes(flat.index_sets), promoted_axes(flat, include_anonymous=True)).at
+    sizes = axis_sizes(flat.index_sets)
+    shapes = promoted_axes(flat, include_anonymous=True)
+    read = _BodyReader(sizes, operand_shapes(flat, sizes, shapes)).at
 
     def in_equation(eq: Any) -> Any:
         contributions = [replace(c, expr=read(c.expr)) for c in eq.contributions]
@@ -151,7 +153,7 @@ class _BodyReader:
         loops = _outputs(faq)
         frame = [_index_set(faq, sym) for sym in loops]
         named = _named_sets(array) if array.op == "faq" else None
-        if named is not None and any(s is not None for s in frame):
+        if named is not None:
             if named == frame:
                 return list(loops)
             if any(named.count(s) != 1 or frame.count(s) != 1 for s in named):
@@ -160,7 +162,7 @@ class _BodyReader:
                     f"{[s or 'an inline range' for s in frame]} do not identify"
                 )
             return [loops[frame.index(s)] for s in named]
-        extents = [self.sizes.get(s) for s in named] if named else self._extents(array)
+        extents = positional_extents(array, self.sizes, self.shapes)
         cells = [self._count(faq, sym) for sym in loops]
         if (
             extents is None
@@ -173,29 +175,6 @@ class _BodyReader:
             )
         return [1 if n == 1 else _position(faq, sym) for n, sym in zip(extents, loops)]
 
-    def _extents(self, array: Expr) -> list[int | None] | None:
-        """The extents of an array placed by position, a ``transpose`` or ``concat``
-        of such arrays or of variables included."""
-        if isinstance(array, str):
-            axes = self.shapes.get(array)
-            return [self.sizes.get(s) for s in axes] if axes else None
-        if not isinstance(array, ExprNode):
-            return None
-        if array.op == "faq" and (named := _named_sets(array)):
-            return [self.sizes.get(s) for s in named]
-        if array.op == "transpose":
-            own = self._extents(array.args[0])
-            order = array.perm if array.perm is not None else range(len(own or []))[::-1]
-            return [own[d] for d in order] if own else None
-        if array.op == "concat":
-            parts = [self._extents(a) for a in array.args]
-            axis = array.axis or 0
-            if any(p is None or len(p) != len(parts[0]) or None in p for p in parts):
-                return None
-            along = sum(p[axis] for p in parts)
-            return [along if d == axis else n for d, n in enumerate(parts[0])]
-        return positional_extents(array, self.sizes)
-
     def _count(self, faq: ExprNode, sym: Any) -> int | None:
         """How many cells ``faq`` has along the output axis ``sym``."""
         if not isinstance(sym, str):
@@ -204,7 +183,7 @@ class _BodyReader:
             return self.sizes.get(index_set)
         bounds = (faq.ranges or {}).get(sym)
         if isinstance(bounds, (list, tuple)) and all(type(b) is int for b in bounds):
-            return len(expand_range(list(bounds)))
+            return len(index_values(list(bounds)))
         return None
 
 

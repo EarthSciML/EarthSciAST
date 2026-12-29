@@ -50,6 +50,7 @@ tree-walk compiler has in `unsupported_construct`.
 | `array_in_nested_reduction_body` | `faq_array_body` | same | same |
 | `definition_computes_array_in_reduction_body` | `faq_array_body` | same | same |
 | `definition_reduces_array_argument` | `faq_array_body` | same | same |
+| `body_array_on_inline_range` | `array_shape_mismatch` | same | same |
 | `body_array_over_other_index_set` | `array_shape_mismatch` | same | same |
 | `body_array_axis_named_twice` | `array_shape_mismatch` | same | same |
 | `body_literal_of_other_extent` | `array_shape_mismatch` | same | same |

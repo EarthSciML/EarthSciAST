@@ -493,7 +493,7 @@ _body_shape_mismatch(p::OpExpr, detail) = throw(
 )
 
 # The element of the array `p` in the cell the output indices of `f` name, aligned by
-# `align` where both name index sets and by position otherwise (esm-spec §4.3.4).
+# `align` when the producer names index sets and by position otherwise (esm-spec §4.3.4).
 # `shapes` gives the index sets a variable is declared over.
 function _nested_array_at_cell(
         f::OpExpr, p::OpExpr, align::Union{Nothing, _AxisAlign},
@@ -501,7 +501,10 @@ function _nested_array_at_cell(
     )::ASTExpr
     slots = f.output_idx
     sets = _is_array_faq(p) ? _producer_index_sets(p) : nothing
-    if sets !== nothing && align !== nothing
+    if sets !== nothing
+        align === nothing && _body_shape_mismatch(
+            p, "over the index sets $sets, which no inline output range identifies"
+        )
         sets == align.axes && return _index_wrap(p, String[slots...])
         at(s) = VarExpr(String(slots[findfirst(isequal(s), align.axes)]))
         all(s -> count(isequal(s), sets) == 1 && count(isequal(s), align.axes) == 1, sets) &&

@@ -7,12 +7,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from earthsci_ast.errors import SimulationError
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.faq_body_arrays import read_body_arrays
 from earthsci_ast.flatten import flatten
+from earthsci_ast.numpy_interpreter import EvalContext, eval_expr
 from earthsci_ast.parse import load_document
 
 LEV = {"from": "lev"}
@@ -103,3 +105,20 @@ def test_an_array_without_index_sets_is_read_at_the_position_of_the_cell(flat, b
 def test_an_array_without_an_element_is_refused(flat, rhs, code):
     with pytest.raises(SimulationError, match=code):
         _read(flat, rhs)
+
+
+def test_concat_of_computed_arrays_is_read_at_the_cell(flat):
+    array = _op("concat", _op("+", "M.x", 1), _op("*", "M.x", 2))
+    cell = _faq(["i"], {"i": [1, 6]}, array)
+    rhs = _read(flat, cell).equations[0].rhs
+    ctx = EvalContext(
+        state_layout={},
+        state_shapes={},
+        param_values={},
+        input_arrays={"M.x": np.array([2.0, 3.0, 4.0])},
+        observed_values={},
+        y=np.array([]),
+        t=0.0,
+        index_sets={},
+    )
+    np.testing.assert_array_equal(eval_expr(rhs, ctx), [3, 4, 5, 4, 6, 8])

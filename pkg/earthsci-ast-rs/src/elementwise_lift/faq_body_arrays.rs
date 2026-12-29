@@ -276,7 +276,7 @@ impl Reader<'_, '_> {
             .map(|l| self.axis(faq, l, &scope.params))
             .collect();
         let sets: Option<Vec<String>> = axes.iter().map(|a| a.set.clone()).collect();
-        let at = place(array, &axes, self.ctx.set_size);
+        let at = place(array, &axes);
         if let (Some(sets), Expr::Operator(node)) = (&sets, e)
             && (matches!(array, Array::Other) || at.is_ok())
             && self.is_combined(node)
@@ -288,13 +288,23 @@ impl Reader<'_, '_> {
                 .flatten()
                 .map(|(l, _)| l.clone())
                 .collect();
-            let mut shapes = self.shapes.clone();
+            // Overlay only named parameters for the duration of this lift.
+            let mut saved = Vec::new();
             for (p, a) in &scope.params.arrays {
                 if let Array::Over(sets) = a {
-                    shapes.insert(p.clone(), sets.clone());
+                    saved.push((p, self.shapes.insert(p.clone(), sets.clone())));
                 }
             }
-            return Lift::new(self.ctx, sets, loops, &shapes, "a faq").at_cell(e, &bound, false);
+            let result =
+                Lift::new(self.ctx, sets, loops, &self.shapes, "a faq").at_cell(e, &bound, false);
+            for (p, previous) in saved {
+                if let Some(shape) = previous {
+                    self.shapes.insert(p.clone(), shape);
+                } else {
+                    self.shapes.remove(p);
+                }
+            }
+            return result;
         }
         let at = at.map_err(|why| {
             format!(
@@ -536,10 +546,9 @@ impl Reader<'_, '_> {
 
 /// The subscripts of the element of `array` at the cell of the output axes `axes`
 /// (esm-spec §4.3.4), or why there is none.
-fn place(array: &Array, axes: &[Axis], set_size: super::SetSize<'_>) -> Result<Vec<Expr>, String> {
-    let named = axes.iter().any(|a| a.set.is_some());
-    let extents: Vec<Option<i64>> = match array {
-        Array::Over(sets) if named => {
+fn place(array: &Array, axes: &[Axis]) -> Result<Vec<Expr>, String> {
+    let extents = match array {
+        Array::Over(sets) => {
             let own = |a: &Axis, s: &String| a.set.as_ref() == Some(s);
             if sets.len() == axes.len() && axes.iter().zip(sets).all(|(a, s)| own(a, s)) {
                 return Ok(axes.iter().map(|a| a.position.clone()).collect());
@@ -558,8 +567,7 @@ fn place(array: &Array, axes: &[Axis], set_size: super::SetSize<'_>) -> Result<V
                     format!("an array over {sets:?}, whose element those indices do not identify")
                 });
         }
-        Array::Over(sets) => sets.iter().map(|s| set_size(s)).collect(),
-        Array::Sized(extents) => extents.clone(),
+        Array::Sized(extents) => extents,
         Array::Other => return Err("whose axes do not say which element that is".to_string()),
     };
     let fits = |(n, a): (&Option<i64>, &Axis)| *n == Some(1) || (n.is_some() && *n == a.count);
