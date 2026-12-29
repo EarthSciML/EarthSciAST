@@ -218,7 +218,7 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
 
 /// The passes that act on what another pass makes and so do not run without
 /// it, each with that pass; its summary in the registry says so.
-const NEEDS: [(&str, &str); 1] = [("taken_branch", "fuse")];
+const NEEDS: [(&str, &str); 2] = [("taken_branch", "fuse"), ("sum_layout", "state_layout")];
 
 #[test]
 fn a_pass_switched_off_leaves_every_other_pass_running() {

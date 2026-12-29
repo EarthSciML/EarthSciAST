@@ -276,9 +276,9 @@ pub const PASSES: [PassInfo; 21] = [
         backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
-        summary: "`state_layout` also applies to a program that sums over several axes or \
-                  over a list of terms. Only sums evaluated on each call count toward \
-                  the minimum row length",
+        summary: "extend axis reversal to programs that sum over several axes or \
+                  over a list of terms (needs `state_layout`). Only sums evaluated on each call \
+                  count toward the minimum row length",
     },
     PassInfo {
         name: "reroll",
