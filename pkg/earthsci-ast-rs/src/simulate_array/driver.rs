@@ -213,13 +213,19 @@ fn run_xla_rhs(
     }
 }
 
-/// The finite-difference Jacobian-vector product `J v ≈ (f(y + εv) − f(y)) / ε`
+/// The finite-difference Jacobian-vector product `J v ≈ (f(y + hv) − f(y)) / h`
 /// every solve's Jacobian closure computes, over whichever evaluator the
 /// compiler names ([`SolveRhs`]), with the evaluation at the base point shared
 /// across calls and every buffer allocated once.
 ///
+/// The step is `h = √ε / maxⱼ(|vⱼ| / (1 + |yⱼ|))`: no state moves by more than
+/// `√ε (1 + |yⱼ|)`, and a Jacobian column (`v` a unit vector) moves its state
+/// by exactly that. A step taken from the norm of `y` would move every state
+/// by `√ε` times the largest one, so beside an enthalpy of `1e8 J m⁻³` a
+/// fraction would move by more than one.
+///
 /// diffsol assembles a Jacobian by calling the product once per column, all
-/// at ONE `(y, p, t)`. Only `f(y + εv)` depends on the column, so keeping
+/// at ONE `(y, p, t)`. Only `f(y + hv)` depends on the column, so keeping
 /// `f(y)` makes a Jacobian of `n` states cost `n + 1` right-hand-side
 /// evaluations instead of `2n`. The kept `f(y)` is reused only when `y`, `p`
 /// and `t` are bit-for-bit the ones it was computed at, and the forcing
@@ -272,15 +278,12 @@ impl FdJvp {
         mut eval: impl FnMut(&[f64], &[f64], f64, &mut [f64]) -> bool,
     ) {
         let n = y.len();
-        let eps = if self.precision.is_f32() {
-            let scale = y
-                .iter()
-                .fold(1.0_f32, |scale, &v| scale.max((v as f32).abs()));
-            f64::from(f32::EPSILON.sqrt() * scale)
+        let root_eps = if self.precision.is_f32() {
+            f64::from(f32::EPSILON.sqrt())
         } else {
-            let norm_sq: f64 = y.iter().map(|v| v * v).sum();
-            f64::EPSILON.sqrt() * norm_sq.sqrt().max(1.0)
+            f64::EPSILON.sqrt()
         };
+        let h = fd_step(root_eps, y, v);
 
         let same_point = self.base_valid
             && self.base_t.to_bits() == t.to_bits()
@@ -299,20 +302,34 @@ impl FdJvp {
         self.y_perturbed.clear();
         self.y_perturbed.extend(y.iter().zip(v).map(|(&yi, &vi)| {
             if self.precision.is_f32() {
-                f64::from(yi as f32 + eps as f32 * vi as f32)
+                f64::from(yi as f32 + h as f32 * vi as f32)
             } else {
-                yi + eps * vi
+                yi + h * vi
             }
         }));
         self.f_yp.resize(n, 0.0);
         eval(&self.y_perturbed, p, t, &mut self.f_yp);
         for ((out, &fp), &f0) in jv.iter_mut().zip(&self.f_yp).zip(&self.f_y) {
             *out = if self.precision.is_f32() {
-                f64::from((fp as f32 - f0 as f32) / eps as f32)
+                f64::from((fp as f32 - f0 as f32) / h as f32)
             } else {
-                (fp - f0) / eps
+                (fp - f0) / h
             };
         }
+    }
+}
+
+/// The step `h` of [`FdJvp`]: the largest one that moves no state by more than
+/// `root_eps (1 + |yⱼ|)` along `v`. A zero `v` moves nothing at any step.
+#[cfg(feature = "solve")]
+fn fd_step(root_eps: f64, y: &[f64], v: &[f64]) -> f64 {
+    let rate = y.iter().zip(v).fold(0.0_f64, |rate, (yi, vi)| {
+        rate.max(vi.abs() / (1.0 + yi.abs()))
+    });
+    if rate > 0.0 {
+        root_eps / rate
+    } else {
+        root_eps
     }
 }
 
@@ -3919,17 +3936,16 @@ mod fd_jvp_tests {
     /// kept `f(y)` must match bit for bit.
     fn uncached(y: &[f64], p: &[f64], t: f64, v: &[f64]) -> Vec<f64> {
         let n = y.len();
-        let mut y_norm = 0.0f64;
-        for &yi in y {
-            y_norm += yi * yi;
+        let mut rate = 0.0f64;
+        for i in 0..n {
+            rate = rate.max(v[i].abs() / (1.0 + y[i].abs()));
         }
-        let y_norm = y_norm.sqrt().max(1.0);
-        let eps = f64::EPSILON.sqrt() * y_norm;
-        let yp: Vec<f64> = (0..n).map(|i| y[i] + eps * v[i]).collect();
+        let h = f64::EPSILON.sqrt() / rate;
+        let yp: Vec<f64> = (0..n).map(|i| y[i] + h * v[i]).collect();
         let (mut fy, mut fyp) = (vec![0.0; n], vec![0.0; n]);
         f(y, p, t, &mut fy);
         f(&yp, p, t, &mut fyp);
-        (0..n).map(|i| (fyp[i] - fy[i]) / eps).collect()
+        (0..n).map(|i| (fyp[i] - fy[i]) / h).collect()
     }
 
     fn unit(n: usize, j: usize) -> Vec<f64> {
@@ -3969,6 +3985,53 @@ mod fd_jvp_tests {
             assert_eq!(bits(&jv), bits(&uncached(&y, &p, t, &v)), "column {j}");
         }
         assert_eq!(total, n + 1);
+    }
+
+    /// `J v` of `f = (0, −y₁³)` at `y = (−3e8, 0.5)`: a small nonlinear state
+    /// beside one that is only large.
+    fn beside_a_large_state(precision: crate::precision::Precision, v: &[f64]) -> Vec<f64> {
+        let mut jv = vec![0.0; 2];
+        FdJvp::with_precision(2, precision).apply(
+            &[-3.0e8, 0.5],
+            &[],
+            0.0,
+            v,
+            &mut jv,
+            |y, _, _, out| {
+                out.copy_from_slice(&[0.0, -y[1].powi(3)]);
+                true
+            },
+        );
+        jv
+    }
+
+    /// The size of one state does not set the step of another: the column of
+    /// the small state is its derivative, `−3 y₁² = −0.75`, in both precisions.
+    #[test]
+    fn a_large_state_does_not_spoil_the_column_of_a_small_one() {
+        use crate::precision::Precision::{Float32, Float64};
+        for (precision, tol) in [(Float64, 1e-6), (Float32, 2e-3)] {
+            let jv = beside_a_large_state(precision, &[0.0, 1.0]);
+            assert_eq!(jv[0], 0.0);
+            assert!((jv[1] + 0.75).abs() < tol, "{precision:?}: {}", jv[1]);
+        }
+    }
+
+    /// The product is `J v` for any direction, not only for the unit vectors
+    /// a Jacobian is assembled from.
+    #[test]
+    fn the_product_is_right_along_any_direction() {
+        use crate::precision::Precision::Float64;
+        for v in [[3.0e8, 2.0], [1.0, -4.0], [0.0, 1.0e6]] {
+            let jv = beside_a_large_state(Float64, &v);
+            let exact = -0.75 * v[1];
+            assert!(
+                (jv[1] - exact).abs() < 1e-6 * exact.abs(),
+                "{v:?}: {}",
+                jv[1]
+            );
+        }
+        assert_eq!(beside_a_large_state(Float64, &[0.0, 0.0]), [0.0, 0.0]);
     }
 
     /// Any change to the point — one state, the parameters, the time, or
