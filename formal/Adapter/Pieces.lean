@@ -283,14 +283,22 @@ private def renameRanges (names : String → String) : Ranges → Ranges
 
 /-- The cells of a `faq` as the frame its body is read in, and how to read a part of
 the body there. -/
-private def frameOf (scope : Scope) (depth : Nat) (output : List OutputIndex) (ranges : Ranges) :
+private def frameOf (scope : Scope) (depth : Nat) (query : Ast)
+    (output : List OutputIndex) (ranges : Ranges) :
     Except String ((String → String) × (Ast → Except String Ast)) := do
   if output.isEmpty then throw "faq_array_body: a faq with no output index has an array in its body or filter"
-  let spans ← output.mapM fun
-    | .singleton => pure { axis := { start := 1, stop := 1 } }
-    | .symbol name => match range? scope.sizes name ranges with
+  let spans : List Span ← output.zipIdx.mapM fun
+    | (.singleton, _) => pure { axis := { start := 1, stop := 1 } }
+    | (.symbol name, axis) => match range? scope.sizes name ranges with
       | some span => pure span
-      | none => unsupported s!"a faq reads an array at its cells, but the range of {name} is not static"
+      | none => do
+        -- Omitted ranges start at one. Infer their lengths from gathers in
+        -- the original body and filter, before inserting any cell reads.
+        unless ranges.names.contains name do
+          if let .ok (some dims) := expressionDims query scope.dims then
+            if let some size := dims[axis]? then
+              return { axis := { start := 1, stop := size } }
+        unsupported s!"a faq reads an array at its cells, but the range of {name} is not static"
   let piece : Piece := {
     subscripts := output.map fun | .symbol name => .shifted name 0 | .singleton => .literal 1
     grid := spans.map (·.axis)
@@ -314,25 +322,25 @@ at the cell of that `faq`, whose axes are its output indices (esm-spec §4.3.4).
 partial def readNested (scope : Scope) (depth : Nat) : Ast → Except String Ast
   | .node op args => .node op <$> args.mapM (readNested scope depth)
   | .array op args => .array op <$> args.mapM (readNested scope depth)
-  | .faq output red ranges body args => do
+  | query@(.faq output red ranges body args) => do
     let (scope, body) ← inside output ranges body
     if !readsArray scope body then return .faq output red ranges body args
-    let (names, read) ← frameOf scope depth output ranges
+    let (names, read) ← frameOf scope depth query output ranges
     return .faq (renamed names output) red (renameRanges names ranges) (← read body) args
-  | .faqWhere output red ranges filter body args => do
+  | query@(.faqWhere output red ranges filter body args) => do
     let (scope, body) ← inside output ranges body
     let filter ← readNested scope (depth + 1) filter
     if !(readsArray scope body || readsArray scope filter) then
       return .faqWhere output red ranges filter body args
-    let (names, read) ← frameOf scope depth output ranges
+    let (names, read) ← frameOf scope depth query output ranges
     return .faqWhere (renamed names output) red (renameRanges names ranges) (← read filter)
       (← read body) args
-  | .faqJoin output red ranges gates filter body args => do
+  | query@(.faqJoin output red ranges gates filter body args) => do
     let (scope, body) ← inside output ranges body
     let filter ← readNested scope (depth + 1) filter
     if !(readsArray scope body || readsArray scope filter) then
       return .faqJoin output red ranges gates filter body args
-    let (names, read) ← frameOf scope depth output ranges
+    let (names, read) ← frameOf scope depth query output ranges
     return .faqJoin (renamed names output) red (renameRanges names ranges)
       (gates.map (JoinGate.mapNames names)) (← read filter) (← read body) args
   | e => pure e
