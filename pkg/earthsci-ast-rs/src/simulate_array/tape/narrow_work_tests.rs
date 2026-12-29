@@ -107,13 +107,55 @@ fn a_factor_is_computed_without_the_output_axis() {
     ab_check(d, -2.0, 2.0);
 }
 
+/// The pass has its own switch: with `fuse` off it moves the same values, and
+/// every result keeps its bits.
 #[test]
-fn read_axes_requires_fusion() {
+fn read_axes_moves_the_same_values_without_fusion() {
+    let fired = |fuse: bool| {
+        let mut compiled = compile(mixing_doc(NC));
+        compiled.passes.set("fuse", fuse).unwrap();
+        let (_, report) = compiled.build_tape(&HashSet::new());
+        let r = report.passes.iter().find(|r| r.name == "read_axes");
+        r.map_or(0, |r| r.fired)
+    };
+    let fused = fired(true);
+    assert!(fused > 0);
+    assert_eq!(fired(false), fused);
     let mut compiled = compile(mixing_doc(NC));
     compiled.passes.set("fuse", false).unwrap();
-    let (_, report) = compiled.build_tape(&HashSet::new());
-    let fired = report.passes.iter().find(|r| r.name == "read_axes");
-    assert_eq!(fired.map_or(0, |r| r.fired), 0);
+    super::passes_tests::harness(&compiled, -2.0, 2.0);
+}
+
+#[test]
+fn unfused_readers_share_one_full_box_broadcast() {
+    let factor = op("/", vec![at("x", &["c", "e"]), at("s", &["c"])]);
+    let m = at("m", &["a", "e"]);
+    let product = op("*", vec![factor.clone(), m.clone()]);
+    let difference = op("-", vec![factor, m]);
+    let mut compiled = compile(doc(sum_e(op("+", vec![product, difference]))));
+    compiled.passes.set("fuse", false).unwrap();
+    let (prog, _) = taped(compiled.build_tape(&HashSet::new()));
+    let division = prog
+        .instrs
+        .iter()
+        .find_map(|ins| match ins {
+            Instr::Bin {
+                op: BinCode::Div,
+                out,
+                ..
+            } => Some(*out),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(prog.tables.slots[division as usize].elems(), NC * NE);
+    let broadcasts = prog.instrs.iter().filter(|ins| {
+        matches!(ins,
+            Instr::Gather { src: SrcRef::Slot(s), out, .. }
+                if *s == division && prog.tables.slots[*out as usize].elems() == NC * NE * NE
+        )
+    });
+    assert_eq!(broadcasts.count(), 1);
+    super::passes_tests::harness(&compiled, -2.0, 2.0);
 }
 
 /// The pass's setting: a move saving fewer elements than it asks is not made.

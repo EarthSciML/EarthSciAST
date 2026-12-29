@@ -363,10 +363,16 @@ pub(super) fn finish_program(
             + super::super::narrow::narrow_call_subscripts(prog);
         counts.note(Pass::Narrow, n);
     }
-    // Narrowed values rely on fusion to absorb their broadcast gathers.
-    if passes.on(Pass::ReadAxes) && passes.on(Pass::Fuse) {
+    // Like `narrow`, this runs whether or not `fuse` does: without fusion a
+    // moved value's broadcast is written out, which costs time and changes no
+    // value.
+    if passes.on(Pass::ReadAxes) {
         let min_saved = passes.read_axes_min_saved() as usize;
-        let n = super::super::narrow_work::compute_over_read_axes(prog, min_saved);
+        let n = super::super::narrow_work::compute_over_read_axes(
+            prog,
+            min_saved,
+            passes.on(Pass::Fuse),
+        );
         counts.note(Pass::ReadAxes, n);
     }
     if passes.on(Pass::SharedConstants) {

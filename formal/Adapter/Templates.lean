@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Esm.Expr.JoinResolve
 import Adapter.LibraryPath
 import Lean.Data.Json
@@ -67,9 +68,9 @@ partial def constOf (j : Json) : Except String Const :=
 
 /-- A JSON Expression (§4.1) as an `Ast`. A node field outside the modelled
 slice is refused, not dropped. -/
-partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List JoinGate)) := none) :
-    Except String Ast := do
-  let parse := fun value => astOf value resolveJoin
+partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List JoinGate)) := none)
+    (signatures : Std.HashMap String (List String) := {}) : Except String Ast := do
+  let parse := fun value => astOf value resolveJoin signatures
   match j with
   | .num n => return .num n.mantissa n.exponent
   | .str s => return .var s
@@ -173,6 +174,12 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
       match filter with
       | some p => return .faqWhere out red ranges p body args
       | none => return .faq out red ranges body args
+    else if let some params := signatures[op]? then
+      -- Resolve positional calls to the same AST as explicit apply_operator.
+      unless params.length == args.length do
+        throw s!"unsupported_construct: {op}: expected {params.length} arguments, got {args.length}"
+      let binds := (params.zip args).foldr (fun (k, v) acc => Binds.cons k v acc) Binds.nil
+      return .apply op binds
     else
       return .node op args
   | _ => throw s!"not an Expression: {j.compress}"
@@ -202,9 +209,12 @@ def definitionEntries (owner : Json) : Except String (List (String × Json)) := 
     (owner.getObjVal? field).toOption.mapM (·.getObj?)
   return blocks.flatMap (·.toArray.toList)
 
-def templateOf (j : Json) : Except String Template := do
+def paramsOf (j : Json) : Except String (List String) := do
   let params ← (← j.getObjVal? "params").getArr?
-  return { params := (← params.toList.mapM (·.getStr?)), body := ← astOf (← j.getObjVal? "body") }
+  params.toList.mapM (·.getStr?)
+
+def templateOf (j : Json) : Except String Template := do
+  return { params := ← paramsOf j, body := ← astOf (← j.getObjVal? "body") }
 
 /-- Translate the ragged entries in a document registry to evaluator metadata. -/
 def raggedSetBindings (sets : Json) : Except String (Env Float) := do
