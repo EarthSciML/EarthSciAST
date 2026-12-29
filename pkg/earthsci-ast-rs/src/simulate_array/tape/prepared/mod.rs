@@ -17,6 +17,7 @@ pub(super) mod lane_fold;
 
 use super::ir::*;
 use super::layout::rm_strides;
+use super::positions::Positions;
 use smallvec::SmallVec;
 
 pub(in crate::simulate_array::tape) use dy::UNSTORED;
@@ -44,7 +45,12 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// row-major source position of each output element (`None` for a larger
     /// box, or one with elements outside the source). Walking a plan has a
     /// fixed cost that a few elements do not earn back.
-    pub(in crate::simulate_array::tape) plan_positions: Vec<Option<Box<[u32]>>>,
+    pub(in crate::simulate_array::tape) plan_positions: Vec<Option<Positions>>,
+    /// Per gather table: its positions (`None` for a table with elements
+    /// outside the source, which read zero).
+    pub(in crate::simulate_array::tape) table_positions: Vec<Option<Positions>>,
+    /// Per derivative write: the positions of a scattered one.
+    pub(in crate::simulate_array::tape) dy_scatter: Vec<Option<Positions>>,
     /// Per `makearray` assembly: `true` when its regions cover the whole
     /// output box of every `Assemble` that uses it, so its zero fill can be
     /// skipped (every element is overwritten by a part).
@@ -185,6 +191,16 @@ impl Prepared {
             block_cuts,
             dy: dy::DyPlacement::of(prog, &guarded),
             plan_positions,
+            table_positions: (prog.tables.gather_tables.iter())
+                .map(|t| (!t.pos.contains(&GATHER_GHOST)).then(|| Positions::of(t.pos.clone())))
+                .collect(),
+            dy_scatter: (prog.tables.dy_writes.iter())
+                .map(|w| {
+                    let at = w.scatter.as_ref()?.iter();
+                    let at: Option<Vec<u32>> = at.map(|&p| u32::try_from(p).ok()).collect();
+                    at.map(Positions::of)
+                })
+                .collect(),
             plan_full,
             asm_covered: assemblies_covered(prog),
             node_elems: prog
@@ -266,7 +282,7 @@ fn plans_full(prog: &TapeProgram) -> Vec<bool> {
 const SMALL_GATHER: usize = 128;
 
 /// See [`Prepared::plan_positions`].
-fn plan_positions(prog: &TapeProgram, full: &[bool]) -> Vec<Option<Box<[u32]>>> {
+fn plan_positions(prog: &TapeProgram, full: &[bool]) -> Vec<Option<Positions>> {
     let positions = |(plan, full): (&GatherPlan, bool)| {
         let n: usize = plan.shape.iter().product();
         if !full || n == 0 || n > SMALL_GATHER {
@@ -294,7 +310,8 @@ fn plan_positions(prog: &TapeProgram, full: &[bool]) -> Vec<Option<Box<[u32]>>> 
                 }
                 u32::try_from(p).ok()
             })
-            .collect()
+            .collect::<Option<Vec<u32>>>()
+            .map(Positions::of)
     };
     (prog.tables.plans.iter().zip(full.iter().copied()))
         .map(positions)

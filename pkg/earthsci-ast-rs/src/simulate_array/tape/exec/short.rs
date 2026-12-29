@@ -15,6 +15,7 @@
 use super::super::super::scalar_ops::{with_bin_kernel, with_un_kernel};
 use super::super::super::{BinCode, UnCode};
 use super::super::ir::*;
+use super::super::positions::{Positions, copy_run};
 use super::fused::{
     Group, MSrc, chunk_takes, flag, fold_chunk, fold_chunk_trail, with_bin2_kernels,
 };
@@ -67,9 +68,6 @@ struct Piece {
     reads: Vec<Option<Positions>>,
 }
 
-/// The source position of each element of a row read through a plan.
-type Positions = Box<[u32]>;
-
 /// The positions the box elements `at` read through `plan`, or `None` when
 /// one of them lies outside its source.
 fn positions(plan: &ChunkGather, at: std::ops::Range<usize>) -> Option<Positions> {
@@ -97,7 +95,8 @@ fn positions(plan: &ChunkGather, at: std::ops::Range<usize>) -> Option<Positions
         }
         u32::try_from(off + plan.base).ok()
     })
-    .collect()
+    .collect::<Option<Vec<u32>>>()
+    .map(Positions::of)
 }
 
 /// The most runs of a group [`run_group`] runs.
@@ -562,7 +561,7 @@ unsafe fn run_group_body(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) 
         // in the plan's source.
         unsafe {
             match &group.whole[f.input] {
-                Some(pos) => read_at(f.src, pos, f.dst),
+                Some(pos) => pos.read(f.src, f.dst),
                 None => (*f.gather).fill(f.src, 0, n, f.dst),
             }
         }
@@ -582,7 +581,7 @@ unsafe fn run_group_body(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) 
             unsafe {
                 if let Some(plan) = inp.gather.as_deref() {
                     match planned {
-                        Some(pos) => read_at(src, pos, dst),
+                        Some(pos) => pos.read(src, dst),
                         None => plan.fill(src, at, len, dst),
                     }
                 } else if let Some(Some(t)) = g.idx.get(i).filter(|_| inp.index.is_some()) {
@@ -786,21 +785,6 @@ unsafe fn run_short(
     }
 }
 
-/// Copy a run's elements, without the call a copy of unknown length makes.
-#[inline(always)]
-unsafe fn copy_run(src: *const f64, dst: *mut f64, len: usize) {
-    let whole = len / BLOCK * BLOCK;
-    for j in (0..whole).step_by(BLOCK) {
-        unsafe {
-            let x: Block = src.add(j).cast::<Block>().read();
-            dst.add(j).cast::<Block>().write(x);
-        }
-    }
-    for k in whole..len {
-        unsafe { *dst.add(k) = *src.add(k) };
-    }
-}
-
 #[test]
 fn periodic_positions_across_pieces_and_rows() {
     use smallvec::smallvec;
@@ -819,7 +803,7 @@ fn periodic_positions_across_pieces_and_rows() {
     };
     for range in [0..1024, 451..579] {
         let pos = positions(&plan, range.clone()).unwrap();
-        for (k, &p) in range.zip(pos.iter()) {
+        for (k, p) in range.zip(pos.list()) {
             assert_eq!(p as usize, 3 + 2 * (k / 512) + k % 2);
         }
     }

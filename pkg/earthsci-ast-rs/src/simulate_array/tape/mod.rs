@@ -101,6 +101,7 @@ mod narrow_work;
 mod narrow_work_tests;
 #[cfg(test)]
 mod passes_tests;
+mod positions;
 mod prepared;
 mod prune;
 #[cfg(test)]
