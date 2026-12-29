@@ -48,6 +48,8 @@ pub(crate) enum BuildInput<'a> {
 /// registry those rewrites extended.
 pub(crate) struct NormalizedModel {
     pub(crate) model: Model,
+    /// The initial conditions flatten moved out of the equations.
+    pub(crate) field_ics: Vec<(String, crate::types::Expr)>,
     pub(crate) index_sets: HashMap<String, IndexSet>,
     /// Every variable's index-set axes, declared or decided by the build
     /// (esm-spec §4.3.4, §9.6.11), and the variables only data can shape.
@@ -66,15 +68,18 @@ pub(crate) struct NormalizedModel {
 ///    the elementwise lift and the shapes of unshaped mixed-rank `ifelse`
 ///    variables, then the bare-array-operand check on the lifted equations,
 ///    which leave the build's [`ShapeTable`];
-/// 3. stack each recurrence group, which reads the shapes step 2 decided,
+/// 3. the arrays in the bodies of `faq`s read at the cell
+///    ([`crate::elementwise_lift::read_body_arrays`]), once every variable's
+///    shape is known;
+/// 4. stack each recurrence group, which reads the shapes step 2 decided,
 ///    and record each stacked variable's shape in the table.
 pub(crate) fn normalize(
     input: BuildInput<'_>,
     mut index_sets: HashMap<String, IndexSet>,
 ) -> Result<NormalizedModel, CompileError> {
-    let mut registry = match &input {
+    let (mut registry, mut field_ics) = match &input {
         BuildInput::Local { flat, .. } | BuildInput::Flattened { flat, .. } => {
-            flat.template_registry.clone()
+            (flat.template_registry.clone(), flat.field_ics.clone())
         }
     };
     let (mut model, inherited) = match input {
@@ -102,10 +107,21 @@ pub(crate) fn normalize(
     };
     // The lift may add definitions; the build resolves against the result.
     let mut shapes = apply_shape_rewrites_with(&mut model, &index_sets, inherited, &mut registry)?;
+    let arrayed = |n: &String| Some((n.clone(), shapes.axes(n)?.to_vec()));
+    let arrays = model.variables.keys().filter_map(arrayed).collect();
+    crate::elementwise_lift::read_body_arrays(
+        &mut model,
+        &mut field_ics,
+        &index_sets,
+        arrays,
+        &mut registry,
+    )
+    .map_err(CompileError::build_err)?;
     let operators = crate::operator_refs::OperatorRegistry::from_json(registry.iter());
     shapes.record_stacked(lower_recurrence_groups(&mut model, &mut index_sets)?);
     Ok(NormalizedModel {
         model,
+        field_ics,
         index_sets,
         shapes,
         operators,

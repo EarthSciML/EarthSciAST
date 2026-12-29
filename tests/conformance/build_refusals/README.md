@@ -42,8 +42,18 @@ tree-walk compiler has in `unsupported_construct`.
 | `gather_with_too_many_subscripts` | `E_TREEWALK_INDEX_NDIM` | excluded | excluded (interpreter); excluded (native) |
 | `index_of_a_gathered_number` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
 | `index_of_a_loop_symbol` | `E_TREEWALK_UNSUPPORTED_OP` | `E_TREEWALK_INDEX_ON_SCALAR`; excluded (jax) | `E_TREEWALK_INDEX_ON_SCALAR` |
-| `producer_operands_of_different_extent` | `E_TREEWALK_BROADCAST_SHAPE` | excluded | `E_TREEWALK_NESTED_BOX_MISMATCH` (interpreter); excluded (native) |
-| `contracted_range_makes_producer_axis_ambiguous` | `unevaluable_operator` | excluded | excluded |
+| `producer_operands_of_different_extent` | `array_shape_mismatch` | same | same |
+| `array_in_reduction_body` | `faq_array_body` | same | same |
+| `array_in_reduction_filter` | `faq_array_body` | same | same |
+| `literal_array_in_reduction_body` | `faq_array_body` | same | same |
+| `one_element_array_in_reduction_body` | `faq_array_body` | same | same |
+| `array_in_nested_reduction_body` | `faq_array_body` | same | same |
+| `definition_computes_array_in_reduction_body` | `faq_array_body` | same | same |
+| `definition_reduces_array_argument` | `faq_array_body` | same | same |
+| `body_array_on_inline_range` | `array_shape_mismatch` | same | same |
+| `body_array_over_other_index_set` | `array_shape_mismatch` | same | same |
+| `body_array_axis_named_twice` | `array_shape_mismatch` | same | same |
+| `body_literal_of_other_extent` | `array_shape_mismatch` | same | same |
 | `field_ic_reads_coordinate_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | excluded | `E_TREEWALK_MISSING_INITIAL_VALUE` |
 | `missing_initial_value` | `E_TREEWALK_MISSING_INITIAL_VALUE` | same | same |
 | `field_ic_over_empty_set` | `E_TREEWALK_UNSUPPORTED_EQUATION` | `E_TREEWALK_MISSING_INITIAL_VALUE` | `E_TREEWALK_MISSING_INITIAL_VALUE` |
@@ -72,12 +82,9 @@ does instead; the runner holds the compiler to that. The entries are defects or
 missing codes to fix, not licensed differences. They are of three kinds:
 
 * **`"outcome": "evaluated"`: the document is evaluated.** Rust answers
-  `join_key_names_nothing` (the join clause is dropped),
-  `join_keys_of_different_types` (no pair matches) and
-  `contracted_range_makes_producer_axis_ambiguous` (the producer is read at the
-  output index). Its `interpreter` answers `gather_with_too_many_subscripts`
-  (the read is 0). Python `native` answers the ambiguous producer with another
-  number.
+  `join_key_names_nothing` (the join clause is dropped) and
+  `join_keys_of_different_types` (no pair matches). Its `interpreter` answers
+  `gather_with_too_many_subscripts` (the read is 0).
 * **`"outcome": "uncoded_failure"`: every assertion fails with neither a value
   nor a code.** The message that declines the document has no code, or the
   failure comes later from an unrelated check.

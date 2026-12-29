@@ -19,7 +19,7 @@ use super::ir::Instr;
 use super::template_fixtures::{argmin_doc, calendar_doc, cells, overlap_doc, relational_doc};
 use super::test_support::{
     ab_check_at_times, apply, compare_tape_at, compile, count_where, d_lhs, document, faq, fast_dy,
-    idx, ix, library, op, oracle_ab, seeded_state,
+    idx, ix, library, op, oracle_ab, seeded_state, typed,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -382,38 +382,24 @@ fn mismatched_nested_box_doc(nested: Value) -> Value {
     )
 }
 
-/// A nested `faq` over a sub-range of the output box is not read at the
-/// cell: the per-cell oracle latches `E_TREEWALK_NESTED_BOX_MISMATCH` naming
-/// the equation and leaves those cells NaN, rather than reading the element of
-/// another cell, and the tape refuses the rule. Over the same `[1, 4]` by
-/// another index set it is the same box, and every evaluator agrees.
+/// A nested `faq` that does not fit the output box, by the extent of an inline
+/// range or by the name of its index set (of the same size), is refused at build
+/// rather than read at another cell. One over the box's own set is read there, and
+/// every evaluator agrees.
 #[test]
-fn nested_faq_over_another_box_is_not_read_at_the_cell() {
-    use crate::simulate_array::take_const_array_oob;
-    for nested in [json!([2, 4]), json!([1, 3])] {
-        let doc = mismatched_nested_box_doc(nested.clone());
-        let compiled = compile(doc.clone());
-        let names = compiled.state_variable_names();
-        let state = seeded_state(names.len(), 1, 0.25, 2.5);
-        take_const_array_oob();
-        let (dy, _) = compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
-        let fault = take_const_array_oob().expect("the oracle latches a fault");
+fn nested_faq_over_another_box_is_refused() {
+    for nested in [json!([2, 4]), json!([1, 3]), json!({"from": "cells"})] {
+        let doc = typed(mismatched_nested_box_doc(nested.clone()));
+        let refusal = match crate::simulate_array::ArrayCompiled::from_file(&doc) {
+            Ok(_) => panic!("{nested}: built"),
+            Err(e) => e.to_string(),
+        };
         assert!(
-            fault.starts_with("E_TREEWALK_NESTED_BOX_MISMATCH")
-                && fault.contains("the equation for 'M.q'"),
-            "{nested}: {fault}"
-        );
-        for (name, v) in names.iter().zip(&dy) {
-            assert_eq!(v.is_nan(), name.contains("q["), "{nested}: {name} = {v}");
-        }
-        let (_, report) = compiled.build_tape_opts(&HashSet::new(), None);
-        assert!(
-            report.fallbacks.iter().any(|(rule, _)| rule == "D(M.q)"),
-            "{nested}: the tape refuses the rule: {:?}",
-            report.fallbacks
+            refusal.contains("array_shape_mismatch: a faq over"),
+            "{nested}: {refusal}"
         );
     }
-    oracle_ab(mismatched_nested_box_doc(json!({"from": "cells"})));
+    oracle_ab(mismatched_nested_box_doc(json!({"from": "faces"})));
 }
 
 /// One scalar observed `r = rhs` over two const rings (`src`, `tgt`) and a

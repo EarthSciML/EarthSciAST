@@ -1,0 +1,888 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "FaqBodyArrayInDefinition",
+    "description": "Arrays that operator definitions compute, combine and take in the body of a `faq` (esm-spec §4.3.1, §9.6.4): each is read at the cell as the expansion would be.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    },
+    "face": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "FaqBodyArrayInDefinition": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "computed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "computed_under_contraction": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "inside": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "passed": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "squared": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "weighted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "shifted": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "stepped": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "stepped_twice": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "operators": {
+        "weighted": {
+          "params": [
+            "p",
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "p",
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "doubled": {
+          "params": [
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "tripled": {
+          "params": [
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i"
+                  ],
+                  "ranges": {
+                    "i": {
+                      "from": "lev"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2.0,
+                      {
+                        "op": "index",
+                        "args": [
+                          "a",
+                          "i"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "added": {
+          "params": [
+            "p",
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                "p",
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "square": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        },
+        "literal": {
+          "params": [],
+          "body": {
+            "op": "const",
+            "args": [],
+            "value": [
+              10.0,
+              20.0,
+              30.0
+            ]
+          }
+        },
+        "shifted": {
+          "params": [
+            "v",
+            "s"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ]
+                  ]
+                ],
+                "values": [
+                  "s"
+                ]
+              }
+            ]
+          }
+        },
+        "stepped": {
+          "params": [
+            "v",
+            "s"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      3
+                    ]
+                  ]
+                ],
+                "values": [
+                  10.0,
+                  "s"
+                ]
+              }
+            ]
+          }
+        },
+        "stepped_twice": {
+          "params": [
+            "v",
+            "s"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2.0,
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "stepped",
+                    "bindings": {
+                      "v": "v",
+                      "s": "s"
+                    }
+                  }
+                ]
+              },
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ]
+                  ]
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "computed",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "doubled",
+                  "bindings": {
+                    "a": "x"
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "computed_under_contraction",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "doubled",
+                  "bindings": {
+                    "a": "x"
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "inside",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "tripled",
+            "bindings": {
+              "a": "x"
+            }
+          }
+        },
+        {
+          "lhs": "passed",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "added",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "a": "x"
+            }
+          }
+        },
+        {
+          "lhs": "squared",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "square",
+              "bindings": {
+                "v": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": {
+                      "from": "lev"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2.0,
+                      {
+                        "op": "index",
+                        "args": [
+                          "x",
+                          "k"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "literal",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "literal",
+                  "bindings": {}
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "weighted",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "weighted",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "a": "x"
+            }
+          }
+        },
+        {
+          "lhs": "shifted",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "shifted",
+              "bindings": {
+                "v": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                },
+                "s": 3.0
+              }
+            }
+          }
+        },
+        {
+          "lhs": "stepped",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "stepped",
+              "bindings": {
+                "v": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                },
+                "s": 20.0
+              }
+            }
+          }
+        },
+        {
+          "lhs": "stepped_twice",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "stepped_twice",
+              "bindings": {
+                "v": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                },
+                "s": 20.0
+              }
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "computed[1]",
+              "time": 0,
+              "expected": 4.5
+            },
+            {
+              "variable": "computed[2]",
+              "time": 0,
+              "expected": 7.5
+            },
+            {
+              "variable": "computed[3]",
+              "time": 0,
+              "expected": 10.5
+            },
+            {
+              "variable": "computed_under_contraction[1]",
+              "time": 0,
+              "expected": 22.5
+            },
+            {
+              "variable": "computed_under_contraction[2]",
+              "time": 0,
+              "expected": 37.5
+            },
+            {
+              "variable": "computed_under_contraction[3]",
+              "time": 0,
+              "expected": 52.5
+            },
+            {
+              "variable": "inside[1]",
+              "time": 0,
+              "expected": 4.5
+            },
+            {
+              "variable": "inside[2]",
+              "time": 0,
+              "expected": 7.5
+            },
+            {
+              "variable": "inside[3]",
+              "time": 0,
+              "expected": 10.5
+            },
+            {
+              "variable": "passed[1]",
+              "time": 0,
+              "expected": 4.5
+            },
+            {
+              "variable": "passed[2]",
+              "time": 0,
+              "expected": 7.5
+            },
+            {
+              "variable": "passed[3]",
+              "time": 0,
+              "expected": 10.5
+            },
+            {
+              "variable": "squared[1]",
+              "time": 0,
+              "expected": 9.0
+            },
+            {
+              "variable": "squared[2]",
+              "time": 0,
+              "expected": 25.0
+            },
+            {
+              "variable": "squared[3]",
+              "time": 0,
+              "expected": 49.0
+            },
+            {
+              "variable": "literal[1]",
+              "time": 0,
+              "expected": 11.5
+            },
+            {
+              "variable": "literal[2]",
+              "time": 0,
+              "expected": 22.5
+            },
+            {
+              "variable": "literal[3]",
+              "time": 0,
+              "expected": 33.5
+            },
+            {
+              "variable": "weighted[1]",
+              "time": 0,
+              "expected": 22.5
+            },
+            {
+              "variable": "weighted[2]",
+              "time": 0,
+              "expected": 37.5
+            },
+            {
+              "variable": "weighted[3]",
+              "time": 0,
+              "expected": 52.5
+            },
+            {
+              "variable": "shifted[1]",
+              "time": 0,
+              "expected": 4.5
+            },
+            {
+              "variable": "shifted[2]",
+              "time": 0,
+              "expected": 5.5
+            },
+            {
+              "variable": "shifted[3]",
+              "time": 0,
+              "expected": 6.5
+            },
+            {
+              "variable": "stepped[1]",
+              "time": 0,
+              "expected": 11.5
+            },
+            {
+              "variable": "stepped[2]",
+              "time": 0,
+              "expected": 22.5
+            },
+            {
+              "variable": "stepped[3]",
+              "time": 0,
+              "expected": 23.5
+            },
+            {
+              "variable": "stepped_twice[1]",
+              "time": 0,
+              "expected": 24.0
+            },
+            {
+              "variable": "stepped_twice[2]",
+              "time": 0,
+              "expected": 46.0
+            },
+            {
+              "variable": "stepped_twice[3]",
+              "time": 0,
+              "expected": 48.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

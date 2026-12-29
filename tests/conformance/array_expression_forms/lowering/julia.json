@@ -787,6 +787,248 @@
         ]
       }
     ],
+    "faq_body_array_at_cell": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayAtCell.c",
+              "FaqBodyArrayAtCell.x"
+            ]
+          },
+          "passes": {
+            "interning": 12
+          },
+          "rules": [
+            "observed FaqBodyArrayAtCell.alone: output_compiled",
+            "observed FaqBodyArrayAtCell.in_filter: output_compiled",
+            "observed FaqBodyArrayAtCell.nested_twice: output_compiled",
+            "observed FaqBodyArrayAtCell.other_symbol: output_compiled",
+            "observed FaqBodyArrayAtCell.prefix_sum: output_compiled",
+            "observed FaqBodyArrayAtCell.reads_outer_index: output_compiled",
+            "observed FaqBodyArrayAtCell.same_symbol: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 7
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_by_index_set": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayByIndexSet.c",
+              "FaqBodyArrayByIndexSet.x"
+            ]
+          },
+          "passes": {
+            "interning": 8
+          },
+          "rules": [
+            "observed FaqBodyArrayByIndexSet.contracting_other_symbol: output_compiled",
+            "observed FaqBodyArrayByIndexSet.contracting_same_symbol: output_compiled",
+            "observed FaqBodyArrayByIndexSet.replicated: output_compiled",
+            "observed FaqBodyArrayByIndexSet.replicated_second: output_compiled",
+            "observed FaqBodyArrayByIndexSet.transposed: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 5
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_by_position": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayByPosition.c",
+              "FaqBodyArrayByPosition.x"
+            ]
+          },
+          "passes": {
+            "interning": 10
+          },
+          "rules": [
+            "observed FaqBodyArrayByPosition.assembled: output_compiled",
+            "observed FaqBodyArrayByPosition.inline_range: output_compiled",
+            "observed FaqBodyArrayByPosition.joined: output_compiled",
+            "observed FaqBodyArrayByPosition.leading_axis: output_compiled",
+            "observed FaqBodyArrayByPosition.literal: output_compiled",
+            "observed FaqBodyArrayByPosition.offset_range: output_compiled_once",
+            "observed FaqBodyArrayByPosition.one_element: output_compiled",
+            "observed FaqBodyArrayByPosition.reshaped: output_compiled",
+            "observed FaqBodyArrayByPosition.stepped_range: output_compiled_once",
+            "observed FaqBodyArrayByPosition.transposed: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_in_definition": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayInDefinition.c",
+              "FaqBodyArrayInDefinition.x"
+            ]
+          },
+          "passes": {
+            "interning": 16
+          },
+          "rules": [
+            "observed FaqBodyArrayInDefinition.computed: output_compiled",
+            "observed FaqBodyArrayInDefinition.computed_under_contraction: output_compiled",
+            "observed FaqBodyArrayInDefinition.inside: output_compiled",
+            "observed FaqBodyArrayInDefinition.literal: output_compiled",
+            "observed FaqBodyArrayInDefinition.passed: output_compiled",
+            "observed FaqBodyArrayInDefinition.shifted: output_compiled",
+            "observed FaqBodyArrayInDefinition.squared: output_compiled",
+            "observed FaqBodyArrayInDefinition.stepped: output_compiled",
+            "observed FaqBodyArrayInDefinition.stepped_twice: output_compiled",
+            "observed FaqBodyArrayInDefinition.weighted: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 10
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_in_initial_and_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1
+          },
+          "kernels": {
+            "box of rank 1: const box x1, state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayInInitialAndDerivative.c",
+              "FaqBodyArrayInInitialAndDerivative.x"
+            ]
+          },
+          "passes": {
+            "interning": 6
+          },
+          "rules": [
+            "equation D(FaqBodyArrayInInitialAndDerivative.u)[_lp0=3]: affine",
+            "equation ic(FaqBodyArrayInInitialAndDerivative.u): setup_codegen",
+            "observed FaqBodyArrayInInitialAndDerivative.seen: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_of_definition_arguments": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayOfDefinitionArguments.c",
+              "FaqBodyArrayOfDefinitionArguments.x"
+            ]
+          },
+          "passes": {
+            "interning": 5
+          },
+          "rules": [
+            "observed FaqBodyArrayOfDefinitionArguments.reads_the_loop: output_compiled",
+            "observed FaqBodyArrayOfDefinitionArguments.sized_by_argument: output_compiled",
+            "observed FaqBodyArrayOfDefinitionArguments.through_two_definitions: output_compiled",
+            "observed FaqBodyArrayOfDefinitionArguments.under_contraction: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 4
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_under_contraction": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "array_contraction_codegen": 1,
+            "cg_shared_nest": 1,
+            "cg_split_by_value": 1,
+            "codegen_kernel": 1,
+            "gather_in_range": 2,
+            "row_fold": 1
+          },
+          "kernels": {
+            "box of rank 1: state affine x1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "FaqBodyArrayUnderContraction.f"
+            ]
+          },
+          "passes": {
+            "interning": 1,
+            "taken_branch": 8
+          },
+          "rules": [
+            "equation D(FaqBodyArrayUnderContraction.F)[_mo0=4]: array_contraction_codegen (declined: affine:filtered_reduction, affine:filtered_reduction)",
+            "equation D(FaqBodyArrayUnderContraction.w)[_lp0=4]: affine",
+            "observed FaqBodyArrayUnderContraction.F: output_compiled"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_array_contractions": 1,
+            "n_classmerge_in": 1,
+            "n_mat_array_cells": 4,
+            "n_mat_array_obs": 1,
+            "n_mat_const_levels": 1,
+            "n_mat_levels": 1
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "index_of_cell_value": [
       {
         "lowering": {

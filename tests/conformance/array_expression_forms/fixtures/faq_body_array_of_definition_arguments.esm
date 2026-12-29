@@ -1,0 +1,454 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "FaqBodyArrayOfDefinitionArguments",
+    "description": "An array in a `faq` body is computed by a definition from its arguments (esm-spec §4.3.1): one whose extent is an argument, one that a definition within a definition combines with another, one that differs from cell to cell, and one beside a contracted index.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    },
+    "face": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "FaqBodyArrayOfDefinitionArguments": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            3.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "col"
+          ],
+          "default": [
+            10.0,
+            20.0
+          ]
+        },
+        "sized_by_argument": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "through_two_definitions": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "reads_the_loop": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "under_contraction": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "operators": {
+        "ramp": {
+          "params": [
+            "n"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": [
+                1,
+                "n"
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                "m"
+              ]
+            }
+          }
+        },
+        "outer": {
+          "params": [
+            "p",
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "plus",
+                  "bindings": {
+                    "v": "p",
+                    "a": "a"
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "plus": {
+          "params": [
+            "v",
+            "a"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "v",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "k"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "square": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "sized_by_argument",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "ramp",
+                  "bindings": {
+                    "n": 3
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "through_two_definitions",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "p": {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "k"
+                ],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "a": "x"
+            }
+          }
+        },
+        {
+          "lhs": "reads_the_loop",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "square",
+              "bindings": {
+                "v": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": {
+                      "from": "lev"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "x",
+                          "k"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "x",
+                          "i"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "under_contraction",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "plus",
+                  "bindings": {
+                    "v": {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "k"
+                      ],
+                      "ranges": {
+                        "k": {
+                          "from": "lev"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          2.0,
+                          {
+                            "op": "index",
+                            "args": [
+                              "x",
+                              "k"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "a": "x"
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "sized_by_argument[1]",
+              "time": 0,
+              "expected": 3.5
+            },
+            {
+              "variable": "sized_by_argument[2]",
+              "time": 0,
+              "expected": 6.5
+            },
+            {
+              "variable": "sized_by_argument[3]",
+              "time": 0,
+              "expected": 9.5
+            },
+            {
+              "variable": "through_two_definitions[1]",
+              "time": 0,
+              "expected": 6.0
+            },
+            {
+              "variable": "through_two_definitions[2]",
+              "time": 0,
+              "expected": 10.0
+            },
+            {
+              "variable": "through_two_definitions[3]",
+              "time": 0,
+              "expected": 14.0
+            },
+            {
+              "variable": "reads_the_loop[1]",
+              "time": 0,
+              "expected": 5.0625
+            },
+            {
+              "variable": "reads_the_loop[2]",
+              "time": 0,
+              "expected": 39.0625
+            },
+            {
+              "variable": "reads_the_loop[3]",
+              "time": 0,
+              "expected": 150.0625
+            },
+            {
+              "variable": "under_contraction[1]",
+              "time": 0,
+              "expected": 33.75
+            },
+            {
+              "variable": "under_contraction[2]",
+              "time": 0,
+              "expected": 56.25
+            },
+            {
+              "variable": "under_contraction[3]",
+              "time": 0,
+              "expected": 78.75
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

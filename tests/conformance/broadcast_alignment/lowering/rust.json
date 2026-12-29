@@ -464,7 +464,7 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 13
+            "instructions": 14
           },
           "passes": {
             "const_dedup": 8,

@@ -163,7 +163,7 @@ const REFUSAL_CODES = (
     "equation_count_mismatch", "faq_bare_array_operand", "repeated_output_index",
     "unevaluable_operator", "unlowered_operator", "unsupported_construct",
     "float32_unsupported", "E_DIRECT_EMIT_UNSUPPORTED",
-    "equation_defines_parameter", "float_join_key", "undefined_variable",
+    "equation_defines_parameter", "faq_array_body", "float_join_key", "undefined_variable",
 )
 
 is_refusal_code(code) =

@@ -146,6 +146,11 @@ export const ERROR_CODES = {
   //   The node names its axes by its range symbols, so the read must say which
   //   ones: `index(v, i, …)` (esm-spec §4.3.1, issue #441).
   FAQ_BARE_ARRAY_OPERAND: 'faq_bare_array_operand',
+  // `faq_array_body` — a `faq` with no output index has a computed or literal
+  //   array in its `expr` or `filter`, refused at build (esm-spec §4.3.1).
+  //   Registered for the cross-binding vocabulary; this binding has no
+  //   simulator, so nothing here raises it.
+  FAQ_ARRAY_BODY: 'faq_array_body',
   // `repeated_output_index` — a `faq`'s `output_idx` names one symbol more than
   //   once. A symbol names one loop, so two output axes would share one index
   //   (esm-spec §4.3.1).

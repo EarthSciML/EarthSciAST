@@ -21,6 +21,7 @@ REFUSAL_CODES = {
     "array_shape_mismatch",
     "assertion_coords_invalid",
     "equation_count_mismatch",
+    "faq_array_body",
     "faq_bare_array_operand",
     "float32_unsupported",
     "indexed_definition_unsupported_form",
