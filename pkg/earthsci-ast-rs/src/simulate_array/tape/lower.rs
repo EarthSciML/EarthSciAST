@@ -195,6 +195,7 @@ fn detect_indicator_count<'e>(spec: &ArrayOpSpec<'e>) -> Option<IndicatorCount<'
 mod calls;
 mod cell_value;
 mod contraction;
+mod covered_regions;
 mod index;
 mod known;
 mod rules;
@@ -1156,6 +1157,9 @@ pub(crate) struct TapeBuilder<'m> {
     static_selects: usize,
     /// Contractions the `sparse_contraction` pass listed.
     sparse_contractions: usize,
+    /// `makearray` regions the `covered_regions` pass dropped
+    /// ([`covered_regions`]).
+    covered_regions: usize,
     /// Slots every element of which is known to lie in `[lo, hi]` (never
     /// NaN): a count, and what clamps and integer shifts make of one. Read
     /// only to prove a const-array gather's subscripts in range
@@ -1597,6 +1601,7 @@ impl<'m> TapeBuilder<'m> {
             count_folds: 0,
             static_selects: 0,
             sparse_contractions: 0,
+            covered_regions: 0,
             ranges: FxHashMap::default(),
             argument_ranges: FxHashMap::default(),
             range_defs: HashSet::new(),
@@ -3772,7 +3777,7 @@ impl<'m> TapeBuilder<'m> {
     /// for its faults, and dropped when it has none; an empty region is
     /// never lowered (§4.3.2: its value is never evaluated). Later
     /// regions overwrite earlier ones; cells no region covers keep the zero
-    /// fill.
+    /// fill. The `covered_regions` pass drops covered literals.
     fn assemble_index_of_makearray(
         &mut self,
         bounds: &MakearrayBounds,
@@ -3781,9 +3786,10 @@ impl<'m> TapeBuilder<'m> {
         bx: &LBox,
     ) -> LResult<LV> {
         let n = bx.shape.len();
+        let covered = self.covered_literal_regions(bounds, values);
         let mut parts: Vec<(LV, u32)> = Vec::with_capacity(values.len());
-        for (region, value) in bounds.regions.iter().zip(values.iter()) {
-            if region_is_empty(region) {
+        for (at, (region, value)) in bounds.regions.iter().zip(values.iter()).enumerate() {
+            if region_is_empty(region) || covered.contains(&at) {
                 continue;
             }
             let mut s_lo = bx.lo.clone();
@@ -3819,6 +3825,9 @@ impl<'m> TapeBuilder<'m> {
         }
         if parts.is_empty() {
             return Ok(self.emit_zero_array(&bx.shape, &bx.lo));
+        }
+        if let Some(v) = self.sole_covering_value(&covered, &parts, &bx.shape, &bx.lo) {
+            return Ok(v);
         }
         let want = parts
             .iter()
@@ -4218,8 +4227,12 @@ impl<'m> TapeBuilder<'m> {
         // Every region value first, then ONE instruction assembling them: a
         // makearray whose values are all literals is a constant array, built
         // here; any other is an `Instr::Assemble`.
+        let covered = self.covered_literal_regions(&bounds, values);
         let mut parts: Vec<(LV, u32)> = Vec::with_capacity(regions.len());
-        for (region, value_expr) in bounds.regions.iter().zip(values.iter()) {
+        for (at, (region, value_expr)) in bounds.regions.iter().zip(values.iter()).enumerate() {
+            if covered.contains(&at) {
+                continue;
+            }
             let r_lo: DimI = region.iter().map(|r| r[0]).collect();
             let r_shape: DimU = region.iter().map(|r| (r[1] - r[0] + 1) as usize).collect();
             // A region is its own box (and CSE scope): a ramp / shifted gather
@@ -4299,6 +4312,9 @@ impl<'m> TapeBuilder<'m> {
             let values = Arc::new(values.iter().copied().collect());
             let out = self.emit_const_data(&bb_shape, lo_bb, values, false)?;
             return Ok(LV::Arr(out));
+        }
+        if let Some(v) = self.sole_covering_value(&covered, &parts, &bb_shape, lo_bb) {
+            return Ok(v);
         }
 
         let want = parts

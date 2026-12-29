@@ -83,13 +83,13 @@ run time as well as at build time, subject to its declared result effect.
 
 Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
-(`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`) run
-while the tape is lowered; the others run
+(`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`,
+`covered_regions`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `sum_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
 `call_batching`. This is the order the build already used; making them passes
 did not reorder anything. `shared_constants` (§4.6), `read_axes` and `sum_layout`
-were added later.
+were added later, as was `covered_regions` (§4.7).
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -181,6 +181,7 @@ when it ran in any of them, with the firings summed.
 | `kept_reach` | tape | new (§4.3); before it, a kept section ran again whole whenever any parameter changed |
 | `static_select` | tape | new (§4.4) |
 | `sparse_contraction` | tape | new (§4.4) |
+| `covered_regions` | tape, xla | new (EarthSciIntegrator#533, §4.7); before it, every region of a `makearray` was lowered and written |
 | `shared_constants` | tape | new (§4.6); before it, every execution context copied each constant table into its own storage |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
@@ -621,6 +622,30 @@ the number of execution contexts.
 
 The pass is for the tape only. The XLA emitter can still emit a payload
 operand as a literal, but the pass does not run for it.
+
+### 4.7 Regions no element is read from (`covered_regions`)
+
+Regions of a `makearray` may overlap, and later entries overwrite earlier ones
+(esm-spec §4.3.2). A generated Jacobian uses this for every entry: a literal
+zero over the box, then the entry over the same box. Lowered as written, each
+entry is an `Assemble` of two parts, and an `Assemble` closes the fused group
+its value is computed in. The program then holds a group, an assembly and a
+write for every entry, and pays the fixed cost of each at every call.
+
+The pass does not lower a region whose value is a literal when one later region
+covers it entirely. When a region was dropped and the one left covers the whole
+array, the lowering returns that region's value, with no assembly. The array's
+extent does not change, because the covering region reaches at least as far on
+every axis. `fired` counts the dropped regions.
+
+Only literals are dropped. Another covered value could raise a fault, and
+§4.3.2 does not say whether an overwritten value's fault must still be raised,
+so such a value is lowered as before. A literal that only several later regions
+cover together also stays.
+
+What is dropped depends on the document's form alone, so the pass serves both
+backends: the XLA emitter reads the same tape and emits fewer operations of the
+kinds it already has.
 
 ## 5. Tests
 
