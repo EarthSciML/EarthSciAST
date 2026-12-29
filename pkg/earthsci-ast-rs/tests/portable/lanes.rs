@@ -133,7 +133,8 @@ fn values(n: usize, lane: usize) -> Vec<f64> {
 }
 
 /// Evaluate `lanes` with other states (and, with `arrays`, other run-time
-/// arrays) in every lane, and each lane's column alone.
+/// arrays) in every lane, and each lane's column alone. Every lane also has
+/// its own value of each scalar parameter in the layout's `aux`.
 fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
     let whole = prog.layout().clone();
     let lay = lanes.layout().clone();
@@ -143,6 +144,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
         .expect("defaults");
     let shared = prog.default_forcing();
     let (mut u, mut held) = (vec![0.0; lay.u_len], vec![0.0; LEV * cap]);
+    let mut aux = vec![0.0; lay.aux_len];
     let mut alone = Vec::new();
     for l in 0..cap {
         let state = values(whole.u_len, l);
@@ -156,13 +158,20 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
         for e in 0..LEV {
             held[e * cap + l] = kz[e];
         }
+        let mut own_p = p.clone();
+        for b in &lay.aux {
+            let mut names = prog.parameters().iter().map(|p| &p.name);
+            let at = names.position(|n| *n == b.name).expect("a parameter");
+            own_p[at] = 0.2 + 0.9 * l as f64;
+            aux[b.offset * cap + l] = own_p[at];
+        }
         let own = ForcingSet::new(prog, vec![kz.into()]).expect("the column's own array");
         let set = if arrays { &own } else { &shared };
         let mut du = vec![f64::NAN; whole.u_len];
         prog.eval_into(
             &state,
             &[],
-            &p,
+            &own_p,
             0.5,
             set,
             &mut du,
@@ -183,7 +192,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
     let mut du = vec![f64::NAN; lay.u_len];
     let mut ws = lanes.new_workspace();
     lanes
-        .eval_into(&u, &[], &p, 0.5, &set, &[], cap, &mut du, &mut ws)
+        .eval_into(&u, &aux, &p, 0.5, &set, &[], cap, &mut du, &mut ws)
         .expect("the lanes");
     for b in &lay.u {
         let at = whole.block(&b.name).expect("a state of the column").base;
@@ -202,7 +211,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
 }
 
 /// Every array form of [`column`] at 1, 3 and 8 lanes, `kz` shared by the
-/// lanes and held per lane.
+/// lanes and held per lane, alone and together with the scalar `b`.
 pub fn check_whole_columns() {
     let prog = program(&column());
     let columns = || LaneKind::Columns { sets: vec![] };
@@ -213,7 +222,19 @@ pub fn check_whole_columns() {
             .lanes_with_arrays(columns(), cap, &arrays)
             .expect("lanes with their own arrays");
         check(&prog, &own, true);
+        let scalars = ["M.b".to_string()];
+        let both = prog
+            .lanes_holding(columns(), cap, &arrays, &scalars)
+            .expect("lanes with their own arrays and scalars");
+        assert_eq!(both.layout().aux.len(), 1);
+        check(&prog, &both, true);
     }
+    let none = prog.lanes_holding(columns(), 2, &[], &["M.kz".to_string()]);
+    let error = none.expect_err("not a scalar").to_string();
+    assert!(
+        error.contains("`M.kz` is not a scalar parameter"),
+        "{error}"
+    );
     let unknown = prog.lanes_with_arrays(columns(), 2, &["M.b".to_string()]);
     let error = unknown.expect_err("not a slot").to_string();
     assert!(error.contains("`M.b` is not a forcing slot"), "{error}");
