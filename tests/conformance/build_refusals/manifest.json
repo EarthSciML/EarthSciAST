@@ -2,7 +2,7 @@
   "category": "build_refusals",
   "runner": "inline_tests",
   "version": "1.0",
-  "description": "Documents a simulating binding declines, each with the coded diagnostic it must decline with: an unlowered operator nothing reads, an observed cycle, a reduction with no number, a gather or an operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, and a declaration its equation contradicts. Every fixture carries `expected_fault`; its assertions hold a value a binding that missed the fault could answer.",
+  "description": "Documents a simulating binding declines, each with the coded diagnostic it must decline with: an unlowered operator nothing reads, an observed cycle, a reduction with no number, a gather or an operator with the wrong number of operands, a state with no starting value, a join key that selects nothing, an array where a `faq`'s body has one number, and a declaration its equation contradicts. Every fixture carries `expected_fault`; its assertions hold a value a binding that missed the fault could answer.",
   "reference_binding": "julia",
   "reference_compiler": "interpreter",
   "bindings_required": [
@@ -318,10 +318,7 @@
       "model": "ProducerOperandsOfDifferentExtent",
       "golden": null,
       "expected_fault": {
-        "code": "E_TREEWALK_BROADCAST_SHAPE",
-        "binding_codes": {
-          "rust": "E_TREEWALK_NESTED_BOX_MISMATCH"
-        },
+        "code": "array_shape_mismatch",
         "reason": "A cell's body adds an anonymous producer of three elements to an element of a four-element array: the producer cannot broadcast to the enclosing `faq` (esm-spec §4.3.4)."
       },
       "required": {
@@ -329,91 +326,277 @@
           "interpreter",
           "native"
         ],
-        "python": [],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
         "rust": [
-          "interpreter"
+          "interpreter",
+          "native"
         ]
       },
-      "named_exclusions": [
-        {
-          "binding": "python",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "outcome": "uncoded_failure",
-          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the extents nor a code."
-        },
-        {
-          "binding": "rust",
-          "compilers": [
-            "native"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "The build declines the document as a refusal of this compiler that recommends the interpreter, which declines it too."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "jax"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "JAX refuses the expression during lowering because a 'faq' gives an array where one number is needed."
-        }
-      ]
+      "named_exclusions": []
     },
     {
-      "id": "contracted_range_makes_producer_axis_ambiguous",
-      "path": "invalid/contracted_range_makes_producer_axis_ambiguous.esm",
-      "model": "ContractedRangeMakesProducerAxisAmbiguous",
+      "id": "array_in_reduction_body",
+      "path": "invalid/array_in_reduction_body.esm",
+      "model": "ArrayInReductionBody",
       "golden": null,
       "expected_fault": {
-        "code": "unevaluable_operator",
-        "reason": "A cell's body multiplies a producer over `lev` by `f[j]`, and both the output index `k` and the contracted index `j` range over `lev`: the document does not say which of the two selects the producer's element (esm-spec §4.3.4)."
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index has a `faq` over `lev` in its body, and nothing says which element of it an index tuple reads (esm-spec §4.3.1)."
       },
       "required": {
         "julia": [
           "interpreter",
           "native"
         ],
-        "python": [],
-        "rust": []
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
       },
-      "named_exclusions": [
-        {
-          "binding": "python",
-          "compilers": [
-            "interpreter"
-          ],
-          "outcome": "uncoded_failure",
-          "reason": "The run fails inside NumPy with a message about 0-dimensional arrays, which names neither the axis nor a code."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "native"
-          ],
-          "outcome": "evaluated",
-          "reason": "The document is evaluated, not declined: the producer is folded over its whole range."
-        },
-        {
-          "binding": "rust",
-          "compilers": [
-            "interpreter",
-            "native"
-          ],
-          "outcome": "evaluated",
-          "reason": "The document is evaluated, not declined: the producer is read at the output index."
-        },
-        {
-          "binding": "python",
-          "compilers": [
-            "jax"
-          ],
-          "code": "compiler_refused_rule",
-          "reason": "JAX refuses the expression during lowering because a 'faq' gives an array where one number is needed."
-        }
-      ]
+      "named_exclusions": []
+    },
+    {
+      "id": "array_in_reduction_filter",
+      "path": "invalid/array_in_reduction_filter.esm",
+      "model": "ArrayInReductionFilter",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index has an array in its filter, and nothing says which element of it an index tuple reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "literal_array_in_reduction_body",
+      "path": "invalid/literal_array_in_reduction_body.esm",
+      "model": "LiteralArrayInReductionBody",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index has a literal array in its body, and nothing says which element of it an index tuple reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "one_element_array_in_reduction_body",
+      "path": "invalid/one_element_array_in_reduction_body.esm",
+      "model": "OneElementArrayInReductionBody",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index has an array of one element in its body, and nothing says which element of it an index tuple reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "array_in_nested_reduction_body",
+      "path": "invalid/array_in_nested_reduction_body.esm",
+      "model": "ArrayInNestedReductionBody",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index stands in the body of one with an output index and has an array in its own body: the outer index does not say which element an index tuple of the inner `faq` reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "definition_computes_array_in_reduction_body",
+      "path": "invalid/definition_computes_array_in_reduction_body.esm",
+      "model": "DefinitionComputesArrayInReductionBody",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A `faq` with no output index has an operator reference that computes an array in its body, and nothing says which element of it an index tuple reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "definition_reduces_array_argument",
+      "path": "invalid/definition_reduces_array_argument.esm",
+      "model": "DefinitionReducesArrayArgument",
+      "golden": null,
+      "expected_fault": {
+        "code": "faq_array_body",
+        "reason": "A definition's `faq` with no output index has a parameter in its body, and a reference in the body of a `faq` binds an array to it: nothing says which element an index tuple reads (esm-spec §4.3.1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "body_array_over_other_index_set",
+      "path": "invalid/body_array_over_other_index_set.esm",
+      "model": "BodyArrayOverOtherIndexSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A cell's body has an array over `face`, which is not an index set of the cell, though it has as many elements (esm-spec §4.3.4 rule 1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "body_array_axis_named_twice",
+      "path": "invalid/body_array_axis_named_twice.esm",
+      "model": "BodyArrayAxisNamedTwice",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A cell has two output indices over `lev`, and its body has an array over `lev`: nothing says which of the two its axis lies along (esm-spec §4.3.4 rule 1)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "body_literal_of_other_extent",
+      "path": "invalid/body_literal_of_other_extent.esm",
+      "model": "BodyLiteralOfOtherExtent",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "A cell's body has a literal array of two elements, and the cells are three (esm-spec §4.3.4 rule 2)."
+      },
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
     },
     {
       "id": "field_ic_reads_coordinate_over_empty_set",

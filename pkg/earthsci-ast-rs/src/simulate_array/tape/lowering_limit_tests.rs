@@ -1013,24 +1013,23 @@ fn count_rewrite_is_a_build_option() {
 }
 
 /// A count the instruction cannot state declines to the general reduction
-/// instead of refusing the rule: here a standalone rank-0 sum whose query is
-/// the whole `u`, spelled as the array a `faq` produces over its own box,
-/// rather than one element. It is taped by the general lowering, with the
-/// oracle's bits, beside the per-cell count. (A declared shaped variable
-/// there, read bare, is `faq_bare_array_operand` and never reaches the tape.)
+/// instead of refusing the rule: here one whose window starts before the state
+/// array it counts, so that its first entry is the ghost value and not an entry
+/// of the axis. It is taped by the general lowering, with the oracle's bits,
+/// beside the count of `c`.
 #[test]
-fn counted_bracket_query_box_mismatch_declines() {
+fn counted_bracket_window_outside_its_axis_declines() {
     let mut d = count_doc(9, indicator(op("<=", vec![axis_at("zc"), query()])));
-    d["index_sets"] = json!({"lev": {"kind": "interval", "size": 9}});
     d["models"]["M"]["variables"]["s"] = json!({"type": "unknown", "shape": ["lev"]});
-    let whole = faq(&["m"], json!({"m": [1, 9]}), ix("u", vec![json!("m")]));
+    let count = faq(
+        &[],
+        json!({"k": [0, 9]}),
+        indicator(op("<=", vec![axis_at("w"), query()])),
+    );
     d["models"]["M"]["equations"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"lhs": "s", "rhs": {
-            "op": "faq", "args": [], "output_idx": [], "ranges": {"k": [1, 9]},
-            "expr": indicator(op("<=", vec![axis_at("zc"), whole]))
-        }}));
+        .push(json!({"lhs": "s", "rhs": faq(&["l"], json!({"l": [1, 9]}), count)}));
     let prog = oracle_ab(d).0;
     assert_eq!(counts(&prog), vec![(CountRel::Le, true)], "only c's count");
 }

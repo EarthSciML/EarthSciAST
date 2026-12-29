@@ -725,6 +725,24 @@
       "note": "A faq expr/filter reading a non-empty-shape variable by bare name in an elementwise position is rejected with faq_bare_array_operand by validate() (authored form, subsystems included, template applications opaque) and at build on the flattened, template-expanded system; a derivative LHS exempts nothing."
     },
     {
+      "id": "conf.5.6.4.array-read-at-cell",
+      "section": "5.6.4",
+      "quote": "elementwise position of a `faq`'s `expr` or `filter` MUST be read at the cell the",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Same rule as spec.4.3.1.array-read-at-cell; scored by the faq_body_array fixtures of the array_expression_forms tier."
+    },
+    {
+      "id": "conf.5.6.4.array-in-reduction-refused",
+      "section": "5.6.4",
+      "quote": "In a `faq` with no output index it MUST be refused at",
+      "class": "semantic",
+      "phase": 3,
+      "area": "diagnostics",
+      "note": "Same rule as spec.4.3.1.array-in-reduction-refused; scored by the build_refusals tier."
+    },
+    {
       "id": "conf.5.6.4.no-undefined-index-set-without-registry",
       "section": "5.6.4",
       "quote": "**`validate()` therefore MUST NOT report `undefined_index_set` for a document that declares no registry**",

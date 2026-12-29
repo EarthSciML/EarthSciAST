@@ -208,11 +208,11 @@ fn ab_indexed_nested_aggregate_reads_enclosing_index() {
     ab_check(doc, -2.0, 2.0);
 }
 
-/// The inner FAQ rebinds its output `i` but reads the outer contraction's `k`.
-/// Without an explicit gather, the tape must decline instead of hoisting the
-/// inner box and losing that binding.
+/// The inner FAQ rebinds its output `i` but reads the outer contraction's `k`. It
+/// stands for its element at the cell (esm-spec §4.3.1), so the tape must not
+/// hoist the inner box and lose that binding.
 #[test]
-fn ab_unindexed_nested_aggregate_reading_enclosing_contraction_declines() {
+fn ab_unindexed_nested_aggregate_reading_enclosing_contraction() {
     let n = 6;
     let inner = faq(
         &["i"],
@@ -229,15 +229,7 @@ fn ab_unindexed_nested_aggregate_reading_enclosing_contraction_declines() {
             "equations": [eq]
         }}
     });
-    let decline = declined_check(doc);
-    let rules = decline.declined_rules();
-    let [(name, reason)] = rules.as_slice() else {
-        panic!("the unindexed FAQ must decline exactly one rule");
-    };
-    assert!(
-        reason.contains("enclosing bound index"),
-        "the decline of `{name}` must name the captured index, got: {reason}"
-    );
+    ab_check(doc, -2.0, 2.0);
 }
 
 /// Makearray with three regions (Dirichlet rows + interior stencil), the

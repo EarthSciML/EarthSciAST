@@ -1300,6 +1300,216 @@
      "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
     }
    ]
+  },
+  {
+   "id": "faq_body_array_at_cell",
+   "path": "fixtures/faq_body_array_at_cell.esm",
+   "model": "FaqBodyArrayAtCell",
+   "golden": "golden/faq_body_array_at_cell.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "An array that a faq combines in its expr or filter is read at the cell its output index names.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "faq_body_array_by_index_set",
+   "path": "fixtures/faq_body_array_by_index_set.esm",
+   "model": "FaqBodyArrayByIndexSet",
+   "golden": "golden/faq_body_array_by_index_set.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "An array over index sets in a faq's body is placed by name against the output indices, whatever a contracted index ranges over.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "faq_body_array_by_position",
+   "path": "fixtures/faq_body_array_by_position.esm",
+   "model": "FaqBodyArrayByPosition",
+   "golden": "golden/faq_body_array_by_position.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "An array without index sets in a faq's body is read at the position of the cell among the values of each output index.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "faq_body_array_in_definition",
+   "path": "fixtures/faq_body_array_in_definition.esm",
+   "model": "FaqBodyArrayInDefinition",
+   "golden": "golden/faq_body_array_in_definition.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "Arrays that operator definitions compute, combine and take in the body of a faq.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "lean_assertion_exclusions": {
+    "weighted[1]": "The static mode expands a reference before the elementwise lift of esm-spec §9.6.11, so the lifted argument stands in the body of a faq with no output index and is refused.",
+    "weighted[2]": "The static mode expands a reference before the elementwise lift of esm-spec §9.6.11, so the lifted argument stands in the body of a faq with no output index and is refused.",
+    "weighted[3]": "The static mode expands a reference before the elementwise lift of esm-spec §9.6.11, so the lifted argument stands in the body of a faq with no output index and is refused."
+   }
+  },
+  {
+   "id": "faq_body_array_of_definition_arguments",
+   "path": "fixtures/faq_body_array_of_definition_arguments.esm",
+   "model": "FaqBodyArrayOfDefinitionArguments",
+   "golden": "golden/faq_body_array_of_definition_arguments.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "Arrays that definitions compute from their arguments in the body of a faq: sized by one, through two definitions, reading the loop, and beside a contracted index.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "faq_body_array_in_initial_and_derivative",
+   "path": "fixtures/faq_body_array_in_initial_and_derivative.esm",
+   "model": "FaqBodyArrayInInitialAndDerivative",
+   "golden": "golden/faq_body_array_in_initial_and_derivative.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "Arrays in the body of a faq that is an initial condition or a derivative.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
+  },
+  {
+   "id": "faq_body_array_under_contraction",
+   "path": "fixtures/faq_body_array_under_contraction.esm",
+   "model": "FaqBodyArrayUnderContraction",
+   "golden": "golden/faq_body_array_under_contraction.json",
+   "tags": [
+    "faq",
+    "array-body",
+    "esm-spec-4.3.1"
+   ],
+   "note": "A running sum in a cell's body under a contracted index over the same set is read at the output index.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
   }
  ]
 }

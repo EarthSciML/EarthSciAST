@@ -1631,11 +1631,6 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, scopes = _tpl_view_memo(), 
         elseif _tpl_is_call(r)
             r = _tpl_with_lanes(tt, r::OpExpr)
         end
-        # A view in an elementwise position of a cell `faq`'s body is read at the
-        # cell, as any array producer there is (cell_read.jl).
-        if r isa OpExpr && _is_faq_op(r.op)
-            r = _cell_read_producers(r, tt.root_memos[:index_sets], tt.root_memos[:vi_extents])
-        end
     end
     memo[e] = r
     return r
@@ -2424,6 +2419,14 @@ function _tpl_prepare_model!(
     _record_call_sites!(calls.tt, model)
     _expand_bare_index_definitions!(model, reg)
     map_expressions!(e -> _tpl_structural_refs(calls.tt, e), model)
+    # The arrays that references put in the bodies of `faq`s, read at the cell
+    # (esm-spec §4.3.1). A positional one needs the extents value invention gives.
+    # It passes parameters the element where they had the array, so what the calls
+    # pass is recorded again; a body closed before this has the wider bounds.
+    if refuse
+        _read_reference_arrays!(calls.tt, model, index_sets, vi_extents)
+        _record_call_sites!(calls.tt, model)
+    end
     _tpl_capture_model!(calls.tt, model)
     # The front door's pre-passes run before value invention has sized the
     # derived index sets a body may range over, and read references through

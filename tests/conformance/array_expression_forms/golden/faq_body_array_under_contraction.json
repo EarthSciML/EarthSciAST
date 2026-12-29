@@ -1,0 +1,31 @@
+{
+  "fixture": "faq_body_array_under_contraction",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "F[1]",
+      "actual": 15.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "F[2]",
+      "actual": 45.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "F[3]",
+      "actual": 105.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "F[4]",
+      "actual": 225.0
+    }
+  ]
+}

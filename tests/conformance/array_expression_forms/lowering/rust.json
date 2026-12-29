@@ -540,6 +540,209 @@
         ]
       }
     ],
+    "faq_body_array_at_cell": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 16
+          },
+          "passes": {
+            "const_dedup": 7,
+            "fuse": 3,
+            "kept_reach": 16,
+            "value_numbering": 7
+          },
+          "rules": [
+            "observed FaqBodyArrayAtCell.alone: const, taped",
+            "observed FaqBodyArrayAtCell.c: const, taped",
+            "observed FaqBodyArrayAtCell.in_filter: const, taped",
+            "observed FaqBodyArrayAtCell.nested_twice: const, taped",
+            "observed FaqBodyArrayAtCell.other_symbol: const, taped",
+            "observed FaqBodyArrayAtCell.prefix_sum: const, taped",
+            "observed FaqBodyArrayAtCell.reads_outer_index: const, taped",
+            "observed FaqBodyArrayAtCell.same_symbol: const, taped",
+            "observed FaqBodyArrayAtCell.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_by_index_set": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 4,
+            "instructions": 17
+          },
+          "passes": {
+            "const_dedup": 7,
+            "fuse": 4,
+            "kept_reach": 14,
+            "value_numbering": 2
+          },
+          "rules": [
+            "observed FaqBodyArrayByIndexSet.c: const, taped",
+            "observed FaqBodyArrayByIndexSet.contracting_other_symbol: const, taped",
+            "observed FaqBodyArrayByIndexSet.contracting_same_symbol: const, taped",
+            "observed FaqBodyArrayByIndexSet.replicated: const, taped",
+            "observed FaqBodyArrayByIndexSet.replicated_second: const, taped",
+            "observed FaqBodyArrayByIndexSet.transposed: const, taped",
+            "observed FaqBodyArrayByIndexSet.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_by_position": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 24
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 3,
+            "kept_reach": 23,
+            "shared_constants": 12,
+            "value_numbering": 9
+          },
+          "rules": [
+            "observed FaqBodyArrayByPosition.assembled: const, taped",
+            "observed FaqBodyArrayByPosition.c: const, taped",
+            "observed FaqBodyArrayByPosition.inline_range: const, taped",
+            "observed FaqBodyArrayByPosition.joined: const, taped",
+            "observed FaqBodyArrayByPosition.leading_axis: const, taped",
+            "observed FaqBodyArrayByPosition.literal: const, taped",
+            "observed FaqBodyArrayByPosition.offset_range: const, taped",
+            "observed FaqBodyArrayByPosition.one_element: const, taped",
+            "observed FaqBodyArrayByPosition.reshaped: const, taped",
+            "observed FaqBodyArrayByPosition.stepped_range: const, taped",
+            "observed FaqBodyArrayByPosition.transposed: const, taped",
+            "observed FaqBodyArrayByPosition.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_in_definition": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 7,
+            "kept_reach": 24,
+            "shared_constants": 20,
+            "value_numbering": 3
+          },
+          "rules": [
+            "observed FaqBodyArrayInDefinition.c: const, taped",
+            "observed FaqBodyArrayInDefinition.computed: const, taped",
+            "observed FaqBodyArrayInDefinition.computed_under_contraction: const, taped",
+            "observed FaqBodyArrayInDefinition.inside: const, taped",
+            "observed FaqBodyArrayInDefinition.literal: const, taped",
+            "observed FaqBodyArrayInDefinition.passed: const, taped",
+            "observed FaqBodyArrayInDefinition.shifted: const, taped",
+            "observed FaqBodyArrayInDefinition.squared: const, taped",
+            "observed FaqBodyArrayInDefinition.stepped: const, taped",
+            "observed FaqBodyArrayInDefinition.stepped_twice: const, taped",
+            "observed FaqBodyArrayInDefinition.weighted: const, taped",
+            "observed FaqBodyArrayInDefinition.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_in_initial_and_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 3,
+            "instructions": 7
+          },
+          "passes": {
+            "const_dedup": 3,
+            "fuse": 3,
+            "kept_reach": 5,
+            "prune": 2
+          },
+          "rules": [
+            "initial condition FaqBodyArrayInInitialAndDerivative.u: const, taped",
+            "initial-condition scope FaqBodyArrayInInitialAndDerivative.x: const, vectorized",
+            "observed FaqBodyArrayInInitialAndDerivative.c: const, taped",
+            "observed FaqBodyArrayInInitialAndDerivative.seen: continuous, taped",
+            "observed FaqBodyArrayInInitialAndDerivative.x: const, taped",
+            "state derivative D(FaqBodyArrayInInitialAndDerivative.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_of_definition_arguments": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 6
+          },
+          "passes": {
+            "const_dedup": 2,
+            "fuse": 5,
+            "kept_reach": 14,
+            "shared_constants": 8,
+            "value_numbering": 1
+          },
+          "rules": [
+            "observed FaqBodyArrayOfDefinitionArguments.c: const, taped",
+            "observed FaqBodyArrayOfDefinitionArguments.reads_the_loop: const, taped",
+            "observed FaqBodyArrayOfDefinitionArguments.sized_by_argument: const, taped",
+            "observed FaqBodyArrayOfDefinitionArguments.through_two_definitions: const, taped",
+            "observed FaqBodyArrayOfDefinitionArguments.under_contraction: const, taped",
+            "observed FaqBodyArrayOfDefinitionArguments.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "faq_body_array_under_contraction": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 1,
+            "instructions": 4
+          },
+          "passes": {
+            "fuse": 1,
+            "kept_reach": 7
+          },
+          "rules": [
+            "observed FaqBodyArrayUnderContraction.F: const, taped",
+            "observed FaqBodyArrayUnderContraction.f: const, taped",
+            "state derivative D(FaqBodyArrayUnderContraction.w): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "index_of_cell_value": [
       {
         "lowering": {

@@ -100,6 +100,12 @@ the reference is not expanded. Julia refused it until it learned to (an
 internal array observed the call reads as its argument); Rust and Python
 already passed it.
 
+The `fixtures/faq_body_array*.esm` documents read an array in the `expr` or
+`filter` of a `faq` at the cell the output indices name (esm-spec §4.3.1): by
+index set, by position, computed by an operator definition, and under a contracted
+index over the same set. The documents such a `faq` refuses are in
+`../build_refusals/`.
+
 A symbolic subscript through a `reshape` that reorders elements needs integer
 division, which has no gather form; Julia refuses it by name
 (`E_TREEWALK_SHAPE_OP`), and no fixture here asks for it.
