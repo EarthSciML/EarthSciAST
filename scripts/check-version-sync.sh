@@ -77,4 +77,12 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
+# Cargo can select any 0.x patch for consumers of the same minor release.
+notes="release-notes/v$jl.md"
+if [[ $jl =~ ^0\.[0-9]+\.[1-9][0-9]*$ && -f $notes ]] &&
+    grep -Eiq '^#+ +Breaking changes *$' "$notes"; then
+  echo "$notes declares breaking changes. Bump the minor version and reset the patch to zero."
+  exit 1
+fi
+
 echo "All twelve version sites agree on $jl"
