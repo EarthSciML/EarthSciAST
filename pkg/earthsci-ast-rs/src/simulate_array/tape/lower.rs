@@ -209,6 +209,8 @@ mod sparse_contraction;
 #[cfg(test)]
 pub(crate) use sparse_contraction::{set_kept_permille, with_kept_permille};
 mod standalone;
+#[cfg(test)]
+pub(in crate::simulate_array) use standalone::FOLDS;
 mod static_select;
 mod tuples;
 mod wholesale;
@@ -4783,6 +4785,11 @@ pub(super) fn build_tape_program(
             pass_counts: Box::new(b.funcs.borrow().lowering),
         };
         return (Err(declined), vn_hits);
+    }
+
+    // An emitted XLA module would hold the values as text, so it computes them.
+    if backend == "tape" {
+        b.define_folded_values();
     }
 
     // ---- exports -----------------------------------------------------------

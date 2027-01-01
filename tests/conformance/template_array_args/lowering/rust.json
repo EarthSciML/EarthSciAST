@@ -81,12 +81,12 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 10
+            "instructions": 8
           },
           "passes": {
             "const_dedup": 4,
             "fuse": 13,
-            "kept_reach": 48,
+            "kept_reach": 50,
             "shared_constants": 31,
             "value_numbering": 1
           },

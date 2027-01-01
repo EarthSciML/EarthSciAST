@@ -39,6 +39,12 @@ thread_local! {
     static STANDALONE_PASSES: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many observeds the builds of this thread evaluated.
+    pub(in crate::simulate_array) static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Why [`eval_standalone_rule`] produced no value.
 #[derive(Debug)]
 pub(crate) enum StandaloneError {
@@ -387,6 +393,59 @@ impl TapeBuilder<'_> {
         out
     }
 
+    /// Define each observed the build folded ([`Self::fold_const_observed`])
+    /// with its values in place of the instruction that computes them, which
+    /// every workspace would otherwise run again when it primes its CONST
+    /// section. They are what that instruction computes, on this executor.
+    ///
+    /// An observed keeps its computation when more than one instruction
+    /// writes it, or one that writes something else too.
+    pub(super) fn define_folded_values(&mut self) {
+        let mut values: FxHashMap<SlotId, (DimU, Arc<Vec<f64>>)> = FxHashMap::default();
+        for (name, value) in self.folded.take() {
+            if let (Some(value), Some(ObsVal::Taped(LV::Arr(s)))) =
+                (value, self.obs_defined.get(&name))
+            {
+                let slot = &self.tables.slots[*s as usize];
+                if !slot.scalar && slot.shape == value.0 && slot.origin.iter().all(|&o| o == 1) {
+                    values.insert(*s, value);
+                }
+            }
+        }
+        // The instructions that write each slot, and the one place to replace.
+        let mut writers: FxHashMap<SlotId, usize> = FxHashMap::default();
+        let mut sites: Vec<(usize, usize, SlotId)> = Vec::new();
+        let tables = self.slot_tables();
+        for (section, stream) in self.streams.iter().enumerate() {
+            for (c, chunk) in stream.iter().enumerate() {
+                for (i, (instr, _)) in chunk.instrs.iter().enumerate() {
+                    let (mut defs, mut hit) = (0, None);
+                    instr.for_each_def(&tables, |s| {
+                        defs += 1;
+                        if values.contains_key(&s) {
+                            *writers.entry(s).or_default() += 1;
+                            hit = Some(s);
+                        }
+                    });
+                    if let (1, Some(s)) = (defs, hit)
+                        && section == Cadence::Const as usize
+                        && !matches!(instr, Instr::ConstArray { .. })
+                    {
+                        sites.push((c, i, s));
+                    }
+                }
+            }
+        }
+        for (c, i, out) in sites.into_iter().filter(|(_, _, s)| writers[s] == 1) {
+            let (shape, values) = values.remove(&out).expect("one site per slot");
+            let data = self.tables.const_data.len() as u32;
+            self.tables
+                .const_data
+                .push(ConstArrayData { shape, values });
+            self.streams[Cadence::Const as usize][c].instrs[i].0 = Instr::ConstArray { data, out };
+        }
+    }
+
     fn fold_const_observed_uncached(&self, name: &str) -> Option<(DimU, Arc<Vec<f64>>)> {
         if self.obs_tier.get(name) != Some(&Cadence::Const) {
             return None;
@@ -420,6 +479,8 @@ impl TapeBuilder<'_> {
         }
         let inputs: Vec<(&str, &ndarray::ArrayD<f64>)> =
             values.iter().map(|(n, a)| (n.as_str(), a)).collect();
+        #[cfg(test)]
+        FOLDS.set(FOLDS.get() + 1);
         // No parameters beyond the baked ones.
         let a = eval_standalone_rule(
             rule,

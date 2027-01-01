@@ -2516,7 +2516,7 @@ mod tests {
     }
 
     #[test]
-    fn rhs_program_reuses_problem_build_when_forcing_cadence_matches() {
+    fn rhs_program_reuses_problem_build() {
         let doc = json!({
             "esm": "2.6.0",
             "metadata": {"name": "shared build"},
@@ -2555,10 +2555,7 @@ mod tests {
             let (Ok(report_tape), _) = c.tape(&HashSet::new()) else {
                 panic!("the report's tape must lower");
             };
-            assert_eq!(
-                Arc::ptr_eq(&report_tape, prog.inner.tape.as_ref().unwrap()),
-                !runtime_array_parameters,
-            );
+            assert!(Arc::ptr_eq(&report_tape, prog.inner.tape.as_ref().unwrap()));
 
             let forcing = prog.default_forcing();
             let mut ws = prog.new_workspace();
@@ -2574,6 +2571,73 @@ mod tests {
                 assert_eq!(du[0].to_bits(), 7.0_f64.to_bits());
             }
         }
+    }
+
+    /// An observed the build has to evaluate (a computed join key column) is
+    /// evaluated once for the Problem, its program and every workspace.
+    #[test]
+    fn an_observed_known_at_build_is_evaluated_once() {
+        use crate::simulate_array::tape::{FOLDS, Instr};
+        let path =
+            "../../tests/conformance/native_model_shapes/fixtures/join_on_parameter_key_static.esm";
+        let text = std::fs::read_to_string(path).expect("fixture");
+        let mut doc: serde_json::Value = serde_json::from_str(&text).expect("parses");
+        let model = &mut doc["models"]["JoinOnParameterKey"];
+        // A forcing input, which a program can replace and the Problem does not refresh.
+        model["variables"]["w"] =
+            json!({"type": "parameter", "shape": ["rows"], "default": [3.0, 2.0, 1.0, 0.0]});
+        model["variables"]["x"] = json!({"type": "unknown", "default": 0.0});
+        model["equations"].as_array_mut().unwrap().push(json!({
+            "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+            "rhs": {"op": "+", "args": [
+                {"op": "index", "args": ["w", 1]}, {"op": "index", "args": ["total", 1]}]}
+        }));
+        let options = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            runtime_array_parameters: crate::RuntimeArrayParameters::named([
+                "JoinOnParameterKey.w",
+            ]),
+            ..Default::default()
+        };
+        FOLDS.set(0);
+        let prob = crate::esm_problem(&doc, (0.0, 1.0), options).expect("problem");
+        let prog = rhs_program(&prob).expect("program");
+        assert_eq!(prog.default_forcing().slots().len(), 1);
+        assert_eq!(FOLDS.get(), 1);
+
+        let tape = prog.inner.tape.as_ref().unwrap();
+        let want = |(n, _): &&(String, _)| n == "JoinOnParameterKey.want";
+        let want = tape.exports.iter().find(want).unwrap().1;
+        let tables = tape.slot_tables();
+        let writers: Vec<&Instr> = (tape.instrs.iter())
+            .filter(|i| {
+                let mut writes = false;
+                i.for_each_def(&tables, |s| writes |= s == want);
+                writes
+            })
+            .collect();
+        assert!(
+            matches!(writers[..], [Instr::ConstArray { .. }]),
+            "a workspace reads the key instead of computing it: {writers:?}"
+        );
+
+        let p = prog.parameter_vector(&HashMap::new()).unwrap();
+        for _ in 0..2 {
+            let (mut ws, mut du) = (prog.new_workspace(), [f64::NAN]);
+            prog.eval_into(
+                &[0.0],
+                &[],
+                &p,
+                0.0,
+                &prog.default_forcing(),
+                &mut du,
+                &mut ws,
+            )
+            .unwrap();
+            // w[1], and the two rows of the year 2020.
+            assert_eq!(du, [5.0]);
+        }
+        assert_eq!(FOLDS.get(), 1);
     }
 
     #[test]

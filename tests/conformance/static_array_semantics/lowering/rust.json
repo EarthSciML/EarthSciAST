@@ -217,12 +217,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 2,
-            "instructions": 4
+            "groups": 1,
+            "instructions": 2
           },
           "passes": {
-            "fuse": 2,
-            "kept_reach": 18
+            "fuse": 1,
+            "kept_reach": 19
           },
           "rules": [
             "observed JoinOnParameterKey.tbl_year: const, taped",
