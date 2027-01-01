@@ -890,15 +890,6 @@ enum ForcingSource<'a> {
     Parent(&'a ProgramInner),
 }
 
-/// `names` in flat-layout order (API_SPEC §5.8): 0-d states by sorted name,
-/// then arrays by sorted name.
-fn flat_layout_order(names: &mut [String], model: &ProgramModel) {
-    names.sort_by(|a, b| {
-        let rank = |n: &String| !model.var_shapes[n].shape.is_empty();
-        (rank(a), a).cmp(&(rank(b), b))
-    });
-}
-
 /// The forcing slots of `model`: every name its forcing buffer serves that
 /// has a shape, in byte order of the name, each with its default buffer (the
 /// Problem's data, else the declared default, else `NaN`: a slot nothing
@@ -1127,17 +1118,15 @@ impl RhsProgram {
             None => Vec::new(),
         };
         let states: Vec<String> = model.var_shapes.keys().cloned().collect();
-        let mut writes: Vec<String> = match writes {
+        let writes: Vec<String> = match writes {
             None => states.clone(),
             Some(w) => states.iter().filter(|s| w.contains(s)).cloned().collect(),
         };
-        let mut aux: Vec<String> = states
+        let aux: Vec<String> = states
             .iter()
             .filter(|s| !writes.contains(s))
             .cloned()
             .collect();
-        flat_layout_order(&mut writes, &model);
-        flat_layout_order(&mut aux, &model);
         let set_names = state_set_names(&flat, &model, &shape_table);
         let mut entries = Vec::new();
         for (input, names) in [(TileInput::U, &writes), (TileInput::Aux, &aux)] {
@@ -2469,6 +2458,60 @@ mod tests {
             let parent = rhs_program(&prob).unwrap();
             let selected = parent.select(&RhsSelection::default()).unwrap();
             assert_eq!(selected.inner.model.passes.is_on("count_fold"), Ok(on));
+        }
+    }
+
+    /// The compiled state has the published order, whichever kinds of state a
+    /// document has, so its workspace holds no copy of the state.
+    #[test]
+    fn a_whole_domain_workspace_holds_no_state() {
+        for (states, order) in [
+            (["a[2]", "b", "c[2]", "d"], ["b", "d", "a", "c"]),
+            (["d[2]", "a[2]", "c[2]", "b[2]"], ["a", "b", "c", "d"]),
+            (["d", "a", "c", "b"], ["a", "b", "c", "d"]),
+        ] {
+            let (mut variables, mut equations) = (json!({}), vec![]);
+            for s in states {
+                let name = &s[..1];
+                variables[name] = json!({"type": "unknown", "default": 1.0});
+                if s.len() > 1 {
+                    variables[name]["shape"] = json!(["cell"]);
+                }
+                equations.push(json!({"lhs": {"op": "D", "args": [name], "wrt": "t"},
+                    "rhs": {"op": "*", "args": [2.0, name]}}));
+            }
+            let doc = json!({
+                "esm": "2.6.0",
+                "metadata": {"name": "state order"},
+                "index_sets": {"cell": {"kind": "interval", "size": 2}},
+                "models": {"M": {"variables": variables, "equations": equations}}
+            });
+            let options = ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            };
+            let prob = crate::esm_problem(&doc, (0.0, 1.0), options).expect("problem");
+            let prog = rhs_program(&prob).expect("program");
+            let published: Vec<_> = (prog.state_layout().iter())
+                .map(|b| b.name.rsplit('.').next().unwrap())
+                .collect();
+            assert_eq!(published, order);
+            let ws = prog.new_workspace();
+            assert_eq!((ws.state.len(), ws.dy.len()), (0, 0), "{states:?}");
+            // The Problem's own rows come in the same order.
+            let mut rows: Vec<String> = (prob.state_variable_names().iter())
+                .map(|n| {
+                    n.split('[')
+                        .next()
+                        .unwrap()
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            rows.dedup();
+            assert_eq!(rows, order);
         }
     }
 
