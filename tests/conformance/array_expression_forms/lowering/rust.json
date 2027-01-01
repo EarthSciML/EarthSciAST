@@ -799,7 +799,7 @@
             "instructions": 14
           },
           "passes": {
-            "const_dedup": 2,
+            "const_dedup": 1,
             "fuse": 4,
             "kept_reach": 20,
             "value_numbering": 5

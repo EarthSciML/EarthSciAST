@@ -2583,6 +2583,9 @@ mod tests {
         let text = std::fs::read_to_string(path).expect("fixture");
         let mut doc: serde_json::Value = serde_json::from_str(&text).expect("parses");
         let model = &mut doc["models"]["JoinOnParameterKey"];
+        // Materialize a ramp and a square root before the final addition.
+        model["equations"][0]["rhs"]["expr"]["args"][1] =
+            json!({"op":"sqrt","args":[{"op":"-","args":["k",1]}]});
         // A forcing input, which a program can replace and the Problem does not refresh.
         model["variables"]["w"] =
             json!({"type": "parameter", "shape": ["rows"], "default": [3.0, 2.0, 1.0, 0.0]});
@@ -2590,7 +2593,8 @@ mod tests {
         model["equations"].as_array_mut().unwrap().push(json!({
             "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
             "rhs": {"op": "+", "args": [
-                {"op": "index", "args": ["w", 1]}, {"op": "index", "args": ["total", 1]}]}
+                {"op": "index", "args": ["w", 1]}, {"op": "index", "args": ["total", 1]},
+                {"op": "index", "args": ["want", 2]}]}
         }));
         let options = ProblemOptions {
             compiler: Some(Compiler::Native),
@@ -2621,6 +2625,13 @@ mod tests {
             "a workspace reads the key instead of computing it: {writers:?}"
         );
 
+        assert!(
+            !tape
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::Ramp { .. } | Instr::Un { .. }))
+        );
+
         let p = prog.parameter_vector(&HashMap::new()).unwrap();
         for _ in 0..2 {
             let (mut ws, mut du) = (prog.new_workspace(), [f64::NAN]);
@@ -2634,8 +2645,8 @@ mod tests {
                 &mut ws,
             )
             .unwrap();
-            // w[1], and the two rows of the year 2020.
-            assert_eq!(du, [5.0]);
+            // w[1], the two rows of 2020, and want[2].
+            assert_eq!(du, [2026.0]);
         }
         assert_eq!(FOLDS.get(), 1);
     }

@@ -4787,13 +4787,13 @@ pub(super) fn build_tape_program(
         return (Err(declined), vn_hits);
     }
 
+    // ---- exports -----------------------------------------------------------
+    let exports = b.compute_exports(observed_rules, compiled.tape_serves_passes());
+
     // An emitted XLA module would hold the values as text, so it computes them.
     if backend == "tape" {
         b.define_folded_values();
     }
-
-    // ---- exports -----------------------------------------------------------
-    let exports = b.compute_exports(observed_rules, compiled.tape_serves_passes());
 
     // ---- flatten + fusion + liveness + coloring ----------------------------
     let rules_for_refusal: Vec<RuleInfo> = b.rules.clone();

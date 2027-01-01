@@ -412,37 +412,84 @@ impl TapeBuilder<'_> {
                 }
             }
         }
-        // The instructions that write each slot, and the one place to replace.
-        let mut writers: FxHashMap<SlotId, usize> = FxHashMap::default();
-        let mut sites: Vec<(usize, usize, SlotId)> = Vec::new();
+        if values.is_empty() {
+            return;
+        }
+
+        // Count every reader (including exports and later sections). Only
+        // single-output pure instructions outside control flow can go.
+        let mut writers = vec![0usize; self.tables.slots.len()];
+        let mut reads = vec![0usize; writers.len()];
+        let mut sites = Vec::new();
         let tables = self.slot_tables();
         for (section, stream) in self.streams.iter().enumerate() {
+            let mut body = 0;
             for (c, chunk) in stream.iter().enumerate() {
                 for (i, (instr, _)) in chunk.instrs.iter().enumerate() {
-                    let (mut defs, mut hit) = (0, None);
+                    instr.for_each_read(&tables, |s| reads[s as usize] += 1);
+                    let mut defs = 0;
+                    let mut out = 0;
                     instr.for_each_def(&tables, |s| {
+                        writers[s as usize] += 1;
                         defs += 1;
-                        if values.contains_key(&s) {
-                            *writers.entry(s).or_default() += 1;
-                            hit = Some(s);
-                        }
+                        out = s;
                     });
-                    if let (1, Some(s)) = (defs, hit)
-                        && section == Cadence::Const as usize
-                        && !matches!(instr, Instr::ConstArray { .. })
-                    {
-                        sites.push((c, i, s));
+                    if body > 0 {
+                        body -= 1;
+                    } else {
+                        body = instr.region_len(&tables);
+                        if section == Cadence::Const as usize
+                            && defs == 1
+                            && matches!(instr.effect(), Effect::Pure)
+                        {
+                            sites.push((c, i, out));
+                        }
                     }
                 }
             }
         }
-        for (c, i, out) in sites.into_iter().filter(|(_, _, s)| writers[s] == 1) {
+
+        // Walk backwards so losing the last reader propagates to the
+        // producer's own inputs. Leave unrelated unused slots alone.
+        let stream = &self.streams[Cadence::Const as usize];
+        let mut unused = FxHashSet::default();
+        let mut replacements = Vec::new();
+        let mut remove = FxHashSet::default();
+        for (c, i, out) in sites.into_iter().rev() {
+            if writers[out as usize] != 1 {
+                continue;
+            }
+            let instr = &stream[c].instrs[i].0;
+            if unused.contains(&out) {
+                remove.insert((c, i));
+            } else {
+                if !values.contains_key(&out) || matches!(instr, Instr::ConstArray { .. }) {
+                    continue;
+                }
+                replacements.push((c, i, out));
+            }
+            instr.for_each_read(&tables, |s| {
+                reads[s as usize] -= 1;
+                if reads[s as usize] == 0 {
+                    unused.insert(s);
+                }
+            });
+        }
+        for (c, i, out) in replacements.into_iter().rev() {
             let (shape, values) = values.remove(&out).expect("one site per slot");
             let data = self.tables.const_data.len() as u32;
             self.tables
                 .const_data
                 .push(ConstArrayData { shape, values });
             self.streams[Cadence::Const as usize][c].instrs[i].0 = Instr::ConstArray { data, out };
+        }
+        if !remove.is_empty() {
+            for (c, chunk) in self.streams[Cadence::Const as usize].iter_mut().enumerate() {
+                let mut index = 0..;
+                chunk
+                    .instrs
+                    .retain(|_| !remove.contains(&(c, index.next().unwrap())));
+            }
         }
     }
 

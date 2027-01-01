@@ -81,7 +81,7 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 8
+            "instructions": 6
           },
           "passes": {
             "const_dedup": 4,
