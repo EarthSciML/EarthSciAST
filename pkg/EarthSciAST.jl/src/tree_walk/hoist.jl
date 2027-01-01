@@ -150,32 +150,34 @@ end
 
 function _hoist_walk(
         e::ASTExpr, out_idx::Vector{String}, ranges, contracted::Set{String},
-        owner::String, hc::_HoistCtx
+        owner::String, hc::_HoistCtx, memo::IdDict{OpExpr, ASTExpr}
     )
     e isa OpExpr || return e
     o = e::OpExpr
-    if _hoist_scalar_reduction(o)
-        r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
-        return r === nothing ? o : r
-    end
-    if o.op == "index" && _hoist_data_gather(o, ranges, hc)
-        r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
-        return r === nothing ? o : r
-    end
-    if o.op == "index" && !isempty(o.args) && o.args[1] isa OpExpr
-        return _hoist_try_producer(o, out_idx, ranges, contracted, owner, hc)
-    end
-    _hoist_plain(o) || return o
-    new = o.args
-    for j in _hoist_eager_args(o)
-        a = o.args[j]
-        b = _hoist_walk(a, out_idx, ranges, contracted, owner, hc)
-        if b !== a
-            new === o.args && (new = copy(o.args))
-            new[j] = b
+    return get!(memo, o) do
+        if _hoist_scalar_reduction(o)
+            r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
+            return r === nothing ? o : r
         end
+        if o.op == "index" && _hoist_data_gather(o, ranges, hc)
+            r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
+            return r === nothing ? o : r
+        end
+        if o.op == "index" && !isempty(o.args) && o.args[1] isa OpExpr
+            return _hoist_try_producer(o, out_idx, ranges, contracted, owner, hc)
+        end
+        _hoist_plain(o) || return o
+        new = o.args
+        for j in _hoist_eager_args(o)
+            a = o.args[j]
+            b = _hoist_walk(a, out_idx, ranges, contracted, owner, hc, memo)
+            if b !== a
+                new === o.args && (new = copy(o.args))
+                new[j] = b
+            end
+        end
+        return new === o.args ? o : reconstruct(o; args = new)
     end
-    return new === o.args ? o : reconstruct(o; args = new)
 end
 
 # A DATA GATHER: an `index` read of a named array with a subscript that reads
@@ -497,10 +499,13 @@ function _hoist_try_producer(
     any(n -> n in out_idx || n in contracted, _hoist_free_names!(Set{String}(), a, Set{String}())) &&
         return g
     shape = String[ranges[s].from for s in subs]
-    if !(_hoist_filtered_producer(a) && [a.ranges[String(x)].from for x in a.output_idx] == shape)
+    reader = if _hoist_filtered_producer(a) &&
+            [a.ranges[String(x)].from for x in a.output_idx] == shape
+        _hoist_lift_producer(a, owner, hc)
+    else
         _hoist_filtered_producer_on(a, _hoist_dims(shape, hc.index_sets)) || return g
+        _hoist_lift_producer(a, owner, hc; shape)
     end
-    reader = _hoist_lift_producer(a, owner, hc; shape)
     return reconstruct(g; args = ASTExpr[reader; @view g.args[2:end]])
 end
 
@@ -589,7 +594,9 @@ function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
         isempty(out_idx) && continue
         contracted = Set{String}(String(k) for k in keys(f.ranges) if !(String(k) in out_idx))
         owner = _hoist_owner(eq.lhs)
-        body = _hoist_walk(f.expr_body, out_idx, f.ranges, contracted, owner, hc)
+        body = _hoist_walk(
+            f.expr_body, out_idx, f.ranges, contracted, owner, hc, IdDict{OpExpr, ASTExpr}()
+        )
         body === f.expr_body && continue
         eqs === model.equations && (eqs = copy(model.equations))
         eqs[i] = Equation(eq.lhs, reconstruct(f; expr_body = body); _comment = eq._comment)
