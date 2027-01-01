@@ -402,8 +402,8 @@ def fan2(p, q, o):
     return cross2(minus(p, o), minus(q, o))
 
 
-# A pair term reads each vertex once and makes each test and each signed side once: a
-# helper called inside another one reads its arguments' ring coordinates again.
+# Keep all four side tests in the pair helper so runners can eliminate
+# common subexpressions across both edges after JSON serialization.
 @helper(
     "geo_pair2",
     [*_pair_params(2), "gp_h"],
