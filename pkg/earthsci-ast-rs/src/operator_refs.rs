@@ -96,7 +96,8 @@ pub struct DefinitionReads {
     /// enclosing body captures. Read in the scope of the reference's site
     /// (empty in a flattened registry, whose bodies are closed).
     pub free: BTreeSet<String>,
-    /// Every loop symbol the body binds anywhere: a name in a binding the
+    /// Every loop symbol the body binds anywhere, and those of the definitions
+    /// it references that lie around a parameter it reads: a name in a binding the
     /// expansion reads is captured by it there (read wide, as Julia's
     /// `_tpl_scope_binders`).
     pub binders: BTreeSet<String>,
@@ -594,6 +595,9 @@ fn body_reads(
         let (out, param_binders) = result;
         if is_param(n) {
             out.params.insert(n.to_string());
+            // What a call passes for the parameter lands in these loops, those
+            // of a definition the body references included.
+            out.binders.extend(bound.iter().cloned());
             if instances.is_some() {
                 param_binders
                     .entry(n.to_string())
@@ -2518,6 +2522,29 @@ mod tests {
         let body = substitute_params(own.body.as_ref().unwrap(), &fixed);
         let body = serde_json::to_value(body).unwrap();
         assert_eq!(body["expr"]["args"], json!([7, "c"]));
+    }
+
+    /// What a call passes for a parameter lands in the loops around the
+    /// parameter's reads, those of a definition the body references included,
+    /// so `f(i = i)` passes the index of `g`'s loop.
+    #[test]
+    fn a_read_is_inside_the_loops_of_a_referenced_definition() {
+        let r = reg(json!({
+            "g": {"params": ["q"], "body": {"op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": [1, 3]}, "expr": "q"}},
+            "f": {"params": ["i", "p"], "body": {"op": "+", "args": ["p",
+                {"op": "apply_operator", "args": [], "name": "g",
+                    "bindings": {"q": {"op": "*", "args": ["i", 2]}}}]}},
+            "h": {"params": ["i"], "body": {"op": "apply_operator", "args": [], "name": "f",
+                "bindings": {"i": "i", "p": 1}}}
+        }));
+        for name in ["f", "h"] {
+            let reads = r.get(name).unwrap().reads(&r);
+            assert!(
+                reads.params.contains("i") && reads.binders.contains("i"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

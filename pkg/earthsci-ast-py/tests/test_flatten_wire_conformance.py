@@ -13,7 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from earthsci_ast import flatten, load_path, load_string, to_json
+from earthsci_ast import (
+    SchemaValidationError,
+    flatten,
+    load_path,
+    load_string,
+    to_json,
+)
 from earthsci_ast.serialize import _serialize_expression
 
 TIER = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "flatten_wire"
@@ -42,3 +48,34 @@ def test_the_flattened_system_is_the_golden(case):
     assert wire_form(file) == want
     if case.get("reloads"):
         assert wire_form(load_string(to_json(file))) == want
+
+
+def test_a_call_passes_a_declared_name_or_a_loop_index():
+    """``loop_index_through_nested_call`` passes the index of a loop its
+    definitions bind; a name that is neither that nor declared is refused."""
+    fixture = TIER / "fixtures" / "loop_index_through_nested_call.esm"
+    document = json.loads(fixture.read_text())
+    document["models"]["M"]["equations"][0]["rhs"]["bindings"]["i"] = "nope"
+    with pytest.raises(SchemaValidationError, match="'M.nope' referenced in equation"):
+        load_string(json.dumps(document))
+
+
+def test_a_loop_binds_only_the_arguments_inside_it():
+    """``k`` is passed for ``p``, which the body reads beside its loop over ``k``."""
+    fixture = TIER / "fixtures" / "loop_index_through_nested_call.esm"
+    document = json.loads(fixture.read_text())
+    model = document["models"]["M"]
+    total = {"op": "faq", "args": [], "output_idx": [], "ranges": {"k": {"from": "cell"}}}
+    total["expr"] = {"op": "index", "args": ["v", "k"]}
+    model["expression_templates"]["beside"] = {
+        "params": ["p", "v"],
+        "body": {"op": "+", "args": ["p", total]},
+    }
+    model["equations"][1]["rhs"] = {
+        "op": "apply_expression_template",
+        "args": [],
+        "name": "beside",
+        "bindings": {"p": "k", "v": "v"},
+    }
+    with pytest.raises(SchemaValidationError, match="'M.k' referenced in equation"):
+        load_string(json.dumps(document))

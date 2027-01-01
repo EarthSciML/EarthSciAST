@@ -297,12 +297,14 @@ def _free_subscripts(node, bound: frozenset[str], seen: set) -> Iterator[str]:
         yield from _free_subscripts(child, bound, seen)
 
 
-def unbound_references(expr, bound: Iterable[str] = (), *, seen: set | None = None):
+def unbound_references(
+    expr, bound: Iterable[str] = (), *, seen: set | None = None, binders=_index_symbols
+):
     """Every name ``expr`` reads that must be declared, once per occurrence: those
     neither ``bound`` nor an enclosing node binds (:func:`_index_symbols`). A
     ``faq`` binds its symbols inside itself only (esm-spec §4.3.1), so the ``k``
     of ``k + faq{k}(…)`` is read. ``seen`` is :func:`iter_free_names`'s."""
-    return iter_free_names(expr, bound, binders=_index_symbols, seen=seen)
+    return iter_free_names(expr, bound, binders=binders, seen=seen)
 
 
 def _lifted_states(m: dict[str, Any]) -> set[str]:
@@ -2043,6 +2045,44 @@ def _model_template_registry(
     return registry
 
 
+def _call_binders(registry: dict[str, Any]) -> Callable[[Any], list[str]]:
+    """:func:`_index_symbols` for a tree whose calls are not expanded: a call of
+    a definition in ``registry`` also binds, for its arguments, every loop symbol
+    of the definition's body and of the definitions that body calls. An argument
+    may spell such a loop's index (esm-spec §9.6.3 constraint 5), which no
+    variable declares. Which arguments land in which loop is for the expansion to
+    tell, and :func:`_check_variable_references` walks that as well."""
+    loops: dict[str, frozenset[str]] = {}
+
+    def loops_of(name: str) -> frozenset[str]:
+        if name in loops:
+            return loops[name]
+        # What a cyclic call finds here; the cycle is reported elsewhere.
+        loops[name] = frozenset()
+        found: set[str] = set()
+        for node in walk_dict_exprs(registry[name].get("body")):
+            if isinstance(node, dict):
+                found.update(loop_symbols(node))
+                if (callee := called(node)) is not None:
+                    found |= loops_of(callee)
+        loops[name] = frozenset(found)
+        return loops[name]
+
+    def called(node: Any) -> str | None:
+        name = node.get("op")
+        if name == "apply_operator":
+            name = node.get("name")
+        return name if isinstance(name, str) and name in registry else None
+
+    def binders(node: Any) -> list[str]:
+        symbols = _index_symbols(node)
+        if isinstance(node, dict) and (name := called(node)) is not None:
+            symbols.extend(loops_of(name))
+        return symbols
+
+    return binders
+
+
 def _literal_param_map(registry: dict[str, Any]) -> dict[str, frozenset[str]]:
     """The literal-only half of :func:`_template_param_maps`."""
     return _template_param_maps(registry)[0]
@@ -2241,7 +2281,9 @@ def _check_variable_references(
         # binding for one is an enum symbol, not a reference — strip
         # those bindings before the reference walk (never mutating the
         # document). See :func:`_literal_param_map`.
-        literal_map = _literal_param_map(_model_template_registry(data, m, ancestors))
+        registry = _model_template_registry(data, m, ancestors)
+        literal_map = _literal_param_map(registry)
+        binders = _call_binders(registry) if template_sites is None else _index_symbols
         for location, expr, phrase, extra, *bound in sites:
             if phrase == "assertion reference expression":
                 # The assertion runner binds standalone aliases in the resolved
@@ -2374,11 +2416,11 @@ def _check_variable_references(
             # Each name read is checked once. Only an expression with a finding
             # is walked in full, to report it at every occurrence.
             before = len(errors)
-            for ref in unbound_references(expr, *bound, seen=set()):
+            for ref in unbound_references(expr, *bound, seen=set(), binders=binders):
                 check(ref)
             if template_sites is None and len(errors) > before:
                 del errors[before:]
-                for ref in unbound_references(expr, *bound):
+                for ref in unbound_references(expr, *bound, binders=binders):
                     check(ref)
 
 
