@@ -193,7 +193,7 @@ impl Totals<'_> {
                         RangeSpec::Interval([lo, hi]) => {
                             self.sets.iter().any(|s| self.sizes[s] == hi - lo + 1)
                                 || read
-                                    .get_or_insert_with(|| self.loop_axes(n))
+                                    .get_or_insert_with(|| self.loop_axes(n, true))
                                     .get(i.as_str())
                                     .is_some_and(|axes| {
                                         self.sets.iter().any(|s| axes.contains(s.as_str()))
@@ -320,7 +320,7 @@ impl Totals<'_> {
                 _ => {}
             }
         }
-        let read = self.loop_axes(f);
+        let read = self.loop_axes(f, false);
         let size = |set: &str| self.sizes.get(set).copied().unwrap_or(-1);
         for named in [true, false] {
             for set in self.sets {
@@ -347,17 +347,26 @@ impl Totals<'_> {
             .collect()
     }
 
-    fn loop_axes<'e>(&'e self, f: &'e ExpressionNode) -> HashMap<&'e str, BTreeSet<&'e str>> {
+    fn loop_axes<'e>(
+        &'e self,
+        f: &'e ExpressionNode,
+        indirect: bool,
+    ) -> HashMap<&'e str, BTreeSet<&'e str>> {
         let mut read: HashMap<&str, BTreeSet<&str>> = HashMap::new();
         for e in f.expr.as_deref().into_iter().chain(f.filter.as_deref()) {
-            self.subscript_sets(e, &mut read);
+            self.subscript_sets(e, &mut read, indirect);
         }
         read
     }
 
     /// Record, for each name that subscripts an array in `e` and is not bound
     /// there, the index sets of the axes it subscripts.
-    fn subscript_sets<'e>(&'e self, e: &'e Expr, out: &mut HashMap<&'e str, BTreeSet<&'e str>>) {
+    fn subscript_sets<'e>(
+        &'e self,
+        e: &'e Expr,
+        out: &mut HashMap<&'e str, BTreeSet<&'e str>>,
+        indirect: bool,
+    ) {
         let Expr::Operator(n) = e else {
             return;
         };
@@ -366,13 +375,18 @@ impl Totals<'_> {
             && let Some(axes) = self.axes.get(array).filter(|a| a.len() == subs.len())
         {
             for (sub, set) in subs.iter().zip(axes) {
-                if let (Expr::Variable(x), Some(set)) = (sub, set) {
+                let Some(set) = set else { continue };
+                if let Expr::Variable(x) = sub {
                     out.entry(x).or_default().insert(set);
+                } else if indirect {
+                    crate::binders::for_each_free_name(sub, Binders::SCOPE, &mut |x| {
+                        out.entry(x).or_default().insert(set);
+                    });
                 }
             }
         }
         let mut inner = HashMap::new();
-        n.for_each_child(&mut |c| self.subscript_sets(c, &mut inner));
+        n.for_each_child(&mut |c| self.subscript_sets(c, &mut inner, indirect));
         n.for_each_binder(Binders::SCOPE, |b| {
             inner.remove(b);
         });

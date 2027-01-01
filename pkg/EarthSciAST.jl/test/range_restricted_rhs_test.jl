@@ -1463,6 +1463,21 @@ _rrt_eq_ab(body) = Dict(
     "rhs" => _rrt_ix(_rrt_faq(["i", "j"], _rrt_xy(), body), "a", "b")
 )
 
+@testset "shifted partial-grid reduction in a lane divisor" begin
+    totals = RRT._Totals(
+        ["x"], Dict("x" => 5), Dict{String, RRT.ASTExpr}(), Set{String}(),
+        Dict("p" => ["x"]), Set(["w"]), Set{String}()
+    )
+    op(name, args...) = RRT.OpExpr(name, RRT.ASTExpr[args...])
+    shifted = op("+", RRT.VarExpr("i"), RRT.NumExpr(1.0))
+    term = op("exp", op("*", RRT.VarExpr("w"), op("index", RRT.VarExpr("p"), shifted)))
+    divisor = RRT.OpExpr(
+        "faq", RRT.ASTExpr[]; output_idx = Any[],
+        ranges = Dict{String, Any}("i" => [1, 4]), expr_body = term
+    )
+    @test RRT._varying_reduction(totals, divisor)
+end
+
 # An array over lane sets carries the lane index on its first lane-set axis;
 # read where another lane set carries the reader's lane index (`w[j]` in a
 # scope whose lane index is `i`), it is read at the reader's lane, not at

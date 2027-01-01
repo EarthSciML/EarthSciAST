@@ -50,7 +50,7 @@ function _varying_reduction(T::_Totals, e)
             i in outs && continue
             _lane_range_set(r) in T.sets && return true
             if r isa AbstractVector && length(r) == 2
-                read === nothing && (read = _share_loop_axes(T, e))
+                read === nothing && (read = _share_loop_axes(T, e; indirect = true))
                 haskey(read, i) && any(in(T.sets), read[i]) && return true
                 lo, hi = _lane_int(r[1]), _lane_int(r[2])
                 lo !== nothing && hi !== nothing && any(s -> T.ext[s] == hi - lo + 1, T.sets) && return true
@@ -160,30 +160,36 @@ function _share_loops(T::_Totals, F::OpExpr)
     end
 end
 
-function _share_loop_axes(T::_Totals, F::OpExpr)
+function _share_loop_axes(T::_Totals, F::OpExpr; indirect = false)
     read = Dict{String, Set{String}}()
     for e in (F.expr_body, F.filter)
-        e === nothing || _share_subscripts!(read, T, e)
+        e === nothing || _share_subscripts!(read, T, e, indirect)
     end
     return read
 end
 
 # Record, for each name that subscripts an array in `e` and is not bound there,
 # the index sets of the axes it subscripts.
-function _share_subscripts!(out::Dict{String, Set{String}}, T::_Totals, e::ASTExpr)
+function _share_subscripts!(out::Dict{String, Set{String}}, T::_Totals, e::ASTExpr, indirect)
     e isa OpExpr || return out
     o = e::OpExpr
     if o.op == "index" && !isempty(o.args) && o.args[1] isa VarExpr
         axes = get(T.axes, (o.args[1]::VarExpr).name, nothing)
         if axes !== nothing && length(axes) == length(o.args) - 1
             for (a, s) in zip(@view(o.args[2:end]), axes)
-                a isa VarExpr && push!(get!(Set{String}, out, a.name), s)
+                if a isa VarExpr
+                    push!(get!(Set{String}, out, a.name), s)
+                elseif indirect
+                    for name in free_variables(a)
+                        push!(get!(Set{String}, out, name), s)
+                    end
+                end
             end
         end
     end
     inner = Dict{String, Set{String}}()
     for c in child_exprs(o)
-        _share_subscripts!(inner, T, c)
+        _share_subscripts!(inner, T, c, indirect)
     end
     o.ranges === nothing || foreach(k -> delete!(inner, String(k)), keys(o.ranges))
     for (n, s) in inner

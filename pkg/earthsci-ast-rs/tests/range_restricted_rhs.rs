@@ -181,12 +181,24 @@ fn share_build_rejects_per_lane_grid_divisors_at_any_grid_size() {
         .as_object_mut()
         .unwrap()
         .retain(|n, _| n == "Grid" || n == "varying_divisor");
-    for (n, partial) in [(4, false), (4096, false), (5, true), (4096, true)] {
+    for (n, partial, shifted) in [
+        (4, false, false),
+        (4096, false, false),
+        (5, true, false),
+        (4096, true, false),
+        (5, true, true),
+    ] {
         doc["index_sets"]["lon"]["size"] = json!(n);
         if partial {
             // Neither literal range has the length of either lane axis.
             doc["models"]["varying_divisor"]["equations"][0]["rhs"]["args"][1]["ranges"] =
                 json!({"i":[1,n-1], "j":[1,2]});
+        }
+        if shifted {
+            let divisor = &mut doc["models"]["varying_divisor"]["equations"][0]["rhs"]["args"][1];
+            divisor["ranges"] = json!({"i":[1,n-1]});
+            divisor["expr"]["args"][0]["args"][1]["args"] =
+                json!(["p", {"op":"+","args":["i",1]}, 1]);
         }
         let prog = program(&doc, Compiler::Native);
         let kind = LaneKind::Cells {
