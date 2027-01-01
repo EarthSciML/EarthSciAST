@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-/// The most elements of a slab kept from a program's first priming. A
+/// The most elements of a new slab kept from a program's first priming. A
 /// program built to run once (a regridding evaluated at build time) may need
 /// gigabytes, which no later run would use. A slab lent to a program that
 /// has primed before is kept whatever its size.
@@ -26,9 +26,9 @@ thread_local! {
 }
 
 /// A slab of at least `len` elements, of any values: the smallest free one
-/// that fits, else a new one replacing the largest free one only if we
-/// will keep it. The flag records a previously retained large slab.
-pub(super) fn take(len: usize, recurs: bool) -> (Vec<f64>, bool) {
+/// that is large enough, else a new one in place of the largest free one.
+/// The flag says whether the slab was already pooled.
+pub(super) fn take(len: usize) -> (Vec<f64>, bool) {
     if len == 0 {
         return (Vec::new(), false);
     }
@@ -37,23 +37,20 @@ pub(super) fn take(len: usize, recurs: bool) -> (Vec<f64>, bool) {
         let fits = (0..f.len())
             .filter(|&k| f[k].len() >= len)
             .min_by_key(|&k| f[k].len());
-        if fits.is_none() && !recurs && len > FIRST_KEPT {
-            return None;
-        }
         let k = fits.or_else(|| (0..f.len()).max_by_key(|&k| f[k].len()))?;
         Some(f.swap_remove(k))
     });
     let mut slab = free.ok().flatten().unwrap_or_default();
-    let retained = slab.len() >= len && slab.len() > FIRST_KEPT;
-    if slab.len() < len {
+    let reused = slab.len() >= len;
+    if !reused {
         drop(slab);
         slab = vec![0.0; len];
     }
     spoil(&mut slab);
-    (slab, retained)
+    (slab, reused)
 }
 
-/// Take `slab` back. Keep large slabs for repeat borrowers or if already retained.
+/// Keep large slabs if already pooled or the borrower primes repeatedly.
 pub(super) fn give(slab: Vec<f64>, keep_large: bool) {
     if slab.is_empty() || !(keep_large || slab.len() <= FIRST_KEPT) {
         return;
@@ -74,15 +71,6 @@ pub(super) fn spoil(slab: &mut [f64]) {
 }
 
 #[cfg(test)]
-pub(in crate::simulate_array::tape) fn enlarge_free_slabs() {
-    FREE.with(|f| {
-        for slab in f.borrow_mut().iter_mut() {
-            slab.resize(FIRST_KEPT + 1, 0.0);
-        }
-    });
-}
-
-#[cfg(test)]
 pub(in crate::simulate_array::tape) fn free_lens() -> Vec<usize> {
     FREE.with(|f| f.borrow().iter().map(Vec::len).collect())
 }
@@ -94,7 +82,51 @@ pub(in crate::simulate_array::tape) fn clear() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{FuncFrames, RETURNS};
     use super::*;
+    use crate::simulate_array::tape::{
+        batch_tests::many_lookups,
+        test_support::{compile, superop_cfg},
+    };
+    use std::{collections::HashSet, sync::Arc};
+
+    fn frames() -> FuncFrames {
+        let compiled = compile(many_lookups(16, true, false));
+        let prog = compiled
+            .build_tape_opts(&HashSet::new(), Some(superop_cfg()))
+            .0
+            .unwrap();
+        FuncFrames::new(&prog.funcs[0], true)
+    }
+
+    #[test]
+    fn nested_priming_returns_each_context_once() {
+        let template = Arc::clone(&frames().ctx.prog);
+        for depth in [4, 16, 32] {
+            RETURNS.set(0);
+            let mut child = None;
+            for _ in 0..depth {
+                let mut parent = Box::new(FuncFrames::new(&template, true));
+                parent.primed = true;
+                parent.ctx.exec.scratch.funcs.lent.push(child);
+                parent.give_back(false);
+                child = Some(parent);
+            }
+            assert_eq!(RETURNS.get(), depth);
+        }
+    }
+
+    #[test]
+    fn a_first_borrower_preserves_a_recurring_programs_large_slab() {
+        clear();
+        let mut ff = frames();
+        let len = FIRST_KEPT + 1;
+        give(vec![0.0; len], true);
+        (ff.ctx.exec.slab, ff.pooled) = take(8);
+        ff.give_back(false);
+        let (_, reused) = take(len);
+        assert!(reused);
+    }
 
     #[test]
     fn the_smallest_slab_that_fits_is_lent_and_too_small_ones_are_replaced() {
@@ -102,14 +134,14 @@ mod tests {
         give(vec![0.0; 8], false);
         give(vec![0.0; 32], false);
         give(vec![0.0; 16], false);
-        let a = take(10, false).0;
+        let (a, _) = take(10);
         assert_eq!(a.len(), 16);
         assert!(a[0].is_nan() && a[1] == 9.0e15);
         // None fits: the largest free one goes.
-        let b = take(40, false).0;
+        let (b, _) = take(40);
         assert_eq!(b.len(), 40);
         assert_eq!(free_lens(), [8]);
-        assert!(take(0, false).0.is_empty());
+        assert!(take(0).0.is_empty());
         assert_eq!(free_lens(), [8]);
         clear();
     }

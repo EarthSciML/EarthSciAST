@@ -51,6 +51,8 @@ pub(super) enum RefreshTarget {
     Chain(usize),
 }
 
+type RefreshIndex = (FxHashMap<SlotId, Vec<RefreshTarget>>, usize);
+
 /// What the pass records for a program ([`TapeProgram::kept_reach`]).
 #[derive(Clone, Debug)]
 pub(crate) struct KeptReach {
@@ -64,7 +66,7 @@ pub(crate) struct KeptReach {
     /// The parts that directly read each input.
     readers: Vec<Vec<u32>>,
     /// Tables that read a given slot, indexed when the first executor is built.
-    pub(super) refresh_by_slot: OnceLock<FxHashMap<SlotId, Vec<RefreshTarget>>>,
+    pub(super) refresh_by_slot: OnceLock<RefreshIndex>,
 }
 
 #[derive(Clone, Debug)]
@@ -197,7 +199,7 @@ impl KeptReach {
         self.readers.len().div_ceil(64)
     }
 
-    fn by_slot(&self) -> &FxHashMap<SlotId, Vec<RefreshTarget>> {
+    fn index(&self) -> &RefreshIndex {
         self.refresh_by_slot.get().expect("indexed by the executor")
     }
 
@@ -294,6 +296,8 @@ thread_local! {
 /// What the choice of a [`Replay`] works in.
 #[derive(Default)]
 struct Scratch {
+    #[cfg(test)]
+    preparations: usize,
     on: FxHashSet<u32>,
     work: Vec<u32>,
     slots: FxHashSet<SlotId>,
@@ -303,7 +307,7 @@ struct Scratch {
 /// The instructions selected for a partial replay and the tables they affect.
 #[derive(Default)]
 pub(super) struct Replay {
-    reserved: bool,
+    prepared: bool,
     pub(super) ranges: Vec<Range<usize>>,
     pub(super) refresh: Vec<RefreshTarget>,
 }
@@ -319,7 +323,7 @@ impl Replay {
     ) {
         reach.ranges_into(changed, scratch, &mut self.ranges);
         self.refresh.clear();
-        let by_slot = reach.by_slot();
+        let (by_slot, _) = reach.index();
         if by_slot.is_empty() {
             return;
         }
@@ -342,13 +346,13 @@ impl Replay {
     /// Make room for any choice, here and in `scratch`, so that choosing into
     /// them allocates nothing from now on.
     fn reserve(&mut self, reach: &KeptReach, scratch: &mut Scratch) {
-        if self.reserved {
-            return;
-        }
-        self.reserved = true;
         let parts = reach.parts.len();
-        let by_slot = reach.by_slot();
-        let targets = by_slot.values().map(Vec::len).sum();
+        let (by_slot, targets) = reach.index();
+        let targets = *targets;
+        #[cfg(test)]
+        {
+            scratch.preparations += 1;
+        }
         self.ranges.clear();
         self.ranges.reserve_exact(parts);
         self.refresh.clear();
@@ -394,7 +398,11 @@ impl ReachCache {
             None => {
                 let (mut inputs, mut replay) = if self.sets.len() >= CACHED_SETS {
                     let (inputs, mut replay) = self.sets.remove(0);
-                    replay.reserve(reach, &mut self.scratch);
+                    // Each entry needs room for every choice only on first reuse.
+                    if !replay.prepared {
+                        replay.reserve(reach, &mut self.scratch);
+                        replay.prepared = true;
+                    }
                     (inputs, replay)
                 } else {
                     Default::default()
@@ -415,22 +423,6 @@ mod tests {
     use crate::simulate_array::tape::test_support::{compile, superop_cfg};
     use serde_json::{Map, json};
     use std::collections::HashSet;
-
-    #[test]
-    fn reused_replay_reserves_only_once() {
-        let mut reach = KeptReach {
-            params: vec![],
-            parts: vec![],
-            readers: vec![],
-            refresh_by_slot: OnceLock::from(FxHashMap::default()),
-        };
-        let mut replay = Replay::default();
-        let mut scratch = Scratch::default();
-        replay.reserve(&reach, &mut scratch);
-        // A later eviction must not consult the refresh index again.
-        reach.refresh_by_slot.take();
-        replay.reserve(&reach, &mut scratch);
-    }
 
     #[test]
     fn broad_replay_merges_reached_parts_in_tape_order() {
@@ -464,6 +456,47 @@ mod tests {
         KeptReach::mark(&mut changed, 4);
         assert_eq!(reach.ranges(&changed), [20..21, 111..112]);
         assert_eq!(REPLAY_SORTS.with(std::cell::Cell::get), before + 1);
+    }
+
+    #[test]
+    fn sparse_evictions_prepare_each_buffer_at_most_once() {
+        let compiled = compile(super::super::batch_tests::many_lookups(16, true, false));
+        let prog = compiled
+            .build_tape_opts(&HashSet::new(), Some(superop_cfg()))
+            .0
+            .unwrap();
+        for n in [128u32, 4096] {
+            let index = (0..n)
+                .map(|s| {
+                    (
+                        s,
+                        vec![RefreshTarget::Index {
+                            group: s as usize,
+                            input: 0,
+                        }],
+                    )
+                })
+                .collect();
+            let reach = KeptReach {
+                params: (0..9).collect(),
+                parts: (0..n)
+                    .map(|_| Part {
+                        instrs: 0..1,
+                        consumers: vec![],
+                        with: vec![],
+                    })
+                    .collect(),
+                readers: (0..9).map(|i| vec![i]).collect(),
+                refresh_by_slot: OnceLock::from((index, n as usize)),
+            };
+            let mut cache = ReachCache::default();
+            for i in 0..100 {
+                let replay = cache.replay(&prog, &reach, &[1 << (i % 9)]);
+                assert_eq!(replay.ranges.len(), 1);
+                assert_eq!(replay.ranges[0], 0..1);
+            }
+            assert_eq!(cache.scratch.preparations, CACHED_SETS);
+        }
     }
 
     #[test]

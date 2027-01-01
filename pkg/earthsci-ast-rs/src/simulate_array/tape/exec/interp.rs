@@ -1495,7 +1495,7 @@ pub(super) unsafe fn run_frames(
         ctx,
         frame_len,
         lent,
-        retained,
+        pooled,
         #[cfg(test)]
         measured_slab,
         cap,
@@ -1558,9 +1558,10 @@ pub(super) unsafe fn run_frames(
     // The slab of `n` frames: a run's first, or more than the last run had.
     if exec.slab.len() < n * l {
         if exec.slab.is_empty() && *lent {
-            (exec.slab, *retained) = super::lent::take(n * l, exec.scratch.funcs.recurs);
+            (exec.slab, *pooled) = super::lent::take(n * l);
         } else {
             let old = exec.slab.len();
+            *pooled = false;
             exec.slab.resize(n * l, 0.0);
             super::lent::spoil(&mut exec.slab[old..]);
         }

@@ -396,7 +396,8 @@ pub(super) struct FuncFrames {
     pub(super) ctx: Box<TapeCtx>,
     /// The slab is lent for a run ([`lent`]), not the context's own.
     pub(super) lent: bool,
-    retained: bool,
+    /// The current slab came from the pool and has not grown.
+    pooled: bool,
     /// The slab length of one frame.
     pub(super) frame_len: usize,
     #[cfg(test)]
@@ -489,6 +490,11 @@ pub(super) struct FrameArgs {
 // execution before it reads them and meaningless between executions.
 unsafe impl Send for FrameArgs {}
 
+#[cfg(test)]
+thread_local! {
+    static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FuncFrames {
     /// A context without a slab: each run gives it one before it reads or
     /// writes any value, a new one of its own or, if `lent`, one of the
@@ -502,7 +508,7 @@ impl FuncFrames {
         FuncFrames {
             ctx,
             lent,
-            retained: false,
+            pooled: false,
             frame_len: prog.slab.total_elems,
             #[cfg(test)]
             measured_slab: frame_measurement().map(|counts| MeasuredSlab { counts, elems: 0 }),
@@ -522,8 +528,10 @@ impl FuncFrames {
     /// contexts of its body's calls. Nothing in it is kept: the next run
     /// primes the context again, as it would a new one.
     fn give_back(&mut self, recurs: bool) {
+        #[cfg(test)]
+        RETURNS.set(RETURNS.get() + 1);
         let exec = &mut self.ctx.exec;
-        lent::give(std::mem::take(&mut exec.slab), recurs || self.retained);
+        lent::give(std::mem::take(&mut exec.slab), recurs || self.pooled);
         exec.invalid_forcing.fill(false);
         self.primed = false;
         self.cap = 1;
@@ -532,7 +540,10 @@ impl FuncFrames {
             slab.resize(0);
         }
         for ff in exec.scratch.funcs.lent.iter_mut().flatten() {
-            ff.give_back(recurs);
+            // Nested priming calls already returned their own subtrees.
+            if ff.primed {
+                ff.give_back(recurs);
+            }
         }
     }
 
@@ -716,7 +727,8 @@ impl TapeExec {
                         }
                     }
                 }
-                by_slot
+                let targets = by_slot.values().map(Vec::len).sum();
+                (by_slot, targets)
             });
         }
         TapeExec {

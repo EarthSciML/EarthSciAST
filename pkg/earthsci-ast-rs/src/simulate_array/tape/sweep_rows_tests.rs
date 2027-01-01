@@ -849,32 +849,6 @@ fn priming_again_borrows_the_same_slabs() {
     lent::clear();
 }
 
-#[test]
-fn fresh_program_preserves_warm_slab_allocations() {
-    use super::exec::lent;
-    let build = || {
-        let (doc, _) = nested_wrapper_priming_doc(16);
-        let compiled = compile(doc);
-        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
-        let scratch = scratch_with(&compiled, prog);
-        (compiled, scratch)
-    };
-    let (warm, mut ws) = build();
-    let (fresh, mut other) = build();
-    lent::clear();
-    for p in [3.0, 4.0] {
-        assert_eq!(fast_dy(&warm, &mut ws, &[1.0], 0.0, &[p]), [p + 16.0]);
-    }
-    // Exercise the large-slab policy without compiling a million-cell model.
-    lent::enlarge_free_slabs();
-    let large = lent::free_lens();
-    assert!(!large.is_empty());
-    assert_eq!(fast_dy(&fresh, &mut other, &[1.0], 0.0, &[3.0]), [19.0]);
-    assert_eq!(fast_dy(&warm, &mut ws, &[1.0], 0.0, &[5.0]), [21.0]);
-    assert_eq!(lent::free_lens(), large);
-    lent::clear();
-}
-
 /// Batched calls reading a constant table at run-time indices, serial and
 /// split over 4 workers: bit for bit the copying build's `dy`, with no
 /// table element copied into any frame.
