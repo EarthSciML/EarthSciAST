@@ -401,7 +401,7 @@ pub const PASSES: [PassInfo; 26] = [
         may_change: PassEffect::Nothing,
         summary: "inside a fused group over short rows, a select whose condition the build \
                   knows along a row is replaced there by the operand it takes, and what \
-                  nothing reads any more is left out (needs `fuse`)",
+                  nothing reads any more is left out (without `fuse` it finds nothing)",
     },
     PassInfo {
         name: "unread_rows",
@@ -412,7 +412,7 @@ pub const PASSES: [PassInfo; 26] = [
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "arithmetic and table sums are left out for the rows of a value that no \
-                  instruction, output or fault can depend on (needs `fuse`)",
+                  instruction, output or fault can depend on (without `fuse` it finds nothing)",
     },
     PassInfo {
         name: "call_batching",

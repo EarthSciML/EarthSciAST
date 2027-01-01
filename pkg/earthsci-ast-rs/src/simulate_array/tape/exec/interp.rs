@@ -5,7 +5,6 @@
 //! why the boundary sits here: the kernels it drives know pointers and
 //! strides and nothing about the program.
 
-use super::super::layout::logical_view;
 use super::fused::{dispatch_bin_kernel, dispatch_un_kernel, exec_fused};
 #[cfg(not(target_arch = "wasm32"))]
 use super::kernels::scan_leading_cols;
@@ -408,8 +407,13 @@ pub(super) fn run_range(
                     .map(|o| subscript_of(resolve_scalar(o, env, slab)))
                     .collect();
                 let cur = sweep.as_ref().map_or(&[][..], |(_, c)| &c[..]);
-                let (shape, strides) = logical_view(sv.shape, prog.col_major);
-                let v = match sp.resolve(&raw, &shape, &prog.tables.sweeps, cur) {
+                let (shape, strides) = if prog.col_major {
+                    let (shape, strides) = &env.prep.reversed_reads[*spec as usize];
+                    (&shape[..], &strides[..])
+                } else {
+                    (sv.shape, sv.strides)
+                };
+                let v = match sp.resolve(&raw, shape, &prog.tables.sweeps, cur) {
                     ScalarReadAt::Elem(ix) => {
                         let off: i64 = ix
                             .iter()

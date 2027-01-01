@@ -2228,22 +2228,15 @@ fn ab_pre_reduction_absorbed_only_for_own_column_reads() {
     );
 }
 
-/// The unstructured-mesh gather `sum_k kappa * (u[nbr[i, k]] - u[i])` over a
-/// constant neighbour table, with more cells than one executor chunk: the
-/// folded gather reads positions resolved when the CONST section runs, and
-/// the reduction over the four neighbour positions walks its accumulator
-/// chunk by chunk.
-#[test]
-fn ab_index_gather_reduction_interleaved() {
-    let n = 1500usize;
+fn mesh_gather_doc(n: usize, neighbors: usize) -> serde_json::Value {
     let nbr: Vec<Vec<f64>> = (0..n)
         .map(|i| {
-            (0..4)
+            (0..neighbors)
                 .map(|k| ((i * 7 + k * 389 + 1) % n + 1) as f64)
                 .collect()
         })
         .collect();
-    let doc = json!({
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "tape_mesh_gather"},
         "models": {"M": {
@@ -2260,7 +2253,7 @@ fn ab_index_gather_reduction_interleaved() {
                                 {"op": "index", "args": ["u", "i"]}], "wrt": "t"},
                             "ranges": {"i": [1, n]}},
                     "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-                            "ranges": {"i": [1, n], "k": [1, 4]},
+                            "ranges": {"i": [1, n], "k": [1, neighbors]},
                             "expr": {"op": "*", "args": ["kappa", {"op": "-", "args": [
                                 {"op": "index", "args": ["u",
                                     {"op": "index", "args": ["nbr", "i", "k"]}]},
@@ -2268,7 +2261,30 @@ fn ab_index_gather_reduction_interleaved() {
                 }
             ]
         }}
-    });
+    })
+}
+
+#[test]
+fn ab_index_gather_short_runs_stay_chunked() {
+    // The constant neighbour table primes a folded index over 20 runs of 64.
+    super::exec::take_short_groups();
+    let prog = ab_check(mesh_gather_doc(64, 20), -2.0, 2.0);
+    assert!(
+        prog.fused
+            .iter()
+            .any(|f| f.schedule.n_runs == 20 && f.inputs.iter().any(|i| i.index.is_some()))
+    );
+    assert_eq!(super::exec::take_short_groups(), 0);
+}
+
+/// The unstructured-mesh gather `sum_k kappa * (u[nbr[i, k]] - u[i])` over a
+/// constant neighbour table, with more cells than one executor chunk: the
+/// folded gather reads positions resolved when the CONST section runs, and
+/// the reduction over the four neighbour positions walks its accumulator
+/// chunk by chunk.
+#[test]
+fn ab_index_gather_reduction_interleaved() {
+    let doc = mesh_gather_doc(1500, 4);
     let mut ghost_doc = doc.clone();
     ghost_doc["models"]["M"]["equations"][0]["rhs"]["value"][0][0] = json!(0);
     let prog = ab_check(doc, -2.0, 2.0);
@@ -2937,6 +2953,10 @@ fn ab_small_boxes_run_in_their_own_executor() {
     }
     // A large box runs the same way where its runs are short: one row each.
     assert!(run(70, 80, json!("i")) > 0, "[70, 80] in runs of 80");
+    assert!(run(1024, 8, json!("i")) > 0);
+    assert_eq!(run(1025, 8, json!("i")), 0);
+    assert!(run(10, 127, json!("i")) > 0);
+    assert_eq!(run(10, 128, json!("i")), 0);
     assert_eq!(run(200, 210, json!("i")), 0, "[200, 210] has no short run");
 }
 
