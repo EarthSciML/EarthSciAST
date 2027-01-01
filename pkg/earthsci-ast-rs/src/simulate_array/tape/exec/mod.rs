@@ -85,6 +85,7 @@ mod regfile;
 mod resolve;
 mod rows;
 mod short;
+mod stream;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
 pub(crate) use short::ShortCode;
@@ -245,6 +246,8 @@ pub(crate) struct TapeExec {
     /// The decoded form of the scalar instructions (see
     /// [`interp::ScalarCode`]), for the slot layout of generation `layout`.
     scalar: interp::ScalarCode,
+    /// The straight-line instructions as one stream (see [`stream`]).
+    stream: stream::Stream,
     /// The row forms of the program's recurrence sweeps (see `rows`), for
     /// the same layout generation.
     rows: rows::RowCodes,
@@ -639,6 +642,7 @@ impl TapeExec {
             parked,
             pending: Vec::with_capacity(16),
             scalar: interp::ScalarCode::default(),
+            stream: stream::Stream::default(),
             rows: rows::RowCodes::default(),
             layout: 0,
             primed_param_epoch: 0,

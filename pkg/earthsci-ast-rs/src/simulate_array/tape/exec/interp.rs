@@ -57,6 +57,7 @@ pub(super) fn run_range(
         parked,
         pending,
         scalar,
+        stream,
         rows,
         layout,
         scratch,
@@ -90,6 +91,18 @@ pub(super) fn run_range(
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
     scalar.ensure(prog, slot_off, *layout);
+    // The stream holds binary64 instructions run whole on this thread.
+    let streams = !exports_active
+        && call_split == 1
+        && !prog.is_function
+        && prog.precision.is_empty()
+        && !crate::precision::is_f32()
+        && super::short::enabled();
+    let lay = super::stream::Layout {
+        slot_off,
+        mirror: env.mirror,
+        dy_home,
+    };
     let mut pc = range.start;
     // The next segmented-reduction chain that may split (see `chain`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +275,17 @@ pub(super) fn run_range(
                     continue;
                 }
             }
+        }
+        if streams
+            && let Some(span) = stream.span(prog, &lay, *layout, pc)
+            && span.end <= limit
+        {
+            // SAFETY: decoded against this call's layout and mirror, every
+            // instruction before it has run, and the instruction loop runs
+            // on the calling thread alone.
+            unsafe { stream.run(span, env, slab, dy) };
+            pc = span.end;
+            continue;
         }
         // A recurrence sweep runs row by row where its body allows (see
         // `rows`), decoded under the call's precision as the scalar code is.
@@ -1982,12 +2006,9 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                     &prog.tables.plans[*plan as usize].src_shape[..],
                     "gather source shape mismatch"
                 );
-                let dst = slab.at(slab.off(*out));
-                for (k, &p) in at.iter().enumerate() {
-                    // SAFETY: the plan's positions lie in its source box,
-                    // stored row-major, and `out` holds its output box.
-                    unsafe { *dst.add(k) = *sv.ptr.add(p as usize) };
-                }
+                // SAFETY: the plan's positions lie in its source box, stored
+                // row-major, and `out` holds its output box.
+                unsafe { at.read(sv.ptr, slab.at(slab.off(*out))) };
                 return;
             }
             let full = env.prep.plan_full[*plan as usize];
@@ -2301,6 +2322,13 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let tbl = &prog.tables.gather_tables[*table as usize];
             debug_assert_eq!(sv.shape, &tbl.src_shape[..], "TableGather source box");
             let dst = slab.slot(*out);
+            if let Some(at) = &env.prep.table_positions[*table as usize] {
+                // SAFETY: the table's positions lie in its source box, which
+                // `resolve_src` gives in its own row-major layout, and `out`
+                // holds one element per position.
+                unsafe { at.read(sv.ptr, dst) };
+                return;
+            }
             unsafe { table_gather(dst, &sv, &tbl.pos, tbl.run as usize) };
         }
         Instr::SegReduce {
@@ -2354,6 +2382,12 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             }
             let desc = &prog.tables.slots[w.slot as usize];
             let off = slab.off(w.slot);
+            if let Some(at) = &env.prep.dy_scatter[*write as usize] {
+                // SAFETY: the slot is contiguous row-major, the order the
+                // positions have, and they lie in `dy`.
+                unsafe { at.write(slab.at(off), dy) };
+                return;
+            }
             if let Some(pos) = &w.scatter {
                 // The slot is contiguous row-major, the order `pos` lists.
                 debug_assert_eq!(pos.len(), desc.elems());
