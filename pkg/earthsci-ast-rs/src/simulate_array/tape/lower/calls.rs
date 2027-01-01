@@ -344,10 +344,8 @@ pub(super) fn lay_out_and_fuse(
     match layout {
         Layout::Chosen(true) => {
             let sums = passes.on(Pass::SumLayout);
-            let min_row = sums.then(|| passes.state_layout_min_row() as usize);
             let sweeps = passes.on(Pass::SweepLayout);
-            let with_sums =
-                super::super::layout::align_state_layout(prog, min_row, sweeps, payloads);
+            let with_sums = super::super::layout::align_state_layout(prog, sums, sweeps, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
             if sums {
                 counts.note(Pass::SumLayout, usize::from(with_sums));

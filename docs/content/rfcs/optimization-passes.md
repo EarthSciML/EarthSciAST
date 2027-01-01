@@ -112,17 +112,12 @@ cache key; it parses and prints the text form `name=on,name=off`, which is also
 what the `esm` command line takes (`--passes`). Julia accepts a dictionary, a
 named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
-nothing. Rust also accepts two numeric settings in the text form:
+nothing. Rust also accepts one numeric setting in the text form,
+`read_axes.min_saved=<elements>`: the fewest elements a value the pass moves
+must save.
 
-- `read_axes.min_saved=<elements>` sets the fewest elements a value the
-  pass moves must save.
-- `state_layout.min_row=<elements>` sets the minimum row length for axis
-  reversal on the tape. Among sums over several axes or over a list of terms
-  evaluated on each call, the sum with the most terms determines the row
-  length (the number of lanes in a lane program). If all such sums run
-  outside calls, the minimum does not apply. With `sum_layout=off`, any such
-  sum anywhere in the program prevents reversal.
-
+With `sum_layout=off`, a sum over several axes or over a list of terms
+anywhere in the program prevents axis reversal on the tape.
 With `sweep_layout=off`, a recurrence anywhere in the program prevents reversal
 too. Reversal changes where a recurrence stores its cells, not their order.
 
