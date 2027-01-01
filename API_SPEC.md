@@ -1752,16 +1752,20 @@ when every entry of it is, else binary64.
   is the array `esm_problem` binds for a provider (the delivered dimensions, a
   fresh copy); the slot method checks the shape and returns that array's
   linear view.
-- **The records a sample holds.** `provider_sample_times(p, t)` (Julia) and
+- **The records a sample holds.** `provider_sample_times(p, t)` (Julia),
   `DataProvider::sample_times(&self, t) -> Result<Vec<f64>, ProviderError>`
-  (Rust) return the anchors of the source records that the sample at `t`
-  holds (Julia `provider_sample(p, t)`; Rust `refresh(t)`), in the order of
+  (Rust) and `sample_times(when)` on a provider from `providers_from_document`
+  (Python) return the anchors of the source records that the sample at `t`
+  holds (Julia `provider_sample(p, t)`; Rust `refresh(t)`; Python
+  `refresh(when)`), in the order of
   its record axis: one anchor, the record at or before `t`, when the
   parameter receives one record per sample, and two, that record and its
   successor, when it receives two (esm-spec §8.5.1). `t` and the anchors are
   on the provider's own clock, in the seconds its refresh times use
   (`provider_refresh_times` / `refresh_times()`); for a provider from
-  `providers_from_document` that is model seconds from the time origin. The
+  `providers_from_document` that is model seconds from the time origin. In
+  Python, whose refresh times are absolute UTC datetimes, `when` and the
+  anchors are too (a naive `when` is read as UTC). The
   anchor is found as the sample finds it (on the calendar for a `P1M`
   cadence), so it may lie outside the run window, where the refresh times do
   not reach: the record in effect at a window start that is not an anchor is
@@ -1769,11 +1773,13 @@ when every entry of it is, else binary64.
   interval holds the record after its end. Where a two-record sample has no
   successor (it is at or past the source's `end`), the sample holds its
   record twice and the anchor is listed twice. A `t` before the source's first
-  record is refused (Julia `ArgumentError`, Rust `ProviderError`). A const
+  record is refused (Julia `ArgumentError`, Rust `ProviderError`, Python
+  `ValueError`). A const
   provider holds no timed record and answers an empty list. A provider type
   that does not implement it answers an empty list when it is const and
   refuses otherwise (Julia `RefreshError` `PROVIDER_METHOD_MISSING`; Rust
-  `ProviderError`); a wrapper that forwards the provider protocol forwards
+  `ProviderError`; Python has no default, so only the provider type above
+  has the method); a wrapper that forwards the provider protocol forwards
   this too.
 - **Construction.** `forcing_set(x, bufs)` / `ForcingSet::new` checks the slot
   count and each buffer's length (`RhsError::Shape { what: "forcing", .. }`;
