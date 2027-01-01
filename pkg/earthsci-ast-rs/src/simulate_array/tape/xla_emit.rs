@@ -1305,6 +1305,7 @@ fn constant_slots_in(prog: &TapeProgram, args_const: bool) -> Vec<bool> {
                 | Instr::Reshape { src: s, .. } => src(s),
                 Instr::Count { axis, x, .. } => src(axis) && op(x),
                 Instr::IndexGather { src: s, idx, .. } => src(s) && op(idx),
+                Instr::TableSum { x, src: s, idx, .. } => src(x) && src(s) && op(idx),
                 Instr::DataGather { src: s, spec, .. } => {
                     src(s) && prog.tables.data_gathers[*spec as usize].subs.iter().all(op)
                 }
@@ -3254,6 +3255,11 @@ impl<'a> Emitter<'a> {
                     });
                 }
                 self.define(*out, v);
+            }
+            Instr::TableSum { .. } => {
+                return Err(self.err(
+                    "Instr::TableSum reached the emitter; its pass is not one of this backend's",
+                ));
             }
             Instr::Fused { .. } => {
                 return Err(self.err(

@@ -846,6 +846,10 @@ impl Counter<'_, '_> {
                 ops.push(idx);
                 srcs.push(src);
             }
+            Instr::TableSum { x, src, idx, .. } => {
+                ops.push(idx);
+                srcs.extend([x, src]);
+            }
             Instr::DataGather { src, spec, .. } => {
                 ops.extend(&prog.tables.data_gathers[*spec as usize].subs);
                 srcs.push(src);

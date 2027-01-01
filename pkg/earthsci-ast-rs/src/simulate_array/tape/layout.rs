@@ -259,7 +259,8 @@ fn each_reversible(prog: &TapeProgram) -> bool {
         },
         Instr::Sweep { .. } => false,
         // The pass runs ahead of fusion and rerolling.
-        Instr::Fused { .. } | Instr::Lanes { .. } => false,
+        // Made after this pass.
+        Instr::TableSum { .. } | Instr::Fused { .. } | Instr::Lanes { .. } => false,
     })
 }
 
@@ -283,6 +284,8 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
                 assemblies: _,
                 const_data,
                 index_gathers,
+                // The pass runs after this one.
+                table_sums: _,
                 gather_tables,
                 seg_tables: _,
                 faults: _,
@@ -379,7 +382,10 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             | Instr::Export { .. } => {}
             // Sources, operands and a slot.
             Instr::Call { .. } => {}
-            Instr::Sweep { .. } | Instr::Fused { .. } | Instr::Lanes { .. } => {
+            Instr::Sweep { .. }
+            | Instr::TableSum { .. }
+            | Instr::Fused { .. }
+            | Instr::Lanes { .. } => {
                 unreachable!("`reversible` declines a program holding one")
             }
         }

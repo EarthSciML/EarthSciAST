@@ -123,6 +123,9 @@ mod slab;
 mod sweep_rows_tests;
 #[cfg(test)]
 mod table_read_rows_tests;
+mod table_sum;
+#[cfg(test)]
+mod table_sum_tests;
 mod taken_branch;
 #[cfg(test)]
 mod taken_branch_tests;

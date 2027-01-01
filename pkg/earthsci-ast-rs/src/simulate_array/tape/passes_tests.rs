@@ -85,6 +85,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "a sum over a table's reads",
+            super::table_sum_tests::doc(8, ["l", "e"], false),
+            -1.0,
+            6.0,
+        ),
+        (
             "known zeros",
             super::known_at_build_tests::fixture("sparse_zero_inside"),
             0.25,

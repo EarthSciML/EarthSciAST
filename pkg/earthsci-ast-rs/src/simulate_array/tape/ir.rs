@@ -483,6 +483,18 @@ pub(crate) enum Instr {
         spec: u32,
         out: SlotId,
     },
+    /// `out[e, lane] = init + Σ_f x[..] * src[.., pos[lane], ..]`, the terms
+    /// added in the order of the axes `table_sums[spec]` folds: the sum of a
+    /// broadcast of `x` times an [`Instr::IndexGather`] of `src` whose
+    /// subscript `idx` has one value per position of the innermost axis
+    /// ([`super::table_sum`]).
+    TableSum {
+        x: SrcRef,
+        src: SrcRef,
+        idx: Operand,
+        spec: u32,
+        out: SlotId,
+    },
     /// `out[k] = src[pos[k]]`, with `pos = gather_tables[table].pos` the
     /// ROW-MAJOR flat position of each element's source cell, resolved at
     /// build time; a [`GATHER_GHOST`] position reads `+0.0` (the zero ghost of
@@ -651,6 +663,7 @@ impl Instr {
             | Instr::Reduce { out, .. }
             | Instr::Scan { out, .. }
             | Instr::IndexGather { out, .. }
+            | Instr::TableSum { out, .. }
             | Instr::TableGather { out, .. }
             | Instr::DataGather { out, .. }
             | Instr::SegReduce { out, .. }
@@ -744,6 +757,14 @@ impl Instr {
             Instr::IndexGather { src, idx, .. } => {
                 if let SrcRef::Slot(s) = src {
                     op(&Operand::Slot(*s));
+                }
+                op(idx);
+            }
+            Instr::TableSum { x, src, idx, .. } => {
+                for r in [x, src] {
+                    if let SrcRef::Slot(s) = r {
+                        op(&Operand::Slot(*s));
+                    }
                 }
                 op(idx);
             }
@@ -876,7 +897,7 @@ impl Instr {
                 op(a);
                 op(b);
             }
-            Instr::IndexGather { idx, .. } => op(idx),
+            Instr::IndexGather { idx, .. } | Instr::TableSum { idx, .. } => op(idx),
             Instr::Call { call, .. } => {
                 for sc in &t.calls[*call as usize].scalars {
                     op(sc);
@@ -993,6 +1014,11 @@ impl Instr {
             | Instr::TableGather { src: s, .. }
             | Instr::Reshape { src: s, .. } => src(s, f),
             Instr::IndexGather { src: s, idx, .. } => {
+                src(s, f);
+                op(idx, f);
+            }
+            Instr::TableSum { x, src: s, idx, .. } => {
+                src(x, f);
                 src(s, f);
                 op(idx, f);
             }
@@ -1146,6 +1172,11 @@ impl Instr {
                 src(s, f);
                 op(idx, f);
             }
+            Instr::TableSum { x, src: s, idx, .. } => {
+                src(x, f);
+                src(s, f);
+                op(idx, f);
+            }
             Instr::SegReduce { src: s, mask, .. } => {
                 f(ReadRef::Raw(*s));
                 if let Some(m) = mask {
@@ -1288,6 +1319,7 @@ impl Instr {
             Instr::Reduce { .. } => "Reduce",
             Instr::Scan { .. } => "Scan",
             Instr::IndexGather { .. } => "IndexGather",
+            Instr::TableSum { .. } => "TableSum",
             Instr::TableGather { .. } => "TableGather",
             Instr::DataGather { .. } => "DataGather",
             Instr::SegReduce { .. } => "SegReduce",
@@ -1324,6 +1356,7 @@ impl Instr {
             | Instr::Reduce { .. }
             | Instr::Scan { .. }
             | Instr::IndexGather { .. }
+            | Instr::TableSum { .. }
             | Instr::TableGather { .. }
             | Instr::DataGather { faults: false, .. }
             | Instr::SegReduce { .. }
@@ -1371,6 +1404,7 @@ impl Instr {
             | Instr::Reduce { .. }
             | Instr::Scan { .. }
             | Instr::IndexGather { .. }
+            | Instr::TableSum { .. }
             | Instr::TableGather { .. }
             | Instr::DataGather { .. }
             | Instr::SegReduce { .. }
@@ -1418,6 +1452,7 @@ impl Instr {
             | Instr::Reduce { .. }
             | Instr::Scan { .. }
             | Instr::IndexGather { .. }
+            | Instr::TableSum { .. }
             | Instr::TableGather { .. }
             | Instr::DataGather { .. }
             | Instr::SegReduce { .. }
@@ -1453,6 +1488,7 @@ impl Instr {
             | Instr::Reduce { .. }
             | Instr::Scan { .. }
             | Instr::IndexGather { .. }
+            | Instr::TableSum { .. }
             | Instr::TableGather { .. }
             | Instr::DataGather { faults: false, .. }
             | Instr::SegReduce { .. }
@@ -3379,6 +3415,37 @@ impl IndexGatherSpec {
             .position(|a| *a == GatherAxis::Data)
             .expect("an IndexGather has one data axis")
     }
+
+    /// The source offset of an output position without its data axis's part, as
+    /// the offset of the first one and a step per output axis, given the
+    /// source's strides. The output box has at most `N` axes.
+    pub(crate) fn source_steps<const N: usize>(&self, strides: &[i64]) -> (i64, [i64; N]) {
+        let (mut base, mut steps) = (0i64, [0i64; N]);
+        for (ax, stride) in self.axes.iter().zip(strides) {
+            match *ax {
+                GatherAxis::Data => {}
+                GatherAxis::Fixed(i) => base += stride * i as i64,
+                GatherAxis::Affine { axis, off } => {
+                    base += stride * off;
+                    steps[axis as usize] += stride;
+                }
+            }
+        }
+        (base, steps)
+    }
+}
+
+/// The constant part of one [`Instr::TableSum`].
+#[derive(Clone, Debug)]
+pub(crate) struct TableSumSpec {
+    /// The broadcast of the first factor over the box (`plans`).
+    pub plan: u32,
+    /// The table's reads over the box (`index_gathers`).
+    pub gather: u32,
+    /// The box's axes the sum folds, in visiting order.
+    pub axes: SmallVec<[u8; 4]>,
+    /// The value a sum starts from.
+    pub init: f64,
 }
 
 #[cfg(test)]
@@ -3891,6 +3958,8 @@ pub(crate) struct ProgramTables {
     /// Data-subscript gathers' constant parts (`Instr::IndexGather` indexes
     /// here).
     pub index_gathers: Vec<IndexGatherSpec>,
+    /// Sums over a table's reads (`Instr::TableSum` indexes them).
+    pub table_sums: Vec<TableSumSpec>,
     /// Build-time gather positions (`Instr::TableGather` indexes here).
     pub gather_tables: Vec<GatherTable>,
     /// Compressed-row offsets (`Instr::SegReduce` indexes here).
@@ -3931,7 +4000,7 @@ pub(crate) struct CallSpec {
 
 /// How long each of a [`ProgramTables`]'s tables was ([`ProgramTables::mark`]).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TablesMark([usize; 15]);
+pub(crate) struct TablesMark([usize; 16]);
 
 impl ProgramTables {
     /// The tables' lengths now.
@@ -3943,6 +4012,7 @@ impl ProgramTables {
             assemblies,
             const_data,
             index_gathers,
+            table_sums,
             gather_tables,
             seg_tables,
             faults,
@@ -3962,6 +4032,7 @@ impl ProgramTables {
             assemblies.len(),
             const_data.len(),
             index_gathers.len(),
+            table_sums.len(),
             gather_tables.len(),
             seg_tables.len(),
             faults.len(),
@@ -3983,6 +4054,7 @@ impl ProgramTables {
             assemblies,
             const_data,
             index_gathers,
+            table_sums,
             gather_tables,
             seg_tables,
             faults,
@@ -4001,6 +4073,7 @@ impl ProgramTables {
             n_assemblies,
             n_const_data,
             n_index_gathers,
+            n_table_sums,
             n_gather_tables,
             n_seg_tables,
             n_faults,
@@ -4017,6 +4090,7 @@ impl ProgramTables {
         assemblies.truncate(n_assemblies);
         const_data.truncate(n_const_data);
         index_gathers.truncate(n_index_gathers);
+        table_sums.truncate(n_table_sums);
         gather_tables.truncate(n_gather_tables);
         seg_tables.truncate(n_seg_tables);
         faults.truncate(n_faults);

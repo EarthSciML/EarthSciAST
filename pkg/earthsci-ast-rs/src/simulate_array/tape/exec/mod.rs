@@ -86,6 +86,7 @@ mod resolve;
 mod rows;
 mod short;
 mod stream;
+mod table_sum;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
 pub(crate) use short::ShortCode;

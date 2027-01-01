@@ -440,35 +440,49 @@ fn run_program(
                 assert_eq!(sv.shape(), &spec.src_shape[..], "IndexGather source box");
                 let iv = resolve(prog, &slots, state_arrays, params, t, idx);
                 let iv = to_shape(&iv, &spec.shape);
-                let mut o = ArrayD::<f64>::zeros(IxDyn(&spec.shape[..]));
-                let mut at: Vec<usize> = vec![0; spec.axes.len()];
-                for (pos, y) in o.indexed_iter_mut() {
-                    let pos = ndarray::Dimension::slice(&pos).to_vec();
-                    let pos = &pos[..];
-                    let mut ghost = false;
-                    for (d, ax) in spec.axes.iter().enumerate() {
-                        at[d] = match *ax {
-                            GatherAxis::Fixed(i) => i,
-                            GatherAxis::Affine { axis, off } => {
-                                (pos[axis as usize] as i64 + off) as usize
-                            }
-                            GatherAxis::Data => match data_subscript(iv[IxDyn(pos)], sv.shape()[d])
-                            {
-                                Some(p) => p,
-                                None => {
-                                    ghost = true;
-                                    0
-                                }
-                            },
-                        };
-                    }
-                    *y = if ghost { 0.0 } else { sv[IxDyn(&at)] };
-                }
+                let o = index_gather(spec, sv.view(), iv.view());
                 slots[*out as usize] = Some(if prog.tables.slots[*out as usize].scalar {
                     RefVal::Scalar(o[IxDyn(&[])])
                 } else {
                     RefVal::Arr(o)
                 });
+            }
+            Instr::TableSum {
+                x,
+                src,
+                idx,
+                spec,
+                out,
+            } => {
+                let sum = &prog.tables.table_sums[*spec as usize];
+                let gather = &prog.tables.index_gathers[sum.gather as usize];
+                let xv = resolve_src(prog, &slots, state_arrays, x);
+                let xv = exec_gather(&prog.tables.plans[sum.plan as usize], xv.view());
+                let sv = resolve_src(prog, &slots, state_arrays, src);
+                let iv = resolve(prog, &slots, state_arrays, params, t, idx);
+                let iv = to_shape(&iv, &gather.shape);
+                let read = index_gather(gather, sv.view(), iv.view());
+                let kept: Vec<usize> = (0..gather.shape.len())
+                    .filter(|a| !sum.axes.contains(&(*a as u8)))
+                    .collect();
+                // The folded axes in their visiting order.
+                let folded: Vec<usize> = sum.axes.iter().map(|&a| a as usize).collect();
+                let extents: Vec<usize> = folded.iter().map(|&a| gather.shape[a]).collect();
+                let desc = &prog.tables.slots[*out as usize];
+                let mut acc = ArrayD::<f64>::from_elem(IxDyn(&desc.shape[..]), sum.init);
+                let mut at = vec![0; gather.shape.len()];
+                for (cell, y) in acc.indexed_iter_mut() {
+                    for (&a, &p) in kept.iter().zip(ndarray::Dimension::slice(&cell)) {
+                        at[a] = p;
+                    }
+                    for term in ndarray::indices(&extents[..]) {
+                        for (&a, &p) in folded.iter().zip(ndarray::Dimension::slice(&term)) {
+                            at[a] = p;
+                        }
+                        *y += xv[IxDyn(&at)] * read[IxDyn(&at)];
+                    }
+                }
+                slots[*out as usize] = Some(RefVal::Arr(acc));
             }
             Instr::TableGather { src, table, out } => {
                 let sv = resolve_src(prog, &slots, state_arrays, src);
@@ -1151,3 +1165,33 @@ fn exec_gather(plan: &GatherPlan, src: ArrayViewD<'_, f64>) -> ArrayD<f64> {
 // `eval_micro_op` is the shared single definition of micro-op scalar
 // semantics, used by this reference executor and the production fast
 // executor alike.
+
+/// The reads of an [`Instr::IndexGather`] over its box.
+fn index_gather(
+    spec: &IndexGatherSpec,
+    sv: ndarray::ArrayViewD<f64>,
+    iv: ndarray::ArrayViewD<f64>,
+) -> ArrayD<f64> {
+    let mut o = ArrayD::<f64>::zeros(IxDyn(&spec.shape[..]));
+    let mut at: Vec<usize> = vec![0; spec.axes.len()];
+    for (pos, y) in o.indexed_iter_mut() {
+        let pos = ndarray::Dimension::slice(&pos).to_vec();
+        let pos = &pos[..];
+        let mut ghost = false;
+        for (d, ax) in spec.axes.iter().enumerate() {
+            at[d] = match *ax {
+                GatherAxis::Fixed(i) => i,
+                GatherAxis::Affine { axis, off } => (pos[axis as usize] as i64 + off) as usize,
+                GatherAxis::Data => match data_subscript(iv[IxDyn(pos)], sv.shape()[d]) {
+                    Some(p) => p,
+                    None => {
+                        ghost = true;
+                        0
+                    }
+                },
+            };
+        }
+        *y = if ghost { 0.0 } else { sv[IxDyn(&at)] };
+    }
+    o
+}
