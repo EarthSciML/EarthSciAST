@@ -103,6 +103,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "rows nothing reads",
+            super::unread_tests::chain(40),
+            -2.0,
+            2.0,
+        ),
+        (
             "known zeros",
             super::known_at_build_tests::fixture("sparse_zero_inside"),
             0.25,
@@ -242,9 +248,10 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
 
 /// The passes that act on what another pass makes and so do not run without
 /// it, each with that pass; its summary in the registry says so.
-const NEEDS: [(&str, &str); 4] = [
+const NEEDS: [(&str, &str); 5] = [
     ("taken_branch", "fuse"),
     ("decided_select", "fuse"),
+    ("unread_rows", "fuse"),
     ("sum_layout", "state_layout"),
     ("sweep_layout", "state_layout"),
 ];

@@ -3483,6 +3483,9 @@ pub(crate) struct TableSumSpec {
     pub axes: SmallVec<[u8; 4]>,
     /// The value a sum starts from.
     pub init: f64,
+    /// Per row of the result, whether anything reads it; empty for all of them
+    /// ([`super::unread`]). An executor that ignores it sums every row.
+    pub rows: Vec<bool>,
 }
 
 #[cfg(test)]

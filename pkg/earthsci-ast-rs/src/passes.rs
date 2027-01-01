@@ -122,6 +122,7 @@ pub(crate) enum Pass {
     Fuse,
     TakenBranch,
     DecidedSelect,
+    UnreadRows,
     CallBatching,
     SmallerBatches,
     KeptReach,
@@ -129,7 +130,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 25] = [
+    pub(crate) const ALL: [Pass; 26] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -152,6 +153,7 @@ impl Pass {
         Pass::Fuse,
         Pass::TakenBranch,
         Pass::DecidedSelect,
+        Pass::UnreadRows,
         Pass::CallBatching,
         Pass::SmallerBatches,
         Pass::KeptReach,
@@ -179,7 +181,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 25] = [
+pub const PASSES: [PassInfo; 26] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -400,6 +402,17 @@ pub const PASSES: [PassInfo; 25] = [
         summary: "inside a fused group over short rows, a select whose condition the build \
                   knows along a row is replaced there by the operand it takes, and what \
                   nothing reads any more is left out (needs `fuse`)",
+    },
+    PassInfo {
+        name: "unread_rows",
+        level: PassLevel::Backend,
+        // Rows are left out of a processor's loops; an accelerator program
+        // keeps its boxes.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "arithmetic and table sums are left out for the rows of a value that no \
+                  instruction, output or fault can depend on (needs `fuse`)",
     },
     PassInfo {
         name: "call_batching",

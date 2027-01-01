@@ -463,7 +463,10 @@ fn micro_value(op: &MicroOp, get: impl Fn(&MRef) -> Option<f64>) -> Option<f64> 
         MicroOp::Un { op, a, .. } => unary_kernel_of(*op)(get(a)?),
         MicroOp::Neg { a, .. } => -get(a)?,
         MicroOp::Mov { a, .. } => get(a)?,
-        MicroOp::Select { cond, a, b, .. } => get(if get(cond)? != 0.0 { a } else { b })?,
+        MicroOp::Select { cond, a, b, .. } => match get(cond) {
+            Some(c) => get(if c != 0.0 { a } else { b })?,
+            None => get(a).filter(|x| get(b).is_some_and(|y| x.to_bits() == y.to_bits()))?,
+        },
         MicroOp::Bin2 {
             op1,
             a,
@@ -486,10 +489,7 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     if !fs.micro.iter().any(select) || crate::precision::is_f32() {
         return None;
     }
-    // A larger box read at positions the group is given stays with the loops
-    // that read them chunk by chunk.
-    let short = super::exec::runs_short(fs);
-    if !short && fs.inputs.iter().any(|i| i.index.is_some()) {
+    if !takes_lists(fs) {
         return None;
     }
     let all = Renamed::of(fs)?;
@@ -501,15 +501,21 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     // is made of.
     let mut may = vec![false; all.micro.len()];
     for (i, op) in all.micro.iter().enumerate() {
-        let mut ok = !matches!(op, MicroOp::Scan { .. } | MicroOp::Load { .. });
-        for_each_operand(op, |m| {
-            ok &= match *m {
-                MRef::Reg(r) => may[r as usize],
-                MRef::In(k) => inputs[k as usize].is_some(),
-                MRef::Scal(k) => scalars[k as usize].is_some(),
+        let has = |m: &MRef| match *m {
+            MRef::Reg(r) => may[r as usize],
+            MRef::In(k) => inputs[k as usize].is_some(),
+            MRef::Scal(k) => scalars[k as usize].is_some(),
+        };
+        may[i] = match op {
+            MicroOp::Scan { .. } | MicroOp::Load { .. } => false,
+            // With equal operands it has their value whatever the condition.
+            MicroOp::Select { a, b, .. } => has(a) && has(b),
+            _ => {
+                let mut ok = true;
+                for_each_operand(op, |m| ok &= has(m));
+                ok
             }
-        });
-        may[i] = ok;
+        };
     }
     let mut asked = vec![false; may.len()];
     let mut asked_in = vec![false; inputs.len()];
@@ -605,22 +611,47 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
             from += len;
         }
     }
-    let of_rows: usize = (out.stretches.iter())
-        .map(|s| work(out.lists[s.list as usize].micro.len(), s.len))
-        .sum();
-    let of_box: usize = runs.iter().map(|r| work(fs.micro.len(), r.len)).sum();
-    let chosen = of_rows * SHARE.1 <= of_box * SHARE.0;
+    let chosen = worth(fs, &out);
     #[cfg(test)]
     let chosen = forced::choice(chosen);
     chosen.then_some(out)
+}
+
+/// Whether a group can run rows by lists of their own. A larger box read at
+/// positions the group is given stays with the loops that read them chunk by
+/// chunk.
+pub(super) fn takes_lists(fs: &FusedSpec) -> bool {
+    super::exec::runs_short(fs) || fs.inputs.iter().all(|i| i.index.is_none())
+}
+
+/// Whether the group is to run `rows` in place of its box: where they start no
+/// more loops than the box does, if they are less work at all; where they run
+/// rows apart that ran together, if they are at most [`SHARE`] of the work.
+pub(super) fn worth(fs: &FusedSpec, rows: &RowLists) -> bool {
+    let pieces = |len: u32| (len as usize).div_ceil(super::exec::SHORT);
+    let (mut of_rows, mut starts) = (0, 0);
+    for s in &rows.stretches {
+        of_rows += work(rows.lists[s.list as usize].micro.len(), s.len);
+        starts += pieces(s.len);
+    }
+    let (mut of_box, mut box_starts) = (0, 0);
+    fs.schedule.for_each_run(|r| {
+        of_box += work(fs.micro.len(), r.len);
+        box_starts += pieces(r.len);
+    });
+    if starts <= box_starts {
+        of_rows < of_box
+    } else {
+        of_rows * SHARE.1 <= of_box * SHARE.0
+    }
 }
 
 /// The most stretches of a group: each has a piece laid out, and a list may be
 /// its own.
 const MAX_STRETCHES: usize = 1024;
 
-/// A group takes its lists where their [`work`] is at most three fifths of the
-/// box's. The choice is between two forms with the same bits, so the number
+/// A group whose lists run rows apart that ran together takes them where their
+/// [`work`] is at most three fifths of the box's. The choice is between two forms with the same bits, so the number
 /// decides speed alone.
 ///
 /// Counted on the groups of an atmospheric chemistry column (Intel Xeon Gold

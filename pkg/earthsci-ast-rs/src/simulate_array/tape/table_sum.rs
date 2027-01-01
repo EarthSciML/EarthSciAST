@@ -140,6 +140,7 @@ pub(super) fn sum_table_reads(prog: &mut TapeProgram) -> usize {
             gather,
             axes: axes.clone(),
             init: *init,
+            rows: Vec::new(),
         });
         let sum = Instr::TableSum {
             x: xs,

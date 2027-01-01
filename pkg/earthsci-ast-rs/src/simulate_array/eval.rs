@@ -1137,6 +1137,16 @@ impl BinCode {
         )
     }
 
+    /// As [`UnCode::can_raise`].
+    pub(crate) const fn can_raise(self) -> bool {
+        use BinCode::*;
+        match self {
+            Add | Sub | Mul | Div | Pow | Atan2 | Min | Max | Eq | Ne | Lt | Le | Gt | Ge | And
+            | Or => false,
+            Unknown => true,
+        }
+    }
+
     /// Resolve an operator name.
     pub(crate) fn of(op: &str) -> BinCode {
         crate::op_registry::CoreOp::from_name(op).map_or(BinCode::Unknown, BinCode::from_core)
@@ -1390,6 +1400,21 @@ impl UnCode {
             Some(CoreOp::Unary(f)) => UnCode::from_unary(f),
             Some(CoreOp::Other(OtherOp::Not)) => UnCode::Not,
             Some(CoreOp::Compare(_) | CoreOp::Other(_)) | None => UnCode::Unknown,
+        }
+    }
+
+    /// Whether the operation can raise a fault in this binding, for any
+    /// argument. None does: outside its domain it gives a NaN or an infinity
+    /// (esm-spec §4.2 leaves that to the binding). The `unread_rows` pass
+    /// leaves out only operations of which this is false, so an operation that
+    /// comes to raise has to say so here.
+    pub(crate) const fn can_raise(self) -> bool {
+        use UnCode::*;
+        match self {
+            Exp | Ln | Log10 | Sqrt | Abs | Sign | Floor | Ceil | Sin | Cos | Tan | Asin | Acos
+            | Atan | Sinh | Cosh | Tanh | Asinh | Acosh | Atanh | Gamma | LogGamma | Erf | Erfc
+            | Not | RoundF32 => false,
+            Unknown => true,
         }
     }
 

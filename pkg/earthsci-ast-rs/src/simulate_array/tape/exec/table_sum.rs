@@ -79,7 +79,7 @@ impl Axes {
 }
 
 /// The sum's walk, worked out once per call.
-struct Walk {
+struct Walk<'a> {
     /// The first factor's first element and its step from lane to lane.
     x: *const f64,
     x_lane: i64,
@@ -91,6 +91,8 @@ struct Walk {
     folded: Axes,
     row: Axis,
     init: f64,
+    /// The kept rows to sum; empty for all.
+    rows: &'a [bool],
 }
 
 /// `out` (contiguous over the axes the sum keeps) receives, for every kept
@@ -137,6 +139,7 @@ pub(super) unsafe fn table_sum(
             folded: Axes::new(folded.iter().map(|&a| axis(a as usize))),
             row: axis(*row as usize),
             init: sum.init,
+            rows: &sum.rows,
         }
     };
     let data = gather.data_axis();
@@ -199,8 +202,14 @@ unsafe fn run_body<const F32: bool>(
     pos: &[i64],
 ) {
     let (blocks, rest) = pos.as_chunks::<WIDTH>();
-    let mut out = out;
+    let (mut out, mut row) = (out, 0);
     w.kept.each(|x, table| unsafe {
+        let read = w.rows.get(row).is_none_or(|&r| r);
+        row += 1;
+        if !read {
+            out = out.add(lanes);
+            return;
+        }
         let x = w.x.offset((x + w.x_lane * first as i64) as isize);
         let table = w.table.offset(table as isize);
         for (b, pos) in blocks.iter().enumerate() {
@@ -312,6 +321,7 @@ mod tests {
                 folded: Axes::new([axis(2, 3 * lanes, 3 * kept * deep)].into_iter()),
                 row: axis(3, lanes, kept * deep),
                 init: 0.0,
+                rows: &[],
             };
             let mut want = Vec::new();
             for e in 0..kept {

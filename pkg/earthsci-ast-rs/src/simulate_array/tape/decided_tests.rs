@@ -14,19 +14,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Rows of the fixture.
-const ROWS: i64 = 6;
+pub(super) const ROWS: i64 = 6;
 
-fn choose(cond: Value, yes: Value, no: Value) -> Value {
+pub(super) fn choose(cond: Value, yes: Value, no: Value) -> Value {
     op("ifelse", vec![cond, yes, no])
 }
 
-fn is(e: i64) -> Value {
+pub(super) fn is(e: i64) -> Value {
     op("==", vec![json!("e"), json!(e)])
 }
 
 /// A model over `e` and `l` with the extra `vars` and `eqs`, each state
 /// decaying towards what `y` and `s` are given.
-fn model(lanes: i64, vars: Value, mut eqs: Vec<Value>, y: Value, s: Value) -> Value {
+pub(super) fn model(lanes: i64, vars: Value, mut eqs: Vec<Value>, y: Value, s: Value) -> Value {
     let sets = json!({
         "e": {"kind": "interval", "size": ROWS},
         "l": {"kind": "interval", "size": lanes}
@@ -52,11 +52,11 @@ fn model(lanes: i64, vars: Value, mut eqs: Vec<Value>, y: Value, s: Value) -> Va
     document("decided", sets, json!({"variables": all, "equations": eqs}))
 }
 
-fn lane(name: &str) -> Value {
+pub(super) fn lane(name: &str) -> Value {
     idx(json!(name), &[json!("l")])
 }
 
-fn cell(name: &str) -> Value {
+pub(super) fn cell(name: &str) -> Value {
     idx(json!(name), &[json!("l"), json!("e")])
 }
 
@@ -226,7 +226,7 @@ fn fault(doc: Value, pass: bool, decided: bool) -> Option<String> {
 }
 
 /// `tbl[e]`, out of range in the last row.
-fn short_table() -> (Value, Value, Value) {
+pub(super) fn short_table() -> (Value, Value, Value) {
     (
         json!({"type": "unknown", "shape": ["short"]}),
         json!({"lhs": "tbl", "rhs": {"op": "const", "args": [], "value": [1.0, 2.0, 3.0, 4.0, 5.0]}}),
@@ -234,7 +234,7 @@ fn short_table() -> (Value, Value, Value) {
     )
 }
 
-fn with_short_set(mut doc: Value) -> Value {
+pub(super) fn with_short_set(mut doc: Value) -> Value {
     doc["index_sets"]["short"] = json!({"kind": "interval", "size": ROWS - 1});
     doc
 }

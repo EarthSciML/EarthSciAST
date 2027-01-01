@@ -87,11 +87,11 @@ registry order within each backend's build. In Rust, the lowering passes
 `covered_regions`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `sum_layout`, `sweep_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`,
-`table_sum`, `prune`, `fuse`, `taken_branch`, `decided_select`,
+`table_sum`, `prune`, `fuse`, `taken_branch`, `decided_select`, `unread_rows`,
 `call_batching`. This is the order the build already used; making them passes
 did not reorder anything. `shared_constants` (§4.6), `read_axes` and `sum_layout`
-were added later, as were `covered_regions` (§4.7), `sweep_layout`, `table_sum`
-and `decided_select`.
+were added later, as were `covered_regions` (§4.7), `sweep_layout`, `table_sum`,
+`decided_select` and `unread_rows`.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -182,6 +182,7 @@ when it ran in any of them, with the firings summed.
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
 | `decided_select` | tape | new (EarthSciIntegrator#264); before it, every row of a group ran the operations of every case |
+| `unread_rows` | tape | new (EarthSciIntegrator#264); before it, every row of a value was computed whether or not anything read it (esm-spec §4.3.3 says when it may be left out) |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
 | `smaller_batches` | tape | new (EarthSciIntegrator#282); cell programs only |
