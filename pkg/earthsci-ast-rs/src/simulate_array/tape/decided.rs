@@ -652,8 +652,8 @@ pub(super) fn worth(fs: &FusedSpec, rows: &RowLists) -> bool {
 const MAX_STRETCHES: usize = 1024;
 
 /// A group whose lists run rows apart that ran together takes them where their
-/// [`work`] is at most three fifths of the box's. The choice is between two forms with the same bits, so the number
-/// decides speed alone.
+/// [`work`] is at most three fifths of the box's. The choice is between two
+/// forms with the same bits, so the number decides speed alone.
 ///
 /// Counted on the groups of an atmospheric chemistry column (Intel Xeon Gold
 /// 6248, AVX2 loops), any share from 0.55 to 0.95 saves about as much; a
