@@ -106,7 +106,9 @@ const MAX_ELEMS: usize = 1024;
 /// The most runs of such a box.
 const MAX_RUNS: usize = 256;
 
-/// The most runs of a larger box, which bounds the pieces laid out for it.
+/// The most runs of a larger box. It bounds the pieces laid out for it, not
+/// the speed: the most seen is 463, in a box of 30,976 elements, which takes
+/// half the instructions here.
 const MAX_SHORT_RUNS: usize = 1024;
 
 /// Whether the group runs here. A run is a stretch of the box over which
@@ -117,10 +119,12 @@ const MAX_SHORT_RUNS: usize = 1024;
 /// [`MAX_ELEMS`] the length of its runs decides: it runs here when they are
 /// shorter than a piece on average. Measured in instructions over the groups
 /// of the chemistry column's documents with AVX2, by mean run length: 64
-/// elements 11 to 52% fewer here, 112 elements 9 to 43% fewer, 128 elements
-/// from 36% fewer to 30% more, about 256 elements 54% more in all. A larger box
-/// with an input read through a position list stays with the chunked loops,
-/// which read a list in fewer instructions.
+/// elements 11 to 52% fewer here, 112 elements 1 to 43% fewer, 128 elements
+/// from 36% fewer to 30% more, about 256 elements 54% more in all.
+///
+/// A larger box with an input read through a position list stays with the
+/// chunked loops: at such run lengths its groups take from 34% fewer to 12%
+/// more here, so the length does not decide for them.
 fn runs_here(fs: &FusedSpec) -> bool {
     let (elems, runs) = (fs.n_elems(), fs.schedule.n_runs);
     if elems <= MAX_ELEMS {
