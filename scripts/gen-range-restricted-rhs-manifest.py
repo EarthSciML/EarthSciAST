@@ -1101,7 +1101,7 @@ def share_cases():
             "cells",
             ["lon", "lat"],
             [[i, j] for j in range(1, 4) for i in range(1, 4)],
-            ["total", "factor", "paced", "paired"],
+            ["total", "factor", "paced", "paired", "parameter_sum"],
             [],
         ),
     ):
@@ -1164,6 +1164,7 @@ def share_cases():
         ("part_of_a_lane_set", "range_box_invalid"),
         ("product_of_totals", "range_box_invalid"),
         ("divided_by_total", "range_box_invalid"),
+        ("varying_divisor", "range_box_invalid"),
         ("function_of_total", "range_box_invalid"),
         ("condition_on_total", "range_box_invalid"),
         ("own_decay", "range_box_invalid"),

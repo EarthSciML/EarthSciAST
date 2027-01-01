@@ -2431,7 +2431,7 @@ Base.@nospecializeinfer function _lanes(
     islots = _lane_input_slots(op, S, inputs)
     shapes = _array_shapes(op)
     named, axes = _lane_named_axes(op, kind, S, shapes)
-    shares, scalars = scalar_states && !isempty(S) ? _lane_scalar_states(op, S, axes) :
+    shares, scalars = scalar_states && !isempty(S) ? _lane_scalar_states(op, S, axes, inputs) :
         (Set{String}(), Set{String}())
     # A share is an array over the lane sets, a 0-d state that is only read one
     # over the first (shares.jl).

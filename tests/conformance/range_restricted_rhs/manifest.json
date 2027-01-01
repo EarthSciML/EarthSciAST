@@ -12729,7 +12729,8 @@
      "Own.total": "Own.total_term",
      "Own.factor": "Own.factor_term",
      "Own.paced": "Own.paced_term",
-     "Own.paired": "Own.paired_term"
+     "Own.paired": "Own.paired_term",
+     "Own.parameter_sum": "Own.parameter_sum_term"
     },
     "left_out": [],
     "batches": [
@@ -14480,6 +14481,35 @@
     "expect_error": {
      "code": "range_box_invalid",
      "variable": "divided_by_total.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_a_total"
+    ]
+   },
+   {
+    "id": "lanes_shares_refuse_varying_divisor",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "varying_divisor.total"
+     ],
+     "terms": [
+      {
+       "component": "varying_divisor"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "varying_divisor.total"
     },
     "covers": [
      "lanes",

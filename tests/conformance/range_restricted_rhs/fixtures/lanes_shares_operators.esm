@@ -862,6 +862,93 @@
           }
         }
       ]
+    },
+    "varying_divisor": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "p": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 0.25
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "/",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "exp",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        "Grid.w",
+                        {
+                          "op": "index",
+                          "args": [
+                            "p",
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
     }
   }
 }

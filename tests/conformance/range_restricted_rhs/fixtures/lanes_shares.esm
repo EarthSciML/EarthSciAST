@@ -250,6 +250,38 @@
             "lat"
           ],
           "default": 1.0
+        },
+        "double1": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double2": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double3": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double4": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double5": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double6": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double7": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double8": {
+          "type": "unknown",
+          "units": "1"
         }
       },
       "equations": [
@@ -2391,7 +2423,7 @@
             "op": "*",
             "args": [
               "k",
-              "flux"
+              "double8"
             ]
           }
         },
@@ -2478,7 +2510,8 @@
                       ]
                     }
                   ]
-                }
+                },
+                256
               ]
             }
           }
@@ -2645,6 +2678,86 @@
                 }
               ]
             }
+          }
+        },
+        {
+          "lhs": "double1",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "flux",
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "double2",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double1",
+              "double1"
+            ]
+          }
+        },
+        {
+          "lhs": "double3",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double2",
+              "double2"
+            ]
+          }
+        },
+        {
+          "lhs": "double4",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double3",
+              "double3"
+            ]
+          }
+        },
+        {
+          "lhs": "double5",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double4",
+              "double4"
+            ]
+          }
+        },
+        {
+          "lhs": "double6",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double5",
+              "double5"
+            ]
+          }
+        },
+        {
+          "lhs": "double7",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double6",
+              "double6"
+            ]
+          }
+        },
+        {
+          "lhs": "double8",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double7",
+              "double7"
+            ]
           }
         }
       ]

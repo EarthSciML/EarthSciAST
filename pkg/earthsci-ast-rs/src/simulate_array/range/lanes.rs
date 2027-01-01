@@ -4805,6 +4805,11 @@ pub(super) fn build(
         let found = shares::scalar_states(prog, compiled, &named_axes, &sets, &sizes)?;
         broadcast.extend(found.shares.iter().chain(&found.read).cloned());
         shares = found.shares;
+        for var in found.observed_shares {
+            let dims: Vec<_> = sets.iter().cloned().map(Some).collect();
+            axes.insert(var.clone(), dims.clone());
+            form_axes.insert(var, dims);
+        }
         with_shares = found.model;
         &with_shares
     } else {

@@ -172,6 +172,118 @@ fn a_steady_tile_call_allocates_nothing() {
 }
 
 #[test]
+fn share_build_rejects_per_lane_grid_divisors_at_any_grid_size() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares_operators.esm"
+    ))
+    .unwrap();
+    doc["models"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|n, _| n == "Grid" || n == "varying_divisor");
+    for n in [4, 4096] {
+        doc["index_sets"]["lon"]["size"] = json!(n);
+        let prog = program(&doc, Compiler::Native);
+        let kind = LaneKind::Cells {
+            sets: vec!["lon".into(), "lat".into()],
+        };
+        let Err(SimulateError::RangeRestriction { code, message }) =
+            prog.lanes_with_shares(kind, 4)
+        else {
+            panic!("accepted per-lane grid work at size {n}")
+        };
+        assert_eq!(code, "range_box_invalid");
+        assert!(message.contains("divisor"), "{message}");
+    }
+}
+
+#[test]
+fn share_build_keeps_reused_totals_linear() {
+    fn cost(depth: usize) -> usize {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares.esm"
+        ))
+        .unwrap();
+        let m = &mut doc["models"]["Shares"];
+        let mut last = "double8".to_string();
+        for k in 9..=depth {
+            let name = format!("double{k}");
+            m["variables"][&name] = json!({"type":"unknown","units":"1"});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":name,"rhs":{"op":"+","args":[last,last]}
+            }));
+            last = name;
+        }
+        for eq in m["equations"].as_array_mut().unwrap() {
+            if eq["lhs"]["args"][0] == "through_observed" {
+                eq["rhs"]["args"][1] = json!(last);
+            }
+        }
+        let prog = program(&doc, Compiler::Native);
+        let kind = LaneKind::Cells {
+            sets: vec!["lon".into(), "lat".into()],
+        };
+        let before = allocs();
+        prog.lanes_with_shares(kind, 4).unwrap();
+        allocs() - before
+    }
+    assert!(cost(14) < 3 * cost(8));
+}
+
+#[test]
+fn repeated_scalar_reads_walk_the_observed_chain_once() {
+    fn cost(n: usize) -> usize {
+        let mut doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name":"readers", "authors":["test"]},
+            "index_sets":{"x":{"kind":"interval","size":4}},
+            "models":{"M":{
+                "variables":{"w":{"type":"unknown","units":"1","default":1.0}},
+                "equations":[{"lhs":{"op":"D","args":["w"],"wrt":"t"},"rhs":0}]
+            }}
+        });
+        let m = &mut doc["models"]["M"];
+        let mut prev = "w".to_string();
+        for k in 0..n {
+            let name = format!("a{k}");
+            m["variables"][&name] = json!({"type":"unknown","units":"1"});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":name,"rhs":{"op":"+","args":[prev,1]}
+            }));
+            prev = name;
+        }
+        for k in 0..n {
+            let name = format!("u{k}");
+            m["variables"][&name] =
+                json!({"type":"unknown","units":"1","shape":["x"],"default":1.0});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":{"from":"x"}},
+                       "expr":{"op":"D","wrt":"t","args":[{"op":"index","args":[name,"i"]}]}},
+                "rhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":{"from":"x"}},"expr":prev}
+            }));
+        }
+        let prog = program(&doc, Compiler::Native);
+        let before = allocs();
+        let lanes = prog
+            .lanes_with_shares(
+                LaneKind::Cells {
+                    sets: vec!["x".into()],
+                },
+                4,
+            )
+            .unwrap();
+        assert!(lanes.layout().u.iter().any(|b| b.name == "M.w"));
+        allocs() - before
+    }
+    let small = cost(32);
+    let large = cost(128);
+    assert!(
+        large < 7 * small,
+        "allocations grew from {small} to {large}"
+    );
+}
+
+#[test]
 fn a_steady_call_of_lanes_with_shares_allocates_nothing() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares_own_axes.esm");

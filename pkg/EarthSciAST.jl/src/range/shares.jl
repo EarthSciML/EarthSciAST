@@ -24,24 +24,40 @@ struct _Totals
     axes::Dict{String, Vector{String}}   # array → the index set of each axis
     defs::Dict{String, ASTExpr}          # the 0-d observeds
     by_cell::Set{String}                 # array states and the observeds that read one
-    used::Set{String}                    # the 0-d observeds written into a share
+    varying::Set{String}
+    shared::Dict{String, ASTExpr}        # one definition per observed total
 end
 
-# The totals of a system with the definitions `defs` and the array states
-# `arrays`; `shape(n)` is the shape of the variable `n`, or `nothing`.
-function _Totals(sets, ext, defs::Dict{String, ASTExpr}, arrays, shape)
-    axes = Dict{String, Vector{String}}()
-    for n in Iterators.flatten((keys(defs), arrays))
-        sh = shape(n)
-        _is_array_shape(sh) && (axes[n] = String[string(s) for s in sh])
+function _Totals(sets, ext, defs::Dict{String, ASTExpr}, arrays, axes, held, inputs)
+    scalars = Dict{String, ASTExpr}(n => d for (n, d) in defs if isempty(get(axes, n, String[])))
+    varying = union(Set(["t"]), held, inputs)
+    union!(varying, _lane_readers(defs, varying))
+    T = _Totals(sets, ext, axes, scalars, copy(arrays), varying, Dict{String, ASTExpr}())
+    for (n, d) in defs
+        _varying_reduction(T, d) && push!(T.by_cell, n)
     end
-    scalars = Dict{String, ASTExpr}(n => d for (n, d) in defs if !haskey(axes, n))
-    by_cell = union!(Set{String}(arrays), _lane_readers(defs, Set{String}(arrays)))
-    return _Totals(sets, ext, axes, scalars, by_cell, Set{String}())
+    union!(T.by_cell, _lane_readers(defs, T.by_cell))
+    return T
 end
 
-# Whether `e` has the same value whatever the lane's cell holds.
-_share_uniform(T::_Totals, e) = !_anyof(in(T.by_cell), _referenced_var_names(e))
+# A grid reduction retained in a factor would run once per lane.
+function _varying_reduction(T::_Totals, e)
+    e isa OpExpr || return false
+    if _is_faq_op(e.op) && e.ranges !== nothing && _anyof(in(T.varying), _referenced_var_names(e))
+        outs = _output_idx_strings(e)
+        for (i, r) in e.ranges
+            i in outs && continue
+            _lane_range_set(r) in T.sets && return true
+            if r isa AbstractVector && length(r) == 2
+                lo, hi = _lane_int(r[1]), _lane_int(r[2])
+                lo !== nothing && hi !== nothing && any(s -> T.ext[s] == hi - lo + 1, T.sets) && return true
+            end
+        end
+    end
+    return any(c -> _varying_reduction(T, c), child_exprs(e))
+end
+
+_share_uniform(T::_Totals, e) = !_anyof(in(T.by_cell), _referenced_var_names(e)) && !_varying_reduction(T, e)
 
 # The lane's share of `e`: `e` with each total read at the lane's cell.
 function _share(T::_Totals, e::ASTExpr)
@@ -50,14 +66,15 @@ function _share(T::_Totals, e::ASTExpr)
         n = (e::VarExpr).name
         d = get(T.defs, n, nothing)
         d === nothing && throw(_NotATotal("'$n' is not a total"))
-        share = try
-            _share(T, d)
-        catch err
-            err isa _NotATotal || rethrow()
-            throw(_NotATotal("in '$n', $(err.why)"))
+        get!(T.shared, n) do
+            try
+                _share(T, d)
+            catch err
+                err isa _NotATotal || rethrow()
+                throw(_NotATotal("in '$n', $(err.why)"))
+            end
         end
-        push!(T.used, n)
-        return share
+        return OpExpr("index", ASTExpr[VarExpr(_share_loop(n)); ASTExpr[VarExpr(_share_loop(s)) for s in T.sets]])
     end
     e isa OpExpr || throw(_NotATotal("a term is a constant, which no cell owns"))
     o = e::OpExpr
@@ -172,7 +189,7 @@ end
 # and those that some rule reads. A 0-d state whose rule is neither
 # zero nor a total is `range_box_invalid`, naming it and why. `shapes` holds the
 # index sets of every array's axes.
-Base.@nospecializeinfer function _lane_scalar_states(@nospecialize(op::RhsProgram), S::Vector{String}, shapes)
+Base.@nospecializeinfer function _lane_scalar_states(@nospecialize(op::RhsProgram), S::Vector{String}, shapes, inputs)
     shares = Set{String}()
     scalars = Set{String}(n for n in vcat(op.writes, op.aux_names) if haskey(op.internal.scalars, n))
     isempty(scalars) && return shares, scalars
@@ -184,7 +201,7 @@ Base.@nospecializeinfer function _lane_scalar_states(@nospecialize(op::RhsProgra
         n === nothing || (defs[n] = eq.rhs)
     end
     arrays = Set{String}(b.name for b in _layout_blocks(op.internal))
-    T = _Totals(S, _program_sets(op), defs, arrays, n -> get(shapes, n, nothing))
+    T = _Totals(S, _program_sets(op), defs, arrays, shapes, scalars, inputs)
     zero_rows = Set{String}()
     for eq in eqs
         n = _d_target(eq.lhs)
@@ -232,9 +249,9 @@ _lane_scalar_read(spec::_LaneSpec, n::String, sc::_LaneScope) = OpExpr(
 # `spec.scalars`, each an array over the lanes (above).
 function _share_model(spec::_LaneSpec, model)
     isempty(spec.shares) && isempty(spec.scalars) && return model
-    shape(n) = get(spec.axes, n) do
-        v = get(model.variables, n, nothing)
-        v === nothing ? nothing : v.shape
+    axes = copy(spec.axes)
+    for (n, v) in model.variables
+        _is_array_shape(v.shape) && get!(() -> String[string(s) for s in v.shape], axes, n)
     end
     defs = Dict{String, ASTExpr}()
     for eq in model.equations
@@ -244,7 +261,7 @@ function _share_model(spec::_LaneSpec, model)
     end
     held = union(spec.shares, spec.scalars)
     arrays = Set{String}(n for n in keys(spec.shapes) if !(n in held))
-    T = _Totals(spec.sets, spec.ext, defs, arrays, shape)
+    T = _Totals(spec.sets, spec.ext, defs, arrays, axes, held, spec.inputs)
     vars = copy(model.variables)
     for n in held
         vars[n] = reconstruct(vars[n]; shape = spec.shapes[n])
@@ -268,15 +285,26 @@ function _share_model(spec::_LaneSpec, model)
         rhs = n in spec.shares ? _share(T, eq.rhs) : eq.rhs
         push!(eqs, Equation(over(reconstruct(D; args = ASTExpr[at])), over(rhs); _comment = eq._comment))
     end
-    if !isempty(T.used)
-        # An observed that only shares read is now written into them.
+    if !isempty(T.shared)
+        outs = _share_loop.(spec.sets)
+        for (n, body) in T.shared
+            name = _share_loop(n)
+            vars[name] = reconstruct(vars[n]; shape = spec.sets)
+            rhs = OpExpr(
+                "faq", ASTExpr[]; output_idx = Any[outs...],
+                ranges = Dict{String, Any}(o => IndexSetRef(s) for (o, s) in zip(outs, spec.sets)),
+                expr_body = body
+            )
+            push!(eqs, Equation(VarExpr(name), rhs))
+        end
+        # Keep the original scalar only for readers outside the shares.
         names = Set{String}()
         for eq in eqs
-            eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in T.used && continue
+            eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in keys(T.shared) && continue
             _referenced_var_names(eq.rhs, names)
         end
         kept = _lane_reachable(defs, collect(names))
-        gone = Set{String}(n for n in T.used if !(n in kept))
+        gone = Set{String}(n for n in keys(T.shared) if !(n in kept))
         filter!(eq -> !(eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in gone), eqs)
         foreach(n -> delete!(vars, n), gone)
     end

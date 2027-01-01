@@ -2326,8 +2326,10 @@ keep their global 1-based values.
   one `T` and factors that are the same in every lane; `T / c` and `ifelse(c,
   T, U)` with `c` the same in every lane; and a 0-d observed defined by one. An
   expression is the same in every lane when it reads no array state, directly
-  or through an observed; in a product whose factors all are, the first that is
-  a total is `T`.
+  or through an observed, and contains no reduction over a lane set that
+  depends on a per-lane value (including time or a scalar state). Such a
+  reduction would repeat grid work at every cell. In a product whose factors
+  all qualify, the first that is a total is `T`.
 
   Any other rule has no term per cell and is refused with `range_box_invalid`,
   naming the state and why: a constant or a 0-d state added to a total, a

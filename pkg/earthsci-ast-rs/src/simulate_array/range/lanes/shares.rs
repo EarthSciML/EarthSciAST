@@ -28,6 +28,7 @@ pub(super) fn share_sym(set: &str) -> String {
 pub(super) struct ScalarStates {
     /// The model whose totals are written at the lane's cell.
     pub model: ProgramModel,
+    pub observed_shares: Vec<String>,
     /// The states whose `du` is the lane's share of a total.
     pub shares: HashSet<String>,
     /// The states some rule reads whose own rows are zero.
@@ -50,7 +51,11 @@ pub(super) fn scalar_states(
         .collect();
     let mut by_cell: HashSet<String> = reads_carried(compiled, &arrays).into_keys().collect();
     by_cell.extend(arrays);
+    let mut varying = super::lane_dependent(compiled);
+    varying.extend(compiled.var_shapes.keys().cloned());
+    varying.insert("t".to_string());
     let mut totals = Totals {
+        varying,
         by_cell,
         scalars: (compiled.observed_rules.iter())
             .filter_map(|r| match r {
@@ -62,11 +67,16 @@ pub(super) fn scalar_states(
                 _ => None,
             })
             .collect(),
-        used: HashSet::new(),
+        shared: HashMap::new(),
         axes,
         sets,
         sizes,
     };
+    for rule in &compiled.observed_rules {
+        if !totals.uniform(super::rule_body(rule)) {
+            totals.by_cell.insert(observed_var(rule).to_string());
+        }
+    }
     let scalar = |name: &str| compiled.var_shapes[name].shape.is_empty();
     let mut shares = HashSet::new();
     let mut rules = Vec::with_capacity(compiled.rhs_rules.len());
@@ -95,20 +105,26 @@ pub(super) fn scalar_states(
             body: Box::new(body),
         });
     }
-    let used = totals.used;
+    let shared = totals.shared;
     let mut model = compiled.keeping_rules(|_| true, |_| true);
     model.rhs_rules = rules;
-    if !used.is_empty() {
-        // An observed that only shares read is now written into them.
+    if !shared.is_empty() {
+        // Keep each observed total as one array definition in dependency order.
+        let mut expanded = Vec::new();
+        for rule in model.observed_rules {
+            let name = observed_var(&rule);
+            if let Some(body) = shared.get(name) {
+                expanded.push(AlgebraicRule::ArrayLoop {
+                    var: share_sym(name),
+                    output_idx_names: sets.iter().map(|s| share_sym(s)).collect(),
+                    output_ranges: sets.iter().map(|s| (1, sizes[s])).collect(),
+                    body: std::sync::Arc::new(body.clone()),
+                });
+            }
+            expanded.push(rule);
+        }
         let roots = model.rhs_rules.iter().flat_map(rhs_exprs).collect();
-        let kept: HashSet<String> = reached(roots, model.observed_rules.clone())
-            .iter()
-            .map(|r| observed_var(r).to_string())
-            .collect();
-        (model.observed_rules).retain(|r| {
-            let var = observed_var(r);
-            kept.contains(var) || !used.contains(var)
-        });
+        model.observed_rules = reached(roots, expanded);
     }
     // A 0-d state of zero rows that no rule reads is carried.
     let zero: HashSet<String> = (prog.inner.writes.iter())
@@ -116,19 +132,8 @@ pub(super) fn scalar_states(
         .filter(|n| scalar(n) && !shares.contains(*n))
         .cloned()
         .collect();
-    let through = reads_carried(&model, &zero);
     let mut read = HashSet::new();
-    let mut note = |e: &Expr| {
-        for x in crate::expression::free_variables(e) {
-            // An observed reads each state its definitions do: follow them
-            // one state at a time.
-            if zero.contains(&x) {
-                read.insert(x);
-            } else if through.contains_key(&x) {
-                read.extend(states_behind(&model, &x, &zero));
-            }
-        }
-    };
+    let mut note = |e: &Expr| read.extend(crate::expression::free_variables(e));
     for rule in &model.rhs_rules {
         if !(writes_zero(rule) && rule.state(&model.var_shapes).is_some_and(scalar)) {
             rhs_exprs(rule).into_iter().for_each(&mut note);
@@ -139,20 +144,19 @@ pub(super) fn scalar_states(
             note(&eq.lhs);
         }
     }
+    // Walk the union of all roots once, from readers back to their inputs.
+    for rule in model.observed_rules.iter().rev() {
+        if read.contains(observed_var(rule)) {
+            read.extend(crate::expression::free_variables(super::rule_body(rule)));
+        }
+    }
+    read.retain(|x| zero.contains(x));
     Ok(ScalarStates {
+        observed_shares: shared.keys().map(|x| share_sym(x)).collect(),
         model,
         shares,
         read,
     })
-}
-
-/// The states of `of` the observed `name` reads, directly or through others.
-fn states_behind(model: &ProgramModel, name: &str, of: &HashSet<String>) -> HashSet<String> {
-    let root = Expr::Variable(name.to_string());
-    (reached(vec![&root], model.observed_rules.clone()).iter())
-        .flat_map(|r| crate::expression::free_variables(super::rule_body(r)))
-        .filter(|x| of.contains(x))
-        .collect()
 }
 
 struct Totals<'a> {
@@ -161,8 +165,8 @@ struct Totals<'a> {
     by_cell: HashSet<String>,
     /// The definitions of the 0-d observeds.
     scalars: HashMap<&'a str, &'a Expr>,
-    /// The 0-d observeds written into a share.
-    used: HashSet<String>,
+    varying: HashSet<String>,
+    shared: HashMap<String, Expr>,
     axes: &'a HashMap<String, Vec<Option<String>>>,
     sets: &'a [String],
     sizes: &'a HashMap<String, i64>,
@@ -171,7 +175,35 @@ struct Totals<'a> {
 impl Totals<'_> {
     /// Whether `e` has the same value whatever the lane's cell holds.
     fn uniform(&self, e: &Expr) -> bool {
-        (crate::expression::free_variables(e).iter()).all(|x| !self.by_cell.contains(x))
+        !crate::expression::free_variables(e)
+            .iter()
+            .any(|x| self.by_cell.contains(x))
+            && !self.varying_reduction(e)
+    }
+
+    // A grid reduction retained in a factor would run once per lane.
+    fn varying_reduction(&self, e: &Expr) -> bool {
+        let Expr::Operator(n) = e else { return false };
+        if crate::faq::is_faq_op(&n.op)
+            && n.ranges.iter().flatten().any(|(i, r)| {
+                !n.output_idx.iter().flatten().any(|o| o == i)
+                    && match r {
+                        RangeSpec::IndexSetRef { from, .. } => self.sets.contains(from),
+                        RangeSpec::Interval([lo, hi]) => {
+                            self.sets.iter().any(|s| self.sizes[s] == hi - lo + 1)
+                        }
+                        _ => false,
+                    }
+            })
+            && crate::expression::free_variables(e)
+                .iter()
+                .any(|x| self.varying.contains(x))
+        {
+            return true;
+        }
+        let mut found = false;
+        n.for_each_child(&mut |c| found |= self.varying_reduction(c));
+        found
     }
 
     /// The lane's share of `e`, or why `e` is not a total.
@@ -184,9 +216,14 @@ impl Totals<'_> {
                 let Some(&body) = self.scalars.get(x.as_str()) else {
                     return Err(format!("`{x}` is not a total"));
                 };
-                let share = (self.share(body)).map_err(|why| format!("in `{x}`, {why}"))?;
-                self.used.insert(x.clone());
-                Ok(share)
+                if !self.shared.contains_key(x) {
+                    let share = self.share(body).map_err(|why| format!("in `{x}`, {why}"))?;
+                    self.shared.insert(x.clone(), share);
+                }
+                let args = std::iter::once(Expr::Variable(share_sym(x)))
+                    .chain(self.sets.iter().map(|s| Expr::Variable(share_sym(s))))
+                    .collect();
+                Ok(op_node("index", args))
             }
             Expr::Operator(n) if crate::faq::is_faq_op(&n.op) => self.total(n),
             Expr::Operator(n) => self.combined(n),
