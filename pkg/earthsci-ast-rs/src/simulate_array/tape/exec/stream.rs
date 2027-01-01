@@ -126,6 +126,10 @@ pub(super) struct Stream {
     n_regs: usize,
     whole: Vec<f64>,
     tables: Tables,
+    #[cfg(test)]
+    lazy: bool,
+    #[cfg(test)]
+    runs: usize,
 }
 
 /// The operands the micro-ops name: the inputs of the piece being run, then
@@ -134,11 +138,10 @@ pub(super) struct Stream {
 #[derive(Default)]
 struct Tables {
     at: Vec<At>,
-    regs: usize,
+    bases: Bases,
 }
 
-// SAFETY: the table's pointers are made from the register file of the call
-// that uses them (`Stream::run`), like the scratch of `super::short`.
+// SAFETY: Stream::run rebuilds all pointers before use on the calling thread.
 unsafe impl Send for Tables {}
 
 /// A span of [`Stream::words`].
@@ -209,8 +212,6 @@ impl Stream {
         self.lits.extend([0.0; BLOCK]);
         self.consts.clear();
         self.whole.clear();
-        self.tables.regs = 0;
-        self.tables.at.clear();
         (self.n_in, self.n_shared, self.n_regs) = (0, 0, 0);
     }
 
@@ -219,8 +220,10 @@ impl Stream {
     fn begin(&mut self, prog: &TapeProgram) {
         self.clear();
         self.at.clear();
-        // A test sees every instruction through the stream.
-        let first = if cfg!(test) { Entry::Seen } else { Entry::New };
+        let first = Entry::New;
+        // Most tests exercise the stream even for one-shot sections.
+        #[cfg(test)]
+        let first = if self.lazy { first } else { Entry::Seen };
         self.at.resize(prog.instrs.len(), first);
         for fs in prog
             .fused
@@ -255,10 +258,13 @@ impl Stream {
         let mut pc = start;
         while pc < prog.instrs.len() && !(pc > start && prep.block_cuts[pc]) {
             let (words, open) = (e.s.words.len(), e.open);
+            let (consts, lits) = (e.s.consts.len(), e.s.lits.len());
             let head = open.map(|o| e.s.words[o]);
             if e.instr(&prog.instrs[pc]).is_none() {
                 // Take back what a refused instruction had written.
                 e.s.words.truncate(words);
+                e.s.consts.truncate(consts);
+                e.s.lits.truncate(lits);
                 if let (Some(o), Some(h)) = (open, head) {
                     e.s.words[o] = h;
                 }
@@ -286,15 +292,20 @@ impl Encoder<'_> {
 
     /// The payload `d` in place.
     fn constant(&mut self, d: u32) -> Option<Addr> {
-        let k = match self.s.consts.iter().position(|&c| c == d) {
-            Some(k) => k,
-            None => {
-                self.s.consts.push(d);
-                self.s.consts.len() - 1
-            }
-        };
+        let k = self
+            .s
+            .consts
+            .iter()
+            .position(|&c| c == d)
+            .unwrap_or(self.s.consts.len());
         let s = space::FIRST_FREE + k as u64;
-        (s <= space::MOST).then(|| Addr::new(s, 0))
+        if s > space::MOST {
+            return None;
+        }
+        if k == self.s.consts.len() {
+            self.s.consts.push(d);
+        }
+        Some(Addr::new(s, 0))
     }
 
     fn state(&self, ix: u32) -> Option<Addr> {
@@ -315,13 +326,8 @@ impl Encoder<'_> {
     }
 
     fn literal(&mut self, v: f64) -> Addr {
-        let k = match (self.s.lits.iter()).position(|x| x.to_bits() == v.to_bits()) {
-            Some(k) => k,
-            None => {
-                self.s.lits.push(v);
-                self.s.lits.len() - 1
-            }
-        };
+        let k = self.s.lits.len();
+        self.s.lits.push(v);
         Addr::new(space::LITS, k)
     }
 
@@ -839,7 +845,8 @@ fn runs_of(at: &[u32]) -> Vec<(usize, (i64, i64, usize))> {
 }
 
 /// The current call's storage, by address space.
-struct Bases(SmallVec<[*mut f64; 16]>);
+#[derive(Default)]
+struct Bases(Vec<*mut f64>);
 
 impl Bases {
     #[inline(always)]
@@ -861,8 +868,12 @@ impl Stream {
     pub(super) unsafe fn run(&mut self, span: Span, env: &Env, slab: Slab, dy: &mut [f64]) {
         let mut regs = super::regfile::RegFile::take(self.regs_len());
         let regs = regs.as_mut_ptr();
-        if self.tables.regs != regs as usize || self.tables.at.is_empty() {
-            self.tables.regs = regs as usize;
+        #[cfg(test)]
+        {
+            self.runs += 1;
+        }
+        // A new loan can have the same address but different provenance.
+        {
             let at = |off: usize, step: usize| At {
                 ptr: regs.wrapping_add(off),
                 step,
@@ -874,7 +885,8 @@ impl Stream {
             t.extend((0..self.n_regs).map(|r| at(self.n_shared * BLOCK + r * SHORT, BLOCK)));
         }
         let time = env.t;
-        let mut bases = Bases(SmallVec::new());
+        let bases = &mut self.tables.bases;
+        bases.0.clear();
         bases.0.extend([
             slab.at(0),
             env.state.as_ptr().cast_mut(),
@@ -894,11 +906,11 @@ impl Stream {
         if super::simd_level() != super::SimdLevel::Generic {
             // SAFETY: the level says the processor has AVX2; the rest is
             // the caller's contract.
-            unsafe { run_words_avx2(words, &bases, table, self.n_in) };
+            unsafe { run_words_avx2(words, bases, table, self.n_in) };
             return;
         }
         // SAFETY: the caller's contract.
-        unsafe { run_words(words, &bases, table, self.n_in) };
+        unsafe { run_words(words, bases, table, self.n_in) };
     }
 }
 
@@ -1060,4 +1072,119 @@ unsafe fn run_group(
         }
     }
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CallInputs, ForcingView, TapeCtx, ZeroDy, run_tape_inputs};
+    use super::*;
+    use crate::simulate_array::tape::{taped, test_support::*};
+    use serde_json::json;
+    use std::collections::{HashMap, HashSet};
+
+    fn program() -> TapeProgram {
+        let u = ix("u", vec![json!("i")]);
+        let mut rhs = plus(op("*", vec![u.clone(), u]), json!(2.5));
+        for k in 0..8 {
+            let values: [f64; 13] = std::array::from_fn(|i| (i + k) as f64);
+            rhs = plus(rhs, idx(lit(&values), &[json!("i")]));
+        }
+        let compiled = compile(doc(
+            json!({"u": {"type": "unknown", "shape": ["i"]}}),
+            vec![d_eq("u", 13, rhs)],
+        ));
+        taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0
+    }
+
+    #[test]
+    fn warm_spans_follow_the_layout() {
+        let mut ctx = TapeCtx::new(program().into());
+        ctx.exec.stream.lazy = true;
+        let inputs = CallInputs {
+            state: &[1.5; 13],
+            params: &[],
+            forcing: ForcingView::Map(&HashMap::new()),
+            forcing_epoch: None,
+            t: 0.0,
+            declared: &HashSet::new(),
+        };
+        let run = |ctx: &mut TapeCtx| {
+            let mut dy = [f64::NAN; 13];
+            ctx.exec.stream.runs = 0;
+            run_tape_inputs(ctx, &inputs, &mut dy, ZeroDy::Unwritten);
+            assert_eq!(dy, std::array::from_fn(|i| 32.75 + 8.0 * i as f64));
+            ctx.exec.stream.runs
+        };
+        for _ in 0..2 {
+            assert_eq!(run(&mut ctx), 0);
+            assert!(ctx.exec.stream.words.is_empty());
+            assert!(run(&mut ctx) > 0);
+            let s = &mut ctx.exec.stream;
+            assert!(s.n_regs > 0);
+            assert!(s.tables.bases.0.len() > 16);
+            let words = s.words.len();
+            let bases = s.tables.bases.0.as_ptr();
+            // A new loan must rebuild the register entries even at the same address.
+            s.tables.at.last_mut().unwrap().step = 0;
+            assert!(run(&mut ctx) > 0);
+            let s = &ctx.exec.stream;
+            assert_eq!(s.words.len(), words);
+            assert_eq!(s.tables.bases.0.as_ptr(), bases);
+            assert_eq!(s.tables.at.last().unwrap().step, BLOCK);
+
+            // Move the slab slots and advance the generation as a call plan does.
+            ctx.exec.slab.push(0.0);
+            for off in &mut ctx.exec.slot_off {
+                if *off != usize::MAX {
+                    *off += 1;
+                }
+            }
+            ctx.exec.layout += 1;
+        }
+    }
+
+    #[test]
+    fn bounded_payloads_and_append_only_literals() {
+        let prog = program();
+        let mut s = Stream::default();
+        s.begin(&prog);
+        let prep = prog.prepared();
+        let lay = Layout {
+            slot_off: &prep.slot_off,
+            mirror: &[NOT_MIRRORED],
+            dy_home: &prep.dy.home_quiet,
+        };
+        let count = (space::MOST - space::FIRST_FREE + 1) as u32;
+        // Leave one space for a group that needs eight. Its first payload
+        // must not occupy the last space when the second is refused.
+        let pc = prog
+            .instrs
+            .iter()
+            .position(|ins| matches!(ins, Instr::Fused { .. }))
+            .unwrap();
+        s.consts.extend(1000..1000 + count - 1);
+        assert!(s.build(&prog, prep, &lay, pc).is_none());
+        assert_eq!(s.consts.len(), count as usize - 1);
+        assert_eq!(s.lits.len(), BLOCK);
+        s.consts.clear();
+        assert!(s.build(&prog, prep, &lay, pc).is_some());
+        assert_eq!(s.consts.len(), 8);
+        s.clear();
+        let mut e = Encoder {
+            s: &mut s,
+            prog: &prog,
+            prep,
+            lay: &lay,
+            open: None,
+        };
+        for d in 0..count * 2 {
+            assert_eq!(e.constant(d).is_some(), d < count);
+        }
+        assert_eq!(e.s.consts.len(), count as usize);
+        assert!(e.constant(0).is_some());
+        for (k, v) in [0.0, -0.0, 1.5, 1.5].into_iter().enumerate() {
+            assert_eq!(e.literal(v).0 & OFFSET, (BLOCK + k) as u64);
+            assert_eq!(e.s.lits[BLOCK + k].to_bits(), v.to_bits());
+        }
+    }
 }
