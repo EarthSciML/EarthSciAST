@@ -1607,6 +1607,23 @@ impl RhsProgram {
         lanes::build(self, &kind, capacity, false, &[], inputs, scalars)
     }
 
+    /// [`Self::lanes_with_arrays`] whose lanes also hold the scalar parameters
+    /// `scalars` each for itself, as [`Self::lanes_with_scalars`] does. What
+    /// depends on one of either is computed per lane in the call, all lanes
+    /// together; nothing is gathered for a lane beforehand.
+    pub fn lanes_holding(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+        arrays: &[String],
+        scalars: &[String],
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, arrays, &[], scalars)
+    }
+
     /// The program's column tiling, decided once ([`column_tiles`]).
     fn column_tiles(&self) -> Option<&column_tiles::ColumnTiles> {
         self.inner
