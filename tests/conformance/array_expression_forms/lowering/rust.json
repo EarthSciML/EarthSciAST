@@ -774,6 +774,46 @@
         ]
       }
     ],
+    "index_of_elementwise_application": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 8
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 8,
+            "kept_reach": 21,
+            "prune": 24,
+            "shared_constants": 18,
+            "value_numbering": 1
+          },
+          "rules": [
+            "initial condition IndexOfApplication.u: const, taped",
+            "observed IndexOfApplication.application_argument: continuous, taped",
+            "observed IndexOfApplication.array_argument: const, taped",
+            "observed IndexOfApplication.array_argument_no_faq: const, taped",
+            "observed IndexOfApplication.bare_parameter: const, taped",
+            "observed IndexOfApplication.combined_argument: continuous, taped",
+            "observed IndexOfApplication.conditional: const, taped",
+            "observed IndexOfApplication.fixed_element: const, taped",
+            "observed IndexOfApplication.inside_definition: continuous, taped",
+            "observed IndexOfApplication.loop_named_as_parameter: continuous, taped",
+            "observed IndexOfApplication.nested_definition: continuous, taped",
+            "observed IndexOfApplication.next_element: continuous, taped",
+            "observed IndexOfApplication.state_argument: continuous, taped",
+            "observed IndexOfApplication.sum_inside_definition: continuous, taped",
+            "observed IndexOfApplication.total_inside_definition: const, taped",
+            "observed IndexOfApplication.x: const, taped",
+            "state derivative D(IndexOfApplication.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "elements"
+        ]
+      }
+    ],
     "left_hand_loop_symbol_unknown": [
       {
         "lowering": {

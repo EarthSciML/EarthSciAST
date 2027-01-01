@@ -1302,6 +1302,43 @@
    ]
   },
   {
+   "id": "index_of_elementwise_application",
+   "path": "fixtures/index_of_elementwise_application.esm",
+   "model": "IndexOfApplication",
+   "golden": "golden/index_of_elementwise_application.json",
+   "tags": [
+    "index",
+    "elementwise_application",
+    "esm-spec-9.6.11"
+   ],
+   "note": "Authored here: an `index` of an application whose definition combines arrays elementwise reads the element of the array the application denotes, in an equation and in a definition's body.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
+  },
+  {
    "id": "faq_body_array_at_cell",
    "path": "fixtures/faq_body_array_at_cell.esm",
    "model": "FaqBodyArrayAtCell",

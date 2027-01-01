@@ -47,6 +47,10 @@ Four forms name elements of an array without computing anything new:
   in an operator's body, singly and inside a sum.
   `computed_array_past_extent_operands` does so where the arrays in the expression
   read by a table, a state or a conditional, or have an extent of their own.
+* an `index` of an application (`index_of_elementwise_application`): a definition that
+  combines arrays elementwise denotes an array (esm-spec §9.6.11), and `index` reads one
+  element of it, whether its arguments are variables, arrays computed in the call or other
+  applications, in an equation or in a definition's body.
 * a `faq` on an equation's left-hand side binds its loop over the whole equation
   (§4.3), so `faq{k}(w[k]) ~ 2*k` needs no `faq` on the right-hand side, and a
   declared `k` is shadowed there: `left_hand_loop_symbols` (definitions, one and
