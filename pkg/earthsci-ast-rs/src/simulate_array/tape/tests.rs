@@ -2902,6 +2902,10 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
 /// blocks, one longer than a register, and the sum folds both ways.
 #[test]
 fn ab_small_boxes_run_in_their_own_executor() {
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
     // `row` is the first subscript of the `exp` operand: a constant leaves a term
     // over `j` alone, which is computed in a box of its own.
     let run = |ni: i64, nj: i64, row: serde_json::Value| {
@@ -2942,9 +2946,13 @@ fn ab_small_boxes_run_in_their_own_executor() {
                 ]
             }}
         });
-        super::exec::take_short_groups();
-        ab_check(doc, -1.0, 1.0);
-        super::exec::take_short_groups()
+        // On one thread: a large box is split over the threads there are, and
+        // the count is this thread's.
+        one.install(|| {
+            super::exec::take_short_groups();
+            ab_check(doc, -1.0, 1.0);
+            super::exec::take_short_groups()
+        })
     };
     for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
         // With a varying row, no separate exp group can satisfy the assertion.
@@ -2953,8 +2961,12 @@ fn ab_small_boxes_run_in_their_own_executor() {
     }
     // A large box runs the same way where its runs are short: one row each.
     assert!(run(70, 80, json!("i")) > 0, "[70, 80] in runs of 80");
-    assert!(run(1024, 8, json!("i")) > 0);
-    assert_eq!(run(1025, 8, json!("i")), 0);
+    // Shorter runs than 64 are not folded: such a read goes through its plan.
+    assert!(
+        run(1024, 64, json!("i")) > 0,
+        "[1024, 64] has few enough runs"
+    );
+    assert_eq!(run(1025, 64, json!("i")), 0, "[1025, 64] has too many runs");
     assert!(run(10, 127, json!("i")) > 0);
     assert_eq!(run(10, 128, json!("i")), 0);
     assert_eq!(run(200, 210, json!("i")), 0, "[200, 210] has no short run");

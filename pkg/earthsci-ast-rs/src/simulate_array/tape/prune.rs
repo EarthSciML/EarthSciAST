@@ -1,7 +1,8 @@
 //! Output-only observeds leave the right-hand side.
 //!
-//! A `native` build exports every observed, because the same program serves
-//! the observed and output passes (`TapeProgram::exports`). An observed that
+//! A Problem's `native` program exports every observed, because it serves
+//! the observed and output passes as well (`TapeProgram::exports`; a tile or
+//! a lane program exports none). An observed that
 //! no derivative reads is then still computed on every right-hand-side
 //! call, Jacobian columns included, only to be thrown away: its `Export` is
 //! skipped while nothing reads the published map.
