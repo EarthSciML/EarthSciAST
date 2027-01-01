@@ -626,7 +626,9 @@ impl<'m> TapeBuilder<'m> {
             t.by_program.insert(text, (id, res.clone()));
             (id, res)
         };
-        t.by_key.insert(key.clone(), Some(f.clone()));
+        *t.by_key
+            .get_mut(key)
+            .expect("function marked as being built") = Some(f.clone());
         Ok(Kept::Function(Box::new(f)))
     }
 
@@ -1182,12 +1184,12 @@ impl<'m> TapeBuilder<'m> {
     /// Lower `inst`'s body once, for the arguments `key` describes, into a
     /// function program.
     fn build_function(&self, inst: &Arc<CallInstance>, key: &FuncKey, bx: &LBox) -> LResult<Built> {
-        let callee = self.callee(inst, key)?;
-        let mut f = self.callee_builder(&callee, &inst.definition.name)?;
+        let mut callee = self.callee(inst, key)?;
+        let (mut f, body) = self.callee_builder(&mut callee, &inst.definition.name)?;
         let lv = if key.wholesale {
-            f.lower_wholesale_rule(|f| f.lower_wholesale(&callee.body))?
+            f.lower_wholesale_rule(|f| f.lower_wholesale(body))?
         } else {
-            self.lower_callee_body(&mut f, &callee.body, key, bx)?
+            self.lower_callee_body(&mut f, body, key, bx)?
         };
         f.finish_function(lv, &inst.definition.name)
     }
@@ -1362,7 +1364,11 @@ impl<'m> TapeBuilder<'m> {
 
     /// The builder of the function, ready to lower the body.
     #[inline(never)]
-    fn callee_builder<'b>(&self, c: &'b Callee<'m>, name: &str) -> LResult<Box<TapeBuilder<'b>>>
+    fn callee_builder<'b>(
+        &self,
+        c: &'b mut Callee<'m>,
+        name: &str,
+    ) -> LResult<(Box<TapeBuilder<'b>>, &'b Expr)>
     where
         'm: 'b,
     {
@@ -1374,7 +1380,7 @@ impl<'m> TapeBuilder<'m> {
             &c.forcing,
         ));
         f.tile = c.tile.as_ref();
-        f.argument_ranges = c.argument_ranges.clone();
+        f.argument_ranges = std::mem::take(&mut c.argument_ranges);
         f.faq_subscripts_are_global = self.faq_subscripts_are_global;
         f.lane = self.lane.clone();
         f.ops = self.ops;
@@ -1398,13 +1404,12 @@ impl<'m> TapeBuilder<'m> {
         // never materialized, and one it reads whole is defined once at the
         // head of the CONST section ([`TapeBuilder::materialize_deferred`]).
         let defer = std::mem::replace(&mut f.defer_inputs, true);
-        for (p, shape, origin, vals) in &c.known {
-            let slot = f.emit_const_data(shape, origin, Arc::clone(vals), false)?;
-            f.obs_defined
-                .insert(p.clone(), ObsVal::Taped(LV::Arr(slot)));
+        for (p, shape, origin, vals) in std::mem::take(&mut c.known) {
+            let slot = f.emit_const_data(&shape, &origin, vals, false)?;
+            f.obs_defined.insert(p, ObsVal::Taped(LV::Arr(slot)));
         }
         f.defer_inputs = defer;
-        Ok(f)
+        Ok((f, &c.body))
     }
 
     /// Lower `body` over the call's box in the function's builder `f`.
@@ -1569,6 +1574,43 @@ enum Passthrough {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callee_builder_takes_argument_metadata() {
+        let discrete = HashSet::new();
+        let inputs = || ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &discrete,
+        };
+        let vars = IndexMap::new();
+        let consts = ConstArrayScope::default();
+        let forcing = inputs();
+        let caller = TapeBuilder::new(&vars, &[], Default::default(), &consts, &forcing);
+        let mut c = Callee {
+            var_shapes: IndexMap::new(),
+            param_names: vec![],
+            body: Expr::Variable("x".into()),
+            known: vec![(
+                "x".into(),
+                vec![1].into(),
+                vec![1].into(),
+                Arc::new(vec![2.0]),
+            )],
+            sorted_names: vec![],
+            argument_ranges: Default::default(),
+            forcing: inputs(),
+            const_scope: None,
+            tile: None,
+        };
+        c.argument_ranges.insert(0, (1.0, 3.0));
+        let (builder, _) = caller.callee_builder(&mut c, "test").unwrap();
+        assert_eq!(builder.argument_ranges[&0], (1.0, 3.0));
+        assert!(builder.obs_defined.contains_key("x"));
+        drop(builder);
+        assert!(c.argument_ranges.is_empty());
+        assert!(c.known.is_empty());
+    }
 
     /// Each read of the document hashes its bindings with other keys.
     #[test]
