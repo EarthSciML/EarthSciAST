@@ -1,0 +1,107 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ScalarProbe",
+    "description": "(-0)^0.5 is +0, as C's pow gives. The base is a value computed by an unknown's definition, which Python holds as a zero-dimensional array, and NumPy takes the square root of one, which is -0."
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "description": "a",
+          "default": 0.0
+        },
+        "c": {
+          "type": "parameter",
+          "units": "1",
+          "description": "c",
+          "default": -1.0
+        },
+        "zero": {
+          "type": "parameter",
+          "units": "1",
+          "description": "zero",
+          "default": 0
+        },
+        "exponent_4": {
+          "type": "parameter",
+          "units": "1",
+          "description": "exponent_4",
+          "default": 0.5
+        },
+        "lib_1": {
+          "type": "unknown",
+          "units": "1",
+          "description": "lib_1"
+        },
+        "result": {
+          "type": "unknown",
+          "units": "1",
+          "description": "result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "lib_1",
+          "rhs": {
+            "op": "^",
+            "args": [
+              {
+                "op": "ifelse",
+                "args": [
+                  {
+                    "op": "<",
+                    "args": [
+                      "c",
+                      {
+                        "op": "-",
+                        "args": [
+                          "zero"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "-",
+                    "args": [
+                      "zero"
+                    ]
+                  },
+                  "a"
+                ]
+              },
+              "exponent_4"
+            ]
+          }
+        },
+        {
+          "lhs": "result",
+          "rhs": "lib_1"
+        }
+      ],
+      "tests": [
+        {
+          "id": "probe",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "lib_1",
+              "time": 0,
+              "expected": 0
+            },
+            {
+              "variable": "result",
+              "time": 0,
+              "expected": 0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

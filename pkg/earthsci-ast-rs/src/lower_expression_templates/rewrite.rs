@@ -845,6 +845,32 @@ fn collect_rules(
     Ok((definitions, arities))
 }
 
+impl Lowering {
+    /// Whether a rewrite may put a name or a number in the place of a node, in a
+    /// definition's body as it is written: a definition of its op has one for a
+    /// body. Any other definition writes a reference, which stays a node.
+    pub(super) fn may_become_leaf(&self, node: &[(String, Sv)]) -> bool {
+        let Some(op) = obj_op(node).filter(|op| *op != APPLY_OP) else {
+            return false;
+        };
+        let place = self.place();
+        let scope = &place.in_scope;
+        let rules = scope.by_operator.get(op).unwrap_or(&scope.rules);
+        rules.iter().map(|&i| &self.definitions[i]).any(|rule| {
+            if matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_)) {
+                return false;
+            }
+            if let Some(name) = rule.pattern.as_str() {
+                return rule.param_set.contains(name);
+            }
+            rule.pattern
+                .get("op")
+                .and_then(Value::as_str)
+                .is_some_and(|root| root == op || rule.param_set.contains(root))
+        })
+    }
+}
+
 /// The definition that resolves the object node `node` (esm-spec §9.6.3
 /// constraint 2, §9.6.12): among the `match` rules whose pattern matches and
 /// the match-less definitions of the defined operator `node` calls that take
@@ -2266,6 +2292,7 @@ fn lower_components(
             }
         }
         let mut bodies = CalledBodies::new(&l.named, &l.scope);
+        bodies.lowering = Some(l);
         bodies.check_definitions()?;
         for s in sites.iter().filter(|s| s.comp == li) {
             match &s.field {

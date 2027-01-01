@@ -871,7 +871,7 @@ fn stepped_value(sym: &str, range: &SteppedRange) -> Expr {
 }
 
 /// Whether `range` takes its length from the parent symbol `sym`.
-fn names_parent(range: &RangeSpec, sym: &str) -> bool {
+pub(crate) fn names_parent(range: &RangeSpec, sym: &str) -> bool {
     match range {
         RangeSpec::IndexSetRef { of: Some(of), .. } | RangeSpec::RaggedDyn { of, .. } => {
             of.iter().any(|p| p == sym)

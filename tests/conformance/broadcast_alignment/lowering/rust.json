@@ -926,6 +926,28 @@
         ]
       }
     ],
+    "split_definition_repeated_set": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 2,
+            "instructions": 10
+          },
+          "passes": {
+            "fuse": 2,
+            "kept_reach": 6,
+            "simplification": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRepeatedSet.a: const, taped",
+            "observed SplitDefinitionRepeatedSet.w: const, taped"
+          ]
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_scalar_joined": [
       {
         "lowering": {

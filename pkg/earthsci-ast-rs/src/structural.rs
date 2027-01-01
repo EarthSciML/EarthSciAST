@@ -6523,11 +6523,12 @@ fn check_expression_references(
             {
                 seen.faq = true;
                 let reads = def.reads(reg);
-                let captured: Vec<&str> = reads.binders.iter().map(String::as_str).collect();
                 let mut keys: Vec<&String> = r.bindings.keys().collect();
                 keys.sort();
-                seen.with_binders(defined_vars, &captured, |scope, seen| {
-                    for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
+                for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
+                    let captured: Vec<&str> =
+                        reads.captures[k].iter().map(String::as_str).collect();
+                    seen.with_binders(defined_vars, &captured, |scope, seen| {
                         references_in_scope(
                             &r.bindings[k],
                             scope,
@@ -6538,8 +6539,8 @@ fn check_expression_references(
                             errors,
                             seen,
                         );
-                    }
-                });
+                    });
+                }
                 // A bare `index` subscript is an index symbol, not a reference
                 // ([`Binders::ALL`]), and so is one the expansion puts there.
                 for n in &reads.value_reads {

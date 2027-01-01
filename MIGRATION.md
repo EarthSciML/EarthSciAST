@@ -1704,7 +1704,7 @@ whatever `esm` they declare. Each topic below is its own list.
 - The index of a loop around the call may still be passed.
 - To migrate: rename the loop index or the variable.
 
-**Calls passed for a scalar field** (esm-spec §9.6.3 constraint 5):
+**Calls and expressions passed for a scalar field** (esm-spec §9.6.3 constraint 5):
 
 - `format`: a call is refused with `operator_field_bound_to_call` when it is
   passed for a parameter that the definition's body uses in a scalar field, such
@@ -1713,7 +1713,11 @@ whatever `esm` they declare. Each topic below is its own list.
   name `cells`, the call `total(a, which())` is one. The spec already asked for a
   literal there, but Python, Go and TypeScript accepted the call.
 - A call may still be passed for an operand, and for a bound of a dense range.
-- To migrate: write the literal (here `cells`) in place of the call.
+- Any other expression is refused there too, such as `3 + 3` or a `const` node
+  for the size of a `reshape`. It may still be passed for an operand and for a
+  bound of a dense range.
+- To migrate: write the literal (here `cells`, or 6) in place of the call or the
+  expression.
 
 # Part V — What did NOT change
 

@@ -1,0 +1,359 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_admitted",
+    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, pass `which`, called as an operator, for an index set: the call becomes the name `cells`. In `reached`, `which_cells(w)` becomes `cells` because the argument `a` has the required shape, and in `two_passes` the size becomes 6 after its operand does. `unused_identity` would be refused if it were used; `expression_reached_identity` uses it (esm-spec §9.6.3 constraint 5)."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "literal": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        },
+        "operand": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        },
+        "bound": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        },
+        "reached_total": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        },
+        "reached_size": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "literal",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "a",
+              "n": 6
+            }
+          }
+        },
+        {
+          "lhs": "operand",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": {
+                "op": "+",
+                "args": [
+                  "a",
+                  1
+                ]
+              },
+              "n": 6
+            }
+          }
+        },
+        {
+          "lhs": "bound",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "first",
+            "bindings": {
+              "v": "a",
+              "n": {
+                "op": "+",
+                "args": [
+                  1,
+                  1
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": "reached_total",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "reached",
+            "bindings": {
+              "w": "a"
+            }
+          }
+        },
+        {
+          "lhs": "reached_size",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "two_passes",
+            "bindings": {
+              "w": "a"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "first": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                "n"
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which": {
+          "params": [],
+          "body": "cells"
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "total",
+            "args": [
+              "w",
+              {
+                "op": "which",
+                "args": []
+              }
+            ]
+          }
+        },
+        "unused_reference": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": {
+                "op": "which",
+                "args": []
+              }
+            }
+          }
+        },
+        "reached": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": {
+                "op": "which_cells",
+                "args": [
+                  "w"
+                ]
+              }
+            }
+          }
+        },
+        "which_cells": {
+          "params": [
+            "x"
+          ],
+          "where": {
+            "x": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": "cells"
+        },
+        "id": {
+          "params": [
+            "x"
+          ],
+          "body": "x"
+        },
+        "size_of_six": {
+          "params": [],
+          "match": {
+            "op": "size_of",
+            "args": [
+              6
+            ]
+          },
+          "body": 6
+        },
+        "unused_two_passes": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "size_of",
+                "args": [
+                  {
+                    "op": "id",
+                    "args": [
+                      6
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "two_passes": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "size_of",
+                "args": [
+                  {
+                    "op": "id",
+                    "args": [
+                      6
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "unused_identity": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "id",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      3,
+                      3
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
