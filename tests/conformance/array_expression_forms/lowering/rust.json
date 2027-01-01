@@ -979,6 +979,89 @@
         ]
       }
     ],
+    "running_sum_of_cell_value": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 17,
+            "instructions": 39
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 20,
+            "kept_reach": 77,
+            "shared_constants": 5,
+            "value_numbering": 42
+          },
+          "rules": [
+            "observed RunningSumOfCellValue.array_ge: const, taped",
+            "observed RunningSumOfCellValue.array_gt: const, taped",
+            "observed RunningSumOfCellValue.array_le: const, taped",
+            "observed RunningSumOfCellValue.array_lt: const, taped",
+            "observed RunningSumOfCellValue.element_ge: const, taped",
+            "observed RunningSumOfCellValue.element_gt: const, taped",
+            "observed RunningSumOfCellValue.element_le: const, taped",
+            "observed RunningSumOfCellValue.element_lt: const, taped",
+            "observed RunningSumOfCellValue.expression_ge: const, taped",
+            "observed RunningSumOfCellValue.expression_gt: const, taped",
+            "observed RunningSumOfCellValue.expression_le: const, taped",
+            "observed RunningSumOfCellValue.expression_lt: const, taped",
+            "observed RunningSumOfCellValue.faces: const, taped",
+            "observed RunningSumOfCellValue.fixed_ge: const, taped",
+            "observed RunningSumOfCellValue.fixed_gt: const, taped",
+            "observed RunningSumOfCellValue.fixed_le: const, taped",
+            "observed RunningSumOfCellValue.fixed_lt: const, taped",
+            "observed RunningSumOfCellValue.largest: const, taped",
+            "observed RunningSumOfCellValue.nested_ge: const, taped",
+            "observed RunningSumOfCellValue.nested_gt: const, taped",
+            "observed RunningSumOfCellValue.nested_le: const, taped",
+            "observed RunningSumOfCellValue.nested_lt: const, taped",
+            "observed RunningSumOfCellValue.scalar_ge: const, taped",
+            "observed RunningSumOfCellValue.scalar_gt: const, taped",
+            "observed RunningSumOfCellValue.scalar_le: const, taped",
+            "observed RunningSumOfCellValue.scalar_lt: const, taped",
+            "observed RunningSumOfCellValue.x: const, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "running_sum_of_cell_value_in_derivative": [
+      {
+        "lowering": {
+          "fusion": {
+            "groups": 7,
+            "instructions": 17
+          },
+          "passes": {
+            "const_dedup": 1,
+            "fuse": 10,
+            "kept_reach": 6,
+            "narrow": 2,
+            "value_numbering": 7
+          },
+          "rules": [
+            "initial condition RunningSumOfCellValueInDerivative.u: const, taped",
+            "initial-condition scope RunningSumOfCellValueInDerivative.x: const, vectorized",
+            "observed RunningSumOfCellValueInDerivative.x: const, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.array_gt): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.array_le): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.element_gt): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.element_le): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.fixed_gt): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.fixed_le): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.scalar_gt): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.scalar_le): continuous, taped",
+            "state derivative D(RunningSumOfCellValueInDerivative.u): continuous, taped"
+          ]
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "shape_ops_symbolic_subscripts": [
       {
         "lowering": {
