@@ -40,6 +40,9 @@ pub enum RhsError {
     /// Lane inputs that hold no successful gather: never gathered, or the
     /// last gather failed.
     NotGathered,
+    /// The lane program holds no share of the state `state`
+    /// ([`super::RhsProgram::lanes_with_shares`]).
+    NoShare { state: String },
     /// A lane-program call whose lanes are at different times, where an
     /// observed that depends on `t` has no lane form; `detail` says which
     /// and why. The lane program evaluates a batch whose lanes' times are
@@ -92,6 +95,9 @@ impl std::fmt::Display for RhsError {
                 f,
                 "the lane inputs hold no successful gather; call `gather_lane_inputs` first"
             ),
+            RhsError::NoShare { state } => {
+                write!(f, "the lane program holds no share of a state `{state}`")
+            }
             RhsError::MixedTimes { detail } => write!(
                 f,
                 "lanes at different times: this lane program evaluates a batch only when its \
