@@ -131,7 +131,12 @@ fn runs_here(fs: &FusedSpec) -> bool {
     if elems <= MAX_ELEMS {
         return runs <= MAX_RUNS;
     }
-    runs <= MAX_SHORT_RUNS && elems < SHORT * runs && fs.inputs.iter().all(|i| i.gather.is_none())
+    runs <= MAX_SHORT_RUNS
+        && elems < SHORT * runs
+        && fs
+            .inputs
+            .iter()
+            .all(|i| i.gather.is_none() && i.index.is_none())
 }
 
 /// Folds `c` values at box offset `at` into a group's reduction, whose shape
