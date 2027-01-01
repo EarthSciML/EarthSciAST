@@ -24,59 +24,44 @@ def overlap_area_planar : Template where
       (Ast.num (0) 0),
       (Ast.node "max" [
         (Ast.num (0) 0),
-        (Ast.node "+" [
-          (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_3" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-            (Ast.node "*" [
-              (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)),
-              (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.node "+" [
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_3" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+              (Ast.node "*" [
+                (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)),
                 (Ast.faq [] "min" (Ranges.cons "k_overlap_area_planar_4" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-                  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_4") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
+                  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gi_py" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gi_ax" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_planar_4"),
+  (Ast.num (1) 0)]) (Binds.cons "gi_ay" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_planar_4"),
+  (Ast.num (2) 0)]) (Binds.cons "gi_bx" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_4") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gi_by" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_4") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gi_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gi_h" (Ast.node "-" [
   (Ast.node "*" [
     (Ast.node "max" [
       (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
       (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil))))))))))
+    (Ast.num (1) 13)])]) Binds.nil)))))))))
                   [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_5" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-                  (Ast.node "*" [
-                    (Ast.node "-" [
-                      (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil)))))))))),
-                      (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil))))))))))]),
-                    (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil)))))))))),
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil))))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_3") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil)))))))))),
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_3") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil))))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_vside2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") Binds.nil)))))))) (Binds.cons "gx_g1" (Ast.apply "geo_vside2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_5") (Binds.cons "ge_n" (Ast.var "nv_b") Binds.nil)))))))) Binds.nil)))))])
-                  [(Ast.var "ring_a"), (Ast.var "ring_b")])]),
-              (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
+                (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
   (Ast.node "index" [
     (Ast.var "ring_a"),
     (Ast.var "cell_a"),
@@ -116,62 +101,47 @@ def overlap_area_planar : Template where
     (Ast.var "ring_a"),
     (Ast.var "cell_a"),
     (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil))))),
-              (Ast.num (5) 1)])
-            [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-          (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_6" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-            (Ast.node "*" [
-              (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)),
-              (Ast.node "+" [
-                (Ast.faq [] "min" (Ranges.cons "k_overlap_area_planar_7" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-                  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_7") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
+    (Ast.num (2) 0)])]) Binds.nil)))))])
+              [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_5" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
+              (Ast.node "*" [
+                (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)),
+                (Ast.faq [] "min" (Ranges.cons "k_overlap_area_planar_6" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+                  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gi_py" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gi_ax" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_planar_6"),
+  (Ast.num (1) 0)]) (Binds.cons "gi_ay" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_planar_6"),
+  (Ast.num (2) 0)]) (Binds.cons "gi_bx" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gi_by" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gi_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gi_h" (Ast.node "*" [
   (Ast.node "max" [
     (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
     (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil))))))))))
+  (Ast.num (1) 13)]) Binds.nil)))))))))
                   [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_8" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-                  (Ast.node "*" [
-                    (Ast.node "-" [
-                      (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil)))))))))),
-                      (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil))))))))))]),
-                    (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil)))))))))),
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "*" [
-  (Ast.node "max" [
-    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-  (Ast.num (1) 13)]) Binds.nil))))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_6") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil)))))))))),
-  (Ast.apply "geo_vin2" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_8") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_6") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gv_h" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "max" [
-      (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
-      (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
-    (Ast.num (1) 13)])]) Binds.nil))))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_vside2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_planar_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") Binds.nil)))))))) (Binds.cons "gx_g1" (Ast.apply "geo_vside2" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_planar_8") (Binds.cons "ge_n" (Ast.var "nv_a") Binds.nil)))))))) Binds.nil)))))])
-                  [(Ast.var "ring_a"), (Ast.var "ring_b")])]),
-              (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
+                (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
   (Ast.node "index" [
     (Ast.var "ring_b"),
     (Ast.var "cell_b"),
-    (Ast.var "k_overlap_area_planar_6"),
+    (Ast.var "k_overlap_area_planar_5"),
     (Ast.num (1) 0)]),
   (Ast.node "index" [
     (Ast.var "ring_a"),
@@ -181,7 +151,7 @@ def overlap_area_planar : Template where
   (Ast.node "index" [
     (Ast.var "ring_b"),
     (Ast.var "cell_b"),
-    (Ast.var "k_overlap_area_planar_6"),
+    (Ast.var "k_overlap_area_planar_5"),
     (Ast.num (2) 0)]),
   (Ast.node "index" [
     (Ast.var "ring_a"),
@@ -191,7 +161,7 @@ def overlap_area_planar : Template where
   (Ast.node "index" [
     (Ast.var "ring_b"),
     (Ast.var "cell_b"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
     (Ast.num (1) 0)]),
   (Ast.node "index" [
     (Ast.var "ring_a"),
@@ -201,15 +171,64 @@ def overlap_area_planar : Template where
   (Ast.node "index" [
     (Ast.var "ring_b"),
     (Ast.var "cell_b"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
     (Ast.num (2) 0)]),
   (Ast.node "index" [
     (Ast.var "ring_a"),
     (Ast.var "cell_a"),
     (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil))))),
-              (Ast.num (5) 1)])
-            [(Ast.var "ring_a"), (Ast.var "ring_b")])])])])
+    (Ast.num (2) 0)])]) Binds.nil)))))])
+              [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_7" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+              (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_8" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
+                (Ast.apply "geo_pair2" (Binds.cons "gp_px" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_planar_7"),
+  (Ast.num (1) 0)]) (Binds.cons "gp_py" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_planar_7"),
+  (Ast.num (2) 0)]) (Binds.cons "gp_qx" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_7") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gp_qy" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_7") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gp_ax" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_planar_8"),
+  (Ast.num (1) 0)]) (Binds.cons "gp_ay" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_planar_8"),
+  (Ast.num (2) 0)]) (Binds.cons "gp_bx" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_8") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gp_by" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_8") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gp_ox" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.num (1) 0),
+  (Ast.num (1) 0)]) (Binds.cons "gp_oy" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.num (1) 0),
+  (Ast.num (2) 0)]) (Binds.cons "gp_sa" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gp_sb" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_planar_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) (Binds.cons "gp_h" (Ast.node "*" [
+  (Ast.node "max" [
+    (Ast.apply "overlap_area_planar_scale_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))),
+    (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
+  (Ast.num (1) 13)]) Binds.nil))))))))))))))
+                [(Ast.var "ring_a"), (Ast.var "ring_b")])
+              [(Ast.var "ring_a"), (Ast.var "ring_b")])]),
+          (Ast.num (5) 1)])])])
 
 /-- `overlap_area_spherical` (params `ring_a`, `cell_a`, `nv_a`, `ring_b`, `cell_b`, `nv_b`). -/
 def overlap_area_spherical : Template where
@@ -226,63 +245,51 @@ def overlap_area_spherical : Template where
       (Ast.num (0) 0),
       (Ast.node "max" [
         (Ast.num (0) 0),
-        (Ast.node "+" [
-          (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_3" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-            (Ast.node "*" [
-              (Ast.num (2) 0),
-              (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)),
-              (Ast.node "+" [
-                (Ast.node "*" [
-                  (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_4" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-                    (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_4") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil)))))))))
-                    [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                  (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.num (1) 0) (Binds.cons "gq_ax" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.var "k_overlap_area_spherical_3"),
-  (Ast.num (1) 0)]) (Binds.cons "gq_ay" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.var "k_overlap_area_spherical_3"),
-  (Ast.num (2) 0)]) (Binds.cons "gq_az" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.var "k_overlap_area_spherical_3"),
-  (Ast.num (3) 0)]) (Binds.cons "gq_qx" (Ast.node "index" [
+        (Ast.node "*" [
+          (Ast.node "+" [
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_3" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+              (Ast.node "*" [
+                (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)),
+                (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_4" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
+                  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
   (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gq_qy" (Ast.node "index" [
+  (Ast.num (1) 0)]) (Binds.cons "gk_py" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
   (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gq_qz" (Ast.node "index" [
+  (Ast.num (2) 0)]) (Binds.cons "gk_pz" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
   (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
-  (Ast.num (3) 0)]) (Binds.cons "gq_ox" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (1) 0)]) (Binds.cons "gq_oy" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (2) 0)]) (Binds.cons "gq_oz" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (3) 0)]) Binds.nil)))))))))))]),
-                (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_5" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-                  (Ast.node "*" [
-                    (Ast.node "-" [
-                      (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-                      (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]),
-                    (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-  (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-  (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_vside3" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") Binds.nil)))))))) (Binds.cons "gx_g1" (Ast.apply "geo_vside3" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "ge_n" (Ast.var "nv_b") Binds.nil)))))))) Binds.nil))))) (Binds.cons "gq_ax" (Ast.node "index" [
+  (Ast.num (3) 0)]) (Binds.cons "gk_ax" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_4"),
+  (Ast.num (1) 0)]) (Binds.cons "gk_ay" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_4"),
+  (Ast.num (2) 0)]) (Binds.cons "gk_az" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_4"),
+  (Ast.num (3) 0)]) (Binds.cons "gk_bx" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_4") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gk_by" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_4") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gk_bz" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_4") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (3) 0)]) (Binds.cons "gk_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil)))))))))))
+                  [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+                (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.num (1) 0) (Binds.cons "gq_ax" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
   (Ast.var "k_overlap_area_spherical_3"),
@@ -319,87 +326,73 @@ def overlap_area_spherical : Template where
   (Ast.var "cell_a"),
   (Ast.num (1) 0),
   (Ast.num (3) 0)]) Binds.nil)))))))))))])
-                  [(Ast.var "ring_a"), (Ast.var "ring_b")])])])
-            [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-          (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_6" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-            (Ast.node "*" [
-              (Ast.num (2) 0),
-              (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)),
-              (Ast.node "+" [
-                (Ast.node "*" [
-                  (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_7" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-                    (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_7") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil)))))))))
-                    [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                  (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.num (1) 0) (Binds.cons "gq_ax" (Ast.node "index" [
+              [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_5" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
+              (Ast.node "*" [
+                (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)),
+                (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_6" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+                  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gk_py" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gk_pz" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (3) 0)]) (Binds.cons "gk_ax" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
   (Ast.var "k_overlap_area_spherical_6"),
+  (Ast.num (1) 0)]) (Binds.cons "gk_ay" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_spherical_6"),
+  (Ast.num (2) 0)]) (Binds.cons "gk_az" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_spherical_6"),
+  (Ast.num (3) 0)]) (Binds.cons "gk_bx" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gk_by" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gk_bz" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (3) 0)]) (Binds.cons "gk_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil)))))))))))
+                  [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+                (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.num (1) 0) (Binds.cons "gq_ax" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_5"),
   (Ast.num (1) 0)]) (Binds.cons "gq_ay" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
-  (Ast.var "k_overlap_area_spherical_6"),
+  (Ast.var "k_overlap_area_spherical_5"),
   (Ast.num (2) 0)]) (Binds.cons "gq_az" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
-  (Ast.var "k_overlap_area_spherical_6"),
+  (Ast.var "k_overlap_area_spherical_5"),
   (Ast.num (3) 0)]) (Binds.cons "gq_qx" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
   (Ast.num (1) 0)]) (Binds.cons "gq_qy" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
   (Ast.num (2) 0)]) (Binds.cons "gq_qz" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
-  (Ast.num (3) 0)]) (Binds.cons "gq_ox" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (1) 0)]) (Binds.cons "gq_oy" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (2) 0)]) (Binds.cons "gq_oz" (Ast.node "index" [
-  (Ast.var "ring_a"),
-  (Ast.var "cell_a"),
-  (Ast.num (1) 0),
-  (Ast.num (3) 0)]) Binds.nil)))))))))))]),
-                (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_8" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-                  (Ast.node "*" [
-                    (Ast.node "-" [
-                      (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-                      (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]),
-                    (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-  (Ast.apply "geo_vin3_b" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil))))))))),
-  (Ast.apply "geo_vin3_a" (Binds.cons "gv_ring" (Ast.var "ring_a") (Binds.cons "gv_cell" (Ast.var "cell_a") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_b") (Binds.cons "ge_cell" (Ast.var "cell_b") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "ge_n" (Ast.var "nv_b") (Binds.cons "gv_s" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_vside3" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") Binds.nil)))))))) (Binds.cons "gx_g1" (Ast.apply "geo_vside3" (Binds.cons "gv_ring" (Ast.var "ring_b") (Binds.cons "gv_cell" (Ast.var "cell_b") (Binds.cons "gv_i" (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))) (Binds.cons "ge_ring" (Ast.var "ring_a") (Binds.cons "ge_cell" (Ast.var "cell_a") (Binds.cons "ge_k" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "ge_n" (Ast.var "nv_a") Binds.nil)))))))) Binds.nil))))) (Binds.cons "gq_ax" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.var "k_overlap_area_spherical_6"),
-  (Ast.num (1) 0)]) (Binds.cons "gq_ay" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.var "k_overlap_area_spherical_6"),
-  (Ast.num (2) 0)]) (Binds.cons "gq_az" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.var "k_overlap_area_spherical_6"),
-  (Ast.num (3) 0)]) (Binds.cons "gq_qx" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gq_qy" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gq_qz" (Ast.node "index" [
-  (Ast.var "ring_b"),
-  (Ast.var "cell_b"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_6") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
   (Ast.num (3) 0)]) (Binds.cons "gq_ox" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
@@ -413,8 +406,73 @@ def overlap_area_spherical : Template where
   (Ast.var "cell_a"),
   (Ast.num (1) 0),
   (Ast.num (3) 0)]) Binds.nil)))))))))))])
-                  [(Ast.var "ring_a"), (Ast.var "ring_b")])])])
-            [(Ast.var "ring_a"), (Ast.var "ring_b")])])])])
+              [(Ast.var "ring_a"), (Ast.var "ring_b")]),
+            (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_7" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
+              (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_8" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
+                (Ast.apply "geo_pair3" (Binds.cons "gp_px" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_spherical_7"),
+  (Ast.num (1) 0)]) (Binds.cons "gp_py" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_spherical_7"),
+  (Ast.num (2) 0)]) (Binds.cons "gp_pz" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.var "k_overlap_area_spherical_7"),
+  (Ast.num (3) 0)]) (Binds.cons "gp_qx" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_7") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gp_qy" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_7") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gp_qz" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_7") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+  (Ast.num (3) 0)]) (Binds.cons "gp_ax" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_8"),
+  (Ast.num (1) 0)]) (Binds.cons "gp_ay" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_8"),
+  (Ast.num (2) 0)]) (Binds.cons "gp_az" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.var "k_overlap_area_spherical_8"),
+  (Ast.num (3) 0)]) (Binds.cons "gp_bx" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (1) 0)]) (Binds.cons "gp_by" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (2) 0)]) (Binds.cons "gp_bz" (Ast.node "index" [
+  (Ast.var "ring_b"),
+  (Ast.var "cell_b"),
+  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_8") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+  (Ast.num (3) 0)]) (Binds.cons "gp_ox" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.num (1) 0),
+  (Ast.num (1) 0)]) (Binds.cons "gp_oy" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.num (1) 0),
+  (Ast.num (2) 0)]) (Binds.cons "gp_oz" (Ast.node "index" [
+  (Ast.var "ring_a"),
+  (Ast.var "cell_a"),
+  (Ast.num (1) 0),
+  (Ast.num (3) 0)]) (Binds.cons "gp_sa" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)) (Binds.cons "gp_sb" (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)) Binds.nil))))))))))))))))))
+                [(Ast.var "ring_a"), (Ast.var "ring_b")])
+              [(Ast.var "ring_a"), (Ast.var "ring_b")])]),
+          (Ast.num (2) 0)])])])
 
 /-- `lonlat_to_unit` (params `ring`, `cell`, `vert`, `comp`). -/
 def lonlat_to_unit : Template where
@@ -723,431 +781,169 @@ def geo_edge3 : Template where
   (Ast.var "gq_qz"),
   (Ast.var "gq_az")]) Binds.nil))))))) Binds.nil))))))
 
-/-- `geo_vside2` (params `gv_ring`, `gv_cell`, `gv_i`, `ge_ring`, `ge_cell`, `ge_k`, `ge_n`). -/
-def geo_vside2 : Template where
-  params := ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n"]
+/-- `geo_edge_in3_a` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
+def geo_edge_in3_a : Template where
+  params := ["gk_px", "gk_py", "gk_pz", "gk_ax", "gk_ay", "gk_az", "gk_bx", "gk_by", "gk_bz", "gk_s"]
   body :=
-    (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (1) 0)]) (Binds.cons "gs_py" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (2) 0)]) (Binds.cons "gs_ax" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (1) 0)]) (Binds.cons "gs_ay" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (2) 0)]) (Binds.cons "gs_bx" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gs_by" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (2) 0)]) Binds.nil)))))))
+    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gk_px") (Binds.cons "gh_py" (Ast.var "gk_py") (Binds.cons "gh_pz" (Ast.var "gk_pz") (Binds.cons "gh_ax" (Ast.var "gk_ax") (Binds.cons "gh_ay" (Ast.var "gk_ay") (Binds.cons "gh_az" (Ast.var "gk_az") (Binds.cons "gh_bx" (Ast.var "gk_bx") (Binds.cons "gh_by" (Ast.var "gk_by") (Binds.cons "gh_bz" (Ast.var "gk_bz") Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_by"),
+      (Ast.var "gk_ay")]),
+    (Ast.var "gk_pz")]),
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_bz"),
+      (Ast.var "gk_az")]),
+    (Ast.var "gk_py")])]) (Binds.cons "gj_my" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_bz"),
+      (Ast.var "gk_az")]),
+    (Ast.var "gk_px")]),
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_bx"),
+      (Ast.var "gk_ax")]),
+    (Ast.var "gk_pz")])]) (Binds.cons "gj_mz" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_bx"),
+      (Ast.var "gk_ax")]),
+    (Ast.var "gk_py")]),
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gk_by"),
+      (Ast.var "gk_ay")]),
+    (Ast.var "gk_px")])]) (Binds.cons "gj_s" (Ast.var "gk_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_bx"),
+      (Ast.var "gk_ax")])]),
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_by"),
+      (Ast.var "gk_ay")])]),
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_bz"),
+      (Ast.var "gk_az")])])]) Binds.nil))))))))
 
-/-- `geo_vin2` (params `gv_ring`, `gv_cell`, `gv_i`, `ge_ring`, `ge_cell`, `ge_k`, `ge_n`, `gv_s`, `gv_h`). -/
-def geo_vin2 : Template where
-  params := ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n", "gv_s", "gv_h"]
+/-- `geo_edge_in3_b` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
+def geo_edge_in3_b : Template where
+  params := ["gk_px", "gk_py", "gk_pz", "gk_ax", "gk_ay", "gk_az", "gk_bx", "gk_by", "gk_bz", "gk_s"]
   body :=
-    (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (1) 0)]) (Binds.cons "gi_py" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (2) 0)]) (Binds.cons "gi_ax" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (1) 0)]) (Binds.cons "gi_ay" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (2) 0)]) (Binds.cons "gi_bx" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gi_by" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gi_s" (Ast.var "gv_s") (Binds.cons "gi_h" (Ast.var "gv_h") Binds.nil)))))))))
+    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gk_px") (Binds.cons "gh_py" (Ast.var "gk_py") (Binds.cons "gh_pz" (Ast.var "gk_pz") (Binds.cons "gh_ax" (Ast.var "gk_ax") (Binds.cons "gh_ay" (Ast.var "gk_ay") (Binds.cons "gh_az" (Ast.var "gk_az") (Binds.cons "gh_bx" (Ast.var "gk_bx") (Binds.cons "gh_by" (Ast.var "gk_by") (Binds.cons "gh_bz" (Ast.var "gk_bz") Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.var "gk_ay"),
+    (Ast.var "gk_bz")]),
+  (Ast.node "*" [
+    (Ast.var "gk_az"),
+    (Ast.var "gk_by")])]) (Binds.cons "gj_my" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.var "gk_az"),
+    (Ast.var "gk_bx")]),
+  (Ast.node "*" [
+    (Ast.var "gk_ax"),
+    (Ast.var "gk_bz")])]) (Binds.cons "gj_mz" (Ast.node "-" [
+  (Ast.node "*" [
+    (Ast.var "gk_ax"),
+    (Ast.var "gk_by")]),
+  (Ast.node "*" [
+    (Ast.var "gk_ay"),
+    (Ast.var "gk_bx")])]) (Binds.cons "gj_s" (Ast.var "gk_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_bx"),
+      (Ast.var "gk_ax")])]),
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_by"),
+      (Ast.var "gk_ay")])]),
+  (Ast.node "abs" [
+    (Ast.node "-" [
+      (Ast.var "gk_bz"),
+      (Ast.var "gk_az")])])]) Binds.nil))))))))
 
-/-- `geo_vside3` (params `gv_ring`, `gv_cell`, `gv_i`, `ge_ring`, `ge_cell`, `ge_k`, `ge_n`). -/
-def geo_vside3 : Template where
-  params := ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n"]
+/-- `geo_pair2` (params `gp_px`, `gp_py`, `gp_qx`, `gp_qy`, `gp_ax`, `gp_ay`, `gp_bx`, `gp_by`, `gp_ox`, `gp_oy`, `gp_sa`, `gp_sb`, `gp_h`). -/
+def geo_pair2 : Template where
+  params := ["gp_px", "gp_py", "gp_qx", "gp_qy", "gp_ax", "gp_ay", "gp_bx", "gp_by", "gp_ox", "gp_oy", "gp_sa", "gp_sb", "gp_h"]
   body :=
-    (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_py" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_pz" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_ax" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_ay" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_az" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_bx" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gh_by" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gh_bz" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (3) 0)]) Binds.nil))))))))))
+    (Ast.node "+" [
+      (Ast.node "*" [
+        (Ast.node "-" [
+          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil))))))))),
+          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil)))))))))]),
+        (Ast.node "*" [
+          (Ast.var "gp_sa"),
+          (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil))))))))),
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_px") (Binds.cons "gs_py" (Ast.var "gp_py") (Binds.cons "gs_ax" (Ast.var "gp_ax") (Binds.cons "gs_ay" (Ast.var "gp_ay") (Binds.cons "gs_bx" (Ast.var "gp_bx") (Binds.cons "gs_by" (Ast.var "gp_by") Binds.nil))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_qx") (Binds.cons "gs_py" (Ast.var "gp_qy") (Binds.cons "gs_ax" (Ast.var "gp_ax") (Binds.cons "gs_ay" (Ast.var "gp_ay") (Binds.cons "gs_bx" (Ast.var "gp_bx") (Binds.cons "gs_by" (Ast.var "gp_by") Binds.nil))))))) Binds.nil))))),
+          (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
+  (Ast.var "gp_px"),
+  (Ast.var "gp_ox")]) (Binds.cons "gc_uy" (Ast.node "-" [
+  (Ast.var "gp_py"),
+  (Ast.var "gp_oy")]) (Binds.cons "gc_wx" (Ast.node "-" [
+  (Ast.var "gp_qx"),
+  (Ast.var "gp_ox")]) (Binds.cons "gc_wy" (Ast.node "-" [
+  (Ast.var "gp_qy"),
+  (Ast.var "gp_oy")]) Binds.nil)))))])]),
+      (Ast.node "*" [
+        (Ast.node "-" [
+          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
+          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]),
+        (Ast.node "*" [
+          (Ast.var "gp_sb"),
+          (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil))))))))),
+  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
+  (Ast.var "gp_h")]) Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_ax") (Binds.cons "gs_py" (Ast.var "gp_ay") (Binds.cons "gs_ax" (Ast.var "gp_px") (Binds.cons "gs_ay" (Ast.var "gp_py") (Binds.cons "gs_bx" (Ast.var "gp_qx") (Binds.cons "gs_by" (Ast.var "gp_qy") Binds.nil))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_bx") (Binds.cons "gs_py" (Ast.var "gp_by") (Binds.cons "gs_ax" (Ast.var "gp_px") (Binds.cons "gs_ay" (Ast.var "gp_py") (Binds.cons "gs_bx" (Ast.var "gp_qx") (Binds.cons "gs_by" (Ast.var "gp_qy") Binds.nil))))))) Binds.nil))))),
+          (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
+  (Ast.var "gp_ax"),
+  (Ast.var "gp_ox")]) (Binds.cons "gc_uy" (Ast.node "-" [
+  (Ast.var "gp_ay"),
+  (Ast.var "gp_oy")]) (Binds.cons "gc_wx" (Ast.node "-" [
+  (Ast.var "gp_bx"),
+  (Ast.var "gp_ox")]) (Binds.cons "gc_wy" (Ast.node "-" [
+  (Ast.var "gp_by"),
+  (Ast.var "gp_oy")]) Binds.nil)))))])])])
 
-/-- `geo_vin3_a` (params `gv_ring`, `gv_cell`, `gv_i`, `ge_ring`, `ge_cell`, `ge_k`, `ge_n`, `gv_s`). -/
-def geo_vin3_a : Template where
-  params := ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n", "gv_s"]
+/-- `geo_pair3` (params `gp_px`, `gp_py`, `gp_pz`, `gp_qx`, `gp_qy`, `gp_qz`, `gp_ax`, `gp_ay`, `gp_az`, `gp_bx`, `gp_by`, `gp_bz`, `gp_ox`, `gp_oy`, `gp_oz`, `gp_sa`, `gp_sb`). -/
+def geo_pair3 : Template where
+  params := ["gp_px", "gp_py", "gp_pz", "gp_qx", "gp_qy", "gp_qz", "gp_ax", "gp_ay", "gp_az", "gp_bx", "gp_by", "gp_bz", "gp_ox", "gp_oy", "gp_oz", "gp_sa", "gp_sb"]
   body :=
-    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_py" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_pz" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_ax" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_ay" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_az" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_bx" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gh_by" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gh_bz" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (3) 0)]) Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (2) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (2) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (3) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (3) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (3) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (2) 0)])])]) (Binds.cons "gj_my" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (3) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (3) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (1) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (1) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (1) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (3) 0)])])]) (Binds.cons "gj_mz" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (1) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (1) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (2) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (2) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (2) 0)])]),
-    (Ast.node "index" [
-      (Ast.var "gv_ring"),
-      (Ast.var "gv_cell"),
-      (Ast.var "gv_i"),
-      (Ast.num (1) 0)])])]) (Binds.cons "gj_s" (Ast.var "gv_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (1) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (1) 0)])])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (2) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (2) 0)])])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (3) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (3) 0)])])])]) Binds.nil))))))))
-
-/-- `geo_vin3_b` (params `gv_ring`, `gv_cell`, `gv_i`, `ge_ring`, `ge_cell`, `ge_k`, `ge_n`, `gv_s`). -/
-def geo_vin3_b : Template where
-  params := ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n", "gv_s"]
-  body :=
-    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_py" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_pz" (Ast.node "index" [
-  (Ast.var "gv_ring"),
-  (Ast.var "gv_cell"),
-  (Ast.var "gv_i"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_ax" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (1) 0)]) (Binds.cons "gh_ay" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (2) 0)]) (Binds.cons "gh_az" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.var "ge_k"),
-  (Ast.num (3) 0)]) (Binds.cons "gh_bx" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gh_by" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gh_bz" (Ast.node "index" [
-  (Ast.var "ge_ring"),
-  (Ast.var "ge_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-  (Ast.num (3) 0)]) Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (2) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (3) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (3) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (2) 0)])])]) (Binds.cons "gj_my" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (3) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (1) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (1) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (3) 0)])])]) (Binds.cons "gj_mz" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (1) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (2) 0)])]),
-  (Ast.node "*" [
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.var "ge_k"),
-      (Ast.num (2) 0)]),
-    (Ast.node "index" [
-      (Ast.var "ge_ring"),
-      (Ast.var "ge_cell"),
-      (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-      (Ast.num (1) 0)])])]) (Binds.cons "gj_s" (Ast.var "gv_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (1) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (1) 0)])])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (2) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (2) 0)])])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "ge_k") (Binds.cons "gn_n" (Ast.var "ge_n") Binds.nil))),
-        (Ast.num (3) 0)]),
-      (Ast.node "index" [
-        (Ast.var "ge_ring"),
-        (Ast.var "ge_cell"),
-        (Ast.var "ge_k"),
-        (Ast.num (3) 0)])])])]) Binds.nil))))))))
+    (Ast.node "+" [
+      (Ast.node "*" [
+        (Ast.node "-" [
+          (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_px") (Binds.cons "gk_py" (Ast.var "gp_py") (Binds.cons "gk_pz" (Ast.var "gp_pz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil))))))))))),
+          (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_qx") (Binds.cons "gk_py" (Ast.var "gp_qy") (Binds.cons "gk_pz" (Ast.var "gp_qz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil)))))))))))]),
+        (Ast.node "*" [
+          (Ast.var "gp_sa"),
+          (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
+  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_px") (Binds.cons "gk_py" (Ast.var "gp_py") (Binds.cons "gk_pz" (Ast.var "gp_pz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil))))))))))),
+  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_qx") (Binds.cons "gk_py" (Ast.var "gp_qy") (Binds.cons "gk_pz" (Ast.var "gp_qz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil)))))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
+  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_ax") (Binds.cons "gk_py" (Ast.var "gp_ay") (Binds.cons "gk_pz" (Ast.var "gp_az") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil))))))))))),
+  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_bx") (Binds.cons "gk_py" (Ast.var "gp_by") (Binds.cons "gk_pz" (Ast.var "gp_bz") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil)))))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_px") (Binds.cons "gh_py" (Ast.var "gp_py") (Binds.cons "gh_pz" (Ast.var "gp_pz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil)))))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_qx") (Binds.cons "gh_py" (Ast.var "gp_qy") (Binds.cons "gh_pz" (Ast.var "gp_qz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil)))))))))) Binds.nil))))) (Binds.cons "gq_ax" (Ast.var "gp_px") (Binds.cons "gq_ay" (Ast.var "gp_py") (Binds.cons "gq_az" (Ast.var "gp_pz") (Binds.cons "gq_qx" (Ast.var "gp_qx") (Binds.cons "gq_qy" (Ast.var "gp_qy") (Binds.cons "gq_qz" (Ast.var "gp_qz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])]),
+      (Ast.node "*" [
+        (Ast.node "-" [
+          (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_ax") (Binds.cons "gk_py" (Ast.var "gp_ay") (Binds.cons "gk_pz" (Ast.var "gp_az") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil))))))))))),
+          (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_bx") (Binds.cons "gk_py" (Ast.var "gp_by") (Binds.cons "gk_pz" (Ast.var "gp_bz") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil)))))))))))]),
+        (Ast.node "*" [
+          (Ast.var "gp_sb"),
+          (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
+  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_ax") (Binds.cons "gk_py" (Ast.var "gp_ay") (Binds.cons "gk_pz" (Ast.var "gp_az") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil))))))))))),
+  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_bx") (Binds.cons "gk_py" (Ast.var "gp_by") (Binds.cons "gk_pz" (Ast.var "gp_bz") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil)))))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
+  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_px") (Binds.cons "gk_py" (Ast.var "gp_py") (Binds.cons "gk_pz" (Ast.var "gp_pz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil))))))))))),
+  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_qx") (Binds.cons "gk_py" (Ast.var "gp_qy") (Binds.cons "gk_pz" (Ast.var "gp_qz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil)))))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_ax") (Binds.cons "gh_py" (Ast.var "gp_ay") (Binds.cons "gh_pz" (Ast.var "gp_az") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil)))))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_bx") (Binds.cons "gh_py" (Ast.var "gp_by") (Binds.cons "gh_pz" (Ast.var "gp_bz") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil)))))))))) Binds.nil))))) (Binds.cons "gq_ax" (Ast.var "gp_ax") (Binds.cons "gq_ay" (Ast.var "gp_ay") (Binds.cons "gq_az" (Ast.var "gp_az") (Binds.cons "gq_qx" (Ast.var "gp_bx") (Binds.cons "gq_qy" (Ast.var "gp_by") (Binds.cons "gq_qz" (Ast.var "gp_bz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])])])
 
 /-- `overlap_area_planar_fan_a` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
 def overlap_area_planar_fan_a : Template where
@@ -1384,11 +1180,10 @@ def lib : List (String × Template) :=
    ("geo_cross_t", geo_cross_t),
    ("geo_vos", geo_vos),
    ("geo_edge3", geo_edge3),
-   ("geo_vside2", geo_vside2),
-   ("geo_vin2", geo_vin2),
-   ("geo_vside3", geo_vside3),
-   ("geo_vin3_a", geo_vin3_a),
-   ("geo_vin3_b", geo_vin3_b),
+   ("geo_edge_in3_a", geo_edge_in3_a),
+   ("geo_edge_in3_b", geo_edge_in3_b),
+   ("geo_pair2", geo_pair2),
+   ("geo_pair3", geo_pair3),
    ("overlap_area_planar_fan_a", overlap_area_planar_fan_a),
    ("overlap_area_planar_fan_b", overlap_area_planar_fan_b),
    ("overlap_area_planar_scale_a", overlap_area_planar_scale_a),

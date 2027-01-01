@@ -93,11 +93,11 @@
             "instructions": 3
           },
           "passes": {
-            "const_dedup": 24,
-            "fuse": 47,
+            "const_dedup": 22,
+            "fuse": 40,
             "kept_reach": 21,
-            "shared_constants": 50,
-            "value_numbering": 62
+            "shared_constants": 45,
+            "value_numbering": 48
           },
           "rules": [
             "observed OverlapGatedRegrid.A_ij: const, taped",
@@ -123,11 +123,11 @@
             "instructions": 55
           },
           "passes": {
-            "fuse": 86,
+            "fuse": 76,
             "kept_reach": 39,
-            "narrow": 66,
-            "shared_constants": 120,
-            "value_numbering": 39
+            "narrow": 50,
+            "shared_constants": 104,
+            "value_numbering": 37
           },
           "rules": [
             "observed OverlapGatedRegridRingParams.A_ij: const, taped",
@@ -150,11 +150,11 @@
           "fusion": {},
           "passes": {
             "call_batching": 3,
-            "const_dedup": 23,
-            "fuse": 41,
+            "const_dedup": 10,
+            "fuse": 36,
             "kept_reach": 10,
-            "shared_constants": 122,
-            "value_numbering": 22
+            "shared_constants": 98,
+            "value_numbering": 17
           },
           "rules": [
             "initial condition PolygonIntersectionAreaPaddedRing.area_state: const, vectorized",
@@ -177,11 +177,11 @@
           "fusion": {},
           "passes": {
             "call_batching": 3,
-            "const_dedup": 23,
-            "fuse": 38,
+            "const_dedup": 10,
+            "fuse": 33,
             "kept_reach": 10,
-            "shared_constants": 122,
-            "value_numbering": 22
+            "shared_constants": 98,
+            "value_numbering": 17
           },
           "rules": [
             "initial condition PolygonIntersectionAreaPlanar.area_state: const, vectorized",

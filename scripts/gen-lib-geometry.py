@@ -19,7 +19,9 @@ convex cells is one chord-parameter interval [t0, t1]. Its length is
     [end vertex inside] + sum over the other polygon's edges of (+t | -t | 0),
 
 +t where the edge leaves through the other edge at parameter t, -t where it
-enters, 0 where the two edges do not cross.
+enters, 0 where the two edges do not cross. A crossing ends a piece of an edge of
+each polygon, decided by the same four tests, so the crossing terms of both
+polygons are one sum over the pairs of their edges.
 
 Ties. Which vertices are inside and which edges cross (the combinatorial
 structure of the overlap) is decided for ring A and ring B moved by one small
@@ -41,9 +43,10 @@ reference (`apply_operator`, esm-spec §9.7.3):
     geo_cross2 / geo_side2 / geo_l1    planar cross product, signed side, L1 norm
     geo_dot3 / geo_triple / geo_side3  spherical dot, o . (a x b), (a x b) . p
     geo_in2 / geo_in3                  1 inside, 0 outside one half-plane, displaced
-    geo_vside* / geo_vin*              the same, of a vertex slot and an edge slot
+    geo_edge_in3_a / _b                geo_in3 of a vertex of ring A / ring B
     geo_sign(x)                        +1 when x >= 0, else -1 (orientation)
     geo_cross_t(io, across, g0, g1)    the crossing parameter of one pair of edges
+    geo_pair2 / geo_pair3              what one pair of edges adds, for both polygons
     geo_vos(t, ...)                    the Van Oosterom-Strackee term of a spherical
                                        edge's prefix up to chord parameter t
     geo_edge3(t, ...)                  geo_vos of a spherical edge about the vertex o
@@ -393,58 +396,99 @@ def scale_helper(tname, which, sym, arrays):
     )(body)
 
 
-def _edge(ring, cell, k, n, dim):
-    r = Ring(ring, cell, n, dim)
-    return r.pt(k), r.pt(r.nxt(k))
-
-
-V_PARAMS = ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n"]
-V_TEXT = (
-    "vertex `gv_i` of cell `gv_cell` of ring stack `gv_ring` against edge `ge_k` of cell `ge_cell` "
-    "of `ge_ring` (`ge_n` slots)"
-)
-
-
-@helper("geo_vside2", V_PARAMS, f"geo_side2 of {V_TEXT}.")
-def geo_vside2(ring, cell, i, ering, ecell, k, n):
-    a, b = _edge(ering, ecell, k, n, 2)
-    return geo_side2(*Ring(ring, cell, n, 2).pt(i), *a, *b)
-
-
-@helper("geo_vin2", [*V_PARAMS, "gv_s", "gv_h"], f"geo_in2 of {V_TEXT}.")
-def geo_vin2(ring, cell, i, ering, ecell, k, n, s, h):
-    a, b = _edge(ering, ecell, k, n, 2)
-    return geo_in2(*Ring(ring, cell, n, 2).pt(i), *a, *b, s, h)
-
-
-@helper("geo_vside3", V_PARAMS, f"geo_side3 of {V_TEXT}.")
-def geo_vside3(ring, cell, i, ering, ecell, k, n):
-    a, b = _edge(ering, ecell, k, n, 3)
-    return geo_side3(*Ring(ring, cell, n, 3).pt(i), *a, *b)
+IN3_PARAMS = [f"gk_{v}{c}" for v in "pab" for c in "xyz"] + ["gk_s"]
 
 
 @helper(
-    "geo_vin3_a",
-    [*V_PARAMS, "gv_s"],
-    f"geo_in3 of {V_TEXT}: a vertex of ring A, an edge of ring B.",
+    "geo_edge_in3_a",
+    IN3_PARAMS,
+    "geo_in3 of a vertex p of ring A against an edge a -> b of ring B of orientation `gk_s`.",
 )
-def geo_vin3_a(ring, cell, i, ering, ecell, k, n, s):
-    a, b = _edge(ering, ecell, k, n, 3)
-    p = Ring(ring, cell, n, 3).pt(i)
-    d = tuple(sub(b[c], a[c]) for c in range(3))
-    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*d, *p), s, SHIFT, add(*(absn(c) for c in d)))
+def geo_edge_in3_a(*args):
+    *c, s = args
+    p, a, b = (tuple(c[3 * k : 3 * k + 3]) for k in range(3))
+    d = tuple(sub(b[k], a[k]) for k in range(3))
+    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*d, *p), s, SHIFT, add(*(absn(x) for x in d)))
 
 
 @helper(
-    "geo_vin3_b",
-    [*V_PARAMS, "gv_s"],
-    f"geo_in3 of {V_TEXT}: a vertex of ring B, an edge of ring A.",
+    "geo_edge_in3_b",
+    IN3_PARAMS,
+    "geo_in3 of a vertex p of ring B against an edge a -> b of ring A of orientation `gk_s`.",
 )
-def geo_vin3_b(ring, cell, i, ering, ecell, k, n, s):
-    a, b = _edge(ering, ecell, k, n, 3)
-    length = add(*(absn(sub(b[c], a[c])) for c in range(3)))
-    g = geo_side3(*Ring(ring, cell, n, 3).pt(i), *a, *b)
-    return geo_in3(g, *_cross3(*a, *b), s, SHIFT, length)
+def geo_edge_in3_b(*args):
+    *c, s = args
+    p, a, b = (tuple(c[3 * k : 3 * k + 3]) for k in range(3))
+    length = add(*(absn(sub(b[k], a[k])) for k in range(3)))
+    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*a, *b), s, SHIFT, length)
+
+
+def _pair_params(dim):
+    return [f"gp_{v}{c}" for v in "pqabo" for c in "xyz"[:dim]] + ["gp_sa", "gp_sb"]
+
+
+PAIR_TEXT = (
+    "What the crossing of edge p -> q of ring A (orientation `gp_sa`) and edge a -> b of ring B "
+    "(`gp_sb`) adds to the boundary sum about the point o: the part of each edge up to the crossing, "
+    "+ where that edge leaves the other polygon and - where it enters, 0 when they do not cross"
+)
+
+
+def _pair(p, q, a, b, a_in, b_in, side, piece_a, piece_b):
+    """`a_in` tests a vertex of ring A against a -> b, `b_in` one of ring B against p -> q; `piece_a(t)`
+    is the boundary term of p -> q up to parameter t, `piece_b(t)` that of a -> b."""
+    io_a = sub(a_in(p), a_in(q))
+    io_b = sub(b_in(a), b_in(b))
+    t_a = geo_cross_t(io_a, io_b, side(*p, *a, *b), side(*q, *a, *b))
+    t_b = geo_cross_t(io_b, io_a, side(*a, *p, *q), side(*b, *p, *q))
+    return add(mul(io_a, piece_a(t_a)), mul(io_b, piece_b(t_b)))
+
+
+def _points(c, dim):
+    return [tuple(c[dim * k : dim * (k + 1)]) for k in range(5)]
+
+
+def fan2(p, q, o):
+    """Twice the signed area of the triangle o, p, q."""
+    return geo_cross2(sub(p[0], o[0]), sub(p[1], o[1]), sub(q[0], o[0]), sub(q[1], o[1]))
+
+
+@helper(
+    "geo_pair2",
+    [*_pair_params(2), "gp_h"],
+    f"{PAIR_TEXT}. Twice the area; `gp_h` is the size of ring B's displacement.",
+)
+def geo_pair2(*args):
+    *c, sa, sb, h = args
+    p, q, a, b, o = _points(c, 2)
+    return _pair(
+        p,
+        q,
+        a,
+        b,
+        lambda v: geo_in2(*v, *a, *b, sb, neg(h)),
+        lambda v: geo_in2(*v, *p, *q, sa, h),
+        geo_side2,
+        lambda t: mul(sa, t, fan2(p, q, o)),
+        lambda t: mul(sb, t, fan2(a, b, o)),
+    )
+
+
+@helper("geo_pair3", _pair_params(3), f"{PAIR_TEXT}. Half the solid angle.")
+def geo_pair3(*args):
+    *c, sa, sb = args
+    p, q, a, b, o = _points(c, 3)
+    return _pair(
+        p,
+        q,
+        a,
+        b,
+        lambda v: geo_edge_in3_a(*v, *a, *b, sb),
+        lambda v: geo_edge_in3_b(*v, *p, *q, sa),
+        geo_side3,
+        lambda t: mul(sa, geo_edge3(t, *p, *q, *o)),
+        lambda t: mul(sb, geo_edge3(t, *a, *b, *o)),
+    )
 
 
 def build(manifold, tname):
@@ -483,37 +527,29 @@ def build(manifold, tname):
             SHIFT,
         )
 
-    def side(R, i, S, k):
-        """Vertex slot `i` of R against edge `k` of S."""
-        return (geo_vside2 if dim == 2 else geo_vside3)(R.arr, R.cell, i, S.arr, S.cell, k, S.n)
-
-    def inside(R, i, S, k):
-        """1 when vertex slot `i` of R is inside the line of edge `k` of S, else 0."""
-        v = (R.arr, R.cell, i, S.arr, S.cell, k, S.n, sB if S is B else sA)
-        if dim == 2:
-            return geo_vin2(*v, h if R is B else neg(h))
-        return (geo_vin3_b if R is B else geo_vin3_a)(*v)
-
-    def boundary(R, S, k, k_in, k_x):
-        """Sum over the edges of R of the part inside S."""
+    def whole(R, S, k, k_in):
+        """Sum over the edges of R whose end is inside S of the whole edge's term."""
         s = sA if R is A else sB
-        k1, m1 = R.nxt(k), S.nxt(k_x)
-        end_inside = faq(k_in, S.n, inside(R, k1, S, k_in), "min", arrays)
-        io = sub(inside(R, k, S, k_x), inside(R, k1, S, k_x))
-        across = sub(inside(S, k_x, R, k), inside(S, m1, R, k))
-        t = geo_cross_t(io, across, side(R, k, S, k_x), side(R, k1, S, k_x))
-        p, q, o = R.pt(k), R.pt(k1), origin
+        k1 = R.nxt(k)
+        v = (*R.pt(k1), *S.pt(k_in), *S.pt(S.nxt(k_in)), sB if S is B else sA)
         if dim == 2:
-            length = add(end_inside, faq(k_x, S.n, mul(io, t), "+", arrays))
-            fan = geo_cross2(sub(p[0], o[0]), sub(p[1], o[1]), sub(q[0], o[0]), sub(q[1], o[1]))
-            # The float literal goes last: JSON3 (Julia) reads every integer in a
-            # container that follows a float in the same array as a float.
-            body = mul(s, length, fan, 0.5)
+            test = geo_in2(*v, h if R is B else neg(h))
         else:
-            whole = mul(end_inside, geo_edge3(1, *p, *q, *o))
-            part = mul(io, geo_edge3(t, *p, *q, *o))
-            body = mul(2, s, add(whole, faq(k_x, S.n, part, "+", arrays)))
-        return faq(k, R.n, body, "+", arrays)
+            test = (geo_edge_in3_b if R is B else geo_edge_in3_a)(*v)
+        end_inside = faq(k_in, S.n, test, "min", arrays)
+        term = (
+            fan2(R.pt(k), R.pt(k1), origin)
+            if dim == 2
+            else geo_edge3(1, *R.pt(k), *R.pt(k1), *origin)
+        )
+        return faq(k, R.n, mul(s, end_inside, term), "+", arrays)
+
+    def crossings(i, j):
+        """Sum over the pairs of edges of what their crossing adds."""
+        ends = (A.pt(i), A.pt(A.nxt(i)), B.pt(j), B.pt(B.nxt(j)), origin)
+        v = (*(c for p in ends for c in p), sA, sB)
+        pair = geo_pair2(*v, h) if dim == 2 else geo_pair3(*v)
+        return faq(i, A.n, faq(j, B.n, pair, "+", arrays), "+", arrays)
 
     # A ring of no extent (every vertex on one line or point) overlaps nothing; its
     # zero-length or collinear edges would otherwise leave the other ring unclipped.
@@ -524,9 +560,15 @@ def build(manifold, tname):
         op(
             "max",
             0,
-            add(
-                boundary(A, B, sym[2], sym[3], sym[4]),
-                boundary(B, A, sym[5], sym[6], sym[7]),
+            mul(
+                add(
+                    whole(A, B, sym[2], sym[3]),
+                    whole(B, A, sym[4], sym[5]),
+                    crossings(sym[6], sym[7]),
+                ),
+                # The float literal goes last: JSON3 (Julia) reads every integer in a
+                # container that follows a float in the same array as a float.
+                0.5 if dim == 2 else 2,
             ),
         ),
     )

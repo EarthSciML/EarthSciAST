@@ -1431,15 +1431,14 @@
         "lowering": {
           "counts": {
             "affine": 1,
-            "call_subscripts_in_range": 30,
-            "cg_call_fn": 66,
-            "cg_call_shared": 585,
+            "cg_call_fn": 48,
+            "cg_call_shared": 378,
             "cg_shared_nest": 1,
             "cg_split_by_value": 1,
             "codegen_kernel": 1,
-            "gather_in_range": 672,
+            "gather_in_range": 456,
             "geo_kernel": 2,
-            "share_subtrees": 363
+            "share_subtrees": 186
           },
           "kernels": {
             "box of rank 1: const box x1": 1
@@ -1452,7 +1451,7 @@
           },
           "passes": {
             "interning": 1,
-            "taken_branch": 27
+            "taken_branch": 30
           },
           "rules": [
             "equation D(PolygonAreaInFaq.acc)[c=3]: affine",
@@ -1473,12 +1472,11 @@
       {
         "lowering": {
           "counts": {
-            "call_subscripts_in_range": 30,
-            "cg_call_fn": 66,
-            "cg_call_shared": 585,
-            "gather_in_range": 672,
+            "cg_call_fn": 48,
+            "cg_call_shared": 378,
+            "gather_in_range": 456,
             "geo_kernel": 2,
-            "share_subtrees": 363
+            "share_subtrees": 186
           },
           "kernels": {},
           "parameters": {
@@ -1489,7 +1487,7 @@
           },
           "passes": {
             "interning": 1,
-            "taken_branch": 27
+            "taken_branch": 30
           },
           "rules": [
             "observed PolygonAreaInFaq.out: output_compiled_once",

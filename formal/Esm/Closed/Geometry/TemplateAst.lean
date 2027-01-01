@@ -11,7 +11,8 @@ stack `ring_a` and cell `cell_b` of `ring_b`, by Green's theorem — each edge's
 shoelace term about the first vertex of ring A, times the length of the
 parameter interval inside the other ring. That length is 1 if the edge's end is
 inside (a `min` over the other ring's lines), plus a signed crossing parameter
-for every edge of the other ring it crosses (a `+`). Sides are decided with ring
+for every edge of the other ring it crosses (a `+` over the pairs of edges, which
+adds what a crossing gives both edges). Sides are decided with ring
 B displaced by a small common amount, so no test is a tie.
 
 * `expand_planar`: the expansion is, by computation, the tree `planarA` built
@@ -82,11 +83,14 @@ def crossTA (io ac c0 c1 : Ast) : Ast :=
   iteA (.node "or" [.node "==" [io, .num 0 0], .node "==" [ac, .num 0 0]]) (.num 0 0)
     (ratioA c0 c1)
 
-/-- What edge `Q0 → Q1` adds to the inner length of edge `P0 → P1`. -/
-def pairA (P0 P1 Q0 Q1 : P2) (sP sQ hP hQ : Ast) : Ast :=
-  let io := subA (insA Q0 Q1 P0 sQ hP) (insA Q0 Q1 P1 sQ hP)
-  mulA io (crossTA io (subA (insA P0 P1 Q0 sP hQ) (insA P0 P1 Q1 sP hQ))
-    (crossA Q0 Q1 P0) (crossA Q0 Q1 P1))
+/-- What the crossing of edge `P0 → P1` of ring A and edge `Q0 → Q1` of ring B adds, for
+both polygons. -/
+def pairA (O P0 P1 Q0 Q1 : P2) (sA sB h : Ast) : Ast :=
+  let io := subA (insA Q0 Q1 P0 sB (.node "-" [h])) (insA Q0 Q1 P1 sB (.node "-" [h]))
+  let jo := subA (insA P0 P1 Q0 sA h) (insA P0 P1 Q1 sA h)
+  addA (mulA io (.node "*" [sA, crossTA io jo (crossA Q0 Q1 P0) (crossA Q0 Q1 P1),
+      crossA O P0 P1]))
+    (mulA jo (.node "*" [sB, crossTA jo io (crossA P0 P1 Q0) (crossA P0 P1 Q1), crossA O Q0 Q1]))
 
 def gargs : List Ast := [.var "RA", .var "RB"]
 
@@ -126,12 +130,10 @@ def scaleA (R C N : Ast) (k : String) : Ast :=
 def dispA (NA NB : Ast) : Ast :=
   mulA (.node "max" [scaleA RA CA NA k9, scaleA RB CB NB k10]) (.num 1 13)
 
-/-- The term of an edge `P0 → P1` against the ring `R`, `C` of `N` slots. -/
-def edgeA (R C N : Ast) (ki kx : String) (sP sQ hP hQ : Ast) (O P0 P1 : P2) : Ast :=
-  .node "*" [sP,
-    addA (minA ki N (insA (vtx R C (.var ki)) (vtx R C (nxtA ki N)) P1 sQ hP))
-      (sumA kx N (pairA P0 P1 (vtx R C (.var kx)) (vtx R C (nxtA kx N)) sP sQ hP hQ)),
-    crossA O P0 P1, .num 5 1]
+/-- The term of an edge `P0 → P1` whose end is inside the ring `R`, `C` of `N` slots. -/
+def wholeA (R C N : Ast) (ki : String) (sP sQ hP : Ast) (O P0 P1 : P2) : Ast :=
+  .node "*" [sP, minA ki N (insA (vtx R C (.var ki)) (vtx R C (nxtA ki N)) P1 sQ hP),
+    crossA O P0 P1]
 
 /-- The template's expansion, with `NA`, `NB` the two vertex-slot counts. -/
 def planarA (NA NB : Ast) : Ast :=
@@ -139,15 +141,16 @@ def planarA (NA NB : Ast) : Ast :=
   let fB := fanA RB CB NB k2
   let sA := sgnA fA
   let sB := sgnA fB
-  let hB := dispA NA NB
-  let hA := Ast.node "-" [hB]
+  let h := dispA NA NB
   let O := vtx RA CA (.num 1 0)
   iteA (.node "or" [.node "==" [fA, .num 0 0], .node "==" [fB, .num 0 0]]) (.num 0 0)
-    (.node "max" [.num 0 0, addA
-      (sumA k3 NA (edgeA RB CB NB k4 k5 sA sB hA hB O (vtx RA CA (.var k3))
-        (vtx RA CA (nxtA k3 NA))))
-      (sumA k6 NB (edgeA RA CA NA k7 k8 sB sA hB hA O (vtx RB CB (.var k6))
-        (vtx RB CB (nxtA k6 NB))))])
+    (.node "max" [.num 0 0, mulA (.node "+" [
+      sumA k3 NA (wholeA RB CB NB k4 sA sB (.node "-" [h]) O (vtx RA CA (.var k3))
+        (vtx RA CA (nxtA k3 NA))),
+      sumA k5 NB (wholeA RA CA NA k6 sB sA h O (vtx RB CB (.var k5))
+        (vtx RB CB (nxtA k5 NB))),
+      sumA k7 NA (sumA k8 NB (pairA O (vtx RA CA (.var k7)) (vtx RA CA (nxtA k7 NA))
+        (vtx RB CB (.var k8)) (vtx RB CB (nxtA k8 NB)) sA sB h))]) (.num 5 1)])
 
 def bindP (na nb : ℕ) : Bindings :=
   [("ring_a", RA), ("cell_a", CA), ("nv_a", .num (na : ℤ) 0),
@@ -198,11 +201,13 @@ def insR (q0 q1 p : V α) (s h : α) : α :=
 def crossTR (io ac c0 c1 : α) : α :=
   if eqR io zero || eqR ac zero then zero else ratioR c0 c1
 
-/-- What edge `q0 → q1` adds to the inner length of edge `p0 → p1`. -/
-def pairR (p0 p1 q0 q1 : V α) (sP sQ hP hQ : α) : α :=
-  mul (sub (insR q0 q1 p0 sQ hP) (insR q0 q1 p1 sQ hP))
-    (crossTR (sub (insR q0 q1 p0 sQ hP) (insR q0 q1 p1 sQ hP))
-      (sub (insR p0 p1 q0 sP hQ) (insR p0 p1 q1 sP hQ)) (crossR q0 q1 p0) (crossR q0 q1 p1))
+/-- What the crossing of edge `p0 → p1` of ring A and edge `q0 → q1` of ring B adds, for
+both polygons. -/
+def pairR (o p0 p1 q0 q1 : V α) (sA sB h : α) : α :=
+  let io := sub (insR q0 q1 p0 sB (Elem.neg h)) (insR q0 q1 p1 sB (Elem.neg h))
+  let jo := sub (insR p0 p1 q0 sA h) (insR p0 p1 q1 sA h)
+  add (mul io (mul (mul sA (crossTR io jo (crossR q0 q1 p0) (crossR q0 q1 p1))) (crossR o p0 p1)))
+    (mul jo (mul (mul sB (crossTR jo io (crossR p0 p1 q0) (crossR p0 p1 q1))) (crossR o q0 q1)))
 
 /-- A `faq` `+` over `[1, n]` from the `+0` seed. -/
 def sumR (g : ℕ → α) : ℕ → α
@@ -222,12 +227,10 @@ def scaleR (M : List (List (List α))) (c n : ℕ) : α :=
 def dispR (MA : List (List (List α))) (ca na : ℕ) (MB : List (List (List α))) (cb nb : ℕ) : α :=
   mul (fmax (scaleR MA ca na) (scaleR MB cb nb)) (Lits.ofDec 1 13)
 
-/-- The term of an edge `p0 → p1` against ring `Q`. -/
-def edgeR (Q : List (List (List α))) (cq nq : ℕ) (sP sQ hP hQ : α) (O p0 p1 : V α) : α :=
-  mul (mul (mul sP
-      (add (foldR fmin (fun j => insR (vat Q cq j) (vat Q cq (nxt nq j)) p1 sQ hP) (nq - 1))
-        (sumR (fun j => pairR p0 p1 (vat Q cq j) (vat Q cq (nxt nq j)) sP sQ hP hQ) nq)))
-    (crossR O p0 p1)) (Lits.ofDec 5 1)
+/-- The term of an edge `p0 → p1` whose end is inside ring `Q`. -/
+def wholeR (Q : List (List (List α))) (cq nq : ℕ) (sP sQ hP : α) (O p0 p1 : V α) : α :=
+  mul (mul sP (foldR fmin (fun j => insR (vat Q cq j) (vat Q cq (nxt nq j)) p1 sQ hP) (nq - 1)))
+    (crossR O p0 p1)
 
 /-- **The planar clip-area algorithm**, as `lib/geometry.esm` writes it:
 `n ≥ 1` slots per ring. -/
@@ -237,13 +240,14 @@ def planarRef (MA : List (List (List α))) (ca na : ℕ) (MB : List (List (List 
   let fB := fanR MB cb nb
   let sA := sgnR fA
   let sB := sgnR fB
-  let hB := dispR MA ca na MB cb nb
-  let hA := Elem.neg hB
+  let h := dispR MA ca na MB cb nb
   let O := vat MA ca 1
   if eqR fA zero || eqR fB zero then zero else
-    fmax zero (add
-      (sumR (fun i => edgeR MB cb nb sA sB hA hB O (vat MA ca i) (vat MA ca (nxt na i))) na)
-      (sumR (fun i => edgeR MA ca na sB sA hB hA O (vat MB cb i) (vat MB cb (nxt nb i))) nb))
+    fmax zero (mul (add (add
+      (sumR (fun i => wholeR MB cb nb sA sB (Elem.neg h) O (vat MA ca i) (vat MA ca (nxt na i))) na)
+      (sumR (fun i => wholeR MA ca na sB sA h O (vat MB cb i) (vat MB cb (nxt nb i))) nb))
+      (sumR (fun i => sumR (fun j => pairR O (vat MA ca i) (vat MA ca (nxt na i)) (vat MB cb j)
+        (vat MB cb (nxt nb j)) sA sB h) nb) na)) (Lits.ofDec 5 1))
 
 end Ref
 
@@ -429,15 +433,19 @@ theorem ev_ins {Q0 Q1 P : P2} {s h : Ast} {q0 q1 p : V α} {sv hv : α}
       (ev_subA (ev_mulA (ev_subA h1.1 h0.1) (ev_lit 7310585786300049 16))
         (ev_mulA (ev_subA h1.2 h0.2) ev_one'))))) ev_zero')) ev_one' ev_zero'
 
-theorem ev_pair {P0 P1 Q0 Q1 : P2} {sP sQ hP hQ : Ast} {p0 p1 q0 q1 : V α} {sp sq hp hq : α}
+theorem ev_pair {O P0 P1 Q0 Q1 : P2} {sA sB h : Ast} {o p0 p1 q0 q1 : V α} {sa sb hv : α}
+    (ho : EV env O.1 o.1 ∧ EV env O.2 o.2)
     (h2 : EV env P0.1 p0.1 ∧ EV env P0.2 p0.2) (h3 : EV env P1.1 p1.1 ∧ EV env P1.2 p1.2)
     (h0 : EV env Q0.1 q0.1 ∧ EV env Q0.2 q0.2) (h1 : EV env Q1.1 q1.1 ∧ EV env Q1.2 q1.2)
-    (hsP : EV env sP sp) (hsQ : EV env sQ sq) (hhP : EV env hP hp) (hhQ : EV env hQ hq) :
-    EV env (pairA P0 P1 Q0 Q1 sP sQ hP hQ) (pairR p0 p1 q0 q1 sp sq hp hq) := by
-  have hio := ev_subA (ev_ins h0 h1 h2 hsQ hhP) (ev_ins h0 h1 h3 hsQ hhP)
-  have hac := ev_subA (ev_ins h2 h3 h0 hsP hhQ) (ev_ins h2 h3 h1 hsP hhQ)
-  exact ev_mulA hio (ev_iteA (ev_orA (ev_eqA hio ev_zero') (ev_eqA hac ev_zero')) ev_zero'
-    (ev_ratio (ev_cross h0 h1 h2) (ev_cross h0 h1 h3)))
+    (hsA : EV env sA sa) (hsB : EV env sB sb) (hh : EV env h hv) :
+    EV env (pairA O P0 P1 Q0 Q1 sA sB h) (pairR o p0 p1 q0 q1 sa sb hv) := by
+  have hio := ev_subA (ev_ins h0 h1 h2 hsB (ev_negA hh)) (ev_ins h0 h1 h3 hsB (ev_negA hh))
+  have hjo := ev_subA (ev_ins h2 h3 h0 hsA hh) (ev_ins h2 h3 h1 hsA hh)
+  exact ev_addA
+    (ev_mulA hio (ev_mul3 hsA (ev_iteA (ev_orA (ev_eqA hio ev_zero') (ev_eqA hjo ev_zero'))
+      ev_zero' (ev_ratio (ev_cross h0 h1 h2) (ev_cross h0 h1 h3))) (ev_cross ho h2 h3)))
+    (ev_mulA hjo (ev_mul3 hsB (ev_iteA (ev_orA (ev_eqA hjo ev_zero') (ev_eqA hio ev_zero'))
+      ev_zero' (ev_ratio (ev_cross h2 h3 h0) (ev_cross h2 h3 h1))) (ev_cross ho h0 h1)))
 
 /-! ### The `+` reduction -/
 
@@ -563,39 +571,27 @@ theorem ev_scaleB {env : Env α} (hG : Good MA ca MB cb env) (hS : Shape MB cb n
   have hv := ev_vB (good_cons (.num (fin (j : ℝ))) (by simp) hG (kk := k10)) hS lookup_head j1 jn
   exact ev_addA (ev_absA hv.1) (ev_absA hv.2)
 
-/-- One edge's term against a ring `R`, `C` whose vertices evaluate (`hQ`), for
-scalars `sP`, `sQ`, `hP`, `hQ'` that evaluate in every good environment. -/
-theorem ev_edge {env : Env α} (hG : Good MA ca MB cb env) {R C : Ast}
+/-- The term of an edge whose end is inside a ring `R`, `C` whose vertices evaluate (`hQ`). -/
+theorem ev_whole {env : Env α} (hG : Good MA ca MB cb env) {R C : Ast}
     {Q : List (List (List α))} {cq nq : ℕ} (hn1 : 1 ≤ nq) (hnq : nq < 2 ^ 53)
     (hQ : ∀ env, Good MA ca MB cb env → ∀ (i : Ast) (j : ℕ), EV env i (fin (j : ℝ)) → 1 ≤ j →
       j ≤ nq → EV env (vtx R C i).1 (vat Q cq j).1 ∧ EV env (vtx R C i).2 (vat Q cq j).2)
-    {ki kx : String} (hki : ki ∈ [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10])
-    (hkx : kx ∈ [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10])
-    {sP sQ hP hQ' : Ast} {sp sq hp hq : α}
-    (hsP : ∀ env, Good MA ca MB cb env → EV env sP sp)
-    (hsQ : ∀ env, Good MA ca MB cb env → EV env sQ sq)
+    {ki : String} (hki : ki ∈ [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10])
+    {sP sQ hP : Ast} {sp sq hp : α}
+    (hsP : EV env sP sp) (hsQ : ∀ env, Good MA ca MB cb env → EV env sQ sq)
     (hhP : ∀ env, Good MA ca MB cb env → EV env hP hp)
-    (hhQ : ∀ env, Good MA ca MB cb env → EV env hQ' hq)
     {O P0 P1 : P2} {o p0 p1 : V α} (hO : EV env O.1 o.1 ∧ EV env O.2 o.2)
     (h0 : EV env P0.1 p0.1 ∧ EV env P0.2 p0.2) (h1 : EV env P1.1 p1.1 ∧ EV env P1.2 p1.2)
-    (h1i : ∀ v, EV ((ki, v) :: env) P1.1 p1.1 ∧ EV ((ki, v) :: env) P1.2 p1.2)
-    (h0x : ∀ v, EV ((kx, v) :: env) P0.1 p0.1 ∧ EV ((kx, v) :: env) P0.2 p0.2)
-    (h1x : ∀ v, EV ((kx, v) :: env) P1.1 p1.1 ∧ EV ((kx, v) :: env) P1.2 p1.2) :
-    EV env (edgeA R C (.num (nq : ℤ) 0) ki kx sP sQ hP hQ' O P0 P1)
-      (edgeR Q cq nq sp sq hp hq o p0 p1) := by
+    (h1i : ∀ v, EV ((ki, v) :: env) P1.1 p1.1 ∧ EV ((ki, v) :: env) P1.2 p1.2) :
+    EV env (wholeA R C (.num (nq : ℤ) 0) ki sP sQ hP O P0 P1)
+      (wholeR Q cq nq sp sq hp o p0 p1) := by
   obtain ⟨m, rfl⟩ : ∃ m, nq = m + 1 := ⟨nq - 1, by omega⟩
-  refine ev_mul4 (hsP _ hG) (ev_addA ?_ ?_) (ev_cross hO h0 h1) (ev_lit 5 1)
-  · refine ev_faq_min (m := m) (by omega) _ (fun j j1 j2 => ?_)
-    have hG' := good_cons (.num (fin (j : ℝ))) hki hG
-    have hy := nxt_mem j1 j2
-    exact ev_ins (hQ _ hG' _ _ lookup_head j1 j2)
-      (hQ _ hG' _ _ (ev_nxt hnq lookup_head j2) hy.1 hy.2) (h1i _) (hsQ _ hG') (hhP _ hG')
-  · refine ev_faq_sum hnq.le _ (fun j j1 j2 => ?_)
-    have hG' := good_cons (.num (fin (j : ℝ))) hkx hG
-    have hy := nxt_mem j1 j2
-    exact ev_pair (h0x _) (h1x _) (hQ _ hG' _ _ lookup_head j1 j2)
-      (hQ _ hG' _ _ (ev_nxt hnq lookup_head j2) hy.1 hy.2) (hsP _ hG') (hsQ _ hG') (hhP _ hG')
-      (hhQ _ hG')
+  refine ev_mul3 hsP ?_ (ev_cross hO h0 h1)
+  refine ev_faq_min (m := m) (by omega) _ (fun j j1 j2 => ?_)
+  have hG' := good_cons (.num (fin (j : ℝ))) hki hG
+  have hy := nxt_mem j1 j2
+  exact ev_ins (hQ _ hG' _ _ lookup_head j1 j2)
+    (hQ _ hG' _ _ (ev_nxt hnq lookup_head j2) hy.1 hy.2) (h1i _) (hsQ _ hG') (hhP _ hG')
 
 /-- **The planar overlap template computes the clip-area algorithm.** For two
 ring stacks with `na`, `nb` vertex slots (`1 ≤ n < 2^53`) of two coordinates
@@ -615,49 +611,55 @@ theorem planar_template_eq (hSA : Shape MA ca na) (hSB : Shape MB cb nb) (ha1 : 
     unfold evalApplyIn; rw [expand_planar]; simp only []; rw [h]
   have hfA := fun env (hG : Good MA ca MB cb env) => ev_fanRA hG hSA ha1 han
   have hfB := fun env (hG : Good MA ca MB cb env) => ev_fanRB hG hSB hb1 hbn
-  have hhB : ∀ env, Good MA ca MB cb env →
+  have hh : ∀ env, Good MA ca MB cb env →
       EV env (dispA (.num (na : ℤ) 0) (.num (nb : ℤ) 0)) (dispR MA ca na MB cb nb) :=
     fun env hG => ev_mulA (ev_maxA (ev_scaleA hG hSA ha1 han) (ev_scaleB hG hSB hb1 hbn))
       (ev_lit 1 13)
-  have hhA := fun env (hG : Good MA ca MB cb env) => ev_negA (hhB env hG)
+  have hvA : ∀ env, Good MA ca MB cb env → ∀ (k : String) (i : ℕ), EV env (.var k) (fin (i : ℝ)) →
+      1 ≤ i → i ≤ na →
+      (EV env (vtx RA CA (.var k)).1 (vat MA ca i).1 ∧
+        EV env (vtx RA CA (.var k)).2 (vat MA ca i).2) ∧
+      (EV env (vtx RA CA (nxtA k (.num (na : ℤ) 0))).1 (vat MA ca (nxt na i)).1 ∧
+        EV env (vtx RA CA (nxtA k (.num (na : ℤ) 0))).2 (vat MA ca (nxt na i)).2) :=
+    fun env hG k i hk i1 i2 => ⟨ev_vA hG hSA hk i1 i2,
+      ev_vA hG hSA (ev_nxt han hk i2) (nxt_mem i1 i2).1 (nxt_mem i1 i2).2⟩
+  have hvB : ∀ env, Good MA ca MB cb env → ∀ (k : String) (i : ℕ), EV env (.var k) (fin (i : ℝ)) →
+      1 ≤ i → i ≤ nb →
+      (EV env (vtx RB CB (.var k)).1 (vat MB cb i).1 ∧
+        EV env (vtx RB CB (.var k)).2 (vat MB cb i).2) ∧
+      (EV env (vtx RB CB (nxtA k (.num (nb : ℤ) 0))).1 (vat MB cb (nxt nb i)).1 ∧
+        EV env (vtx RB CB (nxtA k (.num (nb : ℤ) 0))).2 (vat MB cb (nxt nb i)).2) :=
+    fun env hG k i hk i1 i2 => ⟨ev_vB hG hSB hk i1 i2,
+      ev_vB hG hSB (ev_nxt hbn hk i2) (nxt_mem i1 i2).1 (nxt_mem i1 i2).2⟩
   refine ev_iteA (ev_orA (ev_eqA (hfA E0 hG0) ev_zero') (ev_eqA (hfB E0 hG0) ev_zero')) ev_zero'
-    (ev_maxA ev_zero' (ev_addA ?_ ?_))
-  · -- A's edges, clipped by ring B
+    (ev_maxA ev_zero' (ev_mulA (ev_add3 ?_ ?_ ?_) (ev_lit 5 1)))
+  · -- A's edges whose end is inside ring B
     refine ev_faq_sum han.le _ (fun i i1 i2 => ?_)
     have hG3 : Good MA ca MB cb ((k3, .num (fin (i : ℝ))) :: E0) := good_cons _ (by simp) hG0
-    have hx := nxt_mem i1 i2
-    have hv : ∀ env, Good MA ca MB cb env → EV env (.var k3) (fin (i : ℝ)) →
-        (EV env (vtx RA CA (.var k3)).1 (vat MA ca i).1 ∧
-          EV env (vtx RA CA (.var k3)).2 (vat MA ca i).2) ∧
-        (EV env (vtx RA CA (nxtA k3 (.num (na : ℤ) 0))).1 (vat MA ca (nxt na i)).1 ∧
-          EV env (vtx RA CA (nxtA k3 (.num (na : ℤ) 0))).2 (vat MA ca (nxt na i)).2) :=
-      fun env hG hk => ⟨ev_vA hG hSA hk i1 i2, ev_vA hG hSA (ev_nxt han hk i2) hx.1 hx.2⟩
-    have h4 : ∀ v, _ := fun v => hv ((k4, v) :: _) (good_cons v (by simp) hG3)
-      (lookup_under (by simp [k3, k4]) lookup_head)
-    have h5 : ∀ v, _ := fun v => hv ((k5, v) :: _) (good_cons v (by simp) hG3)
-      (lookup_under (by simp [k3, k5]) lookup_head)
-    exact ev_edge hG3 hb1 hbn (fun env hG _ _ hi h1 h2 => ev_vB hG hSB hi h1 h2)
-      (by simp) (by simp) (fun env hG => ev_sgn (hfA env hG)) (fun env hG => ev_sgn (hfB env hG))
-      hhA hhB (ev_vA hG3 hSA (ev_lit1 _) le_rfl ha1) (hv _ hG3 lookup_head).1
-      (hv _ hG3 lookup_head).2 (fun v => (h4 v).2) (fun v => (h5 v).1) (fun v => (h5 v).2)
-  · -- B's edges, clipped by ring A
+    have hv := hvA _ hG3 k3 i lookup_head i1 i2
+    exact ev_whole hG3 hb1 hbn (fun env hG _ _ hi h1 h2 => ev_vB hG hSB hi h1 h2) (by simp)
+      (ev_sgn (hfA _ hG3)) (fun env hG => ev_sgn (hfB env hG)) (fun env hG => ev_negA (hh env hG))
+      (ev_vA hG3 hSA (ev_lit1 _) le_rfl ha1) hv.1 hv.2
+      (fun v => (hvA _ (good_cons v (by simp) hG3) k3 i
+        (lookup_under (by simp [k3, k4]) lookup_head) i1 i2).2)
+  · -- B's edges whose end is inside ring A
     refine ev_faq_sum hbn.le _ (fun i i1 i2 => ?_)
-    have hG6 : Good MA ca MB cb ((k6, .num (fin (i : ℝ))) :: E0) := good_cons _ (by simp) hG0
-    have hx := nxt_mem i1 i2
-    have hv : ∀ env, Good MA ca MB cb env → EV env (.var k6) (fin (i : ℝ)) →
-        (EV env (vtx RB CB (.var k6)).1 (vat MB cb i).1 ∧
-          EV env (vtx RB CB (.var k6)).2 (vat MB cb i).2) ∧
-        (EV env (vtx RB CB (nxtA k6 (.num (nb : ℤ) 0))).1 (vat MB cb (nxt nb i)).1 ∧
-          EV env (vtx RB CB (nxtA k6 (.num (nb : ℤ) 0))).2 (vat MB cb (nxt nb i)).2) :=
-      fun env hG hk => ⟨ev_vB hG hSB hk i1 i2, ev_vB hG hSB (ev_nxt hbn hk i2) hx.1 hx.2⟩
-    have h7 : ∀ v, _ := fun v => hv ((k7, v) :: _) (good_cons v (by simp) hG6)
-      (lookup_under (by simp [k6, k7]) lookup_head)
-    have h8 : ∀ v, _ := fun v => hv ((k8, v) :: _) (good_cons v (by simp) hG6)
-      (lookup_under (by simp [k6, k8]) lookup_head)
-    exact ev_edge hG6 ha1 han (fun env hG _ _ hi h1 h2 => ev_vA hG hSA hi h1 h2)
-      (by simp) (by simp) (fun env hG => ev_sgn (hfB env hG)) (fun env hG => ev_sgn (hfA env hG))
-      hhB hhA (ev_vA hG6 hSA (ev_lit1 _) le_rfl ha1) (hv _ hG6 lookup_head).1
-      (hv _ hG6 lookup_head).2 (fun v => (h7 v).2) (fun v => (h8 v).1) (fun v => (h8 v).2)
+    have hG5 : Good MA ca MB cb ((k5, .num (fin (i : ℝ))) :: E0) := good_cons _ (by simp) hG0
+    have hv := hvB _ hG5 k5 i lookup_head i1 i2
+    exact ev_whole hG5 ha1 han (fun env hG _ _ hi h1 h2 => ev_vA hG hSA hi h1 h2) (by simp)
+      (ev_sgn (hfB _ hG5)) (fun env hG => ev_sgn (hfA env hG)) hh
+      (ev_vA hG5 hSA (ev_lit1 _) le_rfl ha1) hv.1 hv.2
+      (fun v => (hvB _ (good_cons v (by simp) hG5) k5 i
+        (lookup_under (by simp [k5, k6]) lookup_head) i1 i2).2)
+  · -- the crossings
+    refine ev_faq_sum han.le _ (fun i i1 i2 => ?_)
+    have hG7 : Good MA ca MB cb ((k7, .num (fin (i : ℝ))) :: E0) := good_cons _ (by simp) hG0
+    refine ev_faq_sum hbn.le _ (fun j j1 j2 => ?_)
+    have hG8 := good_cons (.num (fin (j : ℝ))) (kk := k8) (by simp) hG7
+    have hp := hvA _ hG8 k7 i (lookup_under (by simp [k7, k8]) lookup_head) i1 i2
+    have hq := hvB _ hG8 k8 j lookup_head j1 j2
+    exact ev_pair (ev_vA hG8 hSA (ev_lit1 _) le_rfl ha1) hp.1 hp.2 hq.1 hq.2
+      (ev_sgn (hfA _ hG8)) (ev_sgn (hfB _ hG8)) (hh _ hG8)
 
 end Main
 
