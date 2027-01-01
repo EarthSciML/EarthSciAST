@@ -88,7 +88,9 @@ function _body_reads(r::_BodyArrayReader, name::AbstractString)::_BodyReads
         function bounded_by!(set, node)
             for spec in values(something(node.ranges, Dict{String, Any}()))
                 spec isa AbstractVector || continue
-                foreach(b -> b isa VarExpr && b.name in params && push!(set, b.name), spec)
+                for b in _dynamic(Vector{Any}, spec)::Vector{Any}
+                    b isa VarExpr && b.name in params && push!(set, b.name)
+                end
             end
             return
         end

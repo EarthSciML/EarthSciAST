@@ -433,6 +433,8 @@ function aggregationSpans(
   const invents = node.distinct === true || (isExprNode(node.expr) && node.expr.op === 'distinct')
   if (outputs.length === 0 || invents || firstRepeated(outputs) !== undefined) return undefined
   const sets = namedSets(node)
+  // Placed by name, each axis on the one of its position.
+  if (sets?.length === shape.length && sets.every((s, d) => s === shape[d])) return undefined
   if (
     sets !== undefined &&
     allDistinct(sets) &&

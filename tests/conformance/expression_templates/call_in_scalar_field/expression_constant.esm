@@ -1,0 +1,69 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_constant",
+    "description": "The call passes a `const` node for the size `n`, which takes the number itself (esm-spec §9.6.3 constraint 5). MUST be refused with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "shaped",
+            "args": [
+              "a",
+              {
+                "op": "const",
+                "args": [],
+                "value": 6
+              }
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

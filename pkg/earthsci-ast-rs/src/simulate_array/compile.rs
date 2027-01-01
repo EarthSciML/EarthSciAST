@@ -1868,7 +1868,12 @@ fn classify_model(
 
     // (3) Partition state variables into integrated / eliminated /
     // held-at-ic.
-    let (final_states, eliminated, held_at_ic) = partition_states(model, &state_vars);
+    let (mut final_states, eliminated, held_at_ic) = partition_states(model, &state_vars);
+    // The order a program publishes, so that it reads the caller's `u` and
+    // writes its `du` in place.
+    super::layout::flat_layout_order(&mut final_states, |n| {
+        shape_map.get(n).is_none_or(Vec::is_empty)
+    });
 
     // (4) Build flat offsets and scalar-slot names per state variable.
     let slots = build_slot_tables(model, &final_states, &shape_map)?;

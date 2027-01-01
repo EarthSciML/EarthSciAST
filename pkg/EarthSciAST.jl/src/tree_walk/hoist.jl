@@ -113,6 +113,7 @@ mutable struct _HoistCtx
     eqs::Vector{Equation}
     memo::Dict{Tuple{UInt, Vector{String}}, ASTExpr}   # (reduction, S-cell sets) → reader
     owner::Dict{String, String}                        # lifted name → the equation's LHS name
+    index_sets::AbstractDict
 end
 
 _hoist_scalar_reduction(e::OpExpr) = _is_faq_op(e.op) &&
@@ -149,29 +150,34 @@ end
 
 function _hoist_walk(
         e::ASTExpr, out_idx::Vector{String}, ranges, contracted::Set{String},
-        owner::String, hc::_HoistCtx
+        owner::String, hc::_HoistCtx, memo::IdDict{OpExpr, ASTExpr}
     )
     e isa OpExpr || return e
     o = e::OpExpr
-    if _hoist_scalar_reduction(o)
-        r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
-        return r === nothing ? o : r
-    end
-    if o.op == "index" && _hoist_data_gather(o, ranges, hc)
-        r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
-        return r === nothing ? o : r
-    end
-    _hoist_plain(o) || return o
-    new = o.args
-    for j in _hoist_eager_args(o)
-        a = o.args[j]
-        b = _hoist_walk(a, out_idx, ranges, contracted, owner, hc)
-        if b !== a
-            new === o.args && (new = copy(o.args))
-            new[j] = b
+    return get!(memo, o) do
+        if _hoist_scalar_reduction(o)
+            r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
+            return r === nothing ? o : r
         end
+        if o.op == "index" && _hoist_data_gather(o, ranges, hc)
+            r = _hoist_try(o, out_idx, ranges, contracted, owner, hc)
+            return r === nothing ? o : r
+        end
+        if o.op == "index" && !isempty(o.args) && o.args[1] isa OpExpr
+            return _hoist_try_producer(o, out_idx, ranges, contracted, owner, hc)
+        end
+        _hoist_plain(o) || return o
+        new = o.args
+        for j in _hoist_eager_args(o)
+            a = o.args[j]
+            b = _hoist_walk(a, out_idx, ranges, contracted, owner, hc, memo)
+            if b !== a
+                new === o.args && (new = copy(o.args))
+                new[j] = b
+            end
+        end
+        return new === o.args ? o : reconstruct(o; args = new)
     end
-    return new === o.args ? o : reconstruct(o; args = new)
 end
 
 # A DATA GATHER: an `index` read of a named array with a subscript that reads
@@ -280,6 +286,11 @@ end
 # positions only, carries no join, and every output range is a whole declared
 # index set, which is then the lifted observed's shape: the lifted fill
 # evaluates it at exactly the cells the whole-array arithmetic did.
+#
+# The same operand read at the cell, `index(faq(...), i)` in the body of a `faq`
+# (how an array there is read, cell_read.jl), is lifted by the same rule,
+# with the sets its subscripts range over in place of the left-hand side's
+# (`_hoist_try_producer`).
 #
 # What both forms below require: a filtered, join-free array producer whose
 # output indices are all names.
@@ -411,12 +422,16 @@ _hoist_lift_split(g::OpExpr, owner::String, shape::Vector{String}, hc::_HoistCtx
     copy(shape), g, VarExpr(name)
 end
 
-# The declared shape of the variable `owner` and each set's size, when every
-# set is an interval of known size.
+# The declared shape of the variable `owner` and each set's size (`_hoist_dims`).
 function _hoist_owner_dims(owner::String, hc::_HoistCtx, index_sets::AbstractDict)
     v = get(hc.model_vars, owner, nothing)
     (v isa ModelVariable && v.shape !== nothing && !isempty(v.shape)) || return nothing
-    shape = String[String(s) for s in v.shape]
+    return _hoist_dims(String[String(s) for s in v.shape], index_sets)
+end
+
+# The index sets `shape` and the size of each, when every one is an interval of
+# known size.
+function _hoist_dims(shape::Vector{String}, index_sets::AbstractDict)
     dims = Int[]
     for s in shape
         is = get(index_sets, s, nothing)
@@ -466,6 +481,34 @@ function _hoist_operand_walk(
     return out
 end
 
+# `g`, an `index` read of an array producer in the body of a `faq` with ranges
+# `ranges`, with the producer lifted when it qualifies (see FILTERED AGGREGATE
+# OPERANDS) and reads no loop symbol around it. The subscripts must be distinct
+# output indices over whole index sets, so that the cells read every element the
+# lifted fill evaluates.
+function _hoist_try_producer(
+        g::OpExpr, out_idx::Vector{String}, ranges, contracted::Set{String},
+        owner::String, hc::_HoistCtx
+    )
+    a = g.args[1]::OpExpr
+    _hoist_liftable_producer(a) || return g
+    subs = String[x.name for x in @view(g.args[2:end]) if x isa VarExpr && x.name in out_idx]
+    length(subs) == length(g.args) - 1 == length(a.output_idx) && allunique(subs) || return g
+    whole(r) = r isa IndexSetRef && isempty(r.of)
+    all(s -> whole(get(ranges, s, nothing)), subs) || return g
+    any(n -> n in out_idx || n in contracted, _hoist_free_names!(Set{String}(), a, Set{String}())) &&
+        return g
+    shape = String[ranges[s].from for s in subs]
+    reader = if _hoist_filtered_producer(a) &&
+            [a.ranges[String(x)].from for x in a.output_idx] == shape
+        _hoist_lift_producer(a, owner, hc)
+    else
+        _hoist_filtered_producer_on(a, _hoist_dims(shape, hc.index_sets)) || return g
+        _hoist_lift_producer(a, owner, hc; shape)
+    end
+    return reconstruct(g; args = ASTExpr[reader; @view g.args[2:end]])
+end
+
 function _hoist_lift_producer(
         g::OpExpr, owner::String, hc::_HoistCtx;
         shape::Union{Nothing, Vector{String}} = nothing
@@ -512,7 +555,7 @@ end
 function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
     hc = _HoistCtx(
         model.variables, OrderedDict{String, ModelVariable}(), Equation[],
-        Dict{Tuple{UInt, Vector{String}}, ASTExpr}(), Dict{String, String}()
+        Dict{Tuple{UInt, Vector{String}}, ASTExpr}(), Dict{String, String}(), index_sets
     )
     eqs = model.equations
     for (i, eq) in enumerate(model.equations)
@@ -551,7 +594,9 @@ function _hoist_nested_reductions(model::Model, index_sets::AbstractDict)
         isempty(out_idx) && continue
         contracted = Set{String}(String(k) for k in keys(f.ranges) if !(String(k) in out_idx))
         owner = _hoist_owner(eq.lhs)
-        body = _hoist_walk(f.expr_body, out_idx, f.ranges, contracted, owner, hc)
+        body = _hoist_walk(
+            f.expr_body, out_idx, f.ranges, contracted, owner, hc, IdDict{OpExpr, ASTExpr}()
+        )
         body === f.expr_body && continue
         eqs === model.equations && (eqs = copy(model.equations))
         eqs[i] = Equation(eq.lhs, reconstruct(f; expr_body = body); _comment = eq._comment)

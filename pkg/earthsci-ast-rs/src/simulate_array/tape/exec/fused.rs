@@ -2058,6 +2058,7 @@ pub(super) fn seeds_itself(fs: &FusedSpec) -> bool {
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 unsafe fn exec_fused_runs(
+    bin2_chunk: Bin2Chunk,
     fs: &FusedSpec,
     svals: &[f64],
     bases: &[*const f64],
@@ -2642,40 +2643,41 @@ unsafe fn exec_fused_runs(
     // chunk of its accumulator for every position before moving on, so the
     // accumulator chunk stays in the fastest cache; each output still folds
     // its terms in ascending position order.
-    if let (Some(runs), Some(r)) = (&fs.interleave, &fs.reduce) {
-        // A split runs the inner positions `[lo, hi)` of its window.
-        let (lo, hi) = if win.period == 0 {
-            (0, r.n_inner)
-        } else {
-            (win.lo, win.hi.min(r.n_inner))
-        };
-        let mut c0 = lo;
-        while c0 < hi {
-            let c = (hi - c0).min(cs);
-            for run in runs {
-                chunk!(&run.in_off, c0, run.out_off as usize + c0, c);
-            }
-            c0 += c;
-        }
-        return;
-    }
+    let mut interleaved = fs
+        .interleave
+        .as_ref()
+        .zip(fs.reduce.as_ref())
+        .map(|(runs, r)| {
+            let (lo, hi) = if win.period == 0 {
+                (0, r.n_inner)
+            } else {
+                (win.lo, win.hi.min(r.n_inner))
+            };
+            (lo..hi).step_by(cs).flat_map(move |done| {
+                let c = (hi - done).min(cs);
+                runs.iter()
+                    .map(move |run| (run.in_off.as_slice(), done, run.out_off as usize, c))
+            })
+        });
     // Walk the schedule in execution order: a `Repeat` opens a frame over
     // its body, and each time the walk reaches the body's end it either
     // steps every offset once more and goes back to the body's start, or
     // (the last repetition done) takes the steps back off and closes.
     let nodes = &fs.schedule.nodes;
-    frames.clear();
-    in_delta.clear();
-    in_delta.resize(n_shifted(fs), 0);
-    in_off.clear();
-    in_off.resize(in_delta.len(), 0);
+    if interleaved.is_none() {
+        frames.clear();
+        in_delta.clear();
+        in_delta.resize(n_shifted(fs), 0);
+        in_off.clear();
+        in_off.resize(in_delta.len(), 0);
+    }
     let mut out_delta = 0i64;
     let mut i = 0usize;
     // Elements of the schedule before node `i` (executed or stepped over).
     let mut g = 0usize;
-    loop {
+    let mut next_run = |in_off: &mut [i64]| loop {
         if win.period == 0 && g >= win.hi {
-            break;
+            break None;
         }
         while let Some(fr) = frames.last_mut()
             && i == fr.end
@@ -2706,7 +2708,7 @@ unsafe fn exec_fused_runs(
             frames.pop();
         }
         let run = match nodes.get(i) {
-            None => break,
+            None => break None,
             Some(RunNode::Repeat {
                 count,
                 body,
@@ -2756,30 +2758,73 @@ unsafe fn exec_fused_runs(
         for ((o, &r), &d) in in_off.iter_mut().zip(&run.in_off).zip(in_delta.iter()) {
             *o = if r == GHOST_OFF { r } else { r + d };
         }
-        let in_off: &[i64] = in_off;
         let out_off = (run.out_off as i64 + out_delta) as usize;
-        let (mut done, mut end) = first;
+        break Some((g0, len, out_off, first));
+    };
+
+    // Keep a single expansion of the chunk kernels per SIMD level. An
+    // interleaved run contributes just one chunk here, a scheduled run
+    // contributes all the pieces of the window that intersect it.
+    loop {
+        let (offsets, out_off, mut done, mut end, scheduled) =
+            if let Some(chunks) = &mut interleaved {
+                let Some((offsets, done, out_off, c)) = chunks.next() else {
+                    break;
+                };
+                (offsets, out_off, done, done + c, None)
+            } else {
+                let Some((g0, len, out_off, (done, end))) = next_run(in_off) else {
+                    break;
+                };
+                (in_off.as_slice(), out_off, done, end, Some((g0, len)))
+            };
         loop {
-            if done >= end {
-                match win.piece(g0, len, end) {
-                    Some(next) => (done, end) = next,
-                    None => break,
-                }
-                continue;
+            while done < end {
+                let c = (end - done).min(cs);
+                chunk!(offsets, done, out_off + done, c);
+                done += c;
             }
-            let c = (end - done).min(cs);
-            chunk!(in_off, done, out_off + done, c);
-            done += c;
+            let Some((g0, len)) = scheduled else { break };
+            let Some(next) = win.piece(g0, len, end) else {
+                break;
+            };
+            (done, end) = next;
         }
     }
 }
+
+// Each Bin2 pair expands to both operand orders and all pointer/broadcast
+// combinations. Compile that table once per SIMD level instead of inlining
+// it into both run schedules and the frames loop. The caller supplies the
+// matching function so the kernels retain the caller's target features.
+type Bin2Chunk = unsafe fn(*mut f64, usize, MSrc, MSrc, MSrc, BinCode, BinCode, bool);
+
+macro_rules! bin2_entry {
+    ($name:ident $(, $features:literal)?) => {
+        $(#[target_feature(enable = $features)])?
+        #[inline(never)]
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn $name(
+            dst: *mut f64, c: usize, a: MSrc, b: MSrc, v: MSrc,
+            op1: BinCode, op2: BinCode, swap: bool,
+        ) {
+            unsafe { bin2_kernel(dst, c, a, b, v, op1, op2, swap) }
+        }
+    };
+}
+
+bin2_entry!(bin2_generic);
+#[cfg(target_arch = "x86_64")]
+bin2_entry!(bin2_avx2, "avx2");
+#[cfg(target_arch = "x86_64")]
+bin2_entry!(bin2_avx512, "avx512f,avx512vl,avx512dq,avx512bw");
 
 /// One chunk of a [`MicroOp::Bin2`] superop:
 /// `t = op1(a, b); dst = swap ? op2(c, t) : op2(t, c)`, the two kernels
 /// applied in that order (never contracted).
 #[cfg_attr(not(all(target_arch = "wasm32", debug_assertions)), inline(always))]
 #[allow(clippy::too_many_arguments)]
-unsafe fn bin2_chunk(
+unsafe fn bin2_kernel(
     dst: *mut f64,
     c: usize,
     av: MSrc,
@@ -2834,7 +2879,20 @@ pub(super) unsafe fn exec_fused_runs_generic(
     cursor: &mut RunCursor,
     win: Window,
 ) {
-    unsafe { exec_fused_runs(fs, svals, bases, outs, red, idx, fregs, cursor, win) }
+    unsafe {
+        exec_fused_runs(
+            bin2_generic,
+            fs,
+            svals,
+            bases,
+            outs,
+            red,
+            idx,
+            fregs,
+            cursor,
+            win,
+        )
+    }
 }
 
 /// AVX2 clone: identical Rust source compiled under `avx2` (+`fma` is NOT
@@ -2855,7 +2913,11 @@ pub(super) unsafe fn exec_fused_runs_avx2(
     cursor: &mut RunCursor,
     win: Window,
 ) {
-    unsafe { exec_fused_runs(fs, svals, bases, outs, red, idx, fregs, cursor, win) }
+    unsafe {
+        exec_fused_runs(
+            bin2_avx2, fs, svals, bases, outs, red, idx, fregs, cursor, win,
+        )
+    }
 }
 
 /// AVX-512 clone (f+vl+dq+bw, all runtime-checked), selected only on request
@@ -2879,7 +2941,20 @@ pub(super) unsafe fn exec_fused_runs_avx512(
     cursor: &mut RunCursor,
     win: Window,
 ) {
-    unsafe { exec_fused_runs(fs, svals, bases, outs, red, idx, fregs, cursor, win) }
+    unsafe {
+        exec_fused_runs(
+            bin2_avx512,
+            fs,
+            svals,
+            bases,
+            outs,
+            red,
+            idx,
+            fregs,
+            cursor,
+            win,
+        )
+    }
 }
 
 /// The SINGLE definition of micro-op scalar semantics: one element of one
@@ -3435,13 +3510,13 @@ unsafe fn run_frames_window(w: &FramesWork, regs: &mut [f64], simd: SimdLevel, w
 
 #[inline(never)]
 unsafe fn fused_frames_generic(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
-    unsafe { fused_frames(w, regs, win) }
+    unsafe { fused_frames(bin2_generic, w, regs, win) }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn fused_frames_avx2(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
-    unsafe { fused_frames(w, regs, win) }
+    unsafe { fused_frames(bin2_avx2, w, regs, win) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3452,7 +3527,7 @@ unsafe fn fused_frames_avx2(w: &FramesWork, regs: &mut [f64], win: &FramesWindow
     enable = "avx512bw"
 )]
 unsafe fn fused_frames_avx512(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
-    unsafe { fused_frames(w, regs, win) }
+    unsafe { fused_frames(bin2_avx512, w, regs, win) }
 }
 
 /// How many frames [`fused_frames`] holds side by side when its longest run
@@ -3473,7 +3548,12 @@ fn frames_per_pass(longest: usize) -> usize {
 /// is frame `k`'s value, and an output the micro-op writes last
 /// (`FusedSpec::direct`) is written straight into frame `k`'s storage.
 #[inline(always)]
-unsafe fn fused_frames(w: &FramesWork, regs: &mut [f64], win: &FramesWindow) {
+unsafe fn fused_frames(
+    bin2_chunk: Bin2Chunk,
+    w: &FramesWork,
+    regs: &mut [f64],
+    win: &FramesWindow,
+) {
     let FramesWork {
         fs,
         svals,
