@@ -537,7 +537,7 @@ impl Reader<'_, '_, '_> {
         loops: &Loops,
     ) -> Result<Expr, CompileError> {
         if let Some(node) = array_faq(&piece.rhs)
-            && let Some(element) = self.inlined(name, node, piece, loops)?
+            && let Some(element) = self.inlined(name, node, piece, loops, false)?
         {
             return Ok(element);
         }
@@ -561,6 +561,24 @@ impl Reader<'_, '_, '_> {
         let mut elements: HashMap<*const ExpressionNode, Expr> = HashMap::new();
         for array in arrays(&piece.rhs) {
             let own = reads(&Expr::Operator(array.clone()), name);
+            // A reshape dropping only literal singleton axes preserves every
+            // position. Restrict its producer directly so outer symbols stay
+            // bound at the reading cell instead of materializing a whole array.
+            if array.op == "reshape"
+                && reads_symbol_in(array, piece)
+                && let Some(source) = array.args.first().and_then(array_faq)
+                && let Some(outputs) = &source.output_idx
+                && let Some(shape) = &array.shape
+            {
+                let mut squeezed = source.clone();
+                squeezed.output_idx = Some(outputs.iter().filter(|s| *s != "1").cloned().collect());
+                if self.extents(&squeezed).as_ref() == Some(shape)
+                    && let Some(element) = self.inlined(name, &squeezed, piece, loops, true)?
+                {
+                    elements.insert(Arc::as_ptr(array), element);
+                    continue;
+                }
+            }
             // Lift indexes shape operators at the cell. The final substitution
             // also reaches loop symbols inside their operands.
             if !own
@@ -570,7 +588,7 @@ impl Reader<'_, '_, '_> {
                 continue;
             }
             let element = match array_faq(&Expr::Operator(array.clone())) {
-                Some(node) => self.inlined(name, node, piece, loops)?,
+                Some(node) => self.inlined(name, node, piece, loops, false)?,
                 None => None,
             };
             let element = element.ok_or_else(|| {
@@ -624,13 +642,14 @@ impl Reader<'_, '_, '_> {
         node: &ExpressionNode,
         piece: &Piece<'_>,
         loops: &Loops,
+        positional: bool,
     ) -> Result<Option<Expr>, CompileError> {
         if is_gated(node) {
             return Ok(None);
         }
         let mut by = piece.symbols_at(loops);
         let outputs = node.output_idx.as_deref().unwrap_or_default();
-        let named = producer_index_sets(node);
+        let named = (!positional).then(|| producer_index_sets(node)).flatten();
         if let Some(along) = named.as_ref().and_then(|sets| piece.axes_along(sets)) {
             for (s, d) in outputs.iter().zip(along) {
                 by.insert(s.clone(), piece.index_of(d, &loops.cell(d)));
@@ -847,16 +866,9 @@ type NestedMemo = HashMap<(*const ExpressionNode, BTreeSet<String>), Expr>;
 impl Reader<'_, '_, '_> {
     /// Whether `e`, the `expr` or `filter` of a `faq`, is or combines an array.
     fn combines_arrays(&mut self, e: &Expr) -> bool {
-        if !arrays(e).is_empty() {
-            return true;
-        }
-        // An operator reference may compute one.
-        crate::operator_refs::has_reference(e) && {
-            let (named, unnamed) = self
-                .ctx
-                .arrays_combined(e, &BTreeSet::new(), &HashMap::new());
-            unnamed || !named.is_empty()
-        }
+        // Reference bindings must be read in the definition's scope. The
+        // reference-aware pass in normalize handles them after shape inference.
+        !arrays(e).is_empty()
     }
 
     /// Whether a `faq` in `e`, or in a definition it applies, has an array in its

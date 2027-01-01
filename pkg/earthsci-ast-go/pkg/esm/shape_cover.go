@@ -222,7 +222,9 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 	if _, repeated := firstRepeatedIndex(node.OutputIdx); repeated || len(node.OutputIdx) == 0 {
 		return nil, false
 	}
-	if sets, named := producerIndexSets(node); named && !hasRepeatedName(sets) {
+	if sets, named := producerIndexSets(node); named && slices.Equal(sets, shape) {
+		return nil, false
+	} else if named && !hasRepeatedName(sets) {
 		foreign := slices.ContainsFunc(sets, func(s string) bool { return !slices.Contains(shape, s) })
 		if !foreign || !hasRepeatedName(shape) {
 			return nil, false // placed by name, where an index set the shape lacks is refused
@@ -773,6 +775,47 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 		err := newETErr(CodeArrayShapeMismatch, "flatten: "+m.message(m.name))
 		err.Details = m.details()
 		return err
+	}
+	// Only output axes give a body array its cell. Contracted loops do not.
+	for _, side := range sides {
+		var err error
+		walkOperatorNodes(side, func(node ExprNode) {
+			if err != nil || node.Op != opAggregate {
+				return
+			}
+			frame := valueFrame{name: "faq", target: coverCells}
+			for _, raw := range node.OutputIdx {
+				sym, _ := raw.(string)
+				spec, _ := node.Ranges[sym].(map[string]any)
+				set, _ := spec["from"].(string)
+				n := int64(-1)
+				if span, ok := outputSpan(node.Ranges[sym], lookup.extents, false); ok {
+					n = span[1] - span[0] + 1
+				} else if isSingletonIndex(raw) {
+					n = 1
+				}
+				frame.sets = append(frame.sets, set)
+				frame.extents = append(frame.extents, n)
+			}
+			for _, body := range []Expression{node.Expr, node.Filter} {
+				if len(frame.sets) == 0 {
+					eachValueArray(body, func(a ExprNode, _ bool) bool {
+						if len(a.OutputIdx) > 0 || len(assembledExtents(a)) > 0 || a.Op == "reshape" || a.Op == "transpose" || a.Op == "concat" {
+							err = newETErr(CodeFAQArrayBody, "a faq without output indices cannot read an array in its body")
+						}
+						return err == nil
+					})
+				} else {
+					err = check(body, frame)
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
 	}
 	shapeOf := func(name string) []string { return lookup.shapes[name] }
 	checkInitial := func(name string, value Expression) error {

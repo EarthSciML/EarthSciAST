@@ -142,14 +142,15 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 7
+            "instructions": 13
           },
           "passes": {
-            "const_dedup": 13,
-            "fuse": 2,
-            "kept_reach": 10,
+            "const_dedup": 18,
+            "fuse": 1,
+            "kept_reach": 11,
             "shared_constants": 2,
-            "simplification": 1
+            "simplification": 1,
+            "value_numbering": 1
           },
           "rules": [
             "observed BodyArrayOperator.a: const, taped",
@@ -157,6 +158,7 @@
             "observed BodyArrayOperator.held: const, taped",
             "observed BodyArrayOperator.named: const, taped",
             "observed BodyArrayOperator.over: const, taped",
+            "observed BodyArrayOperator.pair: const, taped",
             "observed BodyArrayOperator.positional: const, taped"
           ]
         },
@@ -203,21 +205,26 @@
         "lowering": {
           "fusion": {
             "groups": 5,
-            "instructions": 29
+            "instructions": 34
           },
           "passes": {
-            "const_dedup": 18,
+            "const_dedup": 21,
             "fuse": 5,
-            "kept_reach": 23,
-            "simplification": 2
+            "kept_reach": 27,
+            "shared_constants": 2,
+            "simplification": 2,
+            "value_numbering": 1
           },
           "rules": [
             "observed BodyArrayReadsOuter.a: const, taped",
             "observed BodyArrayReadsOuter.contracted: const, taped",
             "observed BodyArrayReadsOuter.indexed: const, taped",
+            "observed BodyArrayReadsOuter.inferred: const, taped",
             "observed BodyArrayReadsOuter.m: const, taped",
             "observed BodyArrayReadsOuter.rebound: const, taped",
+            "observed BodyArrayReadsOuter.reshaped: const, taped",
             "observed BodyArrayReadsOuter.scaled: const, taped",
+            "observed BodyArrayReadsOuter.singleton: const, taped",
             "observed BodyArrayReadsOuter.summed: const, taped",
             "observed BodyArrayReadsOuter.three_levels: const, taped",
             "observed BodyArrayReadsOuter.two_levels: const, taped",

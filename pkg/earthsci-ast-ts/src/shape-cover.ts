@@ -433,6 +433,7 @@ function aggregationSpans(
   const invents = node.distinct === true || (isExprNode(node.expr) && node.expr.op === 'distinct')
   if (outputs.length === 0 || invents || firstRepeated(outputs) !== undefined) return undefined
   const sets = namedSets(node)
+  if (sets?.length === shape.length && sets.every((s, d) => s === shape[d])) return undefined
   if (
     sets !== undefined &&
     allDistinct(sets) &&
@@ -528,6 +529,40 @@ export function firstRepeated(outputs: readonly unknown[]): string | undefined {
     seen.add(sym)
   }
   return undefined
+}
+
+/** Each faq body aligns with its output axes alone, excluding contracted loops. */
+export function checkBodyFrames(
+  expr: Expression,
+  extents: Extents,
+  check: (body: Expression, frame: ValueFrame) => void,
+): void {
+  const visit = (e: Expr): void => {
+    if (!isExprNode(e)) return
+    if (e.op === 'faq') {
+      const node = e as Faq
+      const outputs = outputsOf(node)
+      const sets = outputs.map((s) =>
+        typeof s === 'string' ? rangeSet(node.ranges?.[s]) : undefined,
+      )
+      const sizes = outputs.map((s) => {
+        const span = spanOf(s, node, extents, false)
+        return span === 'repeats' ? 1 : span && span[1] - span[0] + 1
+      })
+      for (const body of [node.expr, node.filter]) {
+        if (body == null) continue
+        const array = [...valuePathArrays(body)].some((a) =>
+          a.op === 'faq'
+            ? outputsOf(a as Faq).length > 0
+            : assembledExtents(a) !== undefined ||
+              ['reshape', 'transpose', 'concat'].includes(a.op),
+        )
+        if (array) check(body, { name: 'faq', target: 'cells', sets, extents: sizes })
+      }
+    }
+    forEachChild(e, visit)
+  }
+  visit(expr as Expr)
 }
 
 /** Every `output_idx` in `expr` that names a symbol twice, with that symbol. */

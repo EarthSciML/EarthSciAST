@@ -433,7 +433,9 @@ class _CellReader:
             for name in iter_free_names(array, seen=seen)
         )
 
-    def inlined(self, array: ExprNode, cell: list[Expr]) -> Expr | None:
+    def inlined(
+        self, array: ExprNode, cell: list[Expr], *, reshape: ExprNode | None = None
+    ) -> Expr | None:
         """The element of ``array`` at ``cell`` as the body of the ``faq`` it is,
         with the coordinates of ``cell`` for its output indices, and for the
         left-hand side's symbols where the ``faq`` does not bind them; ``None``
@@ -446,7 +448,7 @@ class _CellReader:
         ranges = array.ranges or {}
         values = {s: v for s, v in self.renamed(cell).items() if s not in ranges}
         own: set[str] = set()
-        for symbol, (n, d, named) in zip(array.output_idx, self.placement(array)):
+        for symbol, (n, d, named) in zip(array.output_idx, self.placement(reshape or array)):
             if not isinstance(symbol, str):
                 continue
             read = _range_loop(ranges.get(symbol), 0, symbol, self.system.index_sets)
@@ -1068,6 +1070,22 @@ def _read_body(
     for array in arrays:
         done[id(array)] = reader.element(replace(array, shared_operand=True), cell)
     for array in varying:
+        # Dropping literal singleton axes preserves positions. Inline the
+        # producer with the reshape's positional frame, keeping outer reads local.
+        if (
+            array.op == "reshape"
+            and array.args
+            and isinstance(source := array.args[0], ExprNode)
+            and source.op == "faq"
+            and source.output_idx
+            and (sizes := reader._extents(source, _named_axes(source)))
+            and [n for s, n in zip(source.output_idx, sizes) if s != 1] == array.shape
+        ):
+            squeezed = replace(source, output_idx=[s for s in source.output_idx if s != 1])
+            element = reader.inlined(squeezed, cell, reshape=array)
+            if element is not None:
+                done[id(array)] = element
+                continue
         if array.op in ("reshape", "transpose", "concat"):
             # Index the transformed array inside the loop, without sharing it across cells.
             done[id(array)] = substitute(reader.element(array, cell), fresh)

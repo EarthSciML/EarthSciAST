@@ -110,6 +110,7 @@ import {
 import { isElementwiseNode } from './op-registry.js'
 import {
   cellsSet,
+  checkBodyFrames,
   checkSetsInFrame,
   declaredFrame,
   equationFrame,
@@ -5498,6 +5499,14 @@ function checkShapeCovers(
     initial(state, expr)
   }
   for (const side of sides) {
+    checkBodyFrames(side, extents, (body, frame) => {
+      if (!frame.sets.length)
+        throw new FlattenError(
+          'A faq without output indices cannot read an array in its body',
+          ERROR_CODES.FAQ_ARRAY_BODY,
+        )
+      written.push([body, frame])
+    })
     const [repeated] = repeatedOutputIndices(side)
     if (repeated === undefined) continue
     const { outputs, symbol } = repeated
