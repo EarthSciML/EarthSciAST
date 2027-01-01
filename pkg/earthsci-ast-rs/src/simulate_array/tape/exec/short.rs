@@ -92,8 +92,10 @@ impl ShortList {
 pub(super) struct GroupCode {
     pub(super) runs: Vec<FusedRun>,
     pub(super) pieces: Vec<Piece>,
-    /// Per input, how a read of the whole box goes through its plan.
-    pub(super) whole: Vec<Option<Positions>>,
+    /// Per input, how a read of the whole box goes through its plan: by
+    /// stretches of the box, from where each starts, leaving out the rows
+    /// whose list does not read the input.
+    pub(super) whole: Vec<Option<Vec<(usize, Positions)>>>,
     /// The inputs brought to a register before the micro-ops of a run.
     pub(super) loads: Vec<u16>,
     pub(super) fold: Option<FoldKernel>,
@@ -368,7 +370,7 @@ fn fold_kernel_of<F: Fn(f64, f64) -> f64 + Copy>(_: F, trail: bool) -> FoldKerne
 }
 
 impl GroupCode {
-    fn of(fs: &FusedSpec) -> GroupCode {
+    fn of(fs: &FusedSpec, lists: &[ShortList]) -> GroupCode {
         let runs = fs.schedule.expanded();
         let loads: Vec<u16> = (fs.inputs.iter().enumerate())
             .filter(|(_, inp)| inp.load_reg != GroupIx::MAX)
@@ -401,6 +403,35 @@ impl GroupCode {
             }),
             None => (runs.iter().enumerate()).for_each(|(k, r)| add(k, 0, r.len as usize, 0)),
         }
+        // The stretches of the box in which a list reads input `i`.
+        let read = |i: usize| -> Vec<std::ops::Range<usize>> {
+            if fs.by_row.is_none() {
+                return std::iter::once(0..fs.n_elems()).collect();
+            }
+            let mut at: Vec<_> = (pieces.iter().filter(|p| lists[p.list].loads(fs, i)))
+                .map(|p| {
+                    let from = runs[p.run].out_off as usize + p.done;
+                    from..from + p.len
+                })
+                .collect();
+            at.sort_unstable_by_key(|r| r.start);
+            at.dedup_by(|next, last| {
+                let joined = last.end == next.start;
+                if joined {
+                    last.end = next.end;
+                }
+                joined
+            });
+            at
+        };
+        let whole = (fs.inputs.iter().enumerate())
+            .map(|(i, inp)| {
+                let plan = inp.gather.as_deref().filter(|g| g.whole)?;
+                (read(i).into_iter())
+                    .map(|at| Some((at.start, positions(plan, at)?)))
+                    .collect()
+            })
+            .collect();
         let fold = fs.reduce.as_ref().map(|r| {
             let op = &r.op;
             macro_rules! k {
@@ -413,12 +444,7 @@ impl GroupCode {
         GroupCode {
             runs,
             pieces,
-            whole: (fs.inputs.iter())
-                .map(|inp| {
-                    let plan = inp.gather.as_deref().filter(|g| g.whole)?;
-                    positions(plan, 0..fs.n_elems())
-                })
-                .collect(),
+            whole,
             loads,
             fold,
         }
@@ -597,11 +623,11 @@ impl ShortCode {
             Some(s) => InputAt::Shifted(s),
         });
         Some(ShortCode {
-            ops,
-            lists,
             inputs: inputs.collect(),
             n_regs,
-            group: GroupCode::of(fs),
+            group: GroupCode::of(fs, &lists),
+            ops,
+            lists,
         })
     }
 }
@@ -693,7 +719,11 @@ unsafe fn run_group_body(g: &Group, scratch: &mut ShortScratch, regs: *mut f64) 
         // in the plan's source.
         unsafe {
             match &group.whole[f.input] {
-                Some(pos) => pos.read(f.src, f.dst),
+                Some(parts) => {
+                    for (at, pos) in parts {
+                        pos.read(f.src, f.dst.add(*at));
+                    }
+                }
                 None => (*f.gather).fill(f.src, 0, n, f.dst),
             }
         }

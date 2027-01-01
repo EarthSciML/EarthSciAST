@@ -2004,6 +2004,11 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
     for ins in body {
         let Instr::Fused { spec } = ins else { continue };
         let fs = &mut prog.fused[*spec as usize];
+        // Rows with lists of their own read only the elements those need, for
+        // less than it costs to run a group beside a kept box.
+        if fs.by_row.is_some() {
+            continue;
+        }
         let n_elems = fs.n_elems();
         for inp in &mut fs.inputs {
             // A constant payload never changes: primed like a setup slot.

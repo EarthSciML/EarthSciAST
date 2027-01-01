@@ -665,7 +665,17 @@ impl Encoder<'_> {
             if inp.gather.as_deref().is_some_and(|g| g.whole) {
                 let dst = Addr::new(space::WHOLE, whole);
                 whole += fs.n_elems();
-                self.read_positions(dst, src, g.whole[i].as_ref()?.list())?;
+                let mut pairs = Vec::new();
+                for (from, pos) in g.whole[i].as_ref()? {
+                    let at = pos.list();
+                    pairs.extend(
+                        (at.iter().enumerate()).map(|(k, &p)| ((from + k) as i64, i64::from(p))),
+                    );
+                }
+                if pairs.len() > MAX_ELEMS {
+                    return None;
+                }
+                self.pairs(dst, src, &pairs)?;
                 bases.push(dst);
             } else {
                 bases.push(src);

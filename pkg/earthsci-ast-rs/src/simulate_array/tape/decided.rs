@@ -46,19 +46,84 @@ use super::fuse::{
 };
 use super::ir::*;
 use crate::precision::Precision;
-use crate::simulate_array::{binary_kernel_of, unary_kernel_of};
+use crate::simulate_array::{DimU, binary_kernel_of, unary_kernel_of};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::ops::Range;
 
+/// A value over a box, held once along each axis over which it repeats.
+#[derive(Clone)]
+struct Known {
+    shape: DimU,
+    /// Per axis the box's extent, or 1 where the value repeats.
+    held: DimU,
+    values: Vec<f64>,
+}
+
+impl Known {
+    /// Where element `flat` of a box of extents `shape` is held.
+    fn offset(held: &[usize], shape: &[usize], flat: usize) -> usize {
+        let (mut rest, mut off, mut stride) = (flat, 0, 1);
+        for a in (0..shape.len()).rev() {
+            if held[a] > 1 {
+                off += rest % shape[a] * stride;
+            }
+            rest /= shape[a];
+            stride *= held[a];
+        }
+        off
+    }
+
+    /// The value of element `flat` of the box.
+    fn at(&self, flat: usize) -> Option<f64> {
+        let k = if self.held == self.shape {
+            flat
+        } else {
+            Self::offset(&self.held, &self.shape, flat)
+        };
+        self.values.get(k).copied()
+    }
+
+    /// `f` of the operands' values, over `shape`.
+    fn map(shape: &DimU, of: &[Known], f: impl Fn(&[f64]) -> f64) -> Known {
+        let held: DimU = (0..shape.len())
+            .map(|a| of.iter().map(|k| k.held[a]).max().unwrap_or(1))
+            .collect();
+        let mut args: SmallVec<[f64; 3]> = SmallVec::from_elem(0.0, of.len());
+        let values = (0..held.iter().product())
+            .map(|flat| {
+                for (v, k) in args.iter_mut().zip(of) {
+                    *v = k.values[Self::offset(&k.held, &held, flat)];
+                }
+                f(&args)
+            })
+            .collect();
+        Known {
+            shape: shape.clone(),
+            held,
+            values,
+        }
+    }
+
+    /// Every element of the box.
+    fn all(&self) -> Vec<f64> {
+        if self.held == self.shape {
+            return self.values.clone();
+        }
+        (0..self.shape.iter().product())
+            .map(|flat| self.values[Self::offset(&self.held, &self.shape, flat)])
+            .collect()
+    }
+}
+
 /// The values, by slot, that the build-time section computes from constants
 /// alone, of those a select's condition is made of.
-pub(super) struct BuildTime(Vec<Option<Vec<f64>>>);
+pub(super) struct BuildTime(Vec<Option<Known>>);
 
 impl BuildTime {
     /// To be taken before fusion, which drops instructions it absorbs.
     pub(super) fn of(prog: &TapeProgram) -> BuildTime {
-        let mut known: Vec<Option<Vec<f64>>> = vec![None; prog.tables.slots.len()];
+        let mut known: Vec<Option<Known>> = vec![None; prog.tables.slots.len()];
         let consts = prog.section_range(Cadence::Const);
         let tables = prog.slot_tables();
         // The slots the conditions of later sections are made of.
@@ -98,10 +163,10 @@ impl BuildTime {
         BuildTime(known)
     }
 
-    fn source<'a>(&'a self, prog: &'a TapeProgram, src: &SrcRef) -> Option<&'a [f64]> {
+    fn source(&self, prog: &TapeProgram, src: &SrcRef) -> Option<Known> {
         match *src {
-            SrcRef::Const(d) => Some(&prog.tables.const_data[d as usize].values),
-            SrcRef::Slot(s) => self.0[s as usize].as_deref(),
+            SrcRef::Const(d) => Some(constant(prog, d)),
+            SrcRef::Slot(s) => self.0[s as usize].clone(),
             SrcRef::State(_) => None,
         }
     }
@@ -109,8 +174,8 @@ impl BuildTime {
     fn scalar(&self, o: &Operand) -> Option<f64> {
         match *o {
             Operand::Lit(v) => Some(v),
-            Operand::Slot(s) => match self.0[s as usize].as_deref() {
-                Some(&[v]) => Some(v),
+            Operand::Slot(s) => match self.0[s as usize].as_ref()?.values[..] {
+                [v] => Some(v),
                 _ => None,
             },
             _ => None,
@@ -118,77 +183,128 @@ impl BuildTime {
     }
 }
 
+fn constant(prog: &TapeProgram, d: u32) -> Known {
+    let c = &prog.tables.const_data[d as usize];
+    Known {
+        shape: c.shape.iter().copied().collect(),
+        held: c.shape.iter().copied().collect(),
+        values: c.values.to_vec(),
+    }
+}
+
+/// `v` read through `plan`. An axis the plan repeats `v` along, or maps from an
+/// axis `v` repeats along, stays held once.
+fn gathered(plan: &GatherPlan, mut v: Known) -> Known {
+    let mut once = plan.clone();
+    let fixed = |a: usize| plan.fixed_desc.iter().any(|f| f.0 == a);
+    let rest: Vec<usize> = (0..v.shape.len()).filter(|&a| !fixed(a)).collect();
+    let mut mapped = plan.perm.iter().map(|&p| rest[p]);
+    let mut kept = vec![false; v.shape.len()];
+    for a in 0..plan.shape.len() {
+        let from = plan.mapped[a].then(|| mapped.next().unwrap());
+        let covered: usize = plan.segs[a].iter().map(|s| s.1).sum();
+        let repeats = from.is_none_or(|s| v.held[s] == 1);
+        if repeats && covered == plan.shape[a] && covered > 0 {
+            once.shape[a] = 1;
+            once.segs[a] = std::iter::once((0, 1, 0)).collect();
+        } else if let Some(s) = from {
+            kept[s] = true;
+        }
+    }
+    // An axis read at one position, or held once, is an axis of extent 1.
+    for f in &mut once.fixed_desc {
+        if v.held[f.0] == 1 {
+            f.1 = 0;
+        }
+    }
+    if (0..kept.len()).any(|a| kept[a] && v.held[a] != v.shape[a]) {
+        // Ghosts beside a value that repeats: read it written out.
+        v.values = v.all();
+        return Known {
+            values: super::exec::gather_values(&[plan], &v.values),
+            shape: plan.shape.clone(),
+            held: plan.shape.clone(),
+        };
+    }
+    once.src_shape = v.held.clone();
+    Known {
+        values: super::exec::gather_values(&[&once], &v.values),
+        shape: plan.shape.clone(),
+        held: once.shape,
+    }
+}
+
 /// The value of an instruction of the build-time section, when its operands
 /// are known and it is one of the forms a condition is made of.
-fn value_of(prog: &TapeProgram, known: &[Option<Vec<f64>>], ins: &Instr) -> Option<Vec<f64>> {
+fn value_of(prog: &TapeProgram, known: &[Option<Known>], ins: &Instr) -> Option<Known> {
     let shape = |s: SlotId| &prog.tables.slots[s as usize].shape;
     // An operand over the box of `out`, an axis of extent 1 repeated.
-    let over = |o: &Operand, out: SlotId| -> Option<Vec<f64>> {
+    let over = |o: &Operand, out: SlotId| -> Option<Known> {
         let to = shape(out);
-        let n = to.iter().product();
-        let (v, from) = match o {
-            Operand::Lit(v) => return Some(vec![*v; n]),
-            Operand::Slot(s) => (known[*s as usize].as_deref()?, shape(*s)),
-            Operand::Const(d) => {
-                let c = &prog.tables.const_data[*d as usize];
-                (c.values.as_slice(), &c.shape)
-            }
+        let one = |v: f64| Known {
+            shape: to.clone(),
+            held: SmallVec::from_elem(1, to.len()),
+            values: vec![v],
+        };
+        let v = match o {
+            Operand::Lit(v) => return Some(one(*v)),
+            Operand::Slot(s) => known[*s as usize].clone()?,
+            Operand::Const(d) => constant(prog, *d),
             _ => return None,
         };
-        if from.is_empty() {
-            return Some(vec![*v.first()?; n]);
+        if v.shape.is_empty() {
+            return Some(one(*v.values.first()?));
         }
         let fits = |(&a, &b): (&usize, &usize)| a == b || a == 1;
-        if from.len() != to.len() || !from.iter().zip(to).all(fits) {
+        if v.shape.len() != to.len() || !v.shape.iter().zip(to).all(fits) {
             return None;
         }
-        let at = |flat: usize| {
-            let (mut rest, mut off, mut stride) = (flat, 0, 1);
-            for a in (0..to.len()).rev() {
-                if from[a] > 1 {
-                    off += rest % to[a] * stride;
-                }
-                rest /= to[a];
-                stride *= from[a];
-            }
-            v[off]
-        };
-        Some((0..n).map(at).collect())
+        Some(Known {
+            shape: to.clone(),
+            ..v
+        })
     };
+    let map = |of: &[Known], out: SlotId, f: &dyn Fn(&[f64]) -> f64| Known::map(shape(out), of, f);
     match ins {
-        Instr::ConstArray { data, .. } => {
-            Some(prog.tables.const_data[*data as usize].values.to_vec())
-        }
+        Instr::ConstArray { data, .. } => Some(constant(prog, *data)),
         Instr::Ramp { axis, lo, out } => {
-            let (sh, axis) = (shape(*out), *axis as usize);
-            let inner: usize = sh[axis + 1..].iter().product();
-            let at = |flat: usize| (*lo + (flat / inner % sh[axis]) as i64) as f64;
-            Some((0..sh.iter().product()).map(at).collect())
+            let (shape, axis) = (shape(*out).clone(), *axis as usize);
+            let mut held: DimU = SmallVec::from_elem(1, shape.len());
+            held[axis] = shape[axis];
+            let values = (0..shape[axis]).map(|k| (*lo + k as i64) as f64);
+            Some(Known {
+                values: values.collect(),
+                shape,
+                held,
+            })
         }
         Instr::Fill { v: a, out } | Instr::Copy { a, out } => over(a, *out),
-        Instr::Neg { a, out } => Some(over(a, *out)?.iter().map(|x| -x).collect()),
+        Instr::Neg { a, out } => Some(map(&[over(a, *out)?], *out, &|v| -v[0])),
         Instr::Un { op, a, out } => {
             let f = unary_kernel_of(*op);
-            Some(over(a, *out)?.iter().map(|&x| f(x)).collect())
+            Some(map(&[over(a, *out)?], *out, &|v| f(v[0])))
         }
         Instr::Bin { op, a, b, out } => {
-            let (f, a, b) = (binary_kernel_of(*op), over(a, *out)?, over(b, *out)?);
-            Some(a.iter().zip(&b).map(|(&x, &y)| f(x, y)).collect())
+            let f = binary_kernel_of(*op);
+            Some(map(&[over(a, *out)?, over(b, *out)?], *out, &|v| {
+                f(v[0], v[1])
+            }))
         }
         Instr::Select { cond, a, b, out } => {
-            let (c, a, b) = (over(cond, *out)?, over(a, *out)?, over(b, *out)?);
-            let pick = |k: usize| if c[k] != 0.0 { a[k] } else { b[k] };
-            Some((0..c.len()).map(pick).collect())
+            let of = [over(cond, *out)?, over(a, *out)?, over(b, *out)?];
+            Some(map(&of, *out, &|v| if v[0] != 0.0 { v[1] } else { v[2] }))
         }
         Instr::Gather { src, plan, out } => {
             let v = match src {
-                SrcRef::Const(d) => prog.tables.const_data[*d as usize].values.as_slice(),
-                SrcRef::Slot(s) => known[*s as usize].as_deref()?,
+                SrcRef::Const(d) => constant(prog, *d),
+                SrcRef::Slot(s) => known[*s as usize].clone()?,
                 SrcRef::State(_) => return None,
             };
             let plan = &prog.tables.plans[*plan as usize];
-            (plan.shape == *shape(*out) && plan.src_shape.iter().product::<usize>() == v.len())
-                .then(|| super::exec::gather_values(&[plan], v))
+            if plan.shape != *shape(*out) || plan.src_shape != v.shape {
+                return None;
+            }
+            Some(gathered(plan, v))
         }
         _ => None,
     }
@@ -318,19 +434,19 @@ impl Renamed {
 
 /// The value input `inp` has at each of the elements `at` of `run`, if it is
 /// one.
-fn along(v: &[f64], inp: &FusedInput, run: &FusedRun, at: Range<usize>) -> Option<f64> {
+fn along(v: &Known, inp: &FusedInput, run: &FusedRun, at: Range<usize>) -> Option<f64> {
     let value = |k: usize| -> Option<f64> {
         let flat = run.out_off as usize + k;
         if let Some(g) = &inp.gather {
             return match g.src_offset(flat) {
-                Some(o) => v.get(o as usize).copied(),
+                Some(o) => v.at(o as usize),
                 None => Some(0.0),
             };
         }
         match inp.shifted_ix.map(|s| run.in_off[s as usize]) {
-            None => v.get(flat).copied(),
+            None => v.at(flat),
             Some(GHOST_OFF) => Some(0.0),
-            Some(o) => v.get((o + k as i64 * inp.elem_stride) as usize).copied(),
+            Some(o) => v.at((o + k as i64 * inp.elem_stride) as usize),
         }
     };
     let first = value(at.start)?;
@@ -370,7 +486,7 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
         return None;
     }
     let all = Renamed::of(fs)?;
-    let inputs: Vec<Option<&[f64]>> = (fs.inputs.iter())
+    let inputs: Vec<Option<Known>> = (fs.inputs.iter())
         .map(|i| known.source(prog, &i.src).filter(|_| i.index.is_none()))
         .collect();
     let scalars: Vec<Option<f64>> = fs.scalars.iter().map(|o| known.scalar(o)).collect();
@@ -436,7 +552,7 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
             let len = (row - (first + from) % row).min(n - from);
             let ins: SmallVec<[Option<f64>; 8]> = (inputs.iter().zip(&fs.inputs).zip(&asked_in))
                 .map(|((v, inp), &asked)| {
-                    along((*v).filter(|_| asked)?, inp, run, from..from + len)
+                    along(v.as_ref().filter(|_| asked)?, inp, run, from..from + len)
                 })
                 .collect();
             let mut vals: Vec<Option<f64>> = vec![None; all.micro.len()];
@@ -482,8 +598,26 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
             from += len;
         }
     }
-    let with = |s: &Stretch| cost(out.lists[s.list as usize].micro.len(), s.len as usize);
-    let without = |r: &FusedRun| cost(fs.micro.len(), r.len as usize);
+    // What a list costs over a row is counted from its own micro-ops and reads.
+    let reads = |micro: &[MicroOp]| {
+        let mut read = vec![false; fs.inputs.len()];
+        for m in micro {
+            for_each_operand(m, |r| {
+                if let MRef::In(i) = *r {
+                    read[i as usize] = true;
+                }
+            });
+        }
+        let gathered = |(inp, read): (&FusedInput, bool)| read && inp.gather.is_some();
+        fs.inputs.iter().zip(read).filter(|x| gathered(*x)).count()
+    };
+    let lists: Vec<_> = (out.lists.iter())
+        .map(|l| (l.micro.len(), reads(&l.micro)))
+        .collect();
+    let all = (fs.micro.len(), reads(&fs.micro));
+    let n_in = fs.inputs.len();
+    let with = |s: &Stretch| cost(lists[s.list as usize], n_in, s.len as usize);
+    let without = |r: &FusedRun| cost(all, n_in, r.len as usize);
     (out.stretches.iter().map(with).sum::<usize>() < runs.iter().map(without).sum()).then_some(out)
 }
 
@@ -491,17 +625,22 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
 /// its own.
 const MAX_STRETCHES: usize = 1024;
 
-/// About how many instructions `ops` micro-ops take over `len` elements: to set
-/// a piece up, to start a loop and for a block of it. A short row costs mostly
-/// the first two, so that a box of short rows read in one go may cost less than
-/// its rows one by one.
-fn cost(ops: usize, len: usize) -> usize {
-    const PIECE: usize = 40;
-    const LOOP: usize = 15;
-    const PER_BLOCK: usize = 4;
+/// About how many instructions a list of `ops` micro-ops and `reads` inputs
+/// read through a plan takes over `len` elements of a group of `n_in` inputs:
+/// to set a piece and each input up, to start a loop, for a block of it and for
+/// an element read. Over a short row setting up costs the most, so that a box
+/// of short rows run in one go may cost less than its rows one by one. The
+/// numbers are fitted to instructions counted over the groups of the chemistry
+/// column's equilibrium documents at 4 to 128 lanes, with AVX2.
+fn cost((ops, reads): (usize, usize), n_in: usize, len: usize) -> usize {
+    const PIECE: usize = 60;
+    const INPUT: usize = 16;
+    const LOOP: usize = 45;
+    const PER_BLOCK: usize = 10;
+    const PER_READ: usize = 3;
     let (pieces, blocks) = (
         len.div_ceil(super::exec::SHORT),
         len.div_ceil(super::exec::BLOCK),
     );
-    pieces * (PIECE + ops * LOOP) + blocks * ops * PER_BLOCK
+    pieces * (PIECE + n_in * INPUT + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
 }
