@@ -48,7 +48,6 @@ use model::ProgramModel;
 pub use reads::{AxisRead, CellElements, ElementRead, ElementReads, ReadAt, ReadKind, ReadRun};
 pub use tile::TileProgram;
 
-use super::layout::flat_layout_order;
 use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
@@ -1119,18 +1118,15 @@ impl RhsProgram {
             None => Vec::new(),
         };
         let states: Vec<String> = model.var_shapes.keys().cloned().collect();
-        let mut writes: Vec<String> = match writes {
+        let writes: Vec<String> = match writes {
             None => states.clone(),
             Some(w) => states.iter().filter(|s| w.contains(s)).cloned().collect(),
         };
-        let mut aux: Vec<String> = states
+        let aux: Vec<String> = states
             .iter()
             .filter(|s| !writes.contains(s))
             .cloned()
             .collect();
-        let is_scalar = |n: &str| model.var_shapes[n].shape.is_empty();
-        flat_layout_order(&mut writes, is_scalar);
-        flat_layout_order(&mut aux, is_scalar);
         let set_names = state_set_names(&flat, &model, &shape_table);
         let mut entries = Vec::new();
         for (input, names) in [(TileInput::U, &writes), (TileInput::Aux, &aux)] {

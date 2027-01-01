@@ -1266,10 +1266,14 @@ fn a_program_runs_in_its_callers_state_order() {
         "metadata": {"name": "alternating_names"},
         "index_sets": {"x": {"kind": "interval", "size": 2}},
         "models": {"M": {
-            "variables": {"a": array, "b": one, "c": array, "d": one, "e": array},
+            "variables": {"a": array, "b": one},
             "equations": [
-                field("a", json!({"op": "*", "args": [idx1("c", json!("i")), "d"]})),
-                scalar("b", json!({"op": "*", "args": [2.0, "d"]})),
+                field("a", json!({"op": "*", "args": [idx1("N.c", json!("i")), "N.d"]})),
+                scalar("b", json!({"op": "*", "args": [2.0, "N.d"]}))
+            ]
+        }, "N": {
+            "variables": {"c": array, "d": one, "e": array},
+            "equations": [
                 field("c", json!({"op": "*", "args": [3.0, idx1("c", json!("i"))]})),
                 scalar("d", json!({"op": "*", "args": [-1.0, "d"]})),
                 field("e", json!({"op": "*", "args": [5.0, "d"]}))
@@ -1296,6 +1300,28 @@ fn a_program_runs_in_its_callers_state_order() {
     ];
     let want = [14.0, -7.0, 77.0, 91.0, 33.0, 39.0, 35.0, 35.0];
     assert_eq!(eval(&prog, &u, &[], 0.0, &fs), want);
+
+    // Both selections keep scalars first: u = (b, a), aux = (d, c).
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["M.a".into(), "M.b".into()]),
+            terms: Some(vec![earthsci_ast::TermOrigin::Component {
+                component: "M".into(),
+            }]),
+        })
+        .expect("select");
+    let mut du = [0.0; 3];
+    op.eval_into(
+        &[0.0; 3],
+        &[7.0, 11.0, 13.0],
+        &[],
+        0.0,
+        &fs,
+        &mut du,
+        &mut op.new_workspace(),
+    )
+    .expect("eval selection");
+    assert_eq!(du, [14.0, 77.0, 91.0]);
 }
 
 #[test]
