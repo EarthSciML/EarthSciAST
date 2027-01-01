@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed (also tomli on Python < 3.11).
+"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -15,11 +15,6 @@ from pathlib import Path
 
 import yaml
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -29,22 +24,27 @@ def job_steps(workflow, job):
 
 
 class RustWorkflows(unittest.TestCase):
-    def test_release_thiserror_versions_match(self):
-        def versions(crate):
-            lock = tomllib.loads((ROOT / "pkg" / crate / "Cargo.lock").read_text())
-            return {
-                (pkg["name"], pkg["version"])
-                for pkg in lock["package"]
-                if pkg["name"] in ("thiserror", "thiserror-impl")
-                and pkg["version"].startswith("2.")
-            }
-
-        self.assertEqual(versions("earthsci-ast-rs"), versions("earthsci-narrative"))
+    def test_narrative_shares_ast_lockfile(self):
+        narrative = ROOT / "pkg/earthsci-narrative"
+        workspace = subprocess.check_output(
+            ["cargo", "locate-project", "--workspace", "--manifest-path", narrative / "Cargo.toml"]
+        )
+        self.assertEqual(Path(json.loads(workspace)["root"]), ROOT / "pkg/earthsci-ast-rs/Cargo.toml")
+        self.assertFalse((narrative / "Cargo.lock").exists())
 
     def step(self, steps, name):
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1, name)
         return matches[0]
+
+    def test_narrative_builds_keep_unoptimized_profiles(self):
+        docs = self.step(job_steps("docs", "bundle"), "Build narrative pages")["run"]
+        tests = self.step(
+            job_steps("conformance-testing", "rust-tests"), "Run narrative crate tests"
+        )["run"]
+        self.assertIn("--config 'profile.dev.package.\"*\".opt-level=0'", docs)
+        self.assertIn("--config 'profile.dev.package.earthsci-ast.opt-level=0'", docs)
+        self.assertIn("--config 'profile.test.package.earthsci-ast.opt-level=0'", tests)
 
     def test_compiler_cache_save_requires_successful_build(self):
         save_tests = "Save Rust compiler cache"

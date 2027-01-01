@@ -42,7 +42,7 @@ go_const=$(sed -n 's/^const LibraryVersion = "\(.*\)"$/\1/p' pkg/earthsci-ast-go
 # workspace's own entry is the one with no `source` line.
 rs_lock=$(awk '/^name = "earthsci-ast"$/ { getline v; getline s; if (s !~ /^source = /) { gsub(/^version = "|"$/, "", v); print v; exit } }' pkg/earthsci-ast-rs/Cargo.lock)
 narr=$(grep -m1 '^version = ' pkg/earthsci-narrative/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-narr_lock=$(awk '/^name = "earthsci-narrative"$/ { getline; gsub(/^version = "|"$/, ""); print; exit }' pkg/earthsci-narrative/Cargo.lock)
+narr_lock=$(awk '/^name = "earthsci-narrative"$/ { getline; gsub(/^version = "|"$/, ""); print; exit }' pkg/earthsci-ast-rs/Cargo.lock)
 cli=$(grep -m1 '^version = ' pkg/earthsci-ast-rs/cli/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 cli_lock=$(awk '/^name = "earthsci-ast-cli"$/ { getline; gsub(/^version = "|"$/, ""); print; exit }' pkg/earthsci-ast-rs/Cargo.lock)
 cli_pin=$(sed -n 's/^earthsci-ast = { path = "..", version = "=\([^"]*\)".*/\1/p' pkg/earthsci-ast-rs/cli/Cargo.toml)
@@ -56,7 +56,7 @@ for pair in \
   "pkg/earthsci-ast-ts/src/version.ts (LIBRARY_VERSION):$ts_const" \
   "pkg/earthsci-ast-go/pkg/esm/version.go (LibraryVersion):$go_const" \
   "pkg/earthsci-narrative/Cargo.toml:$narr" \
-  "pkg/earthsci-narrative/Cargo.lock (earthsci-narrative):$narr_lock" \
+  "pkg/earthsci-ast-rs/Cargo.lock (earthsci-narrative):$narr_lock" \
   "pkg/earthsci-ast-rs/cli/Cargo.toml:$cli" \
   "pkg/earthsci-ast-rs/Cargo.lock (earthsci-ast-cli):$cli_lock" \
   "pkg/earthsci-ast-rs/cli/Cargo.toml (earthsci-ast pin):$cli_pin"

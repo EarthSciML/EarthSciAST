@@ -164,11 +164,10 @@ follow the 0.23.0 / 0.23.1 sequence:
      That is how v0.3.0 reached every registry except crates.io.
    - `pkg/earthsci-ast-ts/src/version.ts` — `LIBRARY_VERSION`
    - `pkg/earthsci-ast-go/pkg/esm/version.go` — `LibraryVersion`
-   - `pkg/earthsci-narrative/Cargo.toml`, and its own entry in
-     `pkg/earthsci-narrative/Cargo.lock` (`cargo metadata --format-version 1
-     >/dev/null` in that directory). It is not published to crates.io, but the
-     `esm-narrative` binary ships on the release. Refreshing that lock also
-     updates `pkg/earthsci-typst-plugin/Cargo.lock` if you run it there too.
+   - `pkg/earthsci-narrative/Cargo.toml`. The `esm-narrative` binary ships on
+     the release. Its entry in `pkg/earthsci-ast-rs/Cargo.lock` refreshes with
+     the library's. Run `cargo metadata --format-version 1 >/dev/null` in
+     `pkg/earthsci-typst-plugin` to refresh the plugin's separate lock too.
    - `pkg/earthsci-ast-rs/cli/Cargo.toml` (the `esm` tool, `earthsci-ast-cli`):
      its `version`, AND its exact `earthsci-ast = { ..., version = "=X.Y.Z" }`
      pin; its lock entry is in `pkg/earthsci-ast-rs/Cargo.lock` and refreshes
