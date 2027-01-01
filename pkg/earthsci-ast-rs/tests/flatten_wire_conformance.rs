@@ -358,7 +358,7 @@ fn case_entries() -> serde_json::Map<String, Value> {
     let cases: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("cases.json")).unwrap()).unwrap();
     let cases = cases["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 23);
     cases
         .iter()
         .map(|c| (c["name"].as_str().unwrap().to_string(), c.clone()))
@@ -592,4 +592,33 @@ fn an_authored_template_origin_mark_is_refused() {
     });
     let err = load_string(&doc.to_string()).expect_err("an authored mark is refused");
     assert!(err.to_string().contains("__esm_template_origin"), "{err}");
+}
+
+#[test]
+fn a_nested_loop_does_not_bind_a_sibling_argument() {
+    let doc = json!({
+        "esm": "1.3.0", "metadata": {"name": "sibling"},
+        "index_sets": {"cell": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "expression_templates": {
+                "g": {"params": ["q"], "body": {"op": "faq", "args": [],
+                    "output_idx": [], "ranges": {"i": {"from": "cell"}}, "expr": "q"}},
+                "f": {"params": ["p", "x"], "body": {"op": "+", "args": ["p",
+                    {"op": "apply_expression_template", "args": [], "name": "g",
+                     "bindings": {"q": "x"}}]}}
+            },
+            "variables": {"y": {"type": "unknown"}},
+            "equations": [{"lhs": "y", "rhs": {"op": "apply_expression_template",
+                "args": [], "name": "f", "bindings": {"p": "i", "x": 1}}}]
+        }}
+    });
+    let file = load_string(&doc.to_string()).unwrap();
+    let errors = earthsci_ast::validate(&file).structural_errors;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code.as_str() == "undefined_variable"
+                && e.message.contains("'M.i' referenced in equation")),
+        "{errors:?}"
+    );
 }

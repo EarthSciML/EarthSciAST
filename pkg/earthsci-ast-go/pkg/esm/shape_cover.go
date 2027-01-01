@@ -222,7 +222,11 @@ func producerSpans(node ExprNode, shape []string, extents map[string]int64, cell
 	if _, repeated := firstRepeatedIndex(node.OutputIdx); repeated || len(node.OutputIdx) == 0 {
 		return nil, false
 	}
-	if sets, named := producerIndexSets(node); named && !hasRepeatedName(sets) {
+	sets, named := producerIndexSets(node)
+	if named && slices.Equal(sets, shape) {
+		return nil, false // placed by name, each axis on the one of its position
+	}
+	if named && !hasRepeatedName(sets) {
 		foreign := slices.ContainsFunc(sets, func(s string) bool { return !slices.Contains(shape, s) })
 		if !foreign || !hasRepeatedName(shape) {
 			return nil, false // placed by name, where an index set the shape lacks is refused

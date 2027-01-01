@@ -96,9 +96,9 @@ pub struct DefinitionReads {
     /// enclosing body captures. Read in the scope of the reference's site
     /// (empty in a flattened registry, whose bodies are closed).
     pub free: BTreeSet<String>,
-    /// Every loop symbol the body binds anywhere: a name in a binding the
-    /// expansion reads is captured by it there (read wide, as Julia's
-    /// `_tpl_scope_binders`).
+    /// Loop symbols in scope at every read of each parameter.
+    pub(crate) captures: ParamBinders,
+    /// All body binders, including nested loops around parameter reads.
     pub binders: BTreeSet<String>,
     /// Free names with at least one occurrence outside bare index subscripts.
     pub value_reads: BTreeSet<String>,
@@ -284,11 +284,10 @@ impl Definition {
         registry: &OperatorRegistry,
         joins: Option<JoinContext<'_>>,
     ) -> DefinitionReads {
-        let reads = DefinitionReads {
+        let mut out = DefinitionReads {
             binders: self.body_binders().iter().cloned().collect(),
             ..Default::default()
         };
-        let mut out = (reads, ParamBinders::new());
         if let Some(body) = &self.body {
             let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
             body_reads(
@@ -305,7 +304,7 @@ impl Definition {
                 false,
             );
         }
-        out.0
+        out
     }
 
     /// The literals a reference binds to this definition's literal params
@@ -577,7 +576,7 @@ fn body_reads(
     e: &Expr,
     ctx: BodyReadContext<'_>,
     bound: &mut Vec<String>,
-    result: &mut (DefinitionReads, ParamBinders),
+    out: &mut DefinitionReads,
     subscript: bool,
 ) {
     let BodyReadContext {
@@ -590,16 +589,16 @@ fn body_reads(
     // A parameter name shadows a loop symbol of the same name, of this body or
     // of one the read is in a binding of (esm-spec §9.6.3 constraint 5).
     let is_param = |n: &str| params.contains(n) && !outer_loops.contains(n);
-    let read_name = |n: &str, bound: &[String], result: &mut (DefinitionReads, ParamBinders)| {
-        let (out, param_binders) = result;
+    let read_name = |n: &str, bound: &[String], out: &mut DefinitionReads| {
         if is_param(n) {
             out.params.insert(n.to_string());
-            if instances.is_some() {
-                param_binders
-                    .entry(n.to_string())
-                    .and_modify(|captured| captured.retain(|b| bound.contains(b)))
-                    .or_insert_with(|| bound.iter().cloned().collect());
-            }
+            // What a call passes for the parameter lands in these loops, those
+            // of a definition the body references included.
+            out.binders.extend(bound.iter().cloned());
+            out.captures
+                .entry(n.to_string())
+                .and_modify(|captured| captured.retain(|b| bound.contains(b)))
+                .or_insert_with(|| bound.iter().cloned().collect());
         } else if !bound.iter().any(|b| b == n) && !n.starts_with('\0') {
             out.free.insert(n.to_string());
             if !subscript {
@@ -609,13 +608,12 @@ fn body_reads(
     };
     let node = match e {
         Expr::Variable(n) => {
-            read_name(n, bound, result);
+            read_name(n, bound, out);
             return;
         }
         Expr::Operator(node) => node,
         _ => return,
     };
-    let (out, _) = result;
     if node.op == "index" {
         out.index_subscripts
             .extend(node.args.iter().skip(1).filter_map(|a| match a {
@@ -639,19 +637,13 @@ fn body_reads(
             Some(callee) => {
                 let instance = instances.and_then(|ops| ops.instance_of_node(node).ok());
                 let dependencies;
-                let (cr, captures) = match (instance.as_deref(), instances) {
-                    (Some(instance), Some(ops)) => {
-                        let (reads, captures) = instance.reads_with_captures(ops);
-                        (reads, Some(captures))
-                    }
+                let cr = match (instance.as_deref(), instances) {
+                    (Some(instance), Some(ops)) => instance.reads(ops),
                     _ => {
                         dependencies = joins.map(|ctx| ctx.reads(callee, &r, registry, params));
-                        (
-                            dependencies
-                                .as_deref()
-                                .unwrap_or_else(|| callee.reads(registry)),
-                            None,
-                        )
+                        dependencies
+                            .as_deref()
+                            .unwrap_or_else(|| callee.reads(registry))
                     }
                 };
                 for n in &cr.free {
@@ -696,11 +688,8 @@ fn body_reads(
                 keys.sort();
                 for k in keys.into_iter().filter(|k| cr.params.contains(*k)) {
                     // A loop in a sibling expression cannot capture this binding.
-                    let captured = captures
-                        .and_then(|by_param| by_param.get(k))
-                        .unwrap_or(&cr.binders);
-                    bound.extend(captured.iter().cloned());
-                    body_reads(&r.bindings[k], ctx, bound, result, false);
+                    bound.extend(cr.captures[k].iter().cloned());
+                    body_reads(&r.bindings[k], ctx, bound, out, false);
                     bound.truncate(depth);
                 }
             }
@@ -709,7 +698,7 @@ fn body_reads(
             None => r
                 .bindings
                 .values()
-                .for_each(|b| body_reads(b, ctx, bound, result, false)),
+                .for_each(|b| body_reads(b, ctx, bound, out, false)),
         }
         return;
     }
@@ -736,14 +725,14 @@ fn body_reads(
             }
             if ctx.names.contains_key(key) {
                 if !bound.contains(name) {
-                    result.0.free.insert(name.clone());
-                    result.0.value_reads.insert(name.clone());
+                    out.free.insert(name.clone());
+                    out.value_reads.insert(name.clone());
                 }
             } else {
-                read_name(key, bound, result);
+                read_name(key, bound, out);
             }
         }
-        for_each_overlap_read(node, &mut |n| read_name(n, bound, result));
+        for_each_overlap_read(node, &mut |n| read_name(n, bound, out));
     }
     // A param in a subscript is replaced by its binding, so it is no grid index.
     node.for_each_binder(Binders::GRID_INDICES, |n| {
@@ -754,10 +743,10 @@ fn body_reads(
     if node.op == "index" {
         node.for_each_child_keyed(&mut |key, c| {
             let subscript = key.starts_with("args/") && key != "args/0";
-            body_reads(c, ctx, bound, result, subscript);
+            body_reads(c, ctx, bound, out, subscript);
         });
     } else {
-        node.for_each_child(&mut |c| body_reads(c, ctx, bound, result, false));
+        node.for_each_child(&mut |c| body_reads(c, ctx, bound, out, false));
     }
     bound.truncate(depth);
 }
@@ -1203,13 +1192,13 @@ fn site_reads_walk(
             }
         }
         let depth = bound.len();
-        bound.extend(reads.binders.iter().cloned());
         let mut keys: Vec<&String> = r.bindings.keys().collect();
         keys.sort();
         for k in keys.into_iter().filter(|k| reads.params.contains(*k)) {
+            bound.extend(reads.captures[k].iter().cloned());
             site_reads_walk(&r.bindings[k], registry, joins, bound, f);
+            bound.truncate(depth);
         }
-        bound.truncate(depth);
         return;
     }
     let depth = bound.len();
@@ -1689,17 +1678,13 @@ pub struct CallInstance {
     /// The instance parameters, in declared order.
     pub instance_params: Vec<String>,
     binders: OnceLock<HashSet<String>>,
-    reads: OnceLock<(DefinitionReads, ParamBinders)>,
+    reads: OnceLock<DefinitionReads>,
 }
 
 impl CallInstance {
     /// Reads after specialization and build passes. Join columns appear as
     /// indexed reads here, and a positional join that lowered away reads nothing.
     pub(crate) fn reads(&self, ops: &Instances) -> &DefinitionReads {
-        &self.reads_with_captures(ops).0
-    }
-
-    pub(crate) fn reads_with_captures(&self, ops: &Instances) -> &(DefinitionReads, ParamBinders) {
         self.reads.get_or_init(|| {
             let params = self
                 .definition
@@ -1708,11 +1693,10 @@ impl CallInstance {
                 .filter(|p| !self.instance_params.contains(p))
                 .map(String::as_str)
                 .collect();
-            let reads = DefinitionReads {
+            let mut out = DefinitionReads {
                 binders: self.binders().iter().cloned().collect(),
                 ..Default::default()
             };
-            let mut out = (reads, ParamBinders::new());
             body_reads(
                 &self.body,
                 BodyReadContext {
@@ -1726,7 +1710,7 @@ impl CallInstance {
                 &mut out,
                 false,
             );
-            (out.0, out.1)
+            out
         })
     }
 
@@ -2518,6 +2502,29 @@ mod tests {
         let body = substitute_params(own.body.as_ref().unwrap(), &fixed);
         let body = serde_json::to_value(body).unwrap();
         assert_eq!(body["expr"]["args"], json!([7, "c"]));
+    }
+
+    /// What a call passes for a parameter lands in the loops around the
+    /// parameter's reads, those of a definition the body references included,
+    /// so `f(i = i)` passes the index of `g`'s loop.
+    #[test]
+    fn a_read_is_inside_the_loops_of_a_referenced_definition() {
+        let r = reg(json!({
+            "g": {"params": ["q"], "body": {"op": "faq", "args": [], "output_idx": ["i"],
+                "ranges": {"i": [1, 3]}, "expr": "q"}},
+            "f": {"params": ["i", "p"], "body": {"op": "+", "args": ["p",
+                {"op": "apply_operator", "args": [], "name": "g",
+                    "bindings": {"q": {"op": "*", "args": ["i", 2]}}}]}},
+            "h": {"params": ["i"], "body": {"op": "apply_operator", "args": [], "name": "f",
+                "bindings": {"i": "i", "p": 1}}}
+        }));
+        for name in ["f", "h"] {
+            let reads = r.get(name).unwrap().reads(&r);
+            assert!(
+                reads.params.contains("i") && reads.binders.contains("i"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

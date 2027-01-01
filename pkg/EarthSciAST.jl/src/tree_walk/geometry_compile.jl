@@ -537,7 +537,7 @@ end
 
 # ---- Memo of shared sub-trees over the loop frame ----
 # With `_geo_compile`'s memo a body is a DAG: a node with several parents (an
-# edge or half-plane quantity the overlap-area templates write out at each of
+# edge or side quantity the overlap-area templates write out at each of
 # its uses) is walked once per parent. `_geo_memoize!` wraps each such node in a
 # `:geomemo` node keyed by the frame slots its sub-tree reads, evaluated before
 # the sub-tree runs: while those slots hold the values it last saw, the walk

@@ -478,11 +478,27 @@ def test_template_join_with_a_parameterized_faq_op_is_checked() -> None:
     _assert_template_join_error(doc, "/models/M/equations/0/rhs")
 
 
-def test_template_join_with_an_expression_bound_to_syms_reports_the_call() -> None:
+def _template_join_with_bound_symbol(side) -> dict:
     doc = _template_join_document()
     model = doc["models"]["M"]
     definition = model["operators"]["join_rows"]
     definition["params"] = ["side"]
     definition["body"]["join"][0]["syms"][1] = "side"
-    model["operators"]["count_rows"]["body"]["bindings"] = {"side": {"op": "+", "args": [1, 1]}}
+    model["operators"]["count_rows"]["body"]["bindings"] = {"side": side}
+    return doc
+
+
+def test_template_join_with_an_expression_bound_to_syms_reports_the_call() -> None:
+    doc = _template_join_with_bound_symbol({"op": "+", "args": [1, 1]})
+    result = validate_text(json.dumps(doc))
+    (error,) = result.schema_errors
+    assert error.code == "parse"
+    assert error.message.startswith("[operator_field_bound_to_call] models.M.operators.count_rows:")
+    assert "an expression ('+') is bound to the parameter 'side'" in error.message
+    assert "of definition 'join_rows'" in error.message
+    assert result.structural_errors == []
+
+
+def test_template_join_with_an_unknown_literal_bound_to_syms_reports_the_call() -> None:
+    doc = _template_join_with_bound_symbol("missing")
     _assert_template_join_error(doc, "/models/M/equations/0/rhs")
