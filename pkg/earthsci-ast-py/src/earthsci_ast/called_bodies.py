@@ -35,6 +35,7 @@ from .json_walk import APPLY_OP, ExpressionTemplateError, _is_array, _is_object
 from .lower_expression_templates import (
     _bound_children,
     _BodyView,
+    _definition_defines,
     _tpl_free_leaves,
 )
 from .template_instances import _is_apply, _structural_params
@@ -72,6 +73,9 @@ class CalledBodies:
         self._owner = owner
         self._bodies: dict[str, _Reads] = {}
         self._arguments = CapturedArguments(definitions)
+        # The operators a rewrite may still replace, one by a bare name: a node of one is
+        # not judged in a body as it is written.
+        self._operators = {_definition_defines(n, d) for n, d in definitions.items()}
 
     def check_definitions(self) -> None:
         """Refuse an expression node in the body of any definition, called or
@@ -140,7 +144,7 @@ class CalledBodies:
             for param, given in bindings.items():
                 if param not in inner.fields:
                     continue
-                if _is_object(given):
+                if _is_object(given) and given.get("op") not in self._operators:
                     what = (
                         f"a call of '{given.get('name')}'"
                         if _is_apply(given)

@@ -51,6 +51,9 @@ pub(super) struct CalledBodies<'a> {
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
     arguments: CapturedArguments<'a>,
+    /// The operators a rewrite may still replace, one by a bare name: a node of
+    /// one is not judged in a body as it is written.
+    operators: HashSet<String>,
 }
 
 impl<'a> CalledBodies<'a> {
@@ -61,6 +64,9 @@ impl<'a> CalledBodies<'a> {
             bodies: HashMap::new(),
             fields_only: false,
             arguments: CapturedArguments::new(named),
+            operators: (named.iter())
+                .map(|(name, decl)| definition_defines(name, &to_value(decl)))
+                .collect(),
         }
     }
 
@@ -216,7 +222,9 @@ impl<'a> CalledBodies<'a> {
                     SNode::Str(s) if is_param(s) => {
                         out.fields.insert(s.clone());
                     }
-                    SNode::Obj(node) => {
+                    SNode::Obj(node)
+                        if !obj_op(node).is_some_and(|op| self.operators.contains(op)) =>
+                    {
                         out.refused.get_or_insert_with(|| {
                             let op = obj_op(node).unwrap_or_default();
                             let what = if op == APPLY_OP {

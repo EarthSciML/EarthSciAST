@@ -54,9 +54,15 @@ struct _CalledBodies
     fields_only::Bool
     bodies::Dict{String, _CalledReads}
     arguments::_CapturedArguments
+    # The operators a rewrite may still replace, one by a bare name: a node of one is
+    # not judged in a body as it is written.
+    operators::Set{String}
 end
 _CalledBodies(named::AbstractDict, owner; fields_only = false) =
-    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named))
+    _CalledBodies(
+    named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named),
+    Set{String}(_definition_defines(name, named[name]) for name in _key_names(named))
+)
 
 # Refuse a call in the body of any definition, called or not, that is bound to a
 # parameter which fills a scalar field.
@@ -150,7 +156,8 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         _is_object(bindings) || (bindings = Dict{String, Any}())
         for (param, given) in pairs(bindings)
             string(param) in inner.fields || continue
-            _is_object(given) && _refuse_field_node(scope, given, param, callee)
+            _is_object(given) && !(_raw_get(given, "op") in c.operators) &&
+                _refuse_field_node(scope, given, param, callee)
             given isa AbstractString && is_param(given) && push!(out.fields, String(given))
         end
         for (name, definition) in inner.free

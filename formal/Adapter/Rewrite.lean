@@ -74,7 +74,8 @@ private structure Arguments where
   -- A reference stays opaque even when its explicit expansion is a bare variable.
   instanceArgs : InstanceEnv := []
   -- The parameters bound to an expression node, by the use or by the uses around it.
-  nodes : List String := []
+  -- Each with what the node is, for a message.
+  nodes : List (String × String) := []
   deriving Inhabited
 
 private structure Scope where
@@ -212,15 +213,26 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
+/-- What a node is, for a message. A rewrite may replace a node of a defined
+operator by a bare name, so in a body as it is written such a node is `none`. -/
+private def Scope.nodeText? (scope : Scope) (node : Json) : Option String :=
+  let text key := ((field node key).bind Imports.string?).getD ""
+  let op := text "op"
+  let isDefined := scope.rules.any fun rule =>
+    rule.name == op || rule.defines == some op || (rule.pattern.bind (field · "op")) == some (.str op)
+  if isReference node then some s!"a call of '{text "name"}'"
+  else if scope.asWritten && isDefined then none
+  else some s!"an expression ('{op}')"
+
 /-- Refuse a use of `rule` that binds a call or another expression node to a
 parameter which `body` spells in a scalar field (§9.6.3 constraint 5). A parameter
 that `body` passes on is bound to a node in that use too (`Arguments.nodes`). -/
 private def checkFieldArguments (arguments : Arguments) (rule : Rule) (body : Json) :
     Except Failure Unit := do
   if arguments.nodes.isEmpty then return
-  if let some param := (fieldNames body).find? arguments.nodes.contains then
+  if let some (param, node) := (fieldNames body).findSome? fun name => arguments.nodes.find? (·.1 == name) then
     throw ⟨"operator_field_bound_to_call",
-      s!"an expression is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
+      s!"{node} is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
 
 /-- The symbols of `loops`, bound by nodes of a body, as they read where the body
 is used: a parameter names the loop its argument spells. -/
@@ -437,7 +449,7 @@ private structure VisitKey where
   /-- The variables whose names loops around the use bind. -/
   loops : List String
   /-- The parameters bound to an expression node. -/
-  nodes : List String
+  nodes : List (String × String)
   deriving BEq, Hashable
 
 private inductive Projection where
@@ -584,8 +596,10 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let views ← bindings.mapM fun (param, value) => do
         return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
-      let nodes := (bindings.filter fun (_, value) =>
-        (value matches .obj _) || (Imports.string? value).any arguments.nodes.contains).map Prod.fst
+      let nodes := bindings.filterMap fun (param, value) => match value with
+        | .str passed => (arguments.nodes.lookup passed).map (param, ·)
+        | .obj _ => (scope.nodeText? value).map (param, ·)
+        | _ => none
       let passed : Arguments := {
         instanceArgs, nodes, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
       let depth := max depth ((origin.map (·.depth)).getD 0)

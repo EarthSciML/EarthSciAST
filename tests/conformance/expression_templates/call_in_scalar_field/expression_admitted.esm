@@ -2,7 +2,7 @@
   "esm": "2.7.0",
   "metadata": {
     "name": "expression_admitted",
-    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range; the body of `unused`, which nothing calls, calls `which` as an operator, which writes the name `cells` in place of the call (esm-spec §9.6.3 constraint 5)."
+    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, and of `reached` pass `which`, called as an operator, for an index set: the call becomes the name `cells` (esm-spec §9.6.3 constraint 5)."
   },
   "index_sets": {
     "cells": {
@@ -39,6 +39,11 @@
           "description": "The result"
         },
         "bound": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        },
+        "reached_total": {
           "type": "unknown",
           "units": "1",
           "description": "The result"
@@ -90,6 +95,17 @@
                   1
                 ]
               }
+            }
+          }
+        },
+        {
+          "lhs": "reached_total",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "reached",
+            "bindings": {
+              "w": "a"
             }
           }
         }
@@ -178,6 +194,40 @@
                 "args": []
               }
             ]
+          }
+        },
+        "unused_reference": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": {
+                "op": "which",
+                "args": []
+              }
+            }
+          }
+        },
+        "reached": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": {
+                "op": "which",
+                "args": []
+              }
+            }
           }
         }
       }

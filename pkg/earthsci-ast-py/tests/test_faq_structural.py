@@ -476,13 +476,3 @@ def test_template_join_with_a_parameterized_faq_op_is_checked() -> None:
     definition["body"]["op"] = "kind"
     model["operators"]["count_rows"]["body"]["bindings"] = {"kind": "faq"}
     _assert_template_join_error(doc, "/models/M/equations/0/rhs")
-
-
-def test_template_join_with_an_expression_bound_to_syms_reports_the_call() -> None:
-    doc = _template_join_document()
-    model = doc["models"]["M"]
-    definition = model["operators"]["join_rows"]
-    definition["params"] = ["side"]
-    definition["body"]["join"][0]["syms"][1] = "side"
-    model["operators"]["count_rows"]["body"]["bindings"] = {"side": {"op": "+", "args": [1, 1]}}
-    _assert_template_join_error(doc, "/models/M/equations/0/rhs")

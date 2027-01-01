@@ -28,7 +28,7 @@ import { freeLeaves } from './flatten-template-registry.js'
 import { compareUtf8 } from './json-rewrite.js'
 import { EsmMachineryError, structuralParams } from './lower-expression-templates.js'
 import { isObject } from './object-utils.js'
-import { NO_LOOPS, visitInLoops } from './operator-definitions.js'
+import { NO_LOOPS, definitionDefines, visitInLoops } from './operator-definitions.js'
 
 /** What the calls in a tree read. */
 interface CalledReads {
@@ -51,6 +51,11 @@ export class CalledBodies {
   /** What each definition's body reads, computed once. */
   private readonly bodies = new Map<string, CalledReads>()
   private readonly arguments: CapturedArguments
+  /**
+   * The operators a rewrite may still replace, one by a bare name: a node of one is
+   * not judged in a body as it is written.
+   */
+  private readonly operators: ReadonlySet<unknown>
 
   constructor(
     private readonly definitions: Record<string, unknown>,
@@ -58,6 +63,9 @@ export class CalledBodies {
     private readonly fieldsOnly = false,
   ) {
     this.arguments = new CapturedArguments(definitions)
+    this.operators = new Set(
+      Object.entries(definitions).map(([name, decl]) => definitionDefines(name, decl)),
+    )
   }
 
   /**
@@ -139,7 +147,7 @@ export class CalledBodies {
       const bindings = isObject(n.bindings) ? n.bindings : {}
       for (const [param, given] of Object.entries(bindings)) {
         if (!inner.fields.has(param)) continue
-        if (isObject(given)) {
+        if (isObject(given) && !this.operators.has(given.op)) {
           const what =
             given.op === 'apply_operator'
               ? `a call of '${String(given.name)}'`

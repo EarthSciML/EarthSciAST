@@ -66,12 +66,21 @@ type calledBodies struct {
 	fieldsOnly  bool
 	bodies      map[string]*calledReads
 	arguments   *capturedArguments
+	// operators a rewrite may still replace, one by a bare name: a node of one is
+	// not judged in a body as it is written.
+	operators map[string]bool
 }
 
 func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
+	operators := map[string]bool{}
+	for name, decl := range definitions {
+		if decl, ok := decl.(map[string]any); ok {
+			operators[definitionDefines(name, decl)] = true
+		}
+	}
 	return &calledBodies{
 		definitions: definitions, owner: owner, bodies: map[string]*calledReads{},
-		arguments: newCapturedArguments(definitions),
+		arguments: newCapturedArguments(definitions), operators: operators,
 	}
 }
 
@@ -198,6 +207,9 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 					out.fields[given] = struct{}{}
 				}
 			case map[string]any:
+				if op, _ := given["op"].(string); c.operators[op] {
+					continue
+				}
 				what := fmt.Sprintf("an expression ('%v')", given["op"])
 				if isApplyMap(given) {
 					what = fmt.Sprintf("a call of '%v'", given["name"])

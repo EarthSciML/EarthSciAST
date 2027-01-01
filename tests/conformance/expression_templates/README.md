@@ -217,8 +217,9 @@ documents `total(v, S)` sums over the index set `S`, and `which()` has the body
   `expression_passed_on`, `expression_unused_definition` and
   `expression_rule_fires` are as above.
 - `expression_admitted` is valid: a literal for a `reshape` size, and an
-  expression for an operand and for the bound of a dense range. An unused
-  definition there calls `which()` as an operator, as in `admitted`.
+  expression for an operand and for the bound of a dense range. Definitions
+  there, called or not, call `which()` as an operator for an index set, as in
+  `admitted`.
 - `admitted` is valid: a literal for `S`, a call for an operand, a call for the
   bound of a dense range, and `which()` called as an operator, which writes its
   body in place of the call. A flatten golden pins it.
