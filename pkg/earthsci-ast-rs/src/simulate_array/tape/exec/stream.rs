@@ -134,14 +134,18 @@ pub(super) struct Stream {
 
 /// The operands the micro-ops name: the inputs of the piece being run, then
 /// the shared values, then the registers. Only the inputs change from piece
-/// to piece.
+/// to piece. An entry points into the register file of the run that wrote
+/// it, so a run writes those its groups name before it reads them.
 #[derive(Default)]
 struct Tables {
     at: Vec<At>,
+    /// Where the spaces start: first those of a call, which each run writes,
+    /// then the program's constant payloads, written as they are decoded.
     bases: Bases,
 }
 
-// SAFETY: Stream::run rebuilds all pointers before use on the calling thread.
+// SAFETY: the pointers a run reads are its own, written by the thread that
+// runs it, or point to constant payloads, which nothing writes.
 unsafe impl Send for Tables {}
 
 /// A span of [`Stream::words`].
@@ -150,6 +154,15 @@ pub(super) struct Span {
     /// One past the last instruction decoded.
     pub(super) end: usize,
     words: (u32, u32),
+    groups: Option<Used>,
+}
+
+/// The entries of the operand table the groups of a span name: the most
+/// shared values and the most registers of one group.
+#[derive(Clone, Copy, Default)]
+struct Used {
+    shared: u32,
+    regs: u32,
 }
 
 /// What decoding reads beside the program.
@@ -173,6 +186,8 @@ struct Encoder<'a> {
     lay: &'a Layout<'a>,
     /// The open [`MOVES`] operation, to which adjacent copies are added.
     open: Option<usize>,
+    /// What the groups decoded so far use.
+    groups: Option<Used>,
 }
 
 impl Stream {
@@ -236,6 +251,17 @@ impl Stream {
                 .n_regs
                 .max(fs.n_regs as usize + fs.n_load_regs as usize);
         }
+        let none = At {
+            ptr: std::ptr::null(),
+            step: 0,
+        };
+        let t = &mut self.tables;
+        t.at.clear();
+        t.at.resize(self.n_in + self.n_shared + self.n_regs, none);
+        t.bases.0.clear();
+        t.bases
+            .0
+            .resize(space::FIRST_FREE as usize, std::ptr::null_mut());
     }
 
     /// Decode the instructions from `start` up to the first that has no
@@ -254,17 +280,20 @@ impl Stream {
             prep,
             lay,
             open: None,
+            groups: None,
         };
         let mut pc = start;
         while pc < prog.instrs.len() && !(pc > start && prep.block_cuts[pc]) {
             let (words, open) = (e.s.words.len(), e.open);
             let (consts, lits) = (e.s.consts.len(), e.s.lits.len());
+            let groups = e.groups;
             let head = open.map(|o| e.s.words[o]);
             if e.instr(&prog.instrs[pc]).is_none() {
                 // Take back what a refused instruction had written.
                 e.s.words.truncate(words);
                 e.s.consts.truncate(consts);
                 e.s.lits.truncate(lits);
+                e.groups = groups;
                 if let (Some(o), Some(h)) = (open, head) {
                     e.s.words[o] = h;
                 }
@@ -272,9 +301,19 @@ impl Stream {
             }
             pc += 1;
         }
-        (pc > start).then_some(Span {
+        if pc == start {
+            return None;
+        }
+        let groups = e.groups;
+        let placed = self.tables.bases.0.len() - space::FIRST_FREE as usize;
+        for &d in &self.consts[placed..] {
+            let values = prog.tables.const_data[d as usize].values.as_ptr();
+            self.tables.bases.0.push(values.cast_mut());
+        }
+        Some(Span {
             end: pc,
             words: (from as u32, self.words.len() as u32),
+            groups,
         })
     }
 
@@ -711,6 +750,9 @@ impl Encoder<'_> {
                     | direct << (4 * FIELD),
             ]);
         }
+        let used = self.groups.get_or_insert_default();
+        used.shared = used.shared.max(fs.scalars.len() as u32);
+        used.regs = used.regs.max(n_regs as u32);
         for piece in &g.pieces {
             self.piece(fs, code, piece, &bases, &outs)?;
         }
@@ -866,28 +908,32 @@ impl Stream {
     /// mirror, every instruction before it has run, `dy` holds what the
     /// program writes, and this thread alone touches what the span writes.
     pub(super) unsafe fn run(&mut self, span: Span, env: &Env, slab: Slab, dy: &mut [f64]) {
-        let mut regs = super::regfile::RegFile::take(self.regs_len());
-        let regs = regs.as_mut_ptr();
         #[cfg(test)]
         {
             self.runs += 1;
         }
-        // A new loan can have the same address but different provenance.
-        {
-            let at = |off: usize, step: usize| At {
-                ptr: regs.wrapping_add(off),
-                step,
-            };
-            let t = &mut self.tables.at;
-            t.clear();
-            t.extend((0..self.n_in).map(|_| at(0, 0)));
-            t.extend((0..self.n_shared).map(|k| at(k * BLOCK, 0)));
-            t.extend((0..self.n_regs).map(|r| at(self.n_shared * BLOCK + r * SHORT, BLOCK)));
+        let mut file = None;
+        let mut regs = std::ptr::null_mut();
+        if let Some(used) = span.groups {
+            let file = file.insert(super::regfile::RegFile::take(self.regs_len()));
+            regs = file.as_mut_ptr();
+            // The file is another loan in every run, so its entries are
+            // written in every run.
+            let (shared, of_regs) = self.tables.at[self.n_in..].split_at_mut(self.n_shared);
+            for (k, at) in shared[..used.shared as usize].iter_mut().enumerate() {
+                at.ptr = regs.wrapping_add(k * BLOCK);
+            }
+            let from = regs.wrapping_add(self.n_shared * BLOCK);
+            for (r, at) in of_regs[..used.regs as usize].iter_mut().enumerate() {
+                *at = At {
+                    ptr: from.wrapping_add(r * SHORT),
+                    step: BLOCK,
+                };
+            }
         }
         let time = env.t;
         let bases = &mut self.tables.bases;
-        bases.0.clear();
-        bases.0.extend([
+        bases.0[..space::FIRST_FREE as usize].copy_from_slice(&[
             slab.at(0),
             env.state.as_ptr().cast_mut(),
             env.state_rm.as_ptr().cast_mut(),
@@ -898,8 +944,6 @@ impl Stream {
             (&raw const time).cast_mut(),
             self.lits.as_ptr().cast_mut(),
         ]);
-        let payload = |&d: &u32| env.prog.tables.const_data[d as usize].values.as_ptr();
-        (bases.0).extend(self.consts.iter().map(|d| payload(d).cast_mut()));
         let words = &self.words[span.words.0 as usize..span.words.1 as usize];
         let table = &mut self.tables.at[..];
         #[cfg(target_arch = "x86_64")]
@@ -1176,6 +1220,7 @@ mod tests {
             prep,
             lay: &lay,
             open: None,
+            groups: None,
         };
         for d in 0..count * 2 {
             assert_eq!(e.constant(d).is_some(), d < count);
