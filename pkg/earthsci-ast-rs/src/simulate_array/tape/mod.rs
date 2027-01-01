@@ -558,7 +558,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    passes: (u32, u32, u32),
+    passes: (u32, u32),
 }
 
 impl TapeCache {

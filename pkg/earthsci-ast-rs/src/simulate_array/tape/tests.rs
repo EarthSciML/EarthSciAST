@@ -2431,7 +2431,7 @@ fn ab_nested_contraction_folds_trailing_axes() {
     });
     // Stored as lowered, where the contracted axes are the box's last ones.
     let mut compiled = compile(doc);
-    compiled.passes = compiled.passes.with_state_layout_min_row(u32::MAX);
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
     let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0, 0.37, 2.5]);
     let group = prog
         .fused
@@ -2480,12 +2480,16 @@ fn standalone_trailing_reduction_preserves_fold_order() {
             }),
         );
         let file = typed(doc);
+        // Stored as lowered, where the contracted axes are the box's last ones.
+        let passes = crate::PassSwitches::new();
+        let passes = passes.with("sum_layout", false).unwrap();
         let build = |compiler| {
             esm_problem(
                 &file,
                 (0.0, 1.0),
                 ProblemOptions {
                     compiler: Some(compiler),
+                    passes,
                     ..Default::default()
                 },
             )
@@ -4096,9 +4100,7 @@ fn broadcast_subscript_doc(cells: usize) -> serde_json::Value {
 
 #[test]
 fn wide_broadcast_subscript_spans_partial_blocks() {
-    let mut compiled = compile(broadcast_subscript_doc(257));
-    compiled.passes = compiled.passes.with_state_layout_min_row(1);
-    let prog = ab_check_compiled(&compiled, 1.0, 3.0, &[0.0]);
+    let prog = ab_check_compiled(&compile(broadcast_subscript_doc(257)), 1.0, 3.0, &[0.0]);
     assert!(prog.col_major);
     assert_eq!(opcount(&prog, "IndexGather"), 1);
 }

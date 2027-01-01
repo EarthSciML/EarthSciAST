@@ -103,11 +103,9 @@ fn a_sum_reads_its_table_inside_the_loop() {
         for out in [["e", "l"], ["l", "e"]] {
             for pairs in [false, true] {
                 let n = replaced(doc(lanes, out, pairs), PassSwitches::new());
-                // The box ends with the folded axes unless the program is
-                // stored reversed, which two folded axes allow from 32 lanes
-                // on: then the document's first axis is the innermost one.
-                let reversed = !pairs || (lanes >= 32 && out[0] == "l");
-                let want = usize::from(reversed && out[0] == "l");
+                // The program is stored reversed, so the document's first
+                // axis is the innermost one.
+                let want = usize::from(out[0] == "l");
                 assert_eq!(n, want, "{lanes} lanes, {out:?}, pairs {pairs}");
             }
         }
