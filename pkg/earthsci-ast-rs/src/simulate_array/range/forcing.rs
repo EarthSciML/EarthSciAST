@@ -37,9 +37,8 @@ pub enum RhsError {
     ForcingSignature { detail: String },
     /// A forcing-slot index past the end of a set of `slots` slots.
     SlotIndex { slot: usize, slots: usize },
-    /// [`ForcingSet::refill`] on a set that has a clone (`slot` is `None`), or
-    /// whose buffer of `slot` has another owner. Nothing was written.
-    ForcingShared { slot: Option<usize> },
+    /// [`ForcingSet::refill`] on a set that has a clone. Nothing was changed.
+    ForcingShared,
     /// Lane inputs that hold no successful gather: never gathered, or the
     /// last gather failed.
     NotGathered,
@@ -91,15 +90,10 @@ impl std::fmt::Display for RhsError {
                 f,
                 "forcing slot {slot} is out of range: the set has {slots} slot(s), indexed from 0"
             ),
-            RhsError::ForcingShared { slot: None } => write!(
+            RhsError::ForcingShared => write!(
                 f,
                 "the forcing set has a clone and cannot be refilled; make a new one with \
                  `replace_slots`"
-            ),
-            RhsError::ForcingShared { slot: Some(slot) } => write!(
-                f,
-                "the buffer of forcing slot {slot} has another owner and cannot be refilled; \
-                 give the slot a new one with `replace_slots`"
             ),
             RhsError::NotGathered => write!(
                 f,
@@ -339,42 +333,39 @@ impl ForcingSet {
         }
     }
 
-    /// Copy new values into the buffers of the slots `values` names, and give
-    /// the set a new epoch. It allocates nothing, where [`Self::replace_slots`]
-    /// makes a new set of new buffers.
+    /// [`Self::replace_slots`] in place: this set takes the buffers of the
+    /// slots `bufs` names, and a new epoch. It allocates nothing.
     ///
-    /// Only for a set and buffers that are this one's alone. With a clone of
-    /// the set left (lane inputs hold one of the set they were gathered from),
-    /// or with another owner of a named buffer, it returns
-    /// [`RhsError::ForcingShared`]; use `replace_slots` then. On any error the
-    /// set is as it was. A slot named twice holds the later values.
-    pub fn refill<'a, I>(&mut self, values: I) -> Result<(), RhsError>
+    /// The buffers are shared, not copied: one may fill slots of any number of
+    /// sets, and the set lets go of the one it had. (A binary32 slot takes a
+    /// rounded copy where a value is not a binary32 one.) Only the set must be
+    /// its owner's alone. With a clone of it left (lane inputs hold one of the
+    /// set they were gathered from) this returns [`RhsError::ForcingShared`];
+    /// use `replace_slots` then. On any error the set is as it was. A slot
+    /// named twice holds the later buffer.
+    pub fn refill<I>(&mut self, bufs: I) -> Result<(), RhsError>
     where
-        I: IntoIterator<Item = (usize, &'a [f64])>,
+        I: IntoIterator<Item = (usize, Arc<[f64]>)>,
         I::IntoIter: Clone,
     {
-        let values = values.into_iter();
-        let slots = &self.signature.slots;
+        let bufs = bufs.into_iter();
         let Some(list) = Arc::get_mut(&mut self.bufs) else {
-            return Err(RhsError::ForcingShared { slot: None });
+            return Err(RhsError::ForcingShared);
         };
-        // All of them before the first is written.
-        for (slot, new) in values.clone() {
+        // All of them before the first is taken.
+        let slots = &self.signature.slots;
+        for (slot, buf) in bufs.clone() {
             let Some(s) = slots.get(slot) else {
                 return Err(RhsError::SlotIndex {
                     slot,
                     slots: slots.len(),
                 });
             };
-            check_len(s, new)?;
-            if Arc::get_mut(&mut list[slot]).is_none() {
-                return Err(RhsError::ForcingShared { slot: Some(slot) });
-            }
+            check_len(s, &buf)?;
         }
-        for (slot, new) in values {
-            let buf = Arc::get_mut(&mut list[slot]).expect("checked to have one owner");
-            buf.copy_from_slice(new);
-            round_buffer(&mut list[slot], self.signature.precisions[slot]);
+        for (slot, mut buf) in bufs {
+            round_buffer(&mut buf, self.signature.precisions[slot]);
+            list[slot] = buf;
         }
         self.epoch = next_epoch();
         self.current.store(self.epoch, Ordering::Relaxed);
@@ -405,8 +396,8 @@ impl ForcingSet {
     }
 
     /// Alive while some clone of this set is and no [`Self::refill`] has given
-    /// it another epoch. It holds no reference to the buffers, which would
-    /// keep them from being refilled.
+    /// it another epoch. It holds no reference to the list of buffers,
+    /// which would keep the set from being refilled.
     pub(super) fn liveness(&self) -> Liveness {
         Liveness {
             epoch: self.epoch,
@@ -447,7 +438,9 @@ impl ForcingSet {
 }
 
 fn round_buffer(buf: &mut Arc<[f64]>, precision: Precision) {
-    if precision.is_f32() {
+    let rounded = |v: &f64| precision.round(*v).to_bits() == v.to_bits();
+    // A shared buffer is copied only where a value changes.
+    if precision.is_f32() && !buf.iter().all(rounded) {
         for value in Arc::make_mut(buf) {
             *value = precision.round(*value);
         }
