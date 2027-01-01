@@ -1,0 +1,70 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_unused_bare_parameter",
+    "description": "The unused definition passes w + w to shaped as its size. The bare parameter pattern can rewrite it to 6 when w ranges over cells."
+  },
+  "models": {
+    "M": {
+      "variables": {},
+      "equations": [],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "+",
+                "args": [
+                  "w",
+                  "w"
+                ]
+              }
+            }
+          }
+        },
+        "f": {
+          "params": [
+            "x"
+          ],
+          "match": "x",
+          "body": 6,
+          "where": {
+            "x": {
+              "shape": [
+                "cells"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  }
+}

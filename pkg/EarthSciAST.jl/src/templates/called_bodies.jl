@@ -145,7 +145,12 @@ function _may_become_leaf(node, L::_Lowering)
     op isa AbstractString || return false
     scope = _definitions_in_scope(L)
     for rule in get(scope.by_operator, String(op), scope.rules)
-        (_is_object(rule.body) || _is_array(rule.body) || !_is_object(rule.pattern)) && continue
+        (_is_object(rule.body) || _is_array(rule.body)) && continue
+        if rule.pattern isa AbstractString
+            rule.pattern in rule.params && return true
+            continue
+        end
+        _is_object(rule.pattern) || continue
         root = _raw_get(rule.pattern, "op")
         (root == op || (root isa AbstractString && root in rule.params)) && return true
     end

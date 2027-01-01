@@ -219,10 +219,12 @@ other definition writes a reference, which stays a node. -/
 private def Scope.mayBecomeLeaf (scope : Scope) (node : Json) : Bool :=
   scope.rules.any fun rule =>
     let leaf := match rule.body with | .obj _ | .arr _ => false | _ => true
-    let root := match rule.pattern with
-      | some pattern => (field pattern "op").bind Imports.string?
-      | none => if rule.referenceOnly then none else some (rule.defines.getD rule.name)
-    leaf && root.any fun op => rule.params.contains op || field node "op" == some (.str op)
+    leaf && match rule.pattern with
+      | some (.str name) => rule.params.contains name
+      | some pattern =>
+        ((field pattern "op").bind Imports.string?).any fun op =>
+          rule.params.contains op || field node "op" == some (.str op)
+      | none => !rule.referenceOnly && field node "op" == some (.str (rule.defines.getD rule.name))
 
 /-- What a node is, for a message, or `none` for one in a written body that is
 judged where the definition is used. -/

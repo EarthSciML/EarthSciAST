@@ -15,6 +15,7 @@
     "expression_rule_fires.esm",
     "expression_size.esm",
     "expression_unused_definition.esm",
+    "expression_unused_name_collision.esm",
     "expression_unused_operator.esm",
     "mounted_component.esm",
     "passed_on.esm",
@@ -31,6 +32,7 @@
   "valid": [
     "admitted.esm",
     "expression_admitted.esm",
+    "expression_unused_bare_parameter.esm",
     "expression_unused_constrained.esm",
     "mounted_caller.esm",
     "receiver.esm"

@@ -857,9 +857,16 @@ impl Lowering {
         let scope = &place.in_scope;
         let rules = scope.by_operator.get(op).unwrap_or(&scope.rules);
         rules.iter().map(|&i| &self.definitions[i]).any(|rule| {
-            let root = rule.pattern.get("op").and_then(Value::as_str);
-            !matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_))
-                && root.is_some_and(|root| root == op || rule.param_set.contains(root))
+            if matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_)) {
+                return false;
+            }
+            if let Some(name) = rule.pattern.as_str() {
+                return rule.param_set.contains(name);
+            }
+            rule.pattern
+                .get("op")
+                .and_then(Value::as_str)
+                .is_some_and(|root| root == op || rule.param_set.contains(root))
         })
     }
 }

@@ -1156,7 +1156,9 @@ function mayBecomeLeaf(node: Record<string, unknown>, L: Lowering): boolean {
   const op = node.op
   if (typeof op !== 'string') return false
   return [...(L.callRules.get(op) ?? []), ...L.matchRules].some((rule) => {
-    if (isObject(rule.body) || Array.isArray(rule.body) || !isObject(rule.match)) return false
+    if (isObject(rule.body) || Array.isArray(rule.body)) return false
+    if (typeof rule.match === 'string') return rule.params.has(rule.match)
+    if (!isObject(rule.match)) return false
     const root = rule.match.op
     return root === op || (typeof root === 'string' && rule.params.has(root))
   })

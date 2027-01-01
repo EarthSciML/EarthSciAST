@@ -187,6 +187,12 @@ func (l *lowering) mayBecomeLeaf(node map[string]any) bool {
 			case map[string]any, []any:
 				continue
 			}
+			if name, ok := rules[i].pattern.(string); ok {
+				if _, wildcard := rules[i].params[name]; wildcard {
+					return true
+				}
+				continue
+			}
 			pattern, _ := rules[i].pattern.(map[string]any)
 			root, ok := pattern["op"].(string)
 			if _, wildcard := rules[i].params[root]; ok && (root == op || wildcard) {

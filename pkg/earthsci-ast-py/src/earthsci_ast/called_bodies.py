@@ -69,8 +69,12 @@ def _may_become_leaf(node: dict, lowering: _Lowering) -> bool:
     op = node.get("op")
     return any(
         not (_is_object(rule.body) or _is_array(rule.body))
-        and _is_object(rule.pattern)
-        and (rule.pattern.get("op") == op or rule.pattern.get("op") in rule.params)
+        and (
+            rule.pattern in rule.params
+            if isinstance(rule.pattern, str)
+            else _is_object(rule.pattern)
+            and (rule.pattern.get("op") == op or rule.pattern.get("op") in rule.params)
+        )
         for rule in (*lowering.call_rules.get(op, ()), *lowering.match_rules)
     )
 
