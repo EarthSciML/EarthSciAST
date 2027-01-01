@@ -566,6 +566,27 @@ fn a_reversed_program_keeps_its_recurrence() {
     assert_bits_eq(&dy, &as_lowered, "reversed vs as lowered");
 }
 
+#[test]
+fn scalar_sweep_reuses_source_views() {
+    use super::layout::LOGICAL_VIEWS;
+
+    let _off = Rows::set(false);
+    let mut compiled = compile(two_axis_state_doc());
+    let state = seeded_state(compiled.state_variable_names().len(), 3, -2.0, 2.0);
+    let pv = compiled.debug_resolve_params(&Default::default());
+    for reversed in [true, false] {
+        compiled.passes = compiled.passes.with("sweep_layout", reversed).unwrap();
+        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        assert_eq!(prog.col_major, reversed);
+        assert!(!prog.tables.scalar_reads.is_empty());
+        let mut scratch = scratch_with(&compiled, prog);
+        fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
+        LOGICAL_VIEWS.set(0);
+        fast_dy(&compiled, &mut scratch, &state, 1.0, &pv);
+        assert_eq!(LOGICAL_VIEWS.get(), 0);
+    }
+}
+
 pub(super) fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Value {
     json!({
         "esm": "2.0.0",
