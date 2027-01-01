@@ -670,14 +670,6 @@ fn idx1_of(source: serde_json::Value, e: serde_json::Value) -> serde_json::Value
 /// calls in it, and every result has the bits of a fresh workspace. (Within
 /// the first step, the second run decodes the program's instructions into a
 /// stream, and the first change of each kind chooses what to run again.)
-///
-/// What may still allocate in a later step, none of it reached here. This list
-/// may only shrink:
-///
-/// - the search for the cell of a constant table's out-of-range read, when
-///   the values read hold a `NaN` (`FaultCand::faulting_positions`);
-/// - the choice of the instructions to run again for a set of changed inputs
-///   that is not among the last few (`ReachCache::replay`).
 #[test]
 fn no_step_after_the_first_allocates() {
     let prog = program(&called_while_priming(16), Compiler::Native);
@@ -728,6 +720,91 @@ fn no_step_after_the_first_allocates() {
         let n = allocs() - before;
         assert!(step == 0 || n == 0, "step {step} made {n} allocations");
     }
+}
+
+/// As [`no_step_after_the_first_allocates`], for a program whose changed
+/// inputs vary more than the last few choices of what to run again can hold:
+/// every set of five parameters changes in turn.
+#[test]
+fn choosing_what_to_run_again_allocates_nothing() {
+    let mut doc = called_while_priming(16);
+    let model = &mut doc["models"]["M"];
+    for j in 0..4 {
+        let (k, d) = (format!("k{j}"), format!("d{j}"));
+        model["variables"][&k] = json!({"type": "parameter", "units": "1", "default": 3.0});
+        model["variables"][&d] = json!({"type": "unknown", "units": "1"});
+        let call =
+            json!({"op": "apply_operator", "args": [], "name": "twice", "bindings": {"x": k}});
+        let equations = model["equations"].as_array_mut().unwrap();
+        equations.push(json!({"lhs": d, "rhs": call}));
+        let rhs = equations[0]["rhs"]["expr"]["args"].as_array_mut().unwrap();
+        rhs.push(json!(d));
+    }
+    let prog = program(&doc, Compiler::Native);
+    let at: Vec<usize> = (prog.parameters().iter().enumerate())
+        .filter(|(_, s)| {
+            s.name.rsplit('.').next().unwrap().starts_with('k') && !s.name.ends_with("kappa")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 5);
+    let fs = prog.default_forcing();
+    let u = vec![1.25; prog.n_states()];
+    let mut p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let mut du = vec![0.0; prog.n_states()];
+    let mut ws = prog.new_workspace();
+    for step in 0..4 {
+        let mut made = 0;
+        for set in 1..32_u32 {
+            for (j, &i) in at.iter().enumerate() {
+                if set >> j & 1 == 1 {
+                    // Each parameter goes between 2 and 3.
+                    p[i] = 5.0 - p[i];
+                }
+            }
+            let before = allocs();
+            prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws)
+                .expect("eval");
+            made += allocs() - before;
+            assert_eq!(bits(&du), bits(&eval(&prog, &u, &p, 0.0, &fs)));
+        }
+        assert!(
+            step == 0 || made == 0,
+            "step {step} made {made} allocations"
+        );
+    }
+}
+
+/// A read outside a constant table in cells a condition leaves out: no fault,
+/// and the search that finds so allocates nothing.
+#[test]
+fn a_search_for_an_out_of_range_read_allocates_nothing() {
+    let mut doc = forced_1d(16);
+    let rhs = doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"]
+        .as_array_mut()
+        .unwrap();
+    let table = json!({"op": "const", "args": [], "value": (0..20).collect::<Vec<_>>()});
+    rhs.push(json!({"op": "ifelse", "args": [
+        {"op": "<", "args": [idx1("u", json!("i")), 100.0]}, 0.5,
+        idx1_of(table, json!({"op": "+", "args": ["i", 8]}))]}));
+    let prog = program(&doc, Compiler::Native);
+    let fs = prog.default_forcing();
+    let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let mut u = vec![1.25; prog.n_states()];
+    let mut du = vec![0.0; prog.n_states()];
+    let mut ws = prog.new_workspace();
+    for step in 0..4 {
+        let before = allocs();
+        for k in 0..4 {
+            prog.eval_into(&u, &[], &p, f64::from(k), &fs, &mut du, &mut ws)
+                .expect("no cell reads the table");
+        }
+        let n = allocs() - before;
+        assert!(step == 0 || n == 0, "step {step} made {n} allocations");
+    }
+    u[15] = 200.0;
+    prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws)
+        .expect_err("the last cell reads position 24 of 20");
 }
 
 /// Several slots filled at once: the set a chain of `replace` makes.
