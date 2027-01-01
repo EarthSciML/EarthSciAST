@@ -489,8 +489,9 @@ pub(super) struct FrameArgs {
 unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
-    /// A context without a slab, which its first run gets it
-    /// ([`Self::ensure_slab`]).
+    /// A context without a slab: each run gives it one before it reads or
+    /// writes any value, a new one of its own or, if `lent`, one of the
+    /// thread's ([`lent`]).
     pub(super) fn new(prog: &Arc<TapeProgram>, lent: bool) -> Self {
         let by_instr = frames_by_instr(prog);
         // How wide an execution of the body splits is its caller's choice,
@@ -868,6 +869,10 @@ struct SegmentStore {
     /// `(forcing epoch, its concatenated ranges, forcing validity)`, least
     /// recently used first; at most [`KEPT_SEGMENTS`].
     kept: Vec<(u64, Vec<f64>, Vec<bool>)>,
+    /// Dropped entries, whose storage the next ones take: a change of the
+    /// parameters drops every entry, and a chemistry step makes one for each
+    /// column.
+    spare: Vec<(u64, Vec<f64>, Vec<bool>)>,
 }
 
 impl SegmentStore {
@@ -895,6 +900,24 @@ impl SegmentStore {
             ranges,
             param_epoch: 0,
             kept: Vec::new(),
+            spare: Vec::new(),
+        }
+    }
+
+    /// Drop every entry.
+    fn clear(&mut self) {
+        self.spare.append(&mut self.kept);
+    }
+
+    /// Drop the entry of every forcing epoch `keep` refuses.
+    fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        let mut k = 0;
+        while k < self.kept.len() {
+            if keep(self.kept[k].0) {
+                k += 1;
+            } else {
+                self.spare.push(self.kept.remove(k));
+            }
         }
     }
 
@@ -933,16 +956,18 @@ impl SegmentStore {
     fn keep(&mut self, param_epoch: u64, primed: u64, exec: &TapeExec) {
         if self.param_epoch != param_epoch {
             self.param_epoch = param_epoch;
-            self.kept.clear();
+            self.clear();
         }
         let (_, mut vals, mut invalid) = if self.kept.len() >= KEPT_SEGMENTS {
             self.kept.remove(0)
         } else {
-            (
-                0,
-                Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum()),
-                Vec::new(),
-            )
+            self.spare.pop().unwrap_or_else(|| {
+                (
+                    0,
+                    Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum()),
+                    Vec::new(),
+                )
+            })
         };
         invalid.clone_from(&exec.invalid_forcing);
         vals.clear();
@@ -998,9 +1023,9 @@ impl TapeCtx {
     }
 
     /// Drop the kept entry of every forcing epoch `keep` refuses.
-    pub(crate) fn retain_segments(&mut self, mut keep: impl FnMut(u64) -> bool) {
+    pub(crate) fn retain_segments(&mut self, keep: impl FnMut(u64) -> bool) {
         if let Some(store) = &mut self.segments {
-            store.kept.retain(|e| keep(e.0));
+            store.retain(keep);
         }
     }
 
@@ -1023,6 +1048,13 @@ impl TapeCtx {
             out.extend(s.kept.iter().map(|e| e.0));
         }
         out
+    }
+
+    /// Where the values of each kept entry are stored.
+    #[cfg(test)]
+    pub(crate) fn kept_segment_storage(&self) -> Vec<*const f64> {
+        let store = self.segments.as_ref().expect("the context keeps segments");
+        store.kept.iter().map(|e| e.1.as_ptr()).collect()
     }
 
     /// Invalidate the SEGMENT section: the driver calls this after refreshing
@@ -1061,7 +1093,7 @@ impl TapeCtx {
         self.exec.primed_param_epoch = 0;
         self.exec.primed_forcing_epoch = 0;
         if let Some(store) = &mut self.segments {
-            store.kept.clear();
+            store.clear();
         }
         self.exec.scratch.funcs.clear();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1654,7 +1686,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         exec.primed_forcing_epoch = forcing_epoch;
         if let Some(store) = segments {
             store.param_epoch = param_epoch;
-            store.kept.clear();
+            store.clear();
         }
         match reach {
             Some(r) => {

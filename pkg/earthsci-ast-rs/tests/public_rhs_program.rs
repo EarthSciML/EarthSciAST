@@ -631,12 +631,14 @@ fn a_warm_call_allocates_nothing() {
     }
 }
 
-/// `D(u[i]) = a + F[i]` with `a` and `b[i]` from calls that read only
-/// parameters, one of them through another call: the calls run while the
-/// program is primed.
+/// [`forced_1d`] with `a`, `b` and `c` added to its tendency. Calls give all
+/// three, each through another call: `a` reads a parameter, `b` reads `a`, and
+/// `c` reads the forcing value `s`. So the calls of `a` and `b` are in the
+/// CONST section and that of `c` in the SEGMENT section.
 fn called_while_priming(n: i64) -> serde_json::Value {
     let apply = |name: &str, x: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"x": x}});
-    let table: Vec<i64> = (1..=32).map(|k| k * k).collect();
+    // Small values, as `b` looks up the sum of two of them.
+    let table: Vec<i64> = (0..32).map(|k| k % 7 + 1).collect();
     let mut doc = forced_1d(n);
     let model = &mut doc["models"]["M"];
     model["operators"] = json!({
@@ -648,11 +650,13 @@ fn called_while_priming(n: i64) -> serde_json::Value {
     model["variables"]["k"] = json!({"type": "parameter", "units": "1", "default": 3.0});
     model["variables"]["a"] = json!({"type": "unknown", "units": "1"});
     model["variables"]["b"] = json!({"type": "unknown", "units": "1"});
+    model["variables"]["c"] = json!({"type": "unknown", "units": "1"});
     let equations = model["equations"].as_array_mut().unwrap();
     let rhs = equations[0]["rhs"]["expr"]["args"].as_array_mut().unwrap();
-    rhs.extend([json!("a"), json!("b")]);
+    rhs.extend([json!("a"), json!("b"), json!("c")]);
     equations.push(json!({"lhs": "a", "rhs": apply("twice", json!("k"))}));
     equations.push(json!({"lhs": "b", "rhs": apply("twice", json!("a"))}));
+    equations.push(json!({"lhs": "c", "rhs": apply("twice", json!("s"))}));
     doc
 }
 
@@ -660,47 +664,70 @@ fn idx1_of(source: serde_json::Value, e: serde_json::Value) -> serde_json::Value
     json!({"op": "index", "args": [source, e]})
 }
 
-/// Other parameters run the CONST section again, and with it the calls in
-/// it: the same bits as in a fresh workspace, and no allocation from the third
-/// run on. (The second run decodes the program's instructions into a stream,
-/// which a program run once does without.)
+/// No step after the first allocates. A step here is eight runs, between which
+/// the parameters, the forcing or both change. Other parameters run the CONST
+/// section again and another forcing set the SEGMENT section, each with the
+/// calls in it, and every result has the bits of a fresh workspace. (Within
+/// the first step, the second run decodes the program's instructions into a
+/// stream, and the first change of each kind chooses what to run again.)
+///
+/// What may still allocate in a later step, none of it reached here. This list
+/// may only shrink:
+///
+/// - the search for the cell of a constant table's out-of-range read, when
+///   the values read hold a `NaN` (`FaultCand::faulting_positions`);
+/// - the choice of the instructions to run again for a set of changed inputs
+///   that is not among the last few (`ReachCache::replay`).
 #[test]
-fn a_call_with_other_parameters_allocates_nothing() {
-    let mut doc = called_while_priming(16);
-    // `twice(a)` must stay inside the table.
-    doc["models"]["M"]["operators"]["lookup"]["body"]["args"][0]["value"] =
-        json!((0..32).map(|k| k % 7 + 1).collect::<Vec<_>>());
-    let prog = program(&doc, Compiler::Native);
+fn no_step_after_the_first_allocates() {
+    let prog = program(&called_while_priming(16), Compiler::Native);
     let k = (prog.parameters().iter())
         .position(|s| s.name.ends_with(".k") || s.name == "k")
         .expect("k");
     let base = prog.parameter_vector(&HashMap::new()).expect("defaults");
-    let ps: Vec<Vec<f64>> = (1..=4)
+    let ps: Vec<Vec<f64>> = (1..=3)
         .map(|v| {
             let mut p = base.clone();
             p[k] = f64::from(v);
             p
         })
         .collect();
-    let fs = prog.default_forcing();
+    let s = slot(&prog, "s");
+    let sets: Vec<ForcingSet> = (4..=6)
+        .map(|v| {
+            let buf: Arc<[f64]> = Arc::from([f64::from(v)]);
+            prog.default_forcing().replace(s, buf).expect("replace")
+        })
+        .collect();
     let u = vec![1.25; prog.n_states()];
-    let want: Vec<Vec<f64>> = ps.iter().map(|p| eval(&prog, &u, p, 0.0, &fs)).collect();
-    assert_ne!(bits(&want[0]), bits(&want[1]));
+    let runs = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (2, 2),
+        (2, 0),
+        (0, 1),
+        (1, 2),
+        (1, 0),
+    ];
+    let want: Vec<Vec<f64>> = runs
+        .iter()
+        .map(|&(p, f)| eval(&prog, &u, &ps[p], 0.0, &sets[f]))
+        .collect();
+    assert_ne!(bits(&want[0]), bits(&want[1]), "`k` is read");
+    assert_ne!(bits(&want[1]), bits(&want[2]), "`s` is read");
     let mut du = vec![0.0; prog.n_states()];
     let mut ws = prog.new_workspace();
-    for p in &ps[2..] {
-        prog.eval_into(&u, &[], p, 0.0, &fs, &mut du, &mut ws)
-            .expect("eval");
-    }
-    let before = allocs();
-    for _ in 0..5 {
-        for (p, want) in ps.iter().zip(&want) {
-            prog.eval_into(&u, &[], p, 0.0, &fs, &mut du, &mut ws)
+    for step in 0..4 {
+        let before = allocs();
+        for (&(p, f), want) in runs.iter().zip(&want) {
+            prog.eval_into(&u, &[], &ps[p], 0.0, &sets[f], &mut du, &mut ws)
                 .expect("eval");
             assert!(du.iter().zip(want).all(|(a, b)| a.to_bits() == b.to_bits()));
         }
+        let n = allocs() - before;
+        assert!(step == 0 || n == 0, "step {step} made {n} allocations");
     }
-    assert_eq!(allocs() - before, 0, "priming again allocated");
 }
 
 /// Several slots filled at once: the set a chain of `replace` makes.
