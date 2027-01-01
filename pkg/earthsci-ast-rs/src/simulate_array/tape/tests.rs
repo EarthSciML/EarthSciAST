@@ -2906,6 +2906,7 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
 /// blocks, one longer than a register, and the sum folds both ways.
 #[test]
 fn ab_small_boxes_run_in_their_own_executor() {
+    #[cfg(not(target_arch = "wasm32"))]
     let one = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -2952,11 +2953,17 @@ fn ab_small_boxes_run_in_their_own_executor() {
         });
         // On one thread: a large box is split over the threads there are, and
         // the count is this thread's.
-        one.install(|| {
+        let check = || {
             super::exec::take_short_groups();
             ab_check(doc, -1.0, 1.0);
             super::exec::take_short_groups()
-        })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            one.install(check)
+        }
+        #[cfg(target_arch = "wasm32")]
+        check()
     };
     for (ni, nj) in [(3, 1), (3, 5), (2, 141), (7, 131)] {
         // With a varying row, no separate exp group can satisfy the assertion.
