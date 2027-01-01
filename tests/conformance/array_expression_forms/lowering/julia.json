@@ -1355,6 +1355,112 @@
         ]
       }
     ],
+    "running_sum_of_cell_value": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {
+            "const_folded": [
+              "RunningSumOfCellValue.x"
+            ]
+          },
+          "passes": {
+            "interning": 73
+          },
+          "rules": [
+            "observed RunningSumOfCellValue.array_ge: output_compiled",
+            "observed RunningSumOfCellValue.array_gt: output_compiled",
+            "observed RunningSumOfCellValue.array_le: output_compiled",
+            "observed RunningSumOfCellValue.array_lt: output_compiled",
+            "observed RunningSumOfCellValue.element_ge: output_compiled",
+            "observed RunningSumOfCellValue.element_gt: output_compiled",
+            "observed RunningSumOfCellValue.element_le: output_compiled",
+            "observed RunningSumOfCellValue.element_lt: output_compiled",
+            "observed RunningSumOfCellValue.expression_ge: output_compiled",
+            "observed RunningSumOfCellValue.expression_gt: output_compiled",
+            "observed RunningSumOfCellValue.expression_le: output_compiled",
+            "observed RunningSumOfCellValue.expression_lt: output_compiled",
+            "observed RunningSumOfCellValue.faces: output_compiled",
+            "observed RunningSumOfCellValue.fixed_ge: output_compiled",
+            "observed RunningSumOfCellValue.fixed_gt: output_compiled",
+            "observed RunningSumOfCellValue.fixed_le: output_compiled",
+            "observed RunningSumOfCellValue.fixed_lt: output_compiled",
+            "observed RunningSumOfCellValue.largest: output_compiled",
+            "observed RunningSumOfCellValue.nested_ge: output_compiled",
+            "observed RunningSumOfCellValue.nested_gt: output_compiled",
+            "observed RunningSumOfCellValue.nested_le: output_compiled",
+            "observed RunningSumOfCellValue.nested_lt: output_compiled",
+            "observed RunningSumOfCellValue.scalar_ge: output_compiled",
+            "observed RunningSumOfCellValue.scalar_gt: output_compiled",
+            "observed RunningSumOfCellValue.scalar_le: output_compiled",
+            "observed RunningSumOfCellValue.scalar_lt: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 26
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
+    "running_sum_of_cell_value_in_derivative": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 7,
+            "affine_reduce": 3,
+            "cg_call_fn": 3,
+            "cg_call_shared": 17,
+            "cg_shared_nest": 7,
+            "cg_split_by_value": 2,
+            "codegen_kernel": 8,
+            "scan": 2,
+            "scan_fused": 1
+          },
+          "kernels": {
+            "box of rank 1": 1,
+            "box of rank 1: loop loop x1, state affine x1": 1,
+            "box of rank 1: loop loop x10, state fixed x5": 2,
+            "box of rank 1: loop loop x2, state affine x1, state table x1, run-time reduction": 1,
+            "box of rank 1: loop loop x3, state table x1, run-time reduction": 1,
+            "box of rank 1: loop loop x4, state table x1, run-time reduction": 1,
+            "box of rank 1: loop loop x5, state affine x5, state fixed x5": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "RunningSumOfCellValueInDerivative.x"
+            ]
+          },
+          "passes": {
+            "interning": 18,
+            "taken_branch": 18
+          },
+          "rules": [
+            "equation D(RunningSumOfCellValueInDerivative.array_gt)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.array_le)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.element_gt)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.element_le)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.fixed_gt)[_lp0=5]: scan",
+            "equation D(RunningSumOfCellValueInDerivative.fixed_le)[_lp0=5]: scan",
+            "equation D(RunningSumOfCellValueInDerivative.scalar_gt)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.scalar_le)[_lp0=5]: affine",
+            "equation D(RunningSumOfCellValueInDerivative.u)[_lp0=5]: affine",
+            "equation ic(RunningSumOfCellValueInDerivative.u): setup_codegen"
+          ],
+          "structure": {
+            "n_acc_kernels": 8,
+            "n_classmerge_blocked": 3,
+            "n_classmerge_in": 8,
+            "n_scan_folds": 2
+          }
+        },
+        "tests": [
+          "values"
+        ]
+      }
+    ],
     "shape_ops_symbolic_subscripts": [
       {
         "lowering": {

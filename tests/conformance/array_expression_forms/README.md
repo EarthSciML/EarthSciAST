@@ -106,6 +106,13 @@ index set, by position, computed by an operator definition, and under a contract
 index over the same set. The documents such a `faq` refuses are in
 `../build_refusals/`.
 
+The `fixtures/running_sum_*.esm` documents sum over the elements on one side of
+each cell (`j <= i`, `<`, `>=`, `>`). When the body reads the output index `i`, every
+term is different at each cell and the sum is no running total (esm-spec §4.3.1);
+there, `i` is read only where a binding may forget to look: in an argument of a
+definition (scalar, or beside a whole array), or in a definition that applies another.
+The `fixed_*` sums of the same documents do not read `i`.
+
 A symbolic subscript through a `reshape` that reorders elements needs integer
 division, which has no gather form; Julia refuses it by name
 (`E_TREEWALK_SHAPE_OP`), and no fixture here asks for it.

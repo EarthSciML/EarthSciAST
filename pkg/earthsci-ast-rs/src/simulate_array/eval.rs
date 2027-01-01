@@ -4978,7 +4978,7 @@ pub(super) fn detect_offset_prefix_scan(
     } = scan_window(output_idx_names, j_name, filter)?;
     let i_name = &output_idx_names[axis];
     // A body that reads the scanned symbol makes each cell's summand distinct.
-    if expr_references(body, i_name) {
+    if expr_mentions(body, i_name) {
         return None;
     }
     Some((
@@ -5058,33 +5058,6 @@ fn var_name(e: &Expr) -> Option<&str> {
     match e {
         Expr::Variable(name) => Some(name.as_str()),
         _ => None,
-    }
-}
-
-/// Whether `name` occurs anywhere in `e` as a bare variable reference —
-/// including inside every sidecar Expression field, not just `args` (esm-spec
-/// §4.9.5). Used to reject a scan whose body reads the scanned output symbol.
-fn expr_references(e: &Expr, name: &str) -> bool {
-    match e {
-        Expr::Variable(v) => v == name,
-        Expr::Integer(_) | Expr::Number(_) => false,
-        Expr::Operator(node) => {
-            node.args.iter().any(|a| expr_references(a, name))
-                || [
-                    node.expr.as_deref(),
-                    node.filter.as_deref(),
-                    node.key.as_deref(),
-                    node.lower.as_deref(),
-                    node.upper.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|c| expr_references(c, name))
-                || node
-                    .values
-                    .as_ref()
-                    .is_some_and(|vs| vs.iter().any(|v| expr_references(v, name)))
-        }
     }
 }
 
