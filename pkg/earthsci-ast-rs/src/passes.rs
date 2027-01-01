@@ -112,6 +112,7 @@ pub(crate) enum Pass {
     ScanReads,
     StateLayout,
     SumLayout,
+    SweepLayout,
     Reroll,
     Narrow,
     ReadAxes,
@@ -127,7 +128,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 23] = [
+    pub(crate) const ALL: [Pass; 24] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -140,6 +141,7 @@ impl Pass {
         Pass::ScanReads,
         Pass::StateLayout,
         Pass::SumLayout,
+        Pass::SweepLayout,
         Pass::Reroll,
         Pass::Narrow,
         Pass::ReadAxes,
@@ -175,7 +177,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 23] = [
+pub const PASSES: [PassInfo; 24] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -293,6 +295,16 @@ pub const PASSES: [PassInfo; 23] = [
         summary: "extend axis reversal to programs that sum over several axes or \
                   over a list of terms (needs `state_layout`). Only sums evaluated on each call \
                   count toward the minimum row length",
+    },
+    PassInfo {
+        name: "sweep_layout",
+        level: PassLevel::Backend,
+        // The emitter's loop keeps its array in the frame's own axis order.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "extend axis reversal to programs with a recurrence, whose cells stay in \
+                  the order of their document (needs `state_layout`)",
     },
     PassInfo {
         name: "reroll",

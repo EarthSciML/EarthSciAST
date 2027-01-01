@@ -5,6 +5,7 @@
 //! why the boundary sits here: the kernels it drives know pointers and
 //! strides and nothing about the program.
 
+use super::super::layout::logical_view;
 use super::fused::{dispatch_bin_kernel, dispatch_un_kernel, exec_fused};
 #[cfg(not(target_arch = "wasm32"))]
 use super::kernels::scan_leading_cols;
@@ -138,7 +139,7 @@ pub(super) fn run_range(
                     .copied()
                     .unwrap_or_else(crate::precision::active);
                 let out = slab.slot(sw.out);
-                unsafe { *out.add(sw.flat(cell)) = prec.round(v) };
+                unsafe { *out.add(sw.flat(cell, prog.col_major)) = prec.round(v) };
                 let step = cell[sw.axis as usize];
                 if sw.advance(cell) {
                     if rows_resume && cell[sw.axis as usize] != step {
@@ -407,11 +408,12 @@ pub(super) fn run_range(
                     .map(|o| subscript_of(resolve_scalar(o, env, slab)))
                     .collect();
                 let cur = sweep.as_ref().map_or(&[][..], |(_, c)| &c[..]);
-                let v = match sp.resolve(&raw, sv.shape, &prog.tables.sweeps, cur) {
+                let (shape, strides) = logical_view(sv.shape, prog.col_major);
+                let v = match sp.resolve(&raw, &shape, &prog.tables.sweeps, cur) {
                     ScalarReadAt::Elem(ix) => {
                         let off: i64 = ix
                             .iter()
-                            .zip(sv.strides.iter())
+                            .zip(strides.iter())
                             .map(|(&i, &st)| i as i64 * st)
                             .sum();
                         let x = unsafe { *sv.ptr.offset(off as isize) };

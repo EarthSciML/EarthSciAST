@@ -25,11 +25,16 @@
 //! ([`super::lane_lists`]): both then fold whole rows, one term after another,
 //! which pays only where a row is long ([`rows_pay`]), so a program that holds
 //! one is reversed only from a row length on. The other constructs whose ORDER
-//! is a logical row-major walk — a reshape, a recurrence sweep, a scatter that
-//! writes one position twice — keep the program as lowered, as does an observed
-//! read through the runtime map.
+//! is a logical row-major walk — a reshape, a scatter that writes one position
+//! twice — keep the program as lowered, as does an observed read through the
+//! runtime map.
+//!
+//! A recurrence sweep stays in logical coordinates: its frame, the order of its
+//! cells, the subscripts it reads at and the check that a cell it reads is done
+//! are the document's. Only the address of a cell follows the stored box
+//! ([`logical_view`]).
 
-use super::super::DimI;
+use super::super::{DimI, DimU};
 use super::const_pool::{self, PayloadHashes};
 use super::ir::*;
 use super::lane_lists;
@@ -40,14 +45,16 @@ use smallvec::SmallVec;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
 /// then see an ordinary program. `sum_min_row` is the shortest row at which a
 /// program with folds in logical order is rewritten ([`rows_pay`]), `None`
-/// when the `sum_layout` pass is off and none is. Returns whether such a
-/// program was rewritten.
+/// when the `sum_layout` pass is off and none is. `sweeps` says whether a
+/// program with a recurrence may be rewritten (the `sweep_layout` pass). Returns
+/// whether a program with such folds was rewritten.
 pub(super) fn align_state_layout(
     prog: &mut TapeProgram,
     sum_min_row: Option<usize>,
+    sweeps: bool,
     payloads: &mut PayloadHashes,
 ) -> bool {
-    if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !each_reversible(prog) {
+    if !prog.state_vars.iter().any(|sv| !order_free(&sv.shape)) || !each_reversible(prog, sweeps) {
         return false;
     }
     let sums = prog.instrs.iter().any(|i| walks_in_order(prog, i));
@@ -68,8 +75,12 @@ pub(super) fn align_state_layout(
 /// Lay `prog` out axis-reversed whatever its state needs (a function
 /// program, laid out like the column-major program that calls it). `false`
 /// when some instruction has no reversed meaning.
-pub(super) fn reverse_forced(prog: &mut TapeProgram, payloads: &mut PayloadHashes) -> bool {
-    if !reversible(prog) {
+pub(super) fn reverse_forced(
+    prog: &mut TapeProgram,
+    sweeps: bool,
+    payloads: &mut PayloadHashes,
+) -> bool {
+    if !reversible(prog, sweeps) {
         return false;
     }
     reverse(prog, payloads);
@@ -116,6 +127,18 @@ pub(crate) fn dy_strides(prog: &TapeProgram, shape: &[usize]) -> DimI {
         rm_strides(shape)
     } else {
         cm_strides(shape)
+    }
+}
+
+/// The logical box of an array stored over `stored`, and the stride in storage
+/// of each of its axes.
+pub(crate) fn logical_view(stored: &[usize], col_major: bool) -> (DimU, DimI) {
+    if col_major {
+        let logical: DimU = stored.iter().rev().copied().collect();
+        let strides = cm_strides(&logical);
+        (logical, strides)
+    } else {
+        (stored.iter().copied().collect(), rm_strides(stored))
     }
 }
 
@@ -209,13 +232,13 @@ fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
 
 /// Whether every instruction means the same thing in reversed coordinates
 /// and none folds in the logical order ([`walks_in_order`]).
-pub(super) fn reversible(prog: &TapeProgram) -> bool {
-    each_reversible(prog) && !prog.instrs.iter().any(|i| walks_in_order(prog, i))
+pub(super) fn reversible(prog: &TapeProgram, sweeps: bool) -> bool {
+    each_reversible(prog, sweeps) && !prog.instrs.iter().any(|i| walks_in_order(prog, i))
 }
 
 /// Whether every instruction has a form in reversed coordinates (see the
 /// module docs for what declines).
-fn each_reversible(prog: &TapeProgram) -> bool {
+fn each_reversible(prog: &TapeProgram, sweeps: bool) -> bool {
     let slot_free = |s: SlotId| order_free(&prog.tables.slots[s as usize].shape);
     prog.instrs.iter().all(|i| match i {
         Instr::Bin { .. }
@@ -248,7 +271,9 @@ fn each_reversible(prog: &TapeProgram) -> bool {
         // Elementwise in the query; the axis is rank 1, the same either way.
         Instr::Count { .. } => true,
         Instr::Reshape { src, out } => order_free(src_shape(prog, src)) && slot_free(*out),
-        Instr::ScalarRead { src, .. } => order_free(src_shape(prog, src)),
+        // In logical coordinates (`logical_view`).
+        Instr::Sweep { .. } => sweeps,
+        Instr::ScalarRead { src, .. } => sweeps || order_free(src_shape(prog, src)),
         Instr::DyWrite { write } => match &prog.tables.dy_writes[*write as usize].scatter {
             Some(pos) => {
                 let mut seen = pos.clone();
@@ -257,9 +282,7 @@ fn each_reversible(prog: &TapeProgram) -> bool {
             }
             None => true,
         },
-        Instr::Sweep { .. } => false,
-        // The pass runs ahead of fusion and rerolling.
-        // Made after this pass.
+        // The pass runs ahead of those that make them.
         Instr::TableSum { .. } | Instr::Fused { .. } | Instr::Lanes { .. } => false,
     })
 }
@@ -293,10 +316,9 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
                 data_gathers,
                 // In LOGICAL coordinates (`FaultCand`), which the reversal leaves.
                 fault_scans: _,
-                // Declined by `reversible`.
+                // In logical coordinates, as the subscripts of a run-time
+                // read are (`logical_view`).
                 sweeps: _,
-                // Their sources are order-free (`reversible`), so a subscript
-                // tuple means the same element either way.
                 scalar_reads: _,
                 dy_writes,
                 // Sources and operands only; the out slot is a slot.
@@ -373,7 +395,9 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             Instr::Count { .. } => {}
             // An order-free output or source (`each_reversible`), or a list
             // regrouped for the reversed box (`lane_lists`).
-            Instr::SegReduce { .. } | Instr::Reshape { .. } | Instr::ScalarRead { .. } => {}
+            Instr::SegReduce { .. } | Instr::Reshape { .. } => {}
+            // In logical coordinates; only an address follows the box.
+            Instr::Sweep { .. } | Instr::ScalarRead { .. } => {}
             // No axes.
             Instr::Fault { .. }
             | Instr::FaultScan { .. }
@@ -382,10 +406,7 @@ fn reverse(prog: &mut TapeProgram, payloads: &mut PayloadHashes) {
             | Instr::Export { .. } => {}
             // Sources, operands and a slot.
             Instr::Call { .. } => {}
-            Instr::Sweep { .. }
-            | Instr::TableSum { .. }
-            | Instr::Fused { .. }
-            | Instr::Lanes { .. } => {
+            Instr::TableSum { .. } | Instr::Fused { .. } | Instr::Lanes { .. } => {
                 unreachable!("`reversible` declines a program holding one")
             }
         }
