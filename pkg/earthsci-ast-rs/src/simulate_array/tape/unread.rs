@@ -117,69 +117,6 @@ fn quiet(op: &MicroOp) -> bool {
     }
 }
 
-/// For a test: take a program's exports as read by nobody, as in a lane
-/// program, whose observeds no caller can ask for.
-#[cfg(test)]
-pub(super) mod lane_form {
-    use std::cell::Cell;
-    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
-
-    pub(in super::super) fn with<R>(f: impl FnOnce() -> R) -> R {
-        ON.set(true);
-        let r = f();
-        ON.set(false);
-        r
-    }
-
-    pub(super) fn on() -> bool {
-        ON.get()
-    }
-}
-
-/// For a test: the rows of a source that a gather of these parts reads for the
-/// elements `at`, as the walk marks them and element by element.
-#[cfg(test)]
-pub(super) fn gather_rows(
-    segs: &[Vec<(usize, usize, usize)>],
-    strides: &[i64],
-    shape: &[usize],
-    base: i64,
-    src: &[usize],
-    at: Range<usize>,
-) -> (Vec<bool>, Vec<bool>) {
-    let g = ChunkGather {
-        segs: segs.iter().map(|s| s.clone().into()).collect(),
-        strides: strides.iter().copied().collect(),
-        shape: shape.iter().copied().collect(),
-        whole: false,
-        base,
-        offsets: None,
-        repeat: 0,
-        invariant: false,
-    };
-    let marked = |f: &dyn Fn(&mut Reads)| {
-        let mut r = Reads {
-            slots: vec![Need::none(src)],
-            states: Vec::new(),
-            groups: Vec::new(),
-            sums: Vec::new(),
-        };
-        f(&mut r);
-        match r.slots.remove(0) {
-            Need::Rows(rows) => rows.to_vec(),
-            Need::Whole => vec![true; src[0]],
-        }
-    };
-    let slot = SrcRef::Slot(0);
-    let by_stretch = marked(&|r| r.positions(&slot, src, &g, at.clone()));
-    let by_element = marked(&|r| {
-        for o in at.clone().filter_map(|k| g.src_offset(k)) {
-            r.elements(&slot, src, o as usize..o as usize + 1);
-        }
-    });
-    (by_stretch, by_element)
-}
-
 /// What a walk found of one program.
 struct Reads {
     slots: Vec<Need>,
@@ -645,4 +582,67 @@ pub(super) fn operations_run(fs: &FusedSpec) -> usize {
             .map(|s| s.len as usize * b.lists[s.list as usize].micro.len())
             .sum()
     })
+}
+
+/// For a test: the rows of a source that a gather of these parts reads for the
+/// elements `at`, as the walk marks them and element by element.
+#[cfg(test)]
+pub(super) fn gather_rows(
+    segs: &[Vec<(usize, usize, usize)>],
+    strides: &[i64],
+    shape: &[usize],
+    base: i64,
+    src: &[usize],
+    at: Range<usize>,
+) -> (Vec<bool>, Vec<bool>) {
+    let g = ChunkGather {
+        segs: segs.iter().map(|s| s.clone().into()).collect(),
+        strides: strides.iter().copied().collect(),
+        shape: shape.iter().copied().collect(),
+        whole: false,
+        base,
+        offsets: None,
+        repeat: 0,
+        invariant: false,
+    };
+    let marked = |f: &dyn Fn(&mut Reads)| {
+        let mut r = Reads {
+            slots: vec![Need::none(src)],
+            states: Vec::new(),
+            groups: Vec::new(),
+            sums: Vec::new(),
+        };
+        f(&mut r);
+        match r.slots.remove(0) {
+            Need::Rows(rows) => rows.to_vec(),
+            Need::Whole => vec![true; src[0]],
+        }
+    };
+    let slot = SrcRef::Slot(0);
+    let by_stretch = marked(&|r| r.positions(&slot, src, &g, at.clone()));
+    let by_element = marked(&|r| {
+        for o in at.clone().filter_map(|k| g.src_offset(k)) {
+            r.elements(&slot, src, o as usize..o as usize + 1);
+        }
+    });
+    (by_stretch, by_element)
+}
+
+/// For a test: take a program's exports as read by nobody, as in a lane
+/// program, whose observeds no caller can ask for.
+#[cfg(test)]
+pub(super) mod lane_form {
+    use std::cell::Cell;
+    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
+
+    pub(in super::super) fn with<R>(f: impl FnOnce() -> R) -> R {
+        ON.set(true);
+        let r = f();
+        ON.set(false);
+        r
+    }
+
+    pub(super) fn on() -> bool {
+        ON.get()
+    }
 }
