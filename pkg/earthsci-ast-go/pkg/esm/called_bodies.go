@@ -176,6 +176,41 @@ func (c *calledBodies) body(name string, decl map[string]any) *calledReads {
 	return r
 }
 
+// Before instantiation any matching definition might win. A parameter
+// body yields its captured operand, which must itself be able to give a leaf.
+func possibleLeaf(n map[string]any, L *lowering, bv *bodyView, bound nameSet) any {
+	if isApplyMap(n) {
+		return n
+	}
+	op, _ := n["op"].(string)
+	var calls []matchRule
+	if onlyOpArgs(n) {
+		calls = L.callRules[op]
+	}
+	for _, rules := range [][]matchRule{calls, L.rules} {
+		for i := range rules {
+			rule := &rules[i]
+			switch rule.body.(type) {
+			case map[string]any, []any:
+				continue
+			}
+			b := map[string]any{}
+			at := &matchPlace{bound: bound, operand: true, notRead: nameSet{}}
+			if !matchPattern(rule.pattern, n, rule.params, b, bv, at) {
+				continue
+			}
+			value := ruleReference(rule, b, false)
+			if child, ok := value.(map[string]any); ok {
+				value = possibleLeaf(child, L, bv, bound)
+			}
+			if _, node := value.(map[string]any); !node {
+				return value
+			}
+		}
+	}
+	return n
+}
+
 // scan is what the references in `tree` read through the definitions they name.
 // `bv` views `tree` as a body with its parameters, and is nil for a component's
 // field. `scope` names the tree in a refusal.
@@ -201,7 +236,13 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 				}
 			case map[string]any:
 				if c.lowering != nil && !isApplyMap(given) {
-					value, _, err := rewriteToFixpoint(given, c.lowering, scope, bv)
+					var value any
+					var err error
+					if c.fieldsOnly {
+						value = possibleLeaf(given, c.lowering, bv, bound)
+					} else {
+						value, _, err = rewriteToFixpoint(given, c.lowering, scope, bv)
+					}
 					if err != nil {
 						out.refuse(err)
 						continue

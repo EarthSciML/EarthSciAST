@@ -845,6 +845,54 @@ fn collect_rules(
     Ok((definitions, arities))
 }
 
+// Before instantiation any matching definition might win. Follow a parameter
+// body through its captured operand without expanding references.
+pub(super) fn possible_leaf(
+    node: &Sv,
+    l: &Lowering,
+    bv: Option<&BodyView>,
+    bound: &LoopSymbols,
+) -> Sv {
+    let SNode::Obj(fields) = &**node else {
+        return node.clone();
+    };
+    if obj_op(fields) == Some(APPLY_OP) {
+        return node.clone();
+    }
+    let place = l.place();
+    for &i in place.candidates(fields) {
+        let rule = &l.definitions[i];
+        if matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_)) {
+            continue;
+        }
+        let mut binds = Binds::new();
+        if try_match(
+            &rule.pattern,
+            node,
+            &rule.param_set,
+            &mut binds,
+            bv,
+            Some(bound),
+            &mut Vec::new(),
+        ) {
+            let value = possible_leaf(&rule_reference(rule, &binds, false), l, bv, bound);
+            if !matches!(&*value, SNode::Obj(_)) {
+                return value;
+            }
+        }
+    }
+    node.clone()
+}
+
+impl Place {
+    fn candidates(&self, fields: &[(String, Sv)]) -> &[usize] {
+        match obj_op(fields).and_then(|op| self.in_scope.by_operator.get(op)) {
+            Some(calls) if only_op_args(fields) => calls,
+            _ => &self.in_scope.rules,
+        }
+    }
+}
+
 /// The definition that resolves the object node `node` (esm-spec §9.6.3
 /// constraint 2, §9.6.12): among the `match` rules whose pattern matches and
 /// the match-less definitions of the defined operator `node` calls that take
@@ -859,12 +907,7 @@ fn select_definition<'l>(
     bound: &LoopSymbols,
 ) -> Option<(&'l MatchRule, Binds)> {
     let place = l.place();
-    let calls = obj_op(fields).and_then(|op| place.in_scope.by_operator.get(op));
-    let candidates = match calls {
-        Some(calls) if only_op_args(fields) => calls,
-        _ => &place.in_scope.rules,
-    };
-    candidates.iter().find_map(|&i| {
+    place.candidates(fields).iter().find_map(|&i| {
         let rule = &l.definitions[i];
         let mut binds = Binds::new();
         let mut not_read = Vec::new();

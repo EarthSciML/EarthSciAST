@@ -2,7 +2,7 @@
   "esm": "2.7.0",
   "metadata": {
     "name": "expression_unused_constrained",
-    "description": "Nothing calls unused, so w has no declared shape. The constrained call cannot rewrite to a literal index set (esm-spec §9.6.3 constraint 5)."
+    "description": "The unused wrapper has no instance shape for w. The constrained operator can return the literal cells, so the shape check waits for an instance."
   },
   "index_sets": {
     "cells": {

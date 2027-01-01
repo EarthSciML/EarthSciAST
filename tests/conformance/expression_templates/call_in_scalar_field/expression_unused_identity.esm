@@ -1,0 +1,98 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_unused_identity",
+    "description": "The unused wrapper passes id(3 + 3) as a reshape size. The identity returns the expression, so load must refuse with operator_field_bound_to_call."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "a",
+              "n": 6
+            }
+          }
+        }
+      ],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "id",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      3,
+                      3
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "id": {
+          "params": [
+            "x"
+          ],
+          "body": "x"
+        }
+      }
+    }
+  }
+}

@@ -137,6 +137,24 @@ function _body_reads(c::_CalledBodies, name::String)
     end
 end
 
+# Before instantiation any matching definition might win. Follow a parameter
+# body through its captured operand without expanding references.
+function _possible_leaf(n, L, bv, bound)
+    op = _raw_get(n, "op")
+    op == "apply_operator" && return n
+    scope = _definitions_in_scope(L)
+    calls = get(scope.by_operator, op, nothing)
+    for rule in (calls !== nothing && _only_op_args(n) ? calls : scope.rules)
+        (_is_object(rule.body) || _is_array(rule.body)) && continue
+        b = Dict{String, Any}()
+        _match_pattern(rule.pattern, n, rule.params, b, bv, bound, Set{String}()) || continue
+        value = _rule_reference(rule, b, false)
+        _is_object(value) && (value = _possible_leaf(value, L, bv, bound))
+        _is_object(value) || return value
+    end
+    return n
+end
+
 # What the references in `tree` read through the definitions they name. `bv`
 # views `tree` as a body with its parameters, and is `nothing` for a component's
 # field. `scope` names the tree in a refusal.
@@ -155,7 +173,11 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         for (param, given) in pairs(bindings)
             string(param) in inner.fields || continue
             if _is_object(given) && _raw_get(given, "op") != "apply_operator" && c.lowering !== nothing
-                given, _ = _rewrite_to_fixpoint(given, c.lowering, scope; bv = bv)
+                if c.fields_only
+                    given = _possible_leaf(given, c.lowering, bv, bound)
+                else
+                    given, _ = _rewrite_to_fixpoint(given, c.lowering, scope; bv = bv)
+                end
             end
             _is_object(given) &&
                 _refuse_field_node(scope, given, param, callee)

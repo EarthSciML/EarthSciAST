@@ -213,17 +213,30 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
-/-- In an authored body, only a rewrite to a leaf removes the node. -/
+/-- In an authored body any matching definition might win. A parameter body
+yields its captured operand, which must itself be able to give a leaf. -/
+private partial def Scope.couldBeLeaf (scope : Scope) (arguments : Arguments)
+    (shadowed : List String) (node : Json) : Bool :=
+  match node with
+  | .obj _ =>
+    !isReference node && scope.rules.any fun rule =>
+      let matchesRule := eligibleWithTime scope.independent scope.shapes arguments.instanceArgs
+      match matchesRule shadowed { rule with constraints := none } node with
+      | none => false
+      | some bindings =>
+        match rule.body with
+        | .str name => (bindings.lookup name).all fun arg =>
+            scope.couldBeLeaf arguments shadowed arg.value
+        | .num _ | .bool _ => true
+        | _ => false
+  | .arr _ => false
+  | _ => true
+
 private def Scope.nodeText? (scope : Scope) (arguments : Arguments) (shadowed : List String)
     (node : Json) : Option String := Id.run do
   let text key := ((field node key).bind Imports.string?).getD ""
   if isReference node then return some s!"a call of '{text "name"}'"
-  if scope.asWritten then
-    if let .ok lowered := rewriteTrackedAt ⟨arguments.params, shadowed⟩ scope.rules
-        (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) node then
-      match lowered.tree with
-      | .obj _ | .arr _ => pure ()
-      | _ => return none
+  if scope.asWritten && scope.couldBeLeaf arguments shadowed node then return none
   return some s!"an expression ('{text "op"}')"
 
 /-- Refuse a use of `rule` that binds a call or another expression node to a

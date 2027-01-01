@@ -54,7 +54,13 @@ export class CalledBodies {
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
-    private readonly rewrite?: (node: unknown, scope: string, view: BodyView) => unknown,
+    private readonly rewrite?: (
+      node: Record<string, unknown>,
+      scope: string,
+      view: BodyView,
+      authored: boolean,
+      bound: ReadonlySet<string>,
+    ) => unknown,
     private readonly fieldsOnly = false,
   ) {
     this.arguments = new CapturedArguments(definitions)
@@ -141,7 +147,7 @@ export class CalledBodies {
         if (!inner.fields.has(param)) continue
         const given =
           isObject(value) && value.op !== 'apply_operator' && this.rewrite
-            ? this.rewrite(value, scope, view)
+            ? this.rewrite(value, scope, view, this.fieldsOnly, bound)
             : value
         if (isObject(given)) {
           const what =
