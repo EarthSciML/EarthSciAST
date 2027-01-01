@@ -34,7 +34,7 @@ pub struct RhsScratch {
     static_keys: HashSet<String>,
     /// The compiled tape context ([`Self::install_tape`]). `None` means
     /// [`evaluate_rhs_with_scratch`] runs the per-cell oracle.
-    tape: Option<TapeCtx>,
+    pub(super) tape: Option<TapeCtx>,
     /// The model's CONST-ARRAY provenance (CONFORMANCE_SPEC §5.5.5), installed
     /// by [`Self::set_const_arrays`]. Carried on the scratch rather than passed
     /// per call because it is a property of the compiled MODEL, not of a step;

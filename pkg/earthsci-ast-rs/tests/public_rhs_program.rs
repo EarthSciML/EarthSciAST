@@ -631,6 +631,96 @@ fn a_warm_call_allocates_nothing() {
     }
 }
 
+/// `D(u[i]) = a + F[i]` with `a` and `b[i]` from calls that read only
+/// parameters, one of them through another call: the calls run while the
+/// program is primed.
+fn called_while_priming(n: i64) -> serde_json::Value {
+    let apply = |name: &str, x: serde_json::Value| json!({"op": "apply_operator", "args": [], "name": name, "bindings": {"x": x}});
+    let table: Vec<i64> = (1..=32).map(|k| k * k).collect();
+    let mut doc = forced_1d(n);
+    let model = &mut doc["models"]["M"];
+    model["operators"] = json!({
+        "lookup": {"params": ["x"], "body":
+            idx1_of(json!({"op": "const", "args": [], "value": table}), json!("x"))},
+        "twice": {"params": ["x"], "body": {"op": "+", "args": [
+            apply("lookup", json!("x")), apply("lookup", json!({"op": "+", "args": ["x", 1]}))]}}
+    });
+    model["variables"]["k"] = json!({"type": "parameter", "units": "1", "default": 3.0});
+    model["variables"]["a"] = json!({"type": "unknown", "units": "1"});
+    model["variables"]["b"] = json!({"type": "unknown", "units": "1"});
+    let equations = model["equations"].as_array_mut().unwrap();
+    let rhs = equations[0]["rhs"]["expr"]["args"].as_array_mut().unwrap();
+    rhs.extend([json!("a"), json!("b")]);
+    equations.push(json!({"lhs": "a", "rhs": apply("twice", json!("k"))}));
+    equations.push(json!({"lhs": "b", "rhs": apply("twice", json!("a"))}));
+    doc
+}
+
+fn idx1_of(source: serde_json::Value, e: serde_json::Value) -> serde_json::Value {
+    json!({"op": "index", "args": [source, e]})
+}
+
+/// Other parameters run the CONST section again, and with it the calls in
+/// it: the same bits as in a fresh workspace, and no allocation once the
+/// workspace has run.
+#[test]
+fn a_call_with_other_parameters_allocates_nothing() {
+    let mut doc = called_while_priming(16);
+    // `twice(a)` must stay inside the table.
+    doc["models"]["M"]["operators"]["lookup"]["body"]["args"][0]["value"] =
+        json!((0..32).map(|k| k % 7 + 1).collect::<Vec<_>>());
+    let prog = program(&doc, Compiler::Native);
+    let k = (prog.parameters().iter())
+        .position(|s| s.name.ends_with(".k") || s.name == "k")
+        .expect("k");
+    let base = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let ps: Vec<Vec<f64>> = (1..=4)
+        .map(|v| {
+            let mut p = base.clone();
+            p[k] = f64::from(v);
+            p
+        })
+        .collect();
+    let fs = prog.default_forcing();
+    let u = vec![1.25; prog.n_states()];
+    let want: Vec<Vec<f64>> = ps.iter().map(|p| eval(&prog, &u, p, 0.0, &fs)).collect();
+    assert_ne!(bits(&want[0]), bits(&want[1]));
+    let mut du = vec![0.0; prog.n_states()];
+    let mut ws = prog.new_workspace();
+    prog.eval_into(&u, &[], &ps[3], 0.0, &fs, &mut du, &mut ws)
+        .expect("eval");
+    let before = allocs();
+    for _ in 0..5 {
+        for (p, want) in ps.iter().zip(&want) {
+            prog.eval_into(&u, &[], p, 0.0, &fs, &mut du, &mut ws)
+                .expect("eval");
+            assert!(du.iter().zip(want).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+    assert_eq!(allocs() - before, 0, "priming again allocated");
+}
+
+/// Several slots filled at once: the set a chain of `replace` makes.
+#[test]
+fn replace_slots_equals_a_chain_of_replace() {
+    let prog = program(&forced_1d(4), Compiler::Native);
+    let (f, s) = (slot(&prog, "F"), slot(&prog, "s"));
+    let base = prog.default_forcing();
+    let (a, b): (Arc<[f64]>, Arc<[f64]>) = (Arc::from([1.0, 2.0, 3.0, 4.0]), Arc::from([5.0]));
+    let one = base
+        .replace_slots([(f, a.clone()), (s, b.clone())])
+        .unwrap();
+    let chain = base.replace(f, a.clone()).unwrap().replace(s, b).unwrap();
+    for k in 0..prog.forcing_slots().len() {
+        assert_eq!(bits(one.buffer(k)), bits(chain.buffer(k)));
+    }
+    assert_ne!(one.epoch(), base.epoch());
+    assert!(
+        base.replace_slots([(f, a), (99, Arc::from([0.0]))])
+            .is_err()
+    );
+}
+
 /// A threaded workspace (API_SPEC §5.8, "No internal threads", the
 /// exception) is as allocation-free on the calling thread once warm.
 #[test]

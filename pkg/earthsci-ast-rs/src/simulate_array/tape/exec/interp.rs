@@ -1371,13 +1371,14 @@ pub(super) unsafe fn exec_calls(
     slab: Slab,
     pc: usize,
     n: usize,
-    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
+    funcs: &mut super::FuncContexts,
     ways: usize,
     keep: bool,
 ) {
     let prog = env.prog;
     let calls = &prog.instrs[pc..pc + n];
-    let mut ff = take_frames(prog, pc, funcs);
+    let f = func_of(prog, pc);
+    let mut ff = funcs.take(prog, f, keep);
     ff.args.clear();
     for ins in calls {
         let target = slab.slot(out_of(ins));
@@ -1394,23 +1395,21 @@ pub(super) unsafe fn exec_calls(
             unsafe { std::ptr::copy_nonoverlapping(ff.result(k), slab.slot(out), len) };
         }
     }
-    if keep {
-        funcs[func_of(prog, pc)] = Some(ff);
-    }
+    funcs.put(f, keep, ff);
 }
 
-/// Whether the context of the call or sweep at `pc` outlives it. A call in the
-/// CONTINUOUS section, which runs again at every call of `prog`, keeps its
-/// function's context (its slab, its frames, its primed CONST values and
-/// the contexts of the calls inside it) for the next run. A call in the
-/// CONST or SEGMENT section runs again only when the parameters or the
-/// forcing set change, and once it returns its result is in the caller's
-/// slot, so its context is dropped as it returns or as its sweep ends.
-/// Kept, every function a priming run calls would hold its whole slab,
-/// times the frames of its batch, for as long as the caller's context
-/// lives: a build-time regridding over a fine source grid kept gigabytes of
-/// intermediates in every workspace of every program that read it. The next
-/// priming run makes the contexts again and computes the same values.
+/// Whether the values of the context of the call or sweep at `pc` outlive it.
+/// A call in the CONTINUOUS section, which runs again at every call of
+/// `prog`, keeps its function's slab, its frames, its primed CONST values and
+/// those of the calls inside it for the next run. A call in the CONST or
+/// SEGMENT section runs again only when the parameters or the forcing set
+/// change, and once it returns its result is in the caller's slot, so its
+/// context gives its slab back as it returns ([`super::lent`]). Kept, every
+/// function a priming run calls would hold its whole slab, times the frames
+/// of its batch, for as long as the caller's context lives: a build-time
+/// regridding over a fine source grid kept gigabytes of intermediates in
+/// every workspace of every program that read it. The next priming run is
+/// lent a slab again and computes the same values.
 pub(super) fn keeps_frames(prog: &TapeProgram, pc: usize) -> bool {
     pc >= (prog.n_const + prog.n_segment) as usize
 }
@@ -1431,22 +1430,6 @@ fn out_of(ins: &Instr) -> SlotId {
 
 pub(super) fn func_of(prog: &TapeProgram, pc: usize) -> usize {
     prog.tables.calls[call_of(&prog.instrs[pc]) as usize].func as usize
-}
-
-/// The context of the function the call at `pc` runs, taken out of `funcs`
-/// (made on first use); the caller puts it back.
-pub(super) fn take_frames(
-    prog: &TapeProgram,
-    pc: usize,
-    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
-) -> Box<super::FuncFrames> {
-    let f = func_of(prog, pc);
-    if funcs.len() <= f {
-        funcs.resize_with(prog.funcs.len().max(f + 1), || None);
-    }
-    funcs[f]
-        .take()
-        .unwrap_or_else(|| Box::new(super::FuncFrames::new(&prog.funcs[f])))
 }
 
 impl super::FrameArgs {
@@ -1511,6 +1494,7 @@ pub(super) unsafe fn run_frames(
     let super::FuncFrames {
         ctx,
         frame_len,
+        lent,
         #[cfg(test)]
         measured_slab,
         cap,
@@ -1570,6 +1554,20 @@ pub(super) unsafe fn run_frames(
         1
     };
     let mut no_dy: [f64; 0] = [];
+    // The slab of `n` frames: a run's first, or more than the last run had.
+    if exec.slab.len() < n * l {
+        if exec.slab.is_empty() && *lent {
+            exec.slab = super::lent::take(n * l);
+        } else {
+            let old = exec.slab.len();
+            exec.slab.resize(n * l, 0.0);
+            super::lent::spoil(&mut exec.slab[old..]);
+        }
+        #[cfg(test)]
+        if let Some(slab) = measured_slab {
+            slab.resize(n * l);
+        }
+    }
     if !*primed {
         exec.frame_off = 0;
         run_range(&envs.get(0), 0..prime_end, exec, &mut no_dy);
@@ -1577,14 +1575,13 @@ pub(super) unsafe fn run_frames(
         *primed = true;
     }
     if *cap < n {
-        // New frames start as frame 0: its CONST values are theirs.
-        exec.slab.resize(n * l, 0.0);
-        #[cfg(test)]
-        if let Some(slab) = measured_slab {
-            slab.resize(exec.slab.capacity());
-        }
-        for k in *cap..n {
-            exec.slab.copy_within(0..l, k * l);
+        // Frame 0's CONST values are the new frames' too. Every other slot a
+        // frame writes before it reads it.
+        for st in prog.slab.storages.iter().filter(|st| st.dedicated) {
+            let values = st.offset..st.offset + st.elems;
+            for k in *cap..n {
+                exec.slab.copy_within(values.clone(), k * l + st.offset);
+            }
         }
         #[cfg(test)]
         super::note_const_copied((n - *cap) * const_slab_elems(prog));
@@ -1836,12 +1833,15 @@ unsafe fn exec_calls_frames(
     len: usize,
     envs: &FrameEnvs,
     mut frames: Frames,
-    funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
+    funcs: &mut super::FuncContexts,
     replay_faults: bool,
     ways: usize,
 ) {
     let calls = &prog.instrs[pc..pc + len];
-    let mut ff = take_frames(prog, pc, funcs);
+    // A call of the body's continuous part, whose values the next run of this
+    // context may read.
+    let f = func_of(prog, pc);
+    let mut ff = funcs.take(prog, f, true);
     ff.args.clear();
     for ins in calls {
         let spec = &prog.tables.calls[call_of(ins) as usize];
@@ -1863,7 +1863,7 @@ unsafe fn exec_calls_frames(
             ways,
         )
     } {
-        funcs[func_of(prog, pc)] = Some(ff);
+        funcs.put(f, true, ff);
         return;
     }
     let n = envs.n;
@@ -1877,7 +1877,7 @@ unsafe fn exec_calls_frames(
             };
         }
     }
-    funcs[func_of(prog, pc)] = Some(ff);
+    funcs.put(f, true, ff);
 }
 
 /// Execute one straight-line instruction (see [`Instr::may_run_on_worker`]) with this
