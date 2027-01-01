@@ -22,6 +22,7 @@
     "build:pkg-markers": "node -e \"require('fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'})+'\\n'); require('fs').writeFileSync('dist/esm/package.json', JSON.stringify({type:'module'})+'\\n')\"",
     "test": "vitest",
     "test:watch": "vitest --watch",
+    "test:rollup-lock": "npm ls rollup --package-lock-only",
     "test:ci": "npm ls rollup && npm run test -- --run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src",
