@@ -57,12 +57,13 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// skipped (every element is overwritten by a part).
     pub(in crate::simulate_array::tape) asm_covered: Vec<bool>,
     /// Per instruction position (and one past the last), whether a straight
-    /// run of decoded scalar instructions may not continue through it: the
-    /// start of a section, of a conditional region, of its false arm or past
-    /// its end (a jump or a pending skip lands there), the start or end of a
-    /// recurrence body (the instruction loop publishes a cell there), or the
-    /// start of a segmented-reduction chain (which runs through its own
-    /// path).
+    /// run of decoded instructions may not continue through it: the start of
+    /// a section, the end of the part a call without exports runs
+    /// ([`TapeProgram::n_rhs`]), the start of a conditional region, of its
+    /// false arm or past its end (a jump or a pending skip lands there), the
+    /// start or end of a recurrence body (the instruction loop publishes a
+    /// cell there), or the start of a segmented-reduction chain (which runs
+    /// through its own path).
     pub(in crate::simulate_array::tape) block_cuts: Vec<bool>,
     /// Per fused group, [`node_elems`] of its schedule: what lets a worker
     /// step straight to the start of its share of the group.
@@ -147,6 +148,9 @@ impl Prepared {
         for c in [Cadence::Const, Cadence::Segment, Cadence::Continuous] {
             block_cuts[prog.section_range(c).start.min(n)] = true;
         }
+        // A call that publishes no observeds ends here.
+        let end = prog.section_range(Cadence::Continuous).start + prog.n_rhs as usize;
+        block_cuts[end.min(n)] = true;
         let plan_full = plans_full(prog);
         let plan_positions = plan_positions(prog, &plan_full);
         let tables = prog.slot_tables();

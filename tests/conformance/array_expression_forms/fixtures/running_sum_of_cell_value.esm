@@ -1,0 +1,2076 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "RunningSumOfCellValue",
+    "description": "A sum over the elements on one side of each cell (`j <= i`, `<`, `>=`, `>`), of a definition's result that is different at each cell, because an argument reads the output index (esm-spec §4.3.1). Such a sum is no running total: no cell's value continues the value of the cell before it. Every term differs between cells but those of `fixed_*`.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "face": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "RunningSumOfCellValue": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.5,
+            2.5,
+            4.0,
+            5.0,
+            4.5
+          ]
+        },
+        "scalar_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: a definition of scalars takes the output index."
+        },
+        "scalar_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: a definition of scalars takes the output index."
+        },
+        "scalar_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: a definition of scalars takes the output index."
+        },
+        "scalar_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: a definition of scalars takes the output index."
+        },
+        "array_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: an array-valued definition takes the whole array and the output index."
+        },
+        "array_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: an array-valued definition takes the whole array and the output index."
+        },
+        "array_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: an array-valued definition takes the whole array and the output index."
+        },
+        "array_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: an array-valued definition takes the whole array and the output index."
+        },
+        "expression_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: an argument computed from both indices."
+        },
+        "expression_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: an argument computed from both indices."
+        },
+        "expression_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: an argument computed from both indices."
+        },
+        "expression_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: an argument computed from both indices."
+        },
+        "element_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: an argument read at the output index."
+        },
+        "element_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: an argument read at the output index."
+        },
+        "element_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: an argument read at the output index."
+        },
+        "element_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: an argument read at the output index."
+        },
+        "nested_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: a definition that applies another."
+        },
+        "nested_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: a definition that applies another."
+        },
+        "nested_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: a definition that applies another."
+        },
+        "nested_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: a definition that applies another."
+        },
+        "fixed_le": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements up to the cell: nothing reads the output index."
+        },
+        "fixed_lt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements before the cell: nothing reads the output index."
+        },
+        "fixed_ge": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements from the cell on: nothing reads the output index."
+        },
+        "fixed_gt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Sum of the elements after the cell: nothing reads the output index."
+        },
+        "largest": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "The largest product up to the cell, zero at least."
+        },
+        "faces": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "face"
+          ],
+          "description": "Below each of the six faces of the five cells."
+        }
+      },
+      "operators": {
+        "scaled": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "k"
+                  ]
+                },
+                "w"
+              ]
+            }
+          }
+        },
+        "product": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "p",
+              "w"
+            ]
+          }
+        },
+        "product_plus": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "product",
+                "bindings": {
+                  "p": "p",
+                  "w": "w"
+                }
+              },
+              "w"
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "scalar_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "scalar_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "scalar_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "scalar_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "array_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": "i"
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "array_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": "i"
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "array_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": "i"
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "array_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": "i"
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "expression_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "-",
+                  "args": [
+                    "i",
+                    "j"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "expression_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "-",
+                  "args": [
+                    "i",
+                    "j"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "expression_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "-",
+                  "args": [
+                    "i",
+                    "j"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "expression_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "-",
+                  "args": [
+                    "i",
+                    "j"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "element_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "element_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "element_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "element_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "nested_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product_plus",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "nested_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product_plus",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "nested_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product_plus",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "nested_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product_plus",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "fixed_le",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": 2
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "fixed_lt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": 2
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "fixed_ge",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": 2
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": ">=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "fixed_gt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": 2
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "largest",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "product",
+              "bindings": {
+                "p": {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "j"
+                  ]
+                },
+                "w": "i"
+              }
+            },
+            "semiring": "max_product",
+            "filter": {
+              "op": "<=",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "faces",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "face"
+              },
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "scaled",
+                  "bindings": {
+                    "p": "x",
+                    "w": "i"
+                  }
+                },
+                "j"
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                "j",
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-12,
+            "abs": 1e-12
+          },
+          "assertions": [
+            {
+              "variable": "scalar_le[1]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "scalar_le[2]",
+              "time": 0.0,
+              "expected": 8.0
+            },
+            {
+              "variable": "scalar_le[3]",
+              "time": 0.0,
+              "expected": 24.0
+            },
+            {
+              "variable": "scalar_le[4]",
+              "time": 0.0,
+              "expected": 52.0
+            },
+            {
+              "variable": "scalar_le[5]",
+              "time": 0.0,
+              "expected": 87.5
+            },
+            {
+              "variable": "scalar_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "scalar_lt[2]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "scalar_lt[3]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "scalar_lt[4]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "scalar_lt[5]",
+              "time": 0.0,
+              "expected": 65.0
+            },
+            {
+              "variable": "scalar_ge[1]",
+              "time": 0.0,
+              "expected": 17.5
+            },
+            {
+              "variable": "scalar_ge[2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "scalar_ge[3]",
+              "time": 0.0,
+              "expected": 40.5
+            },
+            {
+              "variable": "scalar_ge[4]",
+              "time": 0.0,
+              "expected": 38.0
+            },
+            {
+              "variable": "scalar_ge[5]",
+              "time": 0.0,
+              "expected": 22.5
+            },
+            {
+              "variable": "scalar_gt[1]",
+              "time": 0.0,
+              "expected": 16.0
+            },
+            {
+              "variable": "scalar_gt[2]",
+              "time": 0.0,
+              "expected": 27.0
+            },
+            {
+              "variable": "scalar_gt[3]",
+              "time": 0.0,
+              "expected": 28.5
+            },
+            {
+              "variable": "scalar_gt[4]",
+              "time": 0.0,
+              "expected": 18.0
+            },
+            {
+              "variable": "scalar_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "array_le[1]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "array_le[2]",
+              "time": 0.0,
+              "expected": 8.0
+            },
+            {
+              "variable": "array_le[3]",
+              "time": 0.0,
+              "expected": 24.0
+            },
+            {
+              "variable": "array_le[4]",
+              "time": 0.0,
+              "expected": 52.0
+            },
+            {
+              "variable": "array_le[5]",
+              "time": 0.0,
+              "expected": 87.5
+            },
+            {
+              "variable": "array_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "array_lt[2]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "array_lt[3]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "array_lt[4]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "array_lt[5]",
+              "time": 0.0,
+              "expected": 65.0
+            },
+            {
+              "variable": "array_ge[1]",
+              "time": 0.0,
+              "expected": 17.5
+            },
+            {
+              "variable": "array_ge[2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "array_ge[3]",
+              "time": 0.0,
+              "expected": 40.5
+            },
+            {
+              "variable": "array_ge[4]",
+              "time": 0.0,
+              "expected": 38.0
+            },
+            {
+              "variable": "array_ge[5]",
+              "time": 0.0,
+              "expected": 22.5
+            },
+            {
+              "variable": "array_gt[1]",
+              "time": 0.0,
+              "expected": 16.0
+            },
+            {
+              "variable": "array_gt[2]",
+              "time": 0.0,
+              "expected": 27.0
+            },
+            {
+              "variable": "array_gt[3]",
+              "time": 0.0,
+              "expected": 28.5
+            },
+            {
+              "variable": "array_gt[4]",
+              "time": 0.0,
+              "expected": 18.0
+            },
+            {
+              "variable": "array_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "expression_le[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "expression_le[2]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "expression_le[3]",
+              "time": 0.0,
+              "expected": 5.5
+            },
+            {
+              "variable": "expression_le[4]",
+              "time": 0.0,
+              "expected": 13.5
+            },
+            {
+              "variable": "expression_le[5]",
+              "time": 0.0,
+              "expected": 26.5
+            },
+            {
+              "variable": "expression_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "expression_lt[2]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "expression_lt[3]",
+              "time": 0.0,
+              "expected": 5.5
+            },
+            {
+              "variable": "expression_lt[4]",
+              "time": 0.0,
+              "expected": 13.5
+            },
+            {
+              "variable": "expression_lt[5]",
+              "time": 0.0,
+              "expected": 26.5
+            },
+            {
+              "variable": "expression_ge[1]",
+              "time": 0.0,
+              "expected": -43.5
+            },
+            {
+              "variable": "expression_ge[2]",
+              "time": 0.0,
+              "expected": -27.5
+            },
+            {
+              "variable": "expression_ge[3]",
+              "time": 0.0,
+              "expected": -14.0
+            },
+            {
+              "variable": "expression_ge[4]",
+              "time": 0.0,
+              "expected": -4.5
+            },
+            {
+              "variable": "expression_ge[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "expression_gt[1]",
+              "time": 0.0,
+              "expected": -43.5
+            },
+            {
+              "variable": "expression_gt[2]",
+              "time": 0.0,
+              "expected": -27.5
+            },
+            {
+              "variable": "expression_gt[3]",
+              "time": 0.0,
+              "expected": -14.0
+            },
+            {
+              "variable": "expression_gt[4]",
+              "time": 0.0,
+              "expected": -4.5
+            },
+            {
+              "variable": "expression_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "element_le[1]",
+              "time": 0.0,
+              "expected": 2.25
+            },
+            {
+              "variable": "element_le[2]",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "element_le[3]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "element_le[4]",
+              "time": 0.0,
+              "expected": 65.0
+            },
+            {
+              "variable": "element_le[5]",
+              "time": 0.0,
+              "expected": 78.75
+            },
+            {
+              "variable": "element_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "element_lt[2]",
+              "time": 0.0,
+              "expected": 3.75
+            },
+            {
+              "variable": "element_lt[3]",
+              "time": 0.0,
+              "expected": 16.0
+            },
+            {
+              "variable": "element_lt[4]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "element_lt[5]",
+              "time": 0.0,
+              "expected": 58.5
+            },
+            {
+              "variable": "element_ge[1]",
+              "time": 0.0,
+              "expected": 26.25
+            },
+            {
+              "variable": "element_ge[2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "element_ge[3]",
+              "time": 0.0,
+              "expected": 54.0
+            },
+            {
+              "variable": "element_ge[4]",
+              "time": 0.0,
+              "expected": 47.5
+            },
+            {
+              "variable": "element_ge[5]",
+              "time": 0.0,
+              "expected": 20.25
+            },
+            {
+              "variable": "element_gt[1]",
+              "time": 0.0,
+              "expected": 24.0
+            },
+            {
+              "variable": "element_gt[2]",
+              "time": 0.0,
+              "expected": 33.75
+            },
+            {
+              "variable": "element_gt[3]",
+              "time": 0.0,
+              "expected": 38.0
+            },
+            {
+              "variable": "element_gt[4]",
+              "time": 0.0,
+              "expected": 22.5
+            },
+            {
+              "variable": "element_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "nested_le[1]",
+              "time": 0.0,
+              "expected": 2.5
+            },
+            {
+              "variable": "nested_le[2]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "nested_le[3]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "nested_le[4]",
+              "time": 0.0,
+              "expected": 68.0
+            },
+            {
+              "variable": "nested_le[5]",
+              "time": 0.0,
+              "expected": 112.5
+            },
+            {
+              "variable": "nested_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "nested_lt[2]",
+              "time": 0.0,
+              "expected": 5.0
+            },
+            {
+              "variable": "nested_lt[3]",
+              "time": 0.0,
+              "expected": 18.0
+            },
+            {
+              "variable": "nested_lt[4]",
+              "time": 0.0,
+              "expected": 44.0
+            },
+            {
+              "variable": "nested_lt[5]",
+              "time": 0.0,
+              "expected": 85.0
+            },
+            {
+              "variable": "nested_ge[1]",
+              "time": 0.0,
+              "expected": 22.5
+            },
+            {
+              "variable": "nested_ge[2]",
+              "time": 0.0,
+              "expected": 40.0
+            },
+            {
+              "variable": "nested_ge[3]",
+              "time": 0.0,
+              "expected": 49.5
+            },
+            {
+              "variable": "nested_ge[4]",
+              "time": 0.0,
+              "expected": 46.0
+            },
+            {
+              "variable": "nested_ge[5]",
+              "time": 0.0,
+              "expected": 27.5
+            },
+            {
+              "variable": "nested_gt[1]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "nested_gt[2]",
+              "time": 0.0,
+              "expected": 33.0
+            },
+            {
+              "variable": "nested_gt[3]",
+              "time": 0.0,
+              "expected": 34.5
+            },
+            {
+              "variable": "nested_gt[4]",
+              "time": 0.0,
+              "expected": 22.0
+            },
+            {
+              "variable": "nested_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "fixed_le[1]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "fixed_le[2]",
+              "time": 0.0,
+              "expected": 8.0
+            },
+            {
+              "variable": "fixed_le[3]",
+              "time": 0.0,
+              "expected": 16.0
+            },
+            {
+              "variable": "fixed_le[4]",
+              "time": 0.0,
+              "expected": 26.0
+            },
+            {
+              "variable": "fixed_le[5]",
+              "time": 0.0,
+              "expected": 35.0
+            },
+            {
+              "variable": "fixed_lt[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "fixed_lt[2]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "fixed_lt[3]",
+              "time": 0.0,
+              "expected": 8.0
+            },
+            {
+              "variable": "fixed_lt[4]",
+              "time": 0.0,
+              "expected": 16.0
+            },
+            {
+              "variable": "fixed_lt[5]",
+              "time": 0.0,
+              "expected": 26.0
+            },
+            {
+              "variable": "fixed_ge[1]",
+              "time": 0.0,
+              "expected": 35.0
+            },
+            {
+              "variable": "fixed_ge[2]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "fixed_ge[3]",
+              "time": 0.0,
+              "expected": 27.0
+            },
+            {
+              "variable": "fixed_ge[4]",
+              "time": 0.0,
+              "expected": 19.0
+            },
+            {
+              "variable": "fixed_ge[5]",
+              "time": 0.0,
+              "expected": 9.0
+            },
+            {
+              "variable": "fixed_gt[1]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "fixed_gt[2]",
+              "time": 0.0,
+              "expected": 27.0
+            },
+            {
+              "variable": "fixed_gt[3]",
+              "time": 0.0,
+              "expected": 19.0
+            },
+            {
+              "variable": "fixed_gt[4]",
+              "time": 0.0,
+              "expected": 9.0
+            },
+            {
+              "variable": "fixed_gt[5]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "largest[1]",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "largest[2]",
+              "time": 0.0,
+              "expected": 5.0
+            },
+            {
+              "variable": "largest[3]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "largest[4]",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "largest[5]",
+              "time": 0.0,
+              "expected": 25.0
+            },
+            {
+              "variable": "faces[1]",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "faces[2]",
+              "time": 0.0,
+              "expected": 3.0
+            },
+            {
+              "variable": "faces[3]",
+              "time": 0.0,
+              "expected": 12.0
+            },
+            {
+              "variable": "faces[4]",
+              "time": 0.0,
+              "expected": 32.0
+            },
+            {
+              "variable": "faces[5]",
+              "time": 0.0,
+              "expected": 65.0
+            },
+            {
+              "variable": "faces[6]",
+              "time": 0.0,
+              "expected": 105.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

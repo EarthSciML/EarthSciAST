@@ -1358,6 +1358,46 @@ fn ab_offset_prefix_scans() {
     }
 }
 
+/// A body that reads the output index is different at each cell, so no fold
+/// runs through the cells, whichever field of a node the read is in.
+#[test]
+fn a_body_that_reads_the_cell_is_no_prefix_scan() {
+    let at = |p: serde_json::Value| ix("x", vec![p]);
+    let call = |w: serde_json::Value| {
+        json!({"op": "apply_operator", "args": [], "name": "f",
+               "bindings": {"p": at(json!("j")), "w": w}})
+    };
+    let inner = |range: serde_json::Value| {
+        json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"m": range},
+               "expr": at(json!("j"))})
+    };
+    let names = [["i".to_string()], ["j".to_string()]];
+    let filter = serde_json::from_value(json!({"op": "<=", "args": ["j", "i"]})).unwrap();
+    for (body, scans) in [
+        (call(json!(2)), true),
+        (call(json!("i")), false),
+        (
+            json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]},
+                   "expr": call(json!("i"))}),
+            true,
+        ),
+        (call(at(json!("i"))), false),
+        (call(call(json!("i"))), false),
+        (inner(json!({"from": "members", "of": ["j"]})), true),
+        (inner(json!({"from": "members", "of": ["i"]})), false),
+    ] {
+        let expr = serde_json::from_value(body.clone()).unwrap();
+        let found = super::super::eval::detect_offset_prefix_scan(
+            &names[0],
+            &names[1],
+            Some(&[(1, 5)]),
+            &expr,
+            Some(&filter),
+        );
+        assert_eq!(found.is_some(), scans, "{body}");
+    }
+}
+
 #[test]
 fn clipped_offset_prefix_scan_broadcasts_the_full_suffix() {
     let n = 32;

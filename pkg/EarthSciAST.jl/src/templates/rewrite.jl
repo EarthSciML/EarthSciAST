@@ -585,7 +585,7 @@ function _where_satisfied(
         # A template-body parameter satisfies it iff its instance binds a bare
         # variable of exactly that declared shape (esm-spec §9.6.4 rule 3).
         if bv !== nothing && String(b) in bv.params
-            bv.kinds[String(b)] == _shape_entry(req) || return false
+            get(bv.kinds, String(b), nothing) == _shape_entry(req) || return false
             continue
         end
         shp = get(shape_env, string(b), nothing)
@@ -1933,7 +1933,7 @@ function _lower_expression_templates_kept(raw_data)
                 end
             end
         end
-        bodies = _CalledBodies(L.named, L.scope)
+        bodies = _CalledBodies(L.named, L.scope, L)
         _check_definition_bodies(bodies)
         for (holder, k, path) in _component_sites(comp)
             _check_called_bodies(

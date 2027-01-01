@@ -22,9 +22,9 @@ import (
 // loop's index, which a call may pass.
 //
 // "Calls in scalar fields". A parameter fills a scalar field when the body
-// spells it there, or passes it on to a parameter that does. A call bound to it
-// is refused with operator_field_bound_to_call: the field takes a literal, and a
-// call is none, even one whose body is just a name.
+// spells it there, or passes it on to a parameter that does. A call or any other
+// expression node bound to it is refused with operator_field_bound_to_call: the
+// field takes a literal, and a node is none, whatever its value.
 
 // capture is a loop and the free name it captures. `param` is empty when the
 // loop has that name, else the parameter of the definition that names the loop.
@@ -66,6 +66,7 @@ type calledBodies struct {
 	fieldsOnly  bool
 	bodies      map[string]*calledReads
 	arguments   *capturedArguments
+	lowering    *lowering
 }
 
 func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
@@ -80,6 +81,7 @@ func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
 func (c *calledBodies) checkDefinitions() error {
 	fields := newCalledBodies(c.definitions, c.owner)
 	fields.fieldsOnly = true
+	fields.lowering = c.lowering
 	for _, name := range sortedKeys(c.definitions) {
 		if decl, ok := c.definitions[name].(map[string]any); ok {
 			if err := fields.body(name, decl).refused; err != nil {
@@ -174,6 +176,33 @@ func (c *calledBodies) body(name string, decl map[string]any) *calledReads {
 	return r
 }
 
+// mayBecomeLeaf is whether a rewrite may put a name or a number in the place of
+// `node`, in a definition's body as it is written: a definition of its op has one
+// for a body. Any other definition writes a reference, which stays a node.
+func (l *lowering) mayBecomeLeaf(node map[string]any) bool {
+	op, _ := node["op"].(string)
+	for _, rules := range [][]matchRule{l.callRules[op], l.rules} {
+		for i := range rules {
+			switch rules[i].body.(type) {
+			case map[string]any, []any:
+				continue
+			}
+			if name, ok := rules[i].pattern.(string); ok {
+				if _, wildcard := rules[i].params[name]; wildcard {
+					return true
+				}
+				continue
+			}
+			pattern, _ := rules[i].pattern.(map[string]any)
+			root, ok := pattern["op"].(string)
+			if _, wildcard := rules[i].params[root]; ok && (root == op || wildcard) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // scan is what the references in `tree` read through the definitions they name.
 // `bv` views `tree` as a body with its parameters, and is nil for a component's
 // field. `scope` names the tree in a refusal.
@@ -198,12 +227,31 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 					out.fields[given] = struct{}{}
 				}
 			case map[string]any:
-				if isApplyMap(given) {
-					out.refuse(newETErr(codeOperatorFieldBoundToCall, fmt.Sprintf(
-						"%s: a call of '%v' is bound to the parameter '%s' of definition '%s', which "+
-							"fills a scalar field, where only a literal may stand. Write the literal in "+
-							"place of the call (esm-spec §9.6.3 constraint 5)", scope, given["name"], param, name)))
+				if c.lowering != nil && !isApplyMap(given) && c.fieldsOnly {
+					if c.lowering.mayBecomeLeaf(given) {
+						continue // judged where the definition is used
+					}
+				} else if c.lowering != nil && !isApplyMap(given) {
+					value, _, err := rewriteToFixpoint(given, c.lowering, scope, bv)
+					if err != nil {
+						out.refuse(err)
+						continue
+					}
+					if _, node := value.(map[string]any); !node {
+						if passed, ok := value.(string); ok && bv.isParam(passed) {
+							out.fields[passed] = struct{}{}
+						}
+						continue
+					}
 				}
+				what := fmt.Sprintf("an expression ('%v')", given["op"])
+				if isApplyMap(given) {
+					what = fmt.Sprintf("a call of '%v'", given["name"])
+				}
+				out.refuse(newETErr(codeOperatorFieldBoundToCall, fmt.Sprintf(
+					"%s: %s is bound to the parameter '%s' of definition '%s', which "+
+						"fills a scalar field, where only a literal may stand. Write the literal in "+
+						"its place (esm-spec §9.6.3 constraint 5)", scope, what, param, name)))
 			}
 		}
 		for free, definition := range inner.free {

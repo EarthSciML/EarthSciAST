@@ -1263,14 +1263,92 @@ fn state_reads_skips_empty_state_blocks() {
     );
 }
 
+/// Scalar and array states whose names alternate: the compiled state has the
+/// order of the published layout, so the program runs on its caller's arrays
+/// and can say which of `u` it reads (a program that copies its state cannot).
+#[test]
+fn a_program_runs_in_its_callers_state_order() {
+    let scalar = |lhs: &str, rhs: serde_json::Value| json!({"lhs": {"op": "D", "args": [lhs], "wrt": "t"}, "rhs": rhs});
+    let field = |lhs: &str, rhs: serde_json::Value| {
+        let over = |expr: serde_json::Value| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"],
+                   "ranges": {"i": {"from": "x"}}, "expr": expr})
+        };
+        let lhs = json!({"op": "D", "args": [idx1(lhs, json!("i"))], "wrt": "t"});
+        json!({"lhs": over(lhs), "rhs": over(rhs)})
+    };
+    let array = json!({"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0});
+    let one = json!({"type": "unknown", "units": "1", "default": 1.0});
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "alternating_names"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"M": {
+            "variables": {"a": array, "b": one},
+            "equations": [
+                field("a", json!({"op": "*", "args": [idx1("N.c", json!("i")), "N.d"]})),
+                scalar("b", json!({"op": "*", "args": [2.0, "N.d"]}))
+            ]
+        }, "N": {
+            "variables": {"c": array, "d": one, "e": array},
+            "equations": [
+                field("c", json!({"op": "*", "args": [3.0, idx1("c", json!("i"))]})),
+                scalar("d", json!({"op": "*", "args": [-1.0, "d"]})),
+                field("e", json!({"op": "*", "args": [5.0, "d"]}))
+            ]
+        }}
+    });
+    let prog = program(&doc, Compiler::Native);
+    let layout: Vec<(&str, usize)> = (prog.state_layout().iter())
+        .map(|b| (b.name.rsplit('.').next().unwrap(), b.flat_offset))
+        .collect();
+    assert_eq!(layout, [("b", 0), ("d", 1), ("a", 2), ("c", 4), ("e", 6)]);
+    // `d` and `c`.
+    assert_eq!(prog.state_reads(), Some(vec![(1, 1), (4, 2)]));
+    let fs = prog.default_forcing();
+    let u = [
+        f64::NAN,
+        7.0,
+        f64::NAN,
+        f64::NAN,
+        11.0,
+        13.0,
+        f64::NAN,
+        f64::NAN,
+    ];
+    let want = [14.0, -7.0, 77.0, 91.0, 33.0, 39.0, 35.0, 35.0];
+    assert_eq!(eval(&prog, &u, &[], 0.0, &fs), want);
+
+    // Both selections keep scalars first: u = (b, a), aux = (d, c).
+    let op = prog
+        .select(&RhsSelection {
+            writes: Some(vec!["M.a".into(), "M.b".into()]),
+            terms: Some(vec![earthsci_ast::TermOrigin::Component {
+                component: "M".into(),
+            }]),
+        })
+        .expect("select");
+    let mut du = [0.0; 3];
+    op.eval_into(
+        &[0.0; 3],
+        &[7.0, 11.0, 13.0],
+        &[],
+        0.0,
+        &fs,
+        &mut du,
+        &mut op.new_workspace(),
+    )
+    .expect("eval selection");
+    assert_eq!(du, [14.0, 77.0, 91.0]);
+}
+
 #[test]
 fn native_keep_unwritten_preserves_caller_rows_through_conversions() {
-    // Fields named before x put the internal flat state in a different
-    // order than u and du, which always put scalars first.
+    // `u` and `du` put scalars first, whatever the names.
     for field in ["a", "z"] {
         let doc = reads_held_field(field, &["left", "right"]);
         let prog = program(&doc, Compiler::Native);
-        assert_eq!(prog.state_reads(), (field == "z").then_some(vec![(1, 2)]));
+        assert_eq!(prog.state_reads(), Some(vec![(1, 2)]));
         let forcing = prog.default_forcing();
         let mut ws = prog.new_workspace();
         let mut du = [0.0, 7.0, 8.0];

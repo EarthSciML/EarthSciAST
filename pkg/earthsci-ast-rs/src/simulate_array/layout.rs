@@ -143,6 +143,13 @@ impl<'a> CartesianTuples<'a> {
 // [`lookup_slot`] are the three directions, and they agree with each other by
 // construction: `lookup_slot(slot_name(k)) == Some(k)`.
 
+/// Put states in flat-layout order (API_SPEC §5.8): 0-D states by name, then
+/// arrays by name. The compiled state vector and the `u` a program publishes
+/// both have it, so a whole-domain program runs on its caller's arrays.
+pub(super) fn flat_layout_order(names: &mut [String], is_scalar: impl Fn(&str) -> bool) {
+    names.sort_by(|a, b| (!is_scalar(a), a).cmp(&(!is_scalar(b), b)));
+}
+
 /// Slots in one variable's range: one for a 0-D state, none for an array over an
 /// index set of size 0.
 fn var_slot_count(vs: &VarShape) -> usize {

@@ -298,6 +298,7 @@ const GROUPS = [
         "expression_ic_conformance_test.jl" => :private,
         "inverse_trig_conformance_test.jl" => :private,
         "geometry_templates_test.jl" => :fixture,
+        "overlap_area_derivative_test.jl" => :private,
         "setup_map_compile_once_test.jl" => :private,
         "evaluate_cellwise_blas_accel_test.jl" => :private,
         "setup_fill_test.jl" => :private,
