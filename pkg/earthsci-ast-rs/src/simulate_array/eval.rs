@@ -3424,27 +3424,39 @@ fn nested_box_message(cell: &CellBox, what: &str) -> String {
 /// ([`cell_element`]), so the oracle and the tape agree. The read is taken
 /// only when the body's nested `faq`s are provably over the output box
 /// ([`nested_faq_box`]); one over any other box latches a fault rather than
-/// reading an element of a different cell. Anything else that is not a
-/// scalar is NaN.
+/// reading an element of a different cell, and so does any other array. A build
+/// reads the arrays in a `faq`'s body at the cell or refuses them
+/// ([`crate::elementwise_lift::read_body_arrays`]), so what is left is the
+/// right-hand side of an equation with an indexed left-hand side.
 pub(super) fn cell_term(v: Value, body: &Expr, cell: Option<&CellBox>, ctx: &EvalCtx) -> f64 {
     match v {
         Value::Scalar(s) => s,
         Value::Array(a) if a.ndim() == 0 => a[IxDyn(&[])],
         Value::Array(a) => {
             let Some(cell) = cell else {
+                latch_fault(
+                    fault_code::NESTED_BOX_MISMATCH,
+                    format!(
+                        "E_TREEWALK_NESTED_BOX_MISMATCH: a term reduced to one number is an array \
+                         of shape {:?} (esm-spec §4.3.1)",
+                        a.shape()
+                    ),
+                );
                 return f64::NAN;
             };
-            match nested_faq_box(body, cell) {
-                NestedBox::Same => cell_element(&a, cell, ctx).unwrap_or(f64::NAN),
-                NestedBox::Other(what) => {
-                    latch_fault(
-                        fault_code::NESTED_BOX_MISMATCH,
-                        nested_box_message(cell, &what),
-                    );
-                    f64::NAN
-                }
-                NestedBox::None => f64::NAN,
-            }
+            let what = match nested_faq_box(body, cell) {
+                NestedBox::Same => match cell_element(&a, cell, ctx) {
+                    Some(element) => return element,
+                    None => "an array the cell lies outside of".to_string(),
+                },
+                NestedBox::Other(what) => what,
+                NestedBox::None => format!("an array of shape {:?}", a.shape()),
+            };
+            latch_fault(
+                fault_code::NESTED_BOX_MISMATCH,
+                nested_box_message(cell, &what),
+            );
+            f64::NAN
         }
     }
 }

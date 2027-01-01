@@ -328,8 +328,12 @@ end
 # The reference `expr` read at the cell (`_ew_at_cell`): each binding by its
 # parameter's role (`rec`); a mixed parameter bound to an array, a shaped free name
 # and the arrays the definition computes through the cellwise variant. `at(axis)` is
-# the cell's position along an axis.
-function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, at, bound::Set{String})
+# the cell's position along an axis. `computed` tells of a binding whether it is an
+# array that `shapes` does not show.
+function _ew_ref_at_cell(
+        expr::OpExpr, shapes, ctx, rec, at, bound::Set{String};
+        computes = _ew_computes(ctx, expr.name), computed = Returns(false)
+    )
     r = _ew_roles(ctx, expr.name)
     r === nothing && return expr
     b = expr.bindings === nothing ? Dict{String, ASTExpr}() : expr.bindings
@@ -344,7 +348,7 @@ function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, at, bound::Set{String})
         # `wrt`) keeps its binding.
         if rk == :value || rk == :unread
             nb[k] = rec(v)
-        elseif rk == :mixed && _ew_reads_shaped(v, shapes, ctx, bound)
+        elseif rk == :mixed && (computed(v) || _ew_reads_shaped(v, shapes, ctx, bound))
             nb[k] = v
             push!(split, k)
             cellb[k] = rec(v)
@@ -357,7 +361,6 @@ function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, at, bound::Set{String})
         push!(split, n)
         cellb[n] = rec(VarExpr(n))
     end
-    computes = _ew_computes(ctx, expr.name)
     isempty(split) && !computes && return reconstruct(expr; bindings = nb)
     sort!(split)
     vn, m, ats = _ew_cellwise!(ctx, String(expr.name), split, computes)

@@ -1,0 +1,79 @@
+{
+  "fixture": "faq_body_array_of_definition_arguments",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "sized_by_argument[1]",
+      "actual": 3.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "sized_by_argument[2]",
+      "actual": 6.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "sized_by_argument[3]",
+      "actual": 9.5
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "through_two_definitions[1]",
+      "actual": 6.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "through_two_definitions[2]",
+      "actual": 10.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "through_two_definitions[3]",
+      "actual": 14.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "reads_the_loop[1]",
+      "actual": 5.0625
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "reads_the_loop[2]",
+      "actual": 39.0625
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "reads_the_loop[3]",
+      "actual": 150.0625
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "under_contraction[1]",
+      "actual": 33.75
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "under_contraction[2]",
+      "actual": 56.25
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "under_contraction[3]",
+      "actual": 78.75
+    }
+  ]
+}

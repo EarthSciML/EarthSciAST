@@ -1,6 +1,7 @@
 import Esm.Expr.JoinResolve
 import Adapter.Templates
 import Adapter.ValueInvention
+import Adapter.BodyArrays
 import Adapter.Pieces
 import Esm.Units.Grammar
 import Esm.Expr.ShapeConformance
@@ -756,8 +757,9 @@ def readModel (doc component : Json) (modelName : String)
   let extent := fun set => sizes.lookup set
   let recurrences ← readRecurrences modelName extent parts definitions
   checkFloat32 float32 (vars.toArray.toList.map Prod.fst) recurrences extent definitions
+  let bodyScope := BodyArrays.Scope.of sizes shapes
   let loweredEquations := authored.map fun (name, _, defined) =>
-    (name, do lowerExpression spans name (← defined).rhs)
+    (name, do lowerExpression spans name (← BodyArrays.read bodyScope (← defined).rhs))
   let invention ← ValueInvention.read sets (.obj vars) producers
   return {
     name := modelName

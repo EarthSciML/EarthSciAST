@@ -44,12 +44,8 @@ function _agg_array_obs_defs(model, env)
 end
 
 # The front door evaluates these expressions before the normal model build.
-function _read_setup_body_producers(e::OpExpr, name, index_sets, derived_extents)
-    r = _cell_read_nested_producers(e, IdDict{OpExpr, ASTExpr}(), index_sets, derived_extents)
-    unread = _first_unread_producer(r)
-    unread === nothing || _refuse_unread_body_producer("setup array '$name'", unread...)
-    return r::OpExpr
-end
+_read_setup_body_producers(e::OpExpr, index_sets, derived_extents) =
+    _cell_read_nested_producers(e, IdDict{OpExpr, ASTExpr}(), index_sets, derived_extents)::OpExpr
 
 # Evaluate the inline binning-COORDINATE observeds into dense `Vector{Float64}`s,
 # reusing the reduce-aware setup-time array materializer (`_materialize_geom_array`).
@@ -140,7 +136,7 @@ function _derive_binning_coords(
             # (which has no trig): the CALLER supplies only raw `lon`/`lat`, never
             # pre-projected `X`/`Y`. The geometry-vocabulary reduce-projection path
             # is unchanged (`_body_needs_general_eval` is false there).
-            e = _read_setup_body_producers(e, n, index_sets, derived_extents)
+            e = _read_setup_body_producers(e, index_sets, derived_extents)
             _open_rule!(n, :setup_array)
             env[n] = if _body_needs_general_eval(e)
                 _materialize_setup_general_map(
@@ -259,7 +255,7 @@ function _derive_overlap_env_factors(
                 ok = false; break                            # unresolved dep — retry / drop
             end
             ok || continue
-            e = _read_setup_body_producers(e, n, index_sets, vi_extents)
+            e = _read_setup_body_producers(e, index_sets, vi_extents)
             _open_rule!(n, :setup_array)
             arr = _materialize_setup_general_map(
                 e, env, index_sets, vi_extents; factor_scope

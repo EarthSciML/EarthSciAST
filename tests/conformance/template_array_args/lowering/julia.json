@@ -328,7 +328,7 @@
             ]
           },
           "passes": {
-            "interning": 6
+            "interning": 7
           },
           "rules": [
             "equation D(M.next_to)[_mo0=3]: affine",
@@ -769,7 +769,7 @@
             ]
           },
           "passes": {
-            "interning": 36
+            "interning": 38
           },
           "rules": [
             "equation D(Spread.spread)[_p0=2,_p1=3]: affine",

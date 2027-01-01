@@ -1,8 +1,8 @@
 {
   "esm": "2.4.0",
   "metadata": {
-    "name": "ContractedRangeMakesProducerAxisAmbiguous",
-    "description": "A cell's body multiplies a producer over `lev` by `f[j]`, and both the output index `k` and the contracted index `j` range over `lev`: the document does not say which of the two selects the producer's element (esm-spec §4.3.4).",
+    "name": "BodyArrayAxisNamedTwice",
+    "description": "A cell has two output indices over `lev`, and its body has an array over `lev`: nothing says which of the two its axis lies along (esm-spec §4.3.4 rule 1).",
     "authors": [
       "EarthSciML Authors and Contributors"
     ]
@@ -10,65 +10,64 @@
   "index_sets": {
     "lev": {
       "kind": "interval",
-      "size": 4
+      "size": 3
+    },
+    "col": {
+      "kind": "interval",
+      "size": 2
+    },
+    "face": {
+      "kind": "interval",
+      "size": 3
     }
   },
   "models": {
-    "ContractedRangeMakesProducerAxisAmbiguous": {
+    "BodyArrayAxisNamedTwice": {
       "variables": {
-        "w": {
-          "type": "unknown",
-          "units": "1",
-          "shape": [
-            "lev"
-          ],
-          "default": 0
-        },
-        "f": {
+        "x": {
           "type": "parameter",
           "units": "1",
           "shape": [
             "lev"
           ],
           "default": [
-            1,
-            2,
-            4,
-            8
+            1.5,
+            2.5,
+            3.5
           ]
         },
-        "g": {
+        "c": {
           "type": "parameter",
           "units": "1",
           "shape": [
-            "lev"
+            "col"
           ],
           "default": [
-            10,
-            20,
-            30,
-            40
+            10.0,
+            20.0
           ]
         },
-        "F": {
+        "y": {
           "type": "unknown",
           "units": "1",
           "shape": [
+            "lev",
             "lev"
           ]
         }
       },
       "equations": [
         {
-          "lhs": "F",
+          "lhs": "y",
           "rhs": {
             "op": "faq",
             "args": [],
             "output_idx": [
-              "k"
+              "i",
+              "j"
             ],
             "ranges": {
-              "k": {
+              "i": {
                 "from": "lev"
               },
               "j": {
@@ -76,57 +75,43 @@
               }
             },
             "expr": {
-              "op": "*",
+              "op": "+",
               "args": [
                 {
                   "op": "faq",
                   "args": [],
                   "output_idx": [
-                    "m"
+                    "k"
                   ],
                   "ranges": {
-                    "m": {
-                      "from": "lev"
-                    },
-                    "j": {
+                    "k": {
                       "from": "lev"
                     }
                   },
                   "expr": {
-                    "op": "index",
+                    "op": "*",
                     "args": [
-                      "f",
-                      "j"
-                    ]
-                  },
-                  "filter": {
-                    "op": "<=",
-                    "args": [
-                      "j",
-                      "m"
+                      2.0,
+                      {
+                        "op": "index",
+                        "args": [
+                          "x",
+                          "k"
+                        ]
+                      }
                     ]
                   }
                 },
                 {
                   "op": "index",
                   "args": [
-                    "f",
+                    "x",
                     "j"
                   ]
                 }
               ]
             }
           }
-        },
-        {
-          "lhs": {
-            "op": "D",
-            "args": [
-              "w"
-            ],
-            "wrt": "t"
-          },
-          "rhs": "F"
         }
       ],
       "tolerance": {
@@ -142,12 +127,12 @@
           },
           "assertions": [
             {
-              "variable": "F[1]",
+              "variable": "y[1,1]",
               "time": 0,
-              "expected": 15
+              "expected": 4.5
             }
           ],
-          "description": "Not an answer: the producer read at `k`, times the sum of `f`. The build refuses the document."
+          "description": "Not an answer: a value a binding that missed the fault could give. The build refuses the document."
         }
       ]
     }

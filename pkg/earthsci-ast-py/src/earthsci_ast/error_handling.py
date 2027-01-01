@@ -513,6 +513,12 @@ RAGGED_VALUES_NOT_GATHERED = "ragged_values_not_gathered"
 #: which ones: ``index(v, i, …)``.
 FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand"
 
+#: A ``faq`` with no output index has an array in its ``expr`` or ``filter`` (esm-spec
+#: §4.3.1), and no output index says which element of it a tuple reads. Reported by a
+#: build, which knows what is an array; a shaped variable read by bare name is
+#: :data:`FAQ_BARE_ARRAY_OPERAND`.
+FAQ_ARRAY_BODY = "faq_array_body"
+
 #: A ``faq``'s ``output_idx`` names one symbol more than once (esm-spec §4.3.1): a
 #: symbol names one loop, so two axes would share one index.
 REPEATED_OUTPUT_INDEX = "repeated_output_index"

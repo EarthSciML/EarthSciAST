@@ -107,6 +107,7 @@ pub(crate) enum Pass {
     CountFold,
     StaticSelect,
     SparseContraction,
+    CoveredRegions,
     ConstDedup,
     ScanReads,
     StateLayout,
@@ -125,7 +126,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 21] = [
+    pub(crate) const ALL: [Pass; 22] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -133,6 +134,7 @@ impl Pass {
         Pass::CountFold,
         Pass::StaticSelect,
         Pass::SparseContraction,
+        Pass::CoveredRegions,
         Pass::ConstDedup,
         Pass::ScanReads,
         Pass::StateLayout,
@@ -171,7 +173,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 21] = [
+pub const PASSES: [PassInfo; 22] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -239,6 +241,16 @@ pub const PASSES: [PassInfo; 21] = [
                   terms a factor known then does not make the reduction's identity (a zero \
                   factor of a sum, a zero exponent of a product, a filter or select to the \
                   identity), and keeps a sum's infinite and NaN results with a guard",
+    },
+    PassInfo {
+        name: "covered_regions",
+        level: PassLevel::Backend,
+        backends: BOTH,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "a `makearray` region holding a literal that a later region covers entirely \
+                  is not lowered, and an array left with one region over its whole box is \
+                  that region's value",
     },
     PassInfo {
         name: "const_dedup",

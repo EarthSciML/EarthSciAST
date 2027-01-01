@@ -450,8 +450,9 @@ end
 # A body reads its parameters as names, so what the build proves of a subscript
 # in them it proves from the arguments: the integers `(lo, hi)` a parameter takes
 # over every call the model makes, `nothing` where one call's argument is not
-# known, and the names its arguments mention. The model's calls are recorded before any is prepared, and read only if
-# a body holds a read this file decides.
+# known, and the names its arguments mention. The model's calls are recorded before
+# any is prepared and once more after the arrays in the bodies of `faq`s are read at the
+# cell (`_read_reference_arrays!`), and read only if a body holds a read this file decides.
 struct _Arguments
     ints::Dict{String, Union{Nothing, Tuple{Int, Int}}}
     mentions::Dict{String, Set{String}}
@@ -467,6 +468,7 @@ function _record_call_sites!(tt::_TplTable, model::Model)
         push!(sites, (eq.rhs, eq.lhs))
     end
     tt.root_memos[:call_sites] = sites
+    delete!(tt.root_memos, :argument_ints)
     return
 end
 

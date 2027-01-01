@@ -710,6 +710,11 @@ const (
 	// cross-binding vocabulary; this binding has no simulator, so nothing here
 	// raises it.
 	CodeValueInventionKeyOutOfRange = "value_invention_key_out_of_range"
+	// CodeFAQArrayBody: a `faq` with no output index has a computed or literal
+	// array in its `expr` or `filter`, refused at build (esm-spec §4.3.1).
+	// Registered for the cross-binding vocabulary; this binding has no
+	// simulator, so nothing here raises it.
+	CodeFAQArrayBody = "faq_array_body"
 	// CodeUnsupportedConstruct: a continuous or discrete event, or an implicit
 	// equation, reached an evaluator that cannot run it (esm-spec §9.6.6). Go does not simulate,
 	// so it never raises this; the constant keeps the §9.6.6 vocabulary uniform.

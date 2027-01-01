@@ -18,6 +18,7 @@ import numpy as np
 from .classification import _derivative_targets, index_set_extent
 from .errors import MissingDataError, MissingInitialValueError
 from .esm_types import Expr, ExprNode
+from .faq_body_arrays import read_body_arrays
 from .flatten import (
     FlattenedEquation,
     FlattenedSystem,
@@ -252,7 +253,7 @@ def prepare_system(
     :func:`~earthsci_ast.simulation_array._build_numpy_rhs`, which documents
     them, and ``runtime_array_parameters``, which says which shaped parameters are
     :attr:`~PreparedSystem.array_parameters`: all, none, or the ones it names."""
-    flat = normalize_indexed_definitions(flat)
+    flat = read_body_arrays(normalize_indexed_definitions(flat))
     shapes = infer_variable_shapes(flat)
     # Prefer the concrete grid shapes assigned by the pointwise lift (esm-spec
     # §10.5). A lifted species' own operator makearray reads offset cells

@@ -910,7 +910,6 @@ impl ArrayCompiled {
         )?;
         let mut compiled = Self::compile_normalized(
             normalized,
-            &flat.field_ics,
             &reads_beside_model(flat),
             supplied,
             runtime_array_parameters,
@@ -1010,24 +1009,21 @@ impl ArrayCompiled {
         Ok(compiled)
     }
 
-    /// Compile a [`NormalizedModel`]. `flat_ics` are the flattened system's
-    /// `ic` right-hand sides (`field_ics`), which flatten moved out of the
-    /// model's equations; `outside_reads` is every name the build reads of
-    /// the system from outside the model ([`reads_beside_model`]).
+    /// Compile a [`NormalizedModel`]. `outside_reads` is every name the build
+    /// reads of the system from outside the model ([`reads_beside_model`]).
     fn compile_normalized(
         normalized: NormalizedModel,
-        flat_ics: &[(String, Expr)],
         outside_reads: &HashSet<String>,
         supplied: BuildTimeData<'_>,
         runtime_array_parameters: crate::RuntimeArrayParameters,
     ) -> Result<Self, CompileError> {
         let NormalizedModel {
             model,
+            field_ics: mut flat_ics,
             index_sets,
             shapes,
             operators,
         } = normalized;
-        let mut flat_ics = flat_ics.to_vec();
         let ResolvedModel {
             model: mut model_owned,
             index_sets,

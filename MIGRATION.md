@@ -2089,6 +2089,26 @@ new `to ~ e` for an unknown with none (which makes it an observed).
   (`placeholder_axis_missing`), only in a model that carries the new field.
 - **Pinned by** `tests/conformance/placeholder_axes/`.
 
+### Arrays in the body or filter of a `faq` (esm-spec §4.3.1)
+
+- **What breaks.** A `faq` with no output index whose `expr` or `filter` has a
+  computed or literal array in an elementwise position, one of a single element
+  included, is refused at build with `faq_array_body`. The compilers used to give
+  different numbers for it (NaN, a sum over all pairs) or fail without a code.
+- **What to write instead.** Read the element that is meant:
+  `faq{j}(index(A, j) * index(x, j))`. For an array passed to a definition, read
+  it in the argument: inside a `faq` over `k`, `total(index(A, k))` and not
+  `total(A)`. Rust used to evaluate `total(A)` there per element.
+- **What changes value.** In a `faq` with output indices such an array is read at
+  the cell in every compiler. Python `native` folded it to its sum when the `faq`
+  also contracted an index over the same set; Julia refused that case when the
+  inner symbol had another name; the Python interpreter and `jax` could not run
+  the form at all. An array the output indices do not identify an element of is
+  refused with `array_shape_mismatch` instead of a compiler's own code.
+- **Pinned by** the `faq_body_array_*` fixtures of
+  `tests/conformance/array_expression_forms/` and the `*_reduction_*` and `body_*`
+  fixtures of `tests/conformance/build_refusals/`.
+
 ## Where the contract lives
 
 - `API_SPEC.md` §8 — the reconciliation ledger;

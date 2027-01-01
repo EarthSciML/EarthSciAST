@@ -40,6 +40,9 @@
 //!
 //! Mirrors the Julia reference `elementwise_lift.jl` and `elementwise_refs.jl`.
 
+mod faq_body_arrays;
+pub(crate) use faq_body_arrays::read_body_arrays;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1812,11 +1815,9 @@ fn faq_over(body: Expr, axes: &[String], loops: Vec<String>) -> Expr {
 
 /// Read each array that a reference in an equation of `model` computes by the
 /// array's own index sets, where the reference is in elementwise position of the
-/// right-hand side or of the body of a `faq` that is the right-hand side.
+/// right-hand side. ([`read_body_arrays`] reads those in the body of a `faq`.)
 ///
-/// In the body of a `faq`, which is evaluated once per index tuple, the
-/// reference is read at the cell of the `faq`'s output indices. On a right-hand
-/// side it is put in the frame of the equation's target, when an array it
+/// The reference is put in the frame of the equation's target, when an array it
 /// computes or reads per element does not have the target's index sets in the
 /// target's order, or when it binds an array it computes to a parameter its
 /// definition reads per element.
@@ -1832,8 +1833,8 @@ fn faq_over(body: Expr, axes: &[String], loops: Vec<String>) -> Expr {
 ///
 /// # Errors
 ///
-/// `array_shape_mismatch` when an array is over an index set the target, or the
-/// `faq`'s output, is not shaped over.
+/// `array_shape_mismatch` when an array is over an index set the target is not
+/// shaped over.
 pub(crate) fn place_misaligned_references(
     model: &mut Model,
     index_sets: &HashMap<String, crate::types::IndexSet>,
@@ -1890,16 +1891,8 @@ pub(crate) fn place_references_from(
         if !crate::operator_refs::has_reference(&eq.rhs) {
             continue;
         }
-        let body_of = match &eq.rhs {
-            Expr::Operator(node) => named_output(node).map(|axes| (node, axes)),
-            _ => None,
-        };
-        let axes = match &body_of {
-            Some((_, axes)) => axes,
-            None => match shapes.get(&target) {
-                Some(axes) => axes,
-                None => continue,
-            },
+        let Some(axes) = shapes.get(&target) else {
+            continue;
         };
         if axes.is_empty() || (1..axes.len()).any(|d| axes[..d].contains(&axes[d])) {
             continue;
@@ -1908,37 +1901,14 @@ pub(crate) fn place_references_from(
             ctx: &mut ctx,
             target: &target,
             axes,
-            loops: body_of
-                .as_ref()
-                .and_then(|(node, _)| node.output_idx.as_deref()),
             shapes: &shapes,
             index_sets,
         };
-        let placed = match &body_of {
-            Some((node, _)) => place.body_placed(node)?,
-            None => place.placed(&eq.rhs)?,
-        };
-        if let Some(rhs) = placed {
+        if let Some(rhs) = place.placed(&eq.rhs)? {
             eq.rhs = rhs;
         }
     }
     Ok(())
-}
-
-/// The index sets the output indices of the `faq` `node` range over, or `None`
-/// when one ranges over anything else, or a contracted index over one of them,
-/// which leaves two loops an array over that set could be read at.
-fn named_output(node: &ExpressionNode) -> Option<Vec<String>> {
-    if !crate::faq::is_faq_op(&node.op) || is_reduction(node) {
-        return None;
-    }
-    let axes = crate::structural::producer_index_sets(node)?;
-    let loops = node.output_idx.as_ref()?;
-    let ambiguous = node.ranges.iter().flatten().any(|(l, r)| {
-        !loops.contains(l)
-            && matches!(r, RangeSpec::IndexSetRef { from, .. } if axes.contains(from))
-    });
-    (!ambiguous).then_some(axes)
 }
 
 /// The equation [`place_misaligned_references`] is at.
@@ -1946,34 +1916,11 @@ struct Place<'c, 'r, 'a> {
     ctx: &'c mut EwContext<'r>,
     target: &'a str,
     axes: &'a [String],
-    /// The loops over `axes`, inside the body of a `faq` that has them.
-    loops: Option<&'a [String]>,
     shapes: &'a HashMap<String, Vec<String>>,
     index_sets: &'a HashMap<String, crate::types::IndexSet>,
 }
 
 impl Place<'_, '_, '_> {
-    /// The `faq` `node` with the references in its body and filter that compute
-    /// arrays read at the cell, or `None` when it has none.
-    fn body_placed(&mut self, node: &ExpressionNode) -> Result<Option<Expr>, String> {
-        let mut at_cell = |e: &Option<Box<Expr>>| match e {
-            Some(e) => self.placed(e),
-            None => Ok(None),
-        };
-        let (expr, filter) = (at_cell(&node.expr)?, at_cell(&node.filter)?);
-        if expr.is_none() && filter.is_none() {
-            return Ok(None);
-        }
-        let mut out = node.clone();
-        if let Some(e) = expr {
-            out.expr = Some(Box::new(e));
-        }
-        if let Some(f) = filter {
-            out.filter = Some(Box::new(f));
-        }
-        Ok(Some(Expr::operator(out)))
-    }
-
     /// `e` with its misaligned references placed, or `None` when it has none.
     fn placed(&mut self, e: &Expr) -> Result<Option<Expr>, String> {
         let Expr::Operator(node) = e else {
@@ -1982,11 +1929,6 @@ impl Place<'_, '_, '_> {
         if node.op == APPLY_OP {
             if !self.misaligned(e) {
                 return Ok(None);
-            }
-            if let Some(loops) = self.loops {
-                return Lift::new(self.ctx, self.axes, loops, self.shapes, self.target)
-                    .at_cell(e, &loops.iter().cloned().collect(), false)
-                    .map(Some);
             }
             let loops = fresh_loops(self.ctx, e, self.axes.len());
             let body = Lift::new(self.ctx, self.axes, &loops, self.shapes, self.target).at_cell(
@@ -2013,15 +1955,10 @@ impl Place<'_, '_, '_> {
     }
 
     /// Whether the reference `e` has an array to place: every one over named
-    /// index sets, each once, and, outside a `faq`'s body, one not over the
+    /// index sets, each once, and one not over the
     /// target's in order, one it computes and binds, or one without named axes
     /// beside it, which is read by position.
     fn misaligned(&mut self, e: &Expr) -> bool {
-        if self.loops.is_some() {
-            let mut spans = Spans::new();
-            self.ctx.computed_axes(e, &mut spans, false);
-            return !spans.is_empty() && spans.iter().all(|s| self.named(s));
-        }
         let (spans, unnamed) = self.ctx.arrays_combined(e, &BTreeSet::new(), self.shapes);
         if spans.is_empty() || !spans.iter().all(|s| self.named(s)) {
             return false;
@@ -2506,18 +2443,6 @@ mod tests {
         let at = |k: usize| body[k]["args"].as_array().unwrap()[1..].to_vec();
         assert_eq!(at(1), [json!("sp_at"), json!("lev_at")]);
         assert_eq!(at(2), [json!("lev_at")]);
-    }
-
-    #[test]
-    fn a_reference_in_the_body_of_a_reduction_is_read_at_its_cell() {
-        let ops = json!({"across": {"params": [], "body": faq_of(&["s", "k"], &["sp", "lev"])}});
-        let mut rhs = faq_of(&["i", "j"], &["lev", "sp"]);
-        rhs["expr"] = json!({"op": "+", "args": [call("across", json!({})), "i"]});
-        let mut want = rhs.clone();
-        want["expr"]["args"][0] =
-            json!({"op": "index", "args": [call("across", json!({})), "j", "i"]});
-        let (got, _) = placed_in_x(&rhs, ops);
-        assert_eq!(got.unwrap(), parse(&want.to_string()));
     }
 
     #[test]

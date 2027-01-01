@@ -1312,3 +1312,13 @@ with a pending question among its own clauses.
 - Readings: (a) the expansion decides, so the call sums `k * k`; (b) the argument is read where the call stands, and the loop is renamed; (c) the call is refused.
 - Recommendation: (c), as for Q-181.
 - Ruling: Reading (c). A call is refused with `operator_argument_captured` when its argument reads a variable, species or parameter that the component owning the call declares, and the expansion puts that read inside a loop of a called body that binds the name. The index of a loop around the call may be passed (`tests/conformance/static_array_semantics/fixtures/captured_argument.esm`), and so may a name that the call itself gives the loop. Clause `spec.9.6.3.argument-not-captured`; fixtures in `tests/conformance/expression_templates/captured_argument/`.
+
+## Q-185 esm-spec.md §4.3.1, §4.3.4: what does an array in the body or filter of a `faq` mean?
+- Clauses: `spec.4.3.1.array-in-reduction-refused`, `spec.4.3.1.array-read-at-cell`
+- Phase: 3
+- Found by: checking what a definition applied to a computed array gives in the body of a `faq` (Q-184)
+- Problem: §4.3.1 called `expr` "the scalar body evaluated at each index point" and refused a shaped variable read there by bare name. It said nothing about a computed or literal array: a nested `faq` with output indices, a `makearray`, a shape op or a `const` array.
+- What the bindings did when the question was asked: with no output index, Rust gave NaN for a literal and Python `native` folded the array into the sum. With output indices, Julia and Rust read the element at the cell, the Python interpreter and JAX failed, and Python `native` gave the whole sum in each cell. Where a contracted index ranged over the array's index set, Julia refused, Rust read the array at the output index and Python `native` gave another number.
+- Readings: (a) an array stands for its element at the cell the output indices name, and is refused where there are none; (b) any array there is refused, and the author writes `index`; (c) a contracted index over the same set makes the read ambiguous.
+- Recommendation: (a). A nested `faq` that rebinds the outer index name is an ordinary spelling. Reading (c) has no support in the text: the axes of the result are the output indices (§4.3.4), and index symbols are local to their `faq` (§4.3).
+- Ruling: Ruled 2026-12-27: reading (a). `faq_array_body` with no output index; with output indices the array is aligned as in §4.3.4, or refused with `array_shape_mismatch`. Clauses `spec.4.3.1.array-in-reduction-refused` and `spec.4.3.1.array-read-at-cell`; fixtures `faq_body_array_*` in `tests/conformance/array_expression_forms/` and the refusals in `tests/conformance/build_refusals/`.

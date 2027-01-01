@@ -183,6 +183,9 @@ const ERROR_CODES = (
     # A `faq` `expr`/`filter` reads a variable declared with a non-empty `shape`
     # by BARE name in an elementwise position (esm-spec §4.3.1, issue #441).
     FAQ_BARE_ARRAY_OPERAND = "faq_bare_array_operand",
+    # A `faq` with no output index has a computed or literal array in its `expr` or
+    # `filter`, and nothing says which element of it a tuple reads (esm-spec §4.3.1).
+    FAQ_ARRAY_BODY = "faq_array_body",
     # A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1).
     REPEATED_OUTPUT_INDEX = "repeated_output_index",
     # An output name -- an `observed` request handed to `derive_output_plan` --
