@@ -35,7 +35,8 @@ from .json_walk import APPLY_OP, ExpressionTemplateError, _is_array, _is_object
 from .lower_expression_templates import (
     _bound_children,
     _BodyView,
-    _definition_defines,
+    _Lowering,
+    _rewrite_to_fixpoint,
     _tpl_free_leaves,
 )
 from .template_instances import _is_apply, _structural_params
@@ -66,21 +67,24 @@ class CalledBodies:
     ``owner``, resolve. What a definition's body reads is computed once."""
 
     def __init__(
-        self, definitions: dict[str, Any], owner: str, *, fields_only: bool = False
+        self,
+        definitions: dict[str, Any],
+        owner: str,
+        lowering: _Lowering | None = None,
+        *,
+        fields_only: bool = False,
     ) -> None:
         self._fields_only = fields_only
         self._definitions = definitions
         self._owner = owner
         self._bodies: dict[str, _Reads] = {}
         self._arguments = CapturedArguments(definitions)
-        # The operators a rewrite may still replace, one by a bare name: a node of one is
-        # not judged in a body as it is written.
-        self._operators = {_definition_defines(n, d) for n, d in definitions.items()}
+        self._lowering = lowering
 
     def check_definitions(self) -> None:
         """Refuse an expression node in the body of any definition, called or
         not, that is bound to a parameter which fills a scalar field."""
-        fields = CalledBodies(self._definitions, self._owner, fields_only=True)
+        fields = CalledBodies(self._definitions, self._owner, self._lowering, fields_only=True)
         for name in self._definitions:
             fields._body(name)
 
@@ -144,7 +148,10 @@ class CalledBodies:
             for param, given in bindings.items():
                 if param not in inner.fields:
                     continue
-                if _is_object(given) and given.get("op") not in self._operators:
+                # An operator in an uninstantiated body may rewrite to a literal.
+                if _is_object(given) and not _is_apply(given) and self._lowering is not None:
+                    given, _ = _rewrite_to_fixpoint(given, self._lowering, scope, view)
+                if _is_object(given):
                     what = (
                         f"a call of '{given.get('name')}'"
                         if _is_apply(given)

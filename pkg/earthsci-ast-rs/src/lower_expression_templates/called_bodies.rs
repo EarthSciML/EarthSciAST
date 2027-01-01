@@ -51,9 +51,7 @@ pub(super) struct CalledBodies<'a> {
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
     arguments: CapturedArguments<'a>,
-    /// The operators a rewrite may still replace, one by a bare name: a node of
-    /// one is not judged in a body as it is written.
-    operators: HashSet<String>,
+    pub(super) lowering: Option<&'a Lowering>,
 }
 
 impl<'a> CalledBodies<'a> {
@@ -64,9 +62,7 @@ impl<'a> CalledBodies<'a> {
             bodies: HashMap::new(),
             fields_only: false,
             arguments: CapturedArguments::new(named),
-            operators: (named.iter())
-                .map(|(name, decl)| definition_defines(name, &to_value(decl)))
-                .collect(),
+            lowering: None,
         }
     }
 
@@ -75,6 +71,7 @@ impl<'a> CalledBodies<'a> {
     pub(super) fn check_definitions(&mut self) -> Result<(), ExpressionTemplateError> {
         let mut fields = Self::new(self.named, self.owner);
         fields.fields_only = true;
+        fields.lowering = self.lowering;
         for name in self.named.keys() {
             if let Some(refused) = fields.body(name).and_then(|reads| reads.refused.clone()) {
                 return Err(refused);
@@ -218,13 +215,27 @@ impl<'a> CalledBodies<'a> {
                 out.refused.clone_from(&inner.refused);
             }
             for (param, given) in bindings.iter().filter(|(p, _)| inner.fields.contains(p)) {
+                let rewritten;
+                let given = match (&**given, self.lowering) {
+                    (SNode::Obj(node), Some(l)) if obj_op(node) != Some(APPLY_OP) => {
+                        match rewrite_to_fixpoint(given, l, scope, bv) {
+                            Ok((value, _)) => {
+                                rewritten = value;
+                                &rewritten
+                            }
+                            Err(error) => {
+                                out.refused.get_or_insert(error);
+                                continue;
+                            }
+                        }
+                    }
+                    _ => given,
+                };
                 match &**given {
                     SNode::Str(s) if is_param(s) => {
                         out.fields.insert(s.clone());
                     }
-                    SNode::Obj(node)
-                        if !obj_op(node).is_some_and(|op| self.operators.contains(op)) =>
-                    {
+                    SNode::Obj(node) => {
                         out.refused.get_or_insert_with(|| {
                             let op = obj_op(node).unwrap_or_default();
                             let what = if op == APPLY_OP {

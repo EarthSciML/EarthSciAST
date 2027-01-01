@@ -1933,7 +1933,7 @@ function _lower_expression_templates_kept(raw_data)
                 end
             end
         end
-        bodies = _CalledBodies(L.named, L.scope)
+        bodies = _CalledBodies(L.named, L.scope, L)
         _check_definition_bodies(bodies)
         for (holder, k, path) in _component_sites(comp)
             _check_called_bodies(

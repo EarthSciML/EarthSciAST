@@ -2266,6 +2266,7 @@ fn lower_components(
             }
         }
         let mut bodies = CalledBodies::new(&l.named, &l.scope);
+        bodies.lowering = Some(l);
         bodies.check_definitions()?;
         for s in sites.iter().filter(|s| s.comp == li) {
             match &s.field {

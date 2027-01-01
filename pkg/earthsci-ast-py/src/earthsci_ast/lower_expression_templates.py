@@ -2324,7 +2324,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
         for r in sorted(instances, key=lambda r: r.name):
             _check_call_arity(r.body, r.at, f"{L.scope}.operators.{r.name}")
-        bodies = CalledBodies(L.named, L.scope)
+        bodies = CalledBodies(L.named, L.scope, L)
         bodies.check_definitions()
         for owner, k, _at, fscope in scoped_fields(comp, L):
             bodies.check(owner[k], _declared_names(owner), fscope)

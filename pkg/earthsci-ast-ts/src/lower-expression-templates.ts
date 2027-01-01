@@ -2561,7 +2561,9 @@ export function lowerExpressionTemplates<T extends object>(
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
     }
-    const bodies = new CalledBodies(L.named, L.scope)
+    const bodies = new CalledBodies(L.named, L.scope, (node, scope, view) =>
+      rewriteToFixpoint(node, L, scope, view).node,
+    )
     bodies.checkDefinitions()
     mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
       bodies.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)

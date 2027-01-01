@@ -2016,6 +2016,7 @@ func lowerExpressionTemplatesOrdered(view map[string]any, orders map[string][]st
 			return err
 		}
 		bodies := newCalledBodies(cl.L.named, cl.L.scope)
+		bodies.lowering = cl.L
 		if err := bodies.checkDefinitions(); err != nil {
 			return err
 		}

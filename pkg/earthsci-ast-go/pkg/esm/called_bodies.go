@@ -66,21 +66,13 @@ type calledBodies struct {
 	fieldsOnly  bool
 	bodies      map[string]*calledReads
 	arguments   *capturedArguments
-	// operators a rewrite may still replace, one by a bare name: a node of one is
-	// not judged in a body as it is written.
-	operators map[string]bool
+	lowering    *lowering
 }
 
 func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
-	operators := map[string]bool{}
-	for name, decl := range definitions {
-		if decl, ok := decl.(map[string]any); ok {
-			operators[definitionDefines(name, decl)] = true
-		}
-	}
 	return &calledBodies{
 		definitions: definitions, owner: owner, bodies: map[string]*calledReads{},
-		arguments: newCapturedArguments(definitions), operators: operators,
+		arguments: newCapturedArguments(definitions),
 	}
 }
 
@@ -89,6 +81,7 @@ func newCalledBodies(definitions map[string]any, owner string) *calledBodies {
 func (c *calledBodies) checkDefinitions() error {
 	fields := newCalledBodies(c.definitions, c.owner)
 	fields.fieldsOnly = true
+	fields.lowering = c.lowering
 	for _, name := range sortedKeys(c.definitions) {
 		if decl, ok := c.definitions[name].(map[string]any); ok {
 			if err := fields.body(name, decl).refused; err != nil {
@@ -207,8 +200,18 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 					out.fields[given] = struct{}{}
 				}
 			case map[string]any:
-				if op, _ := given["op"].(string); c.operators[op] {
-					continue
+				if c.lowering != nil && !isApplyMap(given) {
+					value, _, err := rewriteToFixpoint(given, c.lowering, scope, bv)
+					if err != nil {
+						out.refuse(err)
+						continue
+					}
+					if _, node := value.(map[string]any); !node {
+						if passed, ok := value.(string); ok && bv.isParam(passed) {
+							out.fields[passed] = struct{}{}
+						}
+						continue
+					}
 				}
 				what := fmt.Sprintf("an expression ('%v')", given["op"])
 				if isApplyMap(given) {

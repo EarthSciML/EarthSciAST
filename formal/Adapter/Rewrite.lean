@@ -213,16 +213,18 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
-/-- What a node is, for a message. A rewrite may replace a node of a defined
-operator by a bare name, so in a body as it is written such a node is `none`. -/
-private def Scope.nodeText? (scope : Scope) (node : Json) : Option String :=
+/-- In an authored body, only a rewrite to a leaf removes the node. -/
+private def Scope.nodeText? (scope : Scope) (arguments : Arguments) (shadowed : List String)
+    (node : Json) : Option String := Id.run do
   let text key := ((field node key).bind Imports.string?).getD ""
-  let op := text "op"
-  let isDefined := scope.rules.any fun rule =>
-    rule.name == op || rule.defines == some op || (rule.pattern.bind (field · "op")) == some (.str op)
-  if isReference node then some s!"a call of '{text "name"}'"
-  else if scope.asWritten && isDefined then none
-  else some s!"an expression ('{op}')"
+  if isReference node then return some s!"a call of '{text "name"}'"
+  if scope.asWritten then
+    if let .ok lowered := rewriteTrackedAt ⟨arguments.params, shadowed⟩ scope.rules
+        (eligibleWithTime scope.independent scope.shapes arguments.instanceArgs) node then
+      match lowered.tree with
+      | .obj _ | .arr _ => pure ()
+      | _ => return none
+  return some s!"an expression ('{text "op"}')"
 
 /-- Refuse a use of `rule` that binds a call or another expression node to a
 parameter which `body` spells in a scalar field (§9.6.3 constraint 5). A parameter
@@ -598,7 +600,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
           (path ++ ["bindings", param]) value)
       let nodes := bindings.filterMap fun (param, value) => match value with
         | .str passed => (arguments.nodes.lookup passed).map (param, ·)
-        | .obj _ => (scope.nodeText? value).map (param, ·)
+        | .obj _ => (scope.nodeText? arguments shadowed value).map (param, ·)
         | _ => none
       let passed : Arguments := {
         instanceArgs, nodes, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }

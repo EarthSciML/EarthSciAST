@@ -28,7 +28,7 @@ import { freeLeaves } from './flatten-template-registry.js'
 import { compareUtf8 } from './json-rewrite.js'
 import { EsmMachineryError, structuralParams } from './lower-expression-templates.js'
 import { isObject } from './object-utils.js'
-import { NO_LOOPS, definitionDefines, visitInLoops } from './operator-definitions.js'
+import { NO_LOOPS, type BodyView, visitInLoops } from './operator-definitions.js'
 
 /** What the calls in a tree read. */
 interface CalledReads {
@@ -51,21 +51,13 @@ export class CalledBodies {
   /** What each definition's body reads, computed once. */
   private readonly bodies = new Map<string, CalledReads>()
   private readonly arguments: CapturedArguments
-  /**
-   * The operators a rewrite may still replace, one by a bare name: a node of one is
-   * not judged in a body as it is written.
-   */
-  private readonly operators: ReadonlySet<unknown>
-
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
+    private readonly rewrite?: (node: unknown, scope: string, view: BodyView) => unknown,
     private readonly fieldsOnly = false,
   ) {
     this.arguments = new CapturedArguments(definitions)
-    this.operators = new Set(
-      Object.entries(definitions).map(([name, decl]) => definitionDefines(name, decl)),
-    )
   }
 
   /**
@@ -73,7 +65,7 @@ export class CalledBodies {
    * a parameter which fills a scalar field.
    */
   checkDefinitions(): void {
-    const fields = new CalledBodies(this.definitions, this.owner, true)
+    const fields = new CalledBodies(this.definitions, this.owner, this.rewrite, true)
     for (const [name, decl] of Object.entries(this.definitions)) {
       if (isObject(decl)) fields.body(name, decl)
     }
@@ -145,9 +137,13 @@ export class CalledBodies {
       out.calls.push({ call: n, bound })
       const inner = this.body(n.name, decl)
       const bindings = isObject(n.bindings) ? n.bindings : {}
-      for (const [param, given] of Object.entries(bindings)) {
+      for (const [param, value] of Object.entries(bindings)) {
         if (!inner.fields.has(param)) continue
-        if (isObject(given) && !this.operators.has(given.op)) {
+        const given =
+          isObject(value) && value.op !== 'apply_operator' && this.rewrite
+            ? this.rewrite(value, scope, view)
+            : value
+        if (isObject(given)) {
           const what =
             given.op === 'apply_operator'
               ? `a call of '${String(given.name)}'`

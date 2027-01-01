@@ -54,20 +54,18 @@ struct _CalledBodies
     fields_only::Bool
     bodies::Dict{String, _CalledReads}
     arguments::_CapturedArguments
-    # The operators a rewrite may still replace, one by a bare name: a node of one is
-    # not judged in a body as it is written.
-    operators::Set{String}
+    lowering::Union{Nothing, _Lowering}
 end
-_CalledBodies(named::AbstractDict, owner; fields_only = false) =
+_CalledBodies(named::AbstractDict, owner, lowering = nothing; fields_only = false) =
     _CalledBodies(
     named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named),
-    Set{String}(_definition_defines(name, named[name]) for name in _key_names(named))
+    lowering
 )
 
 # Refuse a call in the body of any definition, called or not, that is bound to a
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
-    fields = _CalledBodies(c.named, c.owner; fields_only = true)
+    fields = _CalledBodies(c.named, c.owner, c.lowering; fields_only = true)
     return foreach(name -> _body_reads(fields, name), _key_names(c.named))
 end
 
@@ -156,7 +154,10 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         _is_object(bindings) || (bindings = Dict{String, Any}())
         for (param, given) in pairs(bindings)
             string(param) in inner.fields || continue
-            _is_object(given) && !(_raw_get(given, "op") in c.operators) &&
+            if _is_object(given) && _raw_get(given, "op") != "apply_operator" && c.lowering !== nothing
+                given, _ = _rewrite_to_fixpoint(given, c.lowering, scope; bv = bv)
+            end
+            _is_object(given) &&
                 _refuse_field_node(scope, given, param, callee)
             given isa AbstractString && is_param(given) && push!(out.fields, String(given))
         end
