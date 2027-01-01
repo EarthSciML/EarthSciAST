@@ -72,9 +72,6 @@ mod data_gather_tests;
 mod decided;
 #[cfg(test)]
 mod decided_tests;
-mod unread;
-#[cfg(test)]
-mod unread_tests;
 mod dedup;
 mod exec;
 #[cfg(test)]
@@ -143,6 +140,9 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod tuple_tests;
+mod unread;
+#[cfg(test)]
+mod unread_tests;
 #[cfg(all(test, feature = "xla"))]
 mod xla_atan_tests;
 #[cfg(all(test, feature = "xla"))]

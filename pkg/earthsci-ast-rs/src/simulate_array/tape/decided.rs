@@ -625,9 +625,11 @@ pub(super) fn takes_lists(fs: &FusedSpec) -> bool {
     super::exec::runs_short(fs) || fs.inputs.iter().all(|i| i.index.is_none())
 }
 
-/// Whether the group is to run `rows` in place of its box: where they start no
-/// more loops than the box does, if they are less work at all; where they run
-/// rows apart that ran together, if they are at most [`SHARE`] of the work.
+/// Whether the group is to run `rows` in place of its box. Where they start no
+/// more loops than the box does and the same executor runs both, if they are
+/// less work at all. Where they run rows apart that ran together, or take a box
+/// of long runs from the chunked loops, which cost less per element there
+/// ([`super::exec::runs_short`]), if they are at most [`SHARE`] of the work.
 pub(super) fn worth(fs: &FusedSpec, rows: &RowLists) -> bool {
     let pieces = |len: u32| (len as usize).div_ceil(super::exec::SHORT);
     let (mut of_rows, mut starts) = (0, 0);
@@ -640,7 +642,7 @@ pub(super) fn worth(fs: &FusedSpec, rows: &RowLists) -> bool {
         of_box += work(fs.micro.len(), r.len);
         box_starts += pieces(r.len);
     });
-    if starts <= box_starts {
+    if starts <= box_starts && super::exec::runs_short(fs) {
         of_rows < of_box
     } else {
         of_rows * SHARE.1 <= of_box * SHARE.0
@@ -651,9 +653,9 @@ pub(super) fn worth(fs: &FusedSpec, rows: &RowLists) -> bool {
 /// its own.
 const MAX_STRETCHES: usize = 1024;
 
-/// A group whose lists run rows apart that ran together takes them where their
-/// [`work`] is at most three fifths of the box's. The choice is between two
-/// forms with the same bits, so the number decides speed alone.
+/// A group whose lists do not simply save (see [`worth`]) takes them where
+/// their [`work`] is at most three fifths of the box's. The choice is between
+/// two forms with the same bits, so the number decides speed alone.
 ///
 /// Counted on the groups of an atmospheric chemistry column (Intel Xeon Gold
 /// 6248, AVX2 loops), any share from 0.55 to 0.95 saves about as much; a
