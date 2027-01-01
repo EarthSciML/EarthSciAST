@@ -277,7 +277,7 @@ pub(super) fn run_range(
             }
         }
         if streams
-            && let Some(span) = stream.span(prog, &lay, *layout, pc)
+            && let Some(span) = stream.span(prog, &lay, scalar, *layout, pc)
             && span.end <= limit
         {
             // SAFETY: decoded against this call's layout and mirror, every
@@ -723,6 +723,14 @@ pub(super) struct ScalarCode {
 }
 
 impl ScalarCode {
+    /// One past the last instruction of the block starting at `pc`.
+    pub(super) fn block_end(&self, pc: usize) -> Option<usize> {
+        match self.at[pc] {
+            Entry::Block(b) => Some(self.blocks[b as usize].end),
+            _ => None,
+        }
+    }
+
     /// Decode `prog` against the slot layout `slot_off` (generation
     /// `layout`) unless it already is, under the active precision.
     fn ensure(&mut self, prog: &TapeProgram, slot_off: &[usize], layout: u64) {

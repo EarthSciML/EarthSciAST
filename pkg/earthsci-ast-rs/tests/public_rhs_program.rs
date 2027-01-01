@@ -631,6 +631,108 @@ fn a_warm_call_allocates_nothing() {
     }
 }
 
+/// `D(u[i]) = if t > 0.5 then u[i] (w[i] + u[i]) else w[i] - k u[i]`; with
+/// `called`, the right-hand side is the body of an operator.
+fn branched(n: i64, called: bool) -> serde_json::Value {
+    let mut doc = weighted(n);
+    let body = |t: &str, u: serde_json::Value, w: serde_json::Value| {
+        json!({"op": "ifelse", "args": [
+            {"op": ">", "args": [t, 0.5]},
+            {"op": "*", "args": [u, {"op": "+", "args": [w, u]}]},
+            {"op": "-", "args": [w, {"op": "*", "args": ["k", u]}]}
+        ]})
+    };
+    let (u, w) = (idx1("u", json!("i")), idx1("w", json!("i")));
+    let rhs = if called {
+        let mut def = body("at", json!("x"), json!("y"));
+        def["args"][2]["args"][1]["args"][0] = json!(1.0);
+        doc["esm"] = json!("2.4.0");
+        doc["models"]["M"]["operators"] =
+            json!({"branched": {"params": ["at", "x", "y"], "body": def}});
+        json!({"op": "apply_operator", "args": [], "name": "branched",
+               "bindings": {"at": "t", "x": u, "y": w}})
+    } else {
+        body("t", u, w)
+    };
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"] = rhs;
+    doc
+}
+
+/// The first call decodes the whole program, the branches it does not take
+/// too: a later call that takes another branch allocates nothing either.
+#[test]
+fn a_branch_first_taken_later_allocates_nothing() {
+    for called in [false, true] {
+        let prog = program(&branched(12, called), Compiler::Native);
+        let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+        let fs = prog.default_forcing();
+        let u: Vec<f64> = (0..12).map(|i| 1.0 + 0.5 * f64::from(i)).collect();
+        // The value of row `i`, as the document writes it.
+        let want = |i: usize, t: f64| {
+            let (w, u) = (0.5 + 0.125 * (i + 1) as f64, u[i]);
+            if t > 0.5 { u * (w + u) } else { w - u }
+        };
+        let mut check = |kind: &str,
+                         rows: &[(usize, usize)],
+                         len: usize,
+                         eval: &mut dyn FnMut(f64, &mut [f64])| {
+            let mut du = vec![f64::NAN; len];
+            for (k, t) in [0.0, 1.0, 0.0].into_iter().enumerate() {
+                let before = allocs();
+                eval(t, &mut du);
+                if k > 0 {
+                    assert_eq!(allocs() - before, 0, "{kind}, called {called}, call {k}");
+                }
+                for &(at, i) in rows {
+                    assert_eq!(du[at], want(i, t), "{kind}, called {called}, call {k}");
+                }
+            }
+        };
+
+        let mut ws = prog.new_workspace();
+        let rows: Vec<_> = (0..12).map(|i| (i, i)).collect();
+        check("whole domain", &rows, 12, &mut |t, du| {
+            prog.eval_into(&u, &[], &p, t, &fs, du, &mut ws)
+                .expect("eval");
+        });
+
+        let dec = Decomposition {
+            axes: vec![AxisCut {
+                index_set: "x".to_string(),
+                period: None,
+            }],
+            faces: Vec::new(),
+        };
+        let owned = vec![("x".to_string(), 3..=8)];
+        let bx = TileBox {
+            storage: owned.clone(),
+            owned,
+        };
+        let op = prog.select(&RhsSelection::default()).expect("select");
+        let tile = op.tile(&dec, &bx).expect("tile");
+        let mut ws = tile.new_workspace();
+        let rows: Vec<_> = (0..6).map(|i| (i, i + 2)).collect();
+        check("tile", &rows, 6, &mut |t, du| {
+            tile.eval_into(&u[2..8], &[], &p, t, &fs, du, &mut ws)
+                .expect("eval");
+        });
+
+        let sets = vec!["x".to_string()];
+        let lanes = prog
+            .lanes(earthsci_ast::LaneKind::Cells { sets }, 4)
+            .expect("lanes");
+        let cells = [2, 5, 1, 12];
+        let at: Vec<f64> = cells.iter().map(|&c: &i32| u[c as usize - 1]).collect();
+        let mut ws = lanes.new_workspace();
+        let rows: Vec<_> = (0..4).map(|l| (l, cells[l] as usize - 1)).collect();
+        check("lanes", &rows, lanes.layout().u_len, &mut |t, du| {
+            lanes
+                .eval_into(&at, &[], &p, t, &fs, &cells, 4, du, &mut ws)
+                .expect("eval");
+        });
+    }
+}
+
 /// A threaded workspace (API_SPEC §5.8, "No internal threads", the
 /// exception) is as allocation-free on the calling thread once warm.
 #[test]
