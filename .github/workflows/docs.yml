@@ -112,7 +112,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            pkg/earthsci-narrative
             pkg/earthsci-ast-rs
             pkg/earthsci-ast-rs/wasm
           save-if: ${{ github.ref == 'refs/heads/main' }}

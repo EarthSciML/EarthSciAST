@@ -845,7 +845,7 @@ jobs:
         uses: ./.github/actions/rust-compiler-cache
         with:
           scope: tests
-          dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
+          dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock') }}
           profile: test-builds-wasm-opt0
 
       # The checks, WASM and native builds together exceed 512 MiB. Writing
@@ -885,7 +885,7 @@ jobs:
           path: &cargo-downloads |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-tests-
 
@@ -983,7 +983,7 @@ jobs:
         # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           # Use cheaper code generation for the native correctness suites.
-          cargo test --verbose --timings --workspace \
+          cargo test --verbose --timings --workspace --exclude earthsci-narrative \
             --config 'profile.test.package.earthsci-ast.opt-level=0' \
             --features "${FEATURES_ALL:-$FEATURES}"
 
@@ -1022,17 +1022,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # The narrative crate (pkg/earthsci-narrative) prints its equations with
-      # this library's document printers and runs its documents' tests with
-      # its inline-test runner, so a change here can break it. It is a
-      # workspace of its own, so it builds the library again under its own
-      # feature set; the shared target directory reuses the dependencies, and
-      # one leg is enough.
+      # Test narrative separately with its default features, without the
+      # additional solver and I/O features of the workspace suite above.
       - name: Run narrative crate tests
         if: ${{ !cancelled() && matrix.docs }}
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target
-        run: cargo test --manifest-path ../earthsci-narrative/Cargo.toml
+        run: cargo test --locked -p earthsci-narrative
 
       # The scaling gates time and count the code the stable compiler emits, as
       # the scheduled sweep does, so this leg makes stable the default toolchain
