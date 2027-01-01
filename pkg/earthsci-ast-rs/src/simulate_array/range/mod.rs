@@ -48,6 +48,7 @@ use model::ProgramModel;
 pub use reads::{AxisRead, CellElements, ElementRead, ElementReads, ReadAt, ReadKind, ReadRun};
 pub use tile::TileProgram;
 
+use super::layout::flat_layout_order;
 use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
@@ -890,15 +891,6 @@ enum ForcingSource<'a> {
     Parent(&'a ProgramInner),
 }
 
-/// `names` in flat-layout order (API_SPEC §5.8): 0-d states by sorted name,
-/// then arrays by sorted name.
-fn flat_layout_order(names: &mut [String], model: &ProgramModel) {
-    names.sort_by(|a, b| {
-        let rank = |n: &String| !model.var_shapes[n].shape.is_empty();
-        (rank(a), a).cmp(&(rank(b), b))
-    });
-}
-
 /// The forcing slots of `model`: every name its forcing buffer serves that
 /// has a shape, in byte order of the name, each with its default buffer (the
 /// Problem's data, else the declared default, else `NaN`: a slot nothing
@@ -1136,8 +1128,9 @@ impl RhsProgram {
             .filter(|s| !writes.contains(s))
             .cloned()
             .collect();
-        flat_layout_order(&mut writes, &model);
-        flat_layout_order(&mut aux, &model);
+        let is_scalar = |n: &str| model.var_shapes[n].shape.is_empty();
+        flat_layout_order(&mut writes, is_scalar);
+        flat_layout_order(&mut aux, is_scalar);
         let set_names = state_set_names(&flat, &model, &shape_table);
         let mut entries = Vec::new();
         for (input, names) in [(TileInput::U, &writes), (TileInput::Aux, &aux)] {
