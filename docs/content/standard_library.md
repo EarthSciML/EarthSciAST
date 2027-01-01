@@ -450,7 +450,7 @@ rounding of the other cell's edges and vertices, with an exact (planar) or 40-di
 CONFORMANCE_SPEC §5.8.2 tolerance against that reference, the planar same-grid
 pairs exactly, and the padded copy of every pair to the same bits. The derivative is
 held to difference quotients of the exact area in both directions
-(`pkg/earthsci-ast-py/tests/test_overlap_area_derivative.py`). Taking
+(`pkg/EarthSciAST.jl/test/overlap_area_derivative_test.jl`). Taking
 contributions about a vertex of the cell rather than the coordinate origin
 avoids the cancellation of a shoelace sum far from the origin.
 

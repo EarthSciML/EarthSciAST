@@ -283,7 +283,7 @@ def geo_cross_t(io, across, g0, g1):
     return ifelse(
         op("or", op("==", io, 0), op("==", across, 0)),
         0,
-        div(g0, ifelse(op("==", g0, g1), 1, sub(g0, g1))),
+        _cross_ratio(g0, g1),
     )
 
 
@@ -434,14 +434,8 @@ PAIR_TEXT = (
 )
 
 
-def _pair(p, q, a, b, a_in, b_in, side, piece_a, piece_b):
-    """`a_in` tests a vertex of ring A against a -> b, `b_in` one of ring B against p -> q; `piece_a(t)`
-    is the boundary term of p -> q up to parameter t, `piece_b(t)` that of a -> b."""
-    io_a = sub(a_in(p), a_in(q))
-    io_b = sub(b_in(a), b_in(b))
-    t_a = geo_cross_t(io_a, io_b, side(*p, *a, *b), side(*q, *a, *b))
-    t_b = geo_cross_t(io_b, io_a, side(*a, *p, *q), side(*b, *p, *q))
-    return add(mul(io_a, piece_a(t_a)), mul(io_b, piece_b(t_b)))
+def _cross_ratio(g0, g1):
+    return div(g0, ifelse(op("==", g0, g1), 1, sub(g0, g1)))
 
 
 def _points(c, dim):
@@ -461,33 +455,33 @@ def fan2(p, q, o):
 def geo_pair2(*args):
     *c, sa, sb, h = args
     p, q, a, b, o = _points(c, 2)
-    return _pair(
-        p,
-        q,
-        a,
-        b,
-        lambda v: geo_in2(*v, *a, *b, sb, neg(h)),
-        lambda v: geo_in2(*v, *p, *q, sa, h),
-        geo_side2,
-        lambda t: mul(sa, t, fan2(p, q, o)),
-        lambda t: mul(sb, t, fan2(a, b, o)),
-    )
+    io_a = sub(geo_in2(*p, *a, *b, sb, neg(h)), geo_in2(*q, *a, *b, sb, neg(h)))
+    io_b = sub(geo_in2(*a, *p, *q, sa, h), geo_in2(*b, *p, *q, sa, h))
+    t_a = geo_cross_t(io_a, io_b, geo_side2(*p, *a, *b), geo_side2(*q, *a, *b))
+    t_b = geo_cross_t(io_b, io_a, geo_side2(*a, *p, *q), geo_side2(*b, *p, *q))
+    return add(mul(io_a, mul(sa, t_a, fan2(p, q, o))), mul(io_b, mul(sb, t_b, fan2(a, b, o))))
 
 
 @helper("geo_pair3", _pair_params(3), f"{PAIR_TEXT}. Half the solid angle.")
 def geo_pair3(*args):
     *c, sa, sb = args
     p, q, a, b, o = _points(c, 3)
-    return _pair(
-        p,
-        q,
-        a,
-        b,
-        lambda v: geo_edge_in3_a(*v, *a, *b, sb),
-        lambda v: geo_edge_in3_b(*v, *p, *q, sa),
-        geo_side3,
-        lambda t: mul(sa, geo_edge3(t, *p, *q, *o)),
-        lambda t: mul(sb, geo_edge3(t, *a, *b, *o)),
+    io_a = sub(geo_edge_in3_a(*p, *a, *b, sb), geo_edge_in3_a(*q, *a, *b, sb))
+    io_b = sub(geo_edge_in3_b(*a, *p, *q, sa), geo_edge_in3_b(*b, *p, *q, sa))
+    # Undo the ring orientations. At the same intersection the two directed
+    # side changes have opposite signs (swap the normals in their triple
+    # product with the intersection). At antipodes they have the same sign.
+    # A zero change also fails this test, before either triangle is evaluated.
+    crossing = op("==", mul(io_a, io_b, sa, sb), -1)
+    t_a = _cross_ratio(geo_side3(*p, *a, *b), geo_side3(*q, *a, *b))
+    t_b = _cross_ratio(geo_side3(*a, *p, *q), geo_side3(*b, *p, *q))
+    return ifelse(
+        crossing,
+        add(
+            mul(io_a, mul(sa, geo_edge3(t_a, *p, *q, *o))),
+            mul(io_b, mul(sb, geo_edge3(t_b, *a, *b, *o))),
+        ),
+        0,
     )
 
 
@@ -559,7 +553,7 @@ def build(manifold, tname):
         # An edge-touching pair can sum to minus a rounding error.
         op(
             "max",
-            0,
+            # The first operand supplies the derivative on a tie (§3.2).
             mul(
                 add(
                     whole(A, B, sym[2], sym[3]),
@@ -570,6 +564,7 @@ def build(manifold, tname):
                 # container that follows a float in the same array as a float.
                 0.5 if dim == 2 else 2,
             ),
+            0,
         ),
     )
 

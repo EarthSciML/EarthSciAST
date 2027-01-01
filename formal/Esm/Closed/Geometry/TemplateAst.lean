@@ -144,13 +144,13 @@ def planarA (NA NB : Ast) : Ast :=
   let h := dispA NA NB
   let O := vtx RA CA (.num 1 0)
   iteA (.node "or" [.node "==" [fA, .num 0 0], .node "==" [fB, .num 0 0]]) (.num 0 0)
-    (.node "max" [.num 0 0, mulA (.node "+" [
+    (.node "max" [mulA (.node "+" [
       sumA k3 NA (wholeA RB CB NB k4 sA sB (.node "-" [h]) O (vtx RA CA (.var k3))
         (vtx RA CA (nxtA k3 NA))),
       sumA k5 NB (wholeA RA CA NA k6 sB sA h O (vtx RB CB (.var k5))
         (vtx RB CB (nxtA k5 NB))),
       sumA k7 NA (sumA k8 NB (pairA O (vtx RA CA (.var k7)) (vtx RA CA (nxtA k7 NA))
-        (vtx RB CB (.var k8)) (vtx RB CB (nxtA k8 NB)) sA sB h))]) (.num 5 1)])
+        (vtx RB CB (.var k8)) (vtx RB CB (nxtA k8 NB)) sA sB h))]) (.num 5 1), .num 0 0])
 
 def bindP (na nb : ℕ) : Bindings :=
   [("ring_a", RA), ("cell_a", CA), ("nv_a", .num (na : ℤ) 0),
@@ -243,11 +243,11 @@ def planarRef (MA : List (List (List α))) (ca na : ℕ) (MB : List (List (List 
   let h := dispR MA ca na MB cb nb
   let O := vat MA ca 1
   if eqR fA zero || eqR fB zero then zero else
-    fmax zero (mul (add (add
+    fmax (mul (add (add
       (sumR (fun i => wholeR MB cb nb sA sB (Elem.neg h) O (vat MA ca i) (vat MA ca (nxt na i))) na)
       (sumR (fun i => wholeR MA ca na sB sA h O (vat MB cb i) (vat MB cb (nxt nb i))) nb))
       (sumR (fun i => sumR (fun j => pairR O (vat MA ca i) (vat MA ca (nxt na i)) (vat MB cb j)
-        (vat MB cb (nxt nb j)) sA sB h) nb) na)) (Lits.ofDec 5 1))
+        (vat MB cb (nxt nb j)) sA sB h) nb) na)) (Lits.ofDec 5 1)) zero
 
 end Ref
 
@@ -632,7 +632,7 @@ theorem planar_template_eq (hSA : Shape MA ca na) (hSB : Shape MB cb nb) (ha1 : 
     fun env hG k i hk i1 i2 => ⟨ev_vB hG hSB hk i1 i2,
       ev_vB hG hSB (ev_nxt hbn hk i2) (nxt_mem i1 i2).1 (nxt_mem i1 i2).2⟩
   refine ev_iteA (ev_orA (ev_eqA (hfA E0 hG0) ev_zero') (ev_eqA (hfB E0 hG0) ev_zero')) ev_zero'
-    (ev_maxA ev_zero' (ev_mulA (ev_add3 ?_ ?_ ?_) (ev_lit 5 1)))
+    (ev_maxA (ev_mulA (ev_add3 ?_ ?_ ?_) (ev_lit 5 1)) ev_zero')
   · -- A's edges whose end is inside ring B
     refine ev_faq_sum han.le _ (fun i i1 i2 => ?_)
     have hG3 : Good MA ca MB cb ((k3, .num (fin (i : ℝ))) :: E0) := good_cons _ (by simp) hG0

@@ -61,11 +61,11 @@
             "instructions": 3
           },
           "passes": {
-            "fuse": 64,
+            "fuse": 62,
             "kept_reach": 12,
             "shared_constants": 538,
             "sparse_contraction": 1,
-            "value_numbering": 28
+            "value_numbering": 26
           },
           "rules": [
             "observed GeometrySphericalFanTemplate.A_j: const, taped",

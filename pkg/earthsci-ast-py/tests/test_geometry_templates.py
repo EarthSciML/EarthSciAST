@@ -153,6 +153,18 @@ def _template_values() -> dict[str, tuple[float, ...]]:
     return out
 
 
+def test_non_crossing_spherical_edges_skip_triangles(monkeypatch):
+    # Equatorial arc and an arc entirely north of it.
+    points = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0.6, 0, 0.8), (1, 0, 0)]
+    bindings = {
+        f"gp_{v}{c}": x for v, point in zip("pqabo", points) for c, x in zip("xyz", point)
+    }
+    bindings.update(gp_sa=1, gp_sb=1)
+    (expr,) = _load_rhs([_apply("geo_pair3", bindings)], imports=True)
+    monkeypatch.setattr(np, "arctan2", lambda *_: pytest.fail("evaluated a noncrossing triangle"))
+    assert _as_list(expr) == 0
+
+
 _GROUP_IDS = [g["id"] for g in PAIRS["groups"]]
 
 

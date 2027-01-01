@@ -75,8 +75,8 @@
       {
         "lowering": {
           "counts": {
-            "cg_call_fn": 46,
-            "cg_call_shared": 274,
+            "cg_call_fn": 42,
+            "cg_call_shared": 266,
             "gather_in_range": 380,
             "geo_kernel": 4,
             "scalar_codegen": 1,
@@ -85,7 +85,7 @@
           "kernels": {},
           "parameters": {},
           "passes": {
-            "taken_branch": 30
+            "taken_branch": 28
           },
           "rules": [
             "equation GeometrySphericalFanTemplate.s: scalar_codegen",
