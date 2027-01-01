@@ -16,9 +16,9 @@
 //! around the call binds is that loop's index, which a call may pass.
 //!
 //! "Calls in scalar fields". A parameter fills a scalar field when the body
-//! spells it there, or passes it on to a parameter that does. A call bound to it
-//! is refused with `operator_field_bound_to_call`: the field takes a literal,
-//! and a call is none, even one whose body is just a name.
+//! spells it there, or passes it on to a parameter that does. A call or any other
+//! expression node bound to it is refused with `operator_field_bound_to_call`:
+//! the field takes a literal, and a node is none, whatever its value.
 
 use super::captured_arguments::{Captured, CapturedArguments};
 use super::*;
@@ -51,6 +51,7 @@ pub(super) struct CalledBodies<'a> {
     /// What each definition's body reads, computed once.
     bodies: HashMap<&'a str, Rc<CalledReads>>,
     arguments: CapturedArguments<'a>,
+    pub(super) lowering: Option<&'a Lowering>,
 }
 
 impl<'a> CalledBodies<'a> {
@@ -61,6 +62,7 @@ impl<'a> CalledBodies<'a> {
             bodies: HashMap::new(),
             fields_only: false,
             arguments: CapturedArguments::new(named),
+            lowering: None,
         }
     }
 
@@ -69,6 +71,7 @@ impl<'a> CalledBodies<'a> {
     pub(super) fn check_definitions(&mut self) -> Result<(), ExpressionTemplateError> {
         let mut fields = Self::new(self.named, self.owner);
         fields.fields_only = true;
+        fields.lowering = self.lowering;
         for name in self.named.keys() {
             if let Some(refused) = fields.body(name).and_then(|reads| reads.refused.clone()) {
                 return Err(refused);
@@ -212,21 +215,48 @@ impl<'a> CalledBodies<'a> {
                 out.refused.clone_from(&inner.refused);
             }
             for (param, given) in bindings.iter().filter(|(p, _)| inner.fields.contains(p)) {
+                let rewritten;
+                let given = match (&**given, self.lowering) {
+                    // Judged where the definition is used.
+                    (SNode::Obj(node), Some(l)) if self.fields_only && l.may_become_leaf(node) => {
+                        continue;
+                    }
+                    (SNode::Obj(node), Some(l))
+                        if !self.fields_only && obj_op(node) != Some(APPLY_OP) =>
+                    {
+                        match rewrite_to_fixpoint(given, l, scope, bv) {
+                            Ok((value, _)) => {
+                                rewritten = value;
+                                &rewritten
+                            }
+                            Err(error) => {
+                                out.refused.get_or_insert(error);
+                                continue;
+                            }
+                        }
+                    }
+                    _ => given,
+                };
                 match &**given {
                     SNode::Str(s) if is_param(s) => {
                         out.fields.insert(s.clone());
                     }
-                    SNode::Obj(call) if obj_op(call) == Some(APPLY_OP) => {
-                        let called = obj_get(call, "name").and_then(as_name);
+                    SNode::Obj(node) => {
                         out.refused.get_or_insert_with(|| {
+                            let op = obj_op(node).unwrap_or_default();
+                            let what = if op == APPLY_OP {
+                                let called = obj_get(node, "name").and_then(as_name);
+                                format!("a call of '{}'", called.map_or("", String::as_str))
+                            } else {
+                                format!("an expression ('{op}')")
+                            };
                             err(
                                 codes::OPERATOR_FIELD_BOUND_TO_CALL,
                                 format!(
-                                    "{scope}: a call of '{}' is bound to the parameter '{param}' \
+                                    "{scope}: {what} is bound to the parameter '{param}' \
                                      of definition '{callee}', which fills a scalar field, where \
-                                     only a literal may stand. Write the literal in place of the \
-                                     call (esm-spec §9.6.3 constraint 5)",
-                                    called.map_or("", String::as_str)
+                                     only a literal may stand. Write the literal in its place \
+                                     (esm-spec §9.6.3 constraint 5)"
                                 ),
                             )
                         });

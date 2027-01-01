@@ -197,28 +197,26 @@ pub(super) fn vec_op_code(op: &str) -> VecOp {
     }
 }
 
-/// Whether `expr` mentions the variable `name` anywhere (including in an
-/// `index` axis position, a nested aggregate body, or a `makearray` region
-/// value). Used as a *conservative* dependence test: a false positive only
+/// Whether `expr` reads `name` from the enclosing scope: in any expression
+/// field of a node (the operands, a nested `faq`'s body, a `makearray` region
+/// value, the bindings of an operator reference, whose definition's body is
+/// closed over everything else), or as the parent index a ragged range is
+/// taken `of`. Used as a *conservative* dependence test: a false positive only
 /// costs the fast path, never correctness.
 pub(super) fn expr_mentions(expr: &Expr, name: &str) -> bool {
     match expr {
         Expr::Variable(v) => v == name,
         Expr::Number(_) | Expr::Integer(_) => false,
         Expr::Operator(n) => {
-            n.args.iter().any(|a| expr_mentions(a, name))
-                || n.expr.as_deref().is_some_and(|e| expr_mentions(e, name))
-                || n.filter.as_deref().is_some_and(|e| expr_mentions(e, name))
-                || n.lower.as_deref().is_some_and(|e| expr_mentions(e, name))
-                || n.upper.as_deref().is_some_and(|e| expr_mentions(e, name))
-                || n.values
-                    .as_ref()
-                    .is_some_and(|vs| vs.iter().any(|e| expr_mentions(e, name)))
-                // An operator reference reads what its bindings read (a
-                // flattened body is closed over everything else).
-                || n.bindings
-                    .as_ref()
-                    .is_some_and(|bs| bs.values().any(|e| expr_mentions(e, name)))
+            // A nested FAQ's output and contracted indices shadow outer names.
+            if n.op == "faq" && n.binders(crate::binders::Binders::LOOP).contains(&name) {
+                return false;
+            }
+            n.any_child(&mut |c| expr_mentions(c, name))
+                || n.ranges
+                    .iter()
+                    .flatten()
+                    .any(|(_, r)| crate::faq::names_parent(r, name))
         }
     }
 }

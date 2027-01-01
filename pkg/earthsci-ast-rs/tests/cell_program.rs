@@ -475,6 +475,103 @@ fn a_read_of_another_cell_is_refused() {
     assert!(err.contains("lane"), "unexpected error: {err}");
 }
 
+/// A named intermediate `m[k, b, e]`, read by a derivative observed that
+/// declares no shape and runs over part of `salt2` by the range `[1, 3]`:
+/// `D(w)[k, b] = Σ_{j ≤ 3} d[k, b, j]`, `d = inv(m, level, section, j)`, the
+/// operator's body reading `m`, through another operator, at the cell its
+/// parameters name.
+fn named_intermediate(level: Value, section: Value) -> Value {
+    let (lev, bin) = (json!({"from": "lev"}), json!({"from": "bin"}));
+    let kb = json!({"k": lev, "b": bin});
+    let kbe = json!({"k": lev, "b": bin, "e": {"from": "salt2"}});
+    let kbj = json!({"k": lev, "b": bin, "j": [1, 3]});
+    let inv = json!({"op": "apply_operator", "args": [], "name": "inv",
+        "bindings": {"m": "m", "k": level, "b": section, "j": "j"}});
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "named_intermediate", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN},
+            "salt2": {"kind": "interval", "size": 4}
+        },
+        "models": {"M": {
+            "operators": {"inv": {"params": ["m", "k", "b", "j"],
+                "body": {"op": "/", "args": [1.0, {"op": "apply_operator", "args": [], "name": "at",
+                    "bindings": {"x": "m", "p": "k", "q": "b", "r": "j"}}]}},
+                "at": {"params": ["x", "p", "q", "r"], "body": ix("x", &["p", "q", "r"])}},
+            "variables": {
+                "a": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.7},
+                "w": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.5},
+                "m": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt2"]},
+                "d": {"type": "unknown", "units": "1"}
+            },
+            "equations": [
+                {"lhs": "m", "rhs": faq(&["k", "b", "e"], kbe, json!({"op": "*", "args": [
+                    ix("a", &["k", "b"]), {"op": "exp", "args": [{"op": "*", "args": [0.01, "e"]}]}]}))},
+                {"lhs": "d", "rhs": faq(&["k", "b", "j"], kbj.clone(), inv)},
+                deq("a", &["k", "b"], kb.clone(), json!({"op": "-", "args": [ix("a", &["k", "b"])]})),
+                deq("w", &["k", "b"], kb, json!({"op": "faq", "args": [], "output_idx": [],
+                    "ranges": {"j": [1, 3]}, "expr": ix("d", &["k", "b", "j"])}))
+            ]
+        }}
+    })
+}
+
+/// An observed without a declared shape runs along the sets it reads its
+/// output indices along inside an operator's body, when one of its ranges is a
+/// literal: read at the lane's own cell, it has a cell program, with the whole
+/// domain's bits.
+#[test]
+fn an_axis_read_only_in_an_operators_body_has_its_set() {
+    let prog = program(&named_intermediate(json!("k"), json!("b")));
+    let u = varied(prog.layout().u_len);
+    let c = evaluated_case(prog, u);
+    for sets in [sets(), vec!["lev".to_string()]] {
+        let cp = c.prog.cell_program(&sets, 1).expect("cell program");
+        let cell: Vec<i32> = [3, 2][..sets.len()].to_vec();
+        let mut du = vec![f64::NAN; c.u.len()];
+        cp.eval_cells_into(
+            &c.u,
+            &c.aux,
+            &c.p,
+            0.0,
+            &c.prog.default_forcing(),
+            &cell,
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .expect("cell eval");
+        for s in slots_on(&c.prog, (3, 2)) {
+            assert_eq!(du[s].to_bits(), c.whole[s].to_bits(), "{sets:?}: slot {s}");
+        }
+    }
+}
+
+/// The same observed reading `m` at another level or section, or along an
+/// index that runs over the sections where the levels are meant, stays refused.
+#[test]
+fn an_operators_read_of_another_cell_is_refused() {
+    let below = json!({"op": "max", "args": [{"op": "-", "args": ["k", 1]}, 1]});
+    for (level, section) in [
+        (below, json!("b")),
+        (json!(2), json!("b")),
+        (json!("b"), json!("b")),
+        (json!("k"), json!(1)),
+        (json!("j"), json!("b")),
+    ] {
+        let prog = program(&named_intermediate(level.clone(), section.clone()));
+        let err = prog
+            .cell_program(&sets(), 1)
+            .expect_err("a read of another cell is refused")
+            .to_string();
+        assert!(
+            err.contains("off its own lane's cell"),
+            "{level} {section}: {err}"
+        );
+    }
+}
+
 #[test]
 fn a_cell_outside_its_set_is_refused() {
     let c = case();

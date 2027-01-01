@@ -196,8 +196,8 @@ over the loop index `k`.
 
 ### `call_in_scalar_field/` (expected.json, `operator_field_bound_to_call`)
 
-A call may not be passed for a parameter that fills a scalar field of the called
-body (esm-spec §9.6.3 constraint 5, "Calls in scalar fields"). In most of these
+A call or another expression may not be passed for a parameter that fills a
+scalar field of the called body (esm-spec §9.6.3 constraint 5, "Calls in scalar fields"). In most of these
 documents `total(v, S)` sums over the index set `S`, and `which()` has the body
 `cells`, so the expansion alone would look valid.
 
@@ -212,6 +212,17 @@ documents `total(v, S)` sums over the index set `S`, and `which()` has the body
 - `subsystem`, `mounted_component` (mounts `mounted_caller.esm`).
 - `transform`, `transform_mounted` (mounts `receiver.esm`), `transform_library`
   (uses `library.esm`): coupling transforms. A library's is refused at flatten.
+- `expression_size`, `expression_constant`, `expression_index_set`: the argument
+  is no call but a sum, a `const` node, and an expression for an index set.
+  `expression_passed_on`, `expression_unused_definition` and
+  `expression_rule_fires` are as above.
+- `expression_admitted` is valid: a literal for a `reshape` size, and an
+  expression for an operand and for the bound of a dense range. Definitions
+  there, called or not, pass operators that a rewrite replaces by a name or a
+  number, in one pass or two. Whether one does is judged only where the definition
+  is used: `expression_reached_identity` is refused, and
+  `expression_unused_constrained` is valid. In `expression_unused_operator` the
+  operator can give no leaf, so it is refused unused.
 - `admitted` is valid: a literal for `S`, a call for an operand, a call for the
   bound of a dense range, and `which()` called as an operator, which writes its
   body in place of the call. A flatten golden pins it.

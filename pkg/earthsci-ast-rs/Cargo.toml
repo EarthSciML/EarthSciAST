@@ -8,7 +8,7 @@
 # `--workspace` build and test, through feature unification. Build it with
 # `--manifest-path wasm/Cargo.toml`.
 [workspace]
-members = [".", "cli"]
+members = [".", "cli", "../earthsci-narrative"]
 exclude = ["wasm"]
 
 # EarthSciIntegrator, behind the CLI's `integrator` feature, depends on

@@ -1023,7 +1023,8 @@ fn visit_keys<'a>(
                 None => {}
             }
         }
-        let (reads, captures) = instance.reads_with_captures(&ops.instances);
+        let reads = instance.reads(&ops.instances);
+        let captures = &reads.captures;
         for p in &reads.params {
             if let Some(b) = binding_of(&reference, &instance, p) {
                 let mut scope = bound

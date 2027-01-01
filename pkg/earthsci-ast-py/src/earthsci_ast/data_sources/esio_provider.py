@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ..errors import DataSourceReaderUnresolvedError
+from ..errors import DataSourceReaderUnresolvedError, SimulationError
 from ..pushdown_rewrite import parse_select_axes
 from .variables import apply_unit_conversion, parse_unit_conversion
 
@@ -767,9 +767,10 @@ class EsioDocumentProvider:
 
     The clock: ``t`` in :meth:`sample` is MODEL time, seconds from
     :attr:`time_origin` (the UTC instant of model time 0, esm-spec §2.2.7), so
-    a time-varying source is read at ``time_origin + t``. :meth:`refresh` and
-    :meth:`refresh_times` stay on absolute UTC datetimes, the Python runtime's
-    cadence contract; :attr:`window` is the run window those are bounded by.
+    a time-varying source is read at ``time_origin + t``. :meth:`refresh`,
+    :meth:`refresh_times` and :meth:`sample_times` stay on absolute UTC
+    datetimes, the Python runtime's cadence contract; :attr:`window` is the run
+    window the refresh times are bounded by.
     """
 
     def __init__(
@@ -869,6 +870,53 @@ class EsioDocumentProvider:
     def refresh_times(self) -> list:
         """The inner provider's refresh anchors, as absolute UTC datetimes."""
         return list(self._inner.refresh_times())
+
+    def sample_times(self, when: _dt.datetime) -> list[_dt.datetime]:
+        """The anchors of the source records that :meth:`refresh` ``(when)``
+        delivers, in the order of its record axis: the record at or before
+        ``when`` alone for one record per sample, and that record and its
+        successor for two (esm-spec §8.5.1).
+
+        ``when`` (naive is read as UTC) and the anchors are absolute datetimes,
+        the clock of :meth:`refresh_times`; the sample at model time ``t`` is the
+        one at ``time_origin + t``. An anchor may lie outside the run window:
+        the record in effect at a window start that is not an anchor is anchored
+        before it, and a two-record sample near the window's end holds the record
+        past it. A two-record sample with no successor holds its record twice,
+        and so lists its anchor twice.
+
+        Empty for a const provider, which holds no timed record. A ``when``
+        before the source's first record is a :class:`ValueError`, as it is for
+        :meth:`refresh`.
+
+        One record is found from the source's cadence alone. Two are read,
+        unless the successor is at or past the source's declared end: a missing
+        successor file also makes the sample hold its record twice, which only
+        the read shows. The read goes through the decoded files :meth:`refresh`
+        keeps, so asking about the instant being refreshed decodes nothing more.
+        """
+        if self.is_const:
+            return []
+        temporal = getattr(getattr(self._inner, "loader", None), "temporal", None)
+        if temporal is None:
+            raise SimulationError(
+                f"provider {self.key!r} varies in time, but its source does not report "
+                f"the anchors of its samples (sample_times)"
+            )
+        at = _as_utc(when)
+        record = temporal.record_anchor(at)
+        if record < temporal.start:
+            raise ValueError(
+                f"provider {self.key!r}: {at.isoformat()} precedes the source's first "
+                f"record, at {temporal.start.isoformat()}"
+            )
+        if self.records_per_sample != 2:
+            return [record]
+        successor = temporal.next_record_anchor(record)
+        if temporal.end is not None and successor >= temporal.end:
+            return [record, record]
+        first, second = self._inner.refresh(at).coords[temporal.time_dim].data
+        return [record, record if first == second else successor]
 
     # -- sampling ----------------------------------------------------------- #
 

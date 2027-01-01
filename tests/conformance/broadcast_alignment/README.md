@@ -106,6 +106,7 @@ authored here because no shared document covered them:
 | `split_definition_recurrence` | pieces that read other cells of the array: a base case and a step (esm-spec §4.3.1.1) | authored here |
 | `split_definition_recurrence_shifted` | the same with a left-hand side renamed or shifted against the right-hand side: a self-read is measured from the cell written (esm-spec §4.3.1.1) | authored here |
 | `split_definition_many_interleaved` | state-free: three and four pieces of one array over interleaved steps, with literal values, values computed from the cell, and pieces that read each other's earlier cells | authored here |
+| `split_definition_repeated_set` | state-free: pieces of an array over one index set twice, whose right-hand arrays are over the same two sets: the axes are told apart by their order | authored here |
 | `split_definition_recurrence_small_pieces` | the same with pieces of one cell each, and pieces over interleaved steps that read each other's cells | authored here |
 | `split_definition_descending` | state-free: left-hand sides over descending ranges. The loop symbol names the cell written, so a value in terms of it does not depend on the direction; an array aligns with the cells in the order the range runs (esm-spec §6.3.1) | authored here |
 | `indexed_rhs_reads_cell`, `indexed_rhs_reads_cell_derivative` | a right-hand side that is or combines an array and reads the left-hand side's symbol: the symbol names the cell inside the array too, unless a node there binds it (esm-spec §6.3.1) | authored here |

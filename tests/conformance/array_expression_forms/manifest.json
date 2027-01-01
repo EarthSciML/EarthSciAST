@@ -1510,6 +1510,71 @@
     ]
    },
    "named_exclusions": []
+  },
+  {
+   "id": "running_sum_of_cell_value",
+   "path": "fixtures/running_sum_of_cell_value.esm",
+   "model": "RunningSumOfCellValue",
+   "golden": "golden/running_sum_of_cell_value.json",
+   "tags": [
+    "faq",
+    "running-sum",
+    "esm-spec-4.3.1"
+   ],
+   "note": "Sums over the elements on one side of the cell, of a definition's result that an argument makes different at each cell: no running total computes them.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "running_sum_of_cell_value_in_derivative",
+   "path": "fixtures/running_sum_of_cell_value_in_derivative.esm",
+   "model": "RunningSumOfCellValueInDerivative",
+   "golden": "golden/running_sum_of_cell_value_in_derivative.json",
+   "tags": [
+    "faq",
+    "running-sum",
+    "esm-spec-4.3.1"
+   ],
+   "note": "The same sums over a state, on the right-hand side of derivatives.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native",
+     "jax"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [
+    {
+     "binding": "lean",
+     "compilers": [
+      "interpreter"
+     ],
+     "code": "unsupported_construct",
+     "reason": "The authored assertions require an integrated state. Lean scores the state-free fixtures in this tier."
+    }
+   ]
   }
  ]
 }

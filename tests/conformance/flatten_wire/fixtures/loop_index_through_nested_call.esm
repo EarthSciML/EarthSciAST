@@ -1,0 +1,168 @@
+{
+  "esm": "1.3.0",
+  "metadata": {
+    "name": "loop_index_through_nested_call",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "description": "A call passes the loop index i for a parameter i that its definition hands on to a loop over i in the body of another definition. Flattening writes a definition this way when its body calls one that spells i free (esm-spec 9.6.4 rule 7), so a flattened system that is written out and read back holds such calls. The index is the loop's (esm-spec 9.6.3 constraint 5), not a variable that M would have to declare."
+  },
+  "index_sets": {
+    "cell": {
+      "kind": "interval",
+      "size": 3
+    },
+    "pt": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "expression_templates": {
+        "scaled": {
+          "params": [
+            "v",
+            "w",
+            "i",
+            "j"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "v",
+                  "i"
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "w",
+                  "j"
+                ]
+              }
+            ]
+          }
+        },
+        "over_pairs": {
+          "params": [
+            "term"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cell"
+              },
+              "j": {
+                "from": "pt"
+              }
+            },
+            "expr": "term"
+          }
+        },
+        "pairs": {
+          "params": [
+            "v",
+            "w",
+            "i",
+            "j"
+          ],
+          "body": {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "over_pairs",
+            "bindings": {
+              "term": {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "scaled",
+                "bindings": {
+                  "v": "v",
+                  "w": "w",
+                  "i": "i",
+                  "j": "j"
+                }
+              }
+            }
+          }
+        }
+      },
+      "variables": {
+        "v": {
+          "type": "parameter",
+          "shape": [
+            "cell"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "w": {
+          "type": "parameter",
+          "shape": [
+            "pt"
+          ],
+          "default": [
+            10.0,
+            100.0
+          ]
+        },
+        "a": {
+          "type": "unknown",
+          "shape": [
+            "cell",
+            "pt"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "a",
+          "rhs": {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "pairs",
+            "bindings": {
+              "v": "v",
+              "w": "w",
+              "i": "i",
+              "j": "j"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "index",
+            "args": [
+              "a",
+              3,
+              2
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -387,6 +387,25 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         rhs = m.equations[1].rhs::ESM.OpExpr
         @test rhs.args[1] === rhs.args[2]
         @test m.equations[2].rhs === scan
+
+        @testset "indexed reads preserve sharing and reuse the whole-array lift" begin
+            vars["G"] = ModelVariable(UnknownVariable; shape = ["lev"])
+            indexed = ESM.OpExpr(
+                "faq", ESM.ASTExpr[]; output_idx = Any["i"],
+                ranges = Dict{String, Any}("i" => ESM.IndexSetRef("lev")),
+                expr_body = _doubling_dag(_op("index", scan, _v("i")), 8)
+            )
+            mixed = ESM.Model(vars, [model.equations[1], ESM.Equation(_v("G"), indexed)])
+            lowered, _, _ = ESM._hoist_nested_reductions(mixed, isets)
+            @test length(lowered.equations) == 3
+            node = lowered.equations[2].rhs.expr_body
+            for _ in 1:8
+                @test node.args[1] === node.args[2]
+                node = node.args[1]
+            end
+            @test node.op == "index"
+            @test node.args[1] === lowered.equations[3].lhs
+        end
     end
 
     @testset "_count_obs_refs! path-multiplicity DP on a shared DAG" begin

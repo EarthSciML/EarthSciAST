@@ -17,9 +17,9 @@
  * around the call binds is that loop's index, which a call may pass.
  *
  * "Calls in scalar fields". A parameter fills a scalar field when the body
- * spells it there, or passes it on to a parameter that does. A call bound to it
- * is refused with `operator_field_bound_to_call`: the field takes a literal, and
- * a call is none, even one whose body is just a name.
+ * spells it there, or passes it on to a parameter that does. A call or any other
+ * expression node bound to it is refused with `operator_field_bound_to_call`: the
+ * field takes a literal, and a node is none, whatever its value.
  */
 
 import { CapturedArguments } from './captured-arguments.js'
@@ -28,7 +28,7 @@ import { freeLeaves } from './flatten-template-registry.js'
 import { compareUtf8 } from './json-rewrite.js'
 import { EsmMachineryError, structuralParams } from './lower-expression-templates.js'
 import { isObject } from './object-utils.js'
-import { NO_LOOPS, visitInLoops } from './operator-definitions.js'
+import { NO_LOOPS, type BodyView, visitInLoops } from './operator-definitions.js'
 
 /** What the calls in a tree read. */
 interface CalledReads {
@@ -51,10 +51,14 @@ export class CalledBodies {
   /** What each definition's body reads, computed once. */
   private readonly bodies = new Map<string, CalledReads>()
   private readonly arguments: CapturedArguments
-
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
+    private readonly lowering?: {
+      /** Whether a rewrite may replace a node of a written body by a name or a number. */
+      mayBecomeLeaf: (node: Record<string, unknown>) => boolean
+      rewrite: (node: unknown, scope: string, view: BodyView) => unknown
+    },
     private readonly fieldsOnly = false,
   ) {
     this.arguments = new CapturedArguments(definitions)
@@ -65,7 +69,7 @@ export class CalledBodies {
    * a parameter which fills a scalar field.
    */
   checkDefinitions(): void {
-    const fields = new CalledBodies(this.definitions, this.owner, true)
+    const fields = new CalledBodies(this.definitions, this.owner, this.lowering, true)
     for (const [name, decl] of Object.entries(this.definitions)) {
       if (isObject(decl)) fields.body(name, decl)
     }
@@ -137,14 +141,23 @@ export class CalledBodies {
       out.calls.push({ call: n, bound })
       const inner = this.body(n.name, decl)
       const bindings = isObject(n.bindings) ? n.bindings : {}
-      for (const [param, given] of Object.entries(bindings)) {
+      for (const [param, value] of Object.entries(bindings)) {
         if (!inner.fields.has(param)) continue
-        if (isObject(given) && given.op === 'apply_operator') {
+        let given = value
+        if (isObject(value) && value.op !== 'apply_operator' && this.lowering) {
+          if (!this.fieldsOnly) given = this.lowering.rewrite(value, scope, view)
+          else if (this.lowering.mayBecomeLeaf(value)) continue // judged where it is used
+        }
+        if (isObject(given)) {
+          const what =
+            given.op === 'apply_operator'
+              ? `a call of '${String(given.name)}'`
+              : `an expression ('${String(given.op)}')`
           throw new EsmMachineryError(
             ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
-            `${scope}: a call of '${String(given.name)}' is bound to the parameter '${param}' of ` +
+            `${scope}: ${what} is bound to the parameter '${param}' of ` +
               `definition '${n.name}', which fills a scalar field, where only a literal may stand. ` +
-              `Write the literal in place of the call (esm-spec §9.6.3 constraint 5)`,
+              `Write the literal in its place (esm-spec §9.6.3 constraint 5)`,
           )
         }
         if (typeof given === 'string' && params.has(given)) out.fields.add(given)

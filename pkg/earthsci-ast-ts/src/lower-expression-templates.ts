@@ -1148,6 +1148,23 @@ function rewritePass(
 }
 
 /**
+ * Whether a rewrite may put a name or a number in the place of `node`, in a
+ * definition's body as it is written: a definition of its op has one for a body. Any
+ * other definition writes a reference, which stays a node.
+ */
+function mayBecomeLeaf(node: Record<string, unknown>, L: Lowering): boolean {
+  const op = node.op
+  if (typeof op !== 'string') return false
+  return [...(L.callRules.get(op) ?? []), ...L.matchRules].some((rule) => {
+    if (isObject(rule.body) || Array.isArray(rule.body)) return false
+    if (typeof rule.match === 'string') return rule.params.has(rule.match)
+    if (!isObject(rule.match)) return false
+    const root = rule.match.op
+    return root === op || (typeof root === 'string' && rule.params.has(root))
+  })
+}
+
+/**
  * The definition that resolves node `n` (esm-spec §9.6.3 constraint 2,
  * §9.6.12): among the `match` rules whose pattern matches and the match-less
  * definitions of the defined operator `n.op` that take `n`'s operands, those
@@ -2561,7 +2578,10 @@ export function lowerExpressionTemplates<T extends object>(
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
     }
-    const bodies = new CalledBodies(L.named, L.scope)
+    const bodies = new CalledBodies(L.named, L.scope, {
+      mayBecomeLeaf: (node) => mayBecomeLeaf(node, L),
+      rewrite: (node, scope, view) => rewriteToFixpoint(node, L, scope, view).node,
+    })
     bodies.checkDefinitions()
     mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
       bodies.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)

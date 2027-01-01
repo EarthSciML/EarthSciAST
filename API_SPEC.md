@@ -1752,16 +1752,20 @@ when every entry of it is, else binary64.
   is the array `esm_problem` binds for a provider (the delivered dimensions, a
   fresh copy); the slot method checks the shape and returns that array's
   linear view.
-- **The records a sample holds.** `provider_sample_times(p, t)` (Julia) and
+- **The records a sample holds.** `provider_sample_times(p, t)` (Julia),
   `DataProvider::sample_times(&self, t) -> Result<Vec<f64>, ProviderError>`
-  (Rust) return the anchors of the source records that the sample at `t`
-  holds (Julia `provider_sample(p, t)`; Rust `refresh(t)`), in the order of
+  (Rust) and `sample_times(when)` on a provider from `providers_from_document`
+  (Python) return the anchors of the source records that the sample at `t`
+  holds (Julia `provider_sample(p, t)`; Rust `refresh(t)`; Python
+  `refresh(when)`), in the order of
   its record axis: one anchor, the record at or before `t`, when the
   parameter receives one record per sample, and two, that record and its
   successor, when it receives two (esm-spec §8.5.1). `t` and the anchors are
   on the provider's own clock, in the seconds its refresh times use
   (`provider_refresh_times` / `refresh_times()`); for a provider from
-  `providers_from_document` that is model seconds from the time origin. The
+  `providers_from_document` that is model seconds from the time origin. In
+  Python, whose refresh times are absolute UTC datetimes, `when` and the
+  anchors are too (a naive `when` is read as UTC). The
   anchor is found as the sample finds it (on the calendar for a `P1M`
   cadence), so it may lie outside the run window, where the refresh times do
   not reach: the record in effect at a window start that is not an anchor is
@@ -1769,11 +1773,13 @@ when every entry of it is, else binary64.
   interval holds the record after its end. Where a two-record sample has no
   successor (it is at or past the source's `end`), the sample holds its
   record twice and the anchor is listed twice. A `t` before the source's first
-  record is refused (Julia `ArgumentError`, Rust `ProviderError`). A const
+  record is refused (Julia `ArgumentError`, Rust `ProviderError`, Python
+  `ValueError`). A const
   provider holds no timed record and answers an empty list. A provider type
   that does not implement it answers an empty list when it is const and
   refuses otherwise (Julia `RefreshError` `PROVIDER_METHOD_MISSING`; Rust
-  `ProviderError`); a wrapper that forwards the provider protocol forwards
+  `ProviderError`; Python has no default, so only the provider type above
+  has the method); a wrapper that forwards the provider protocol forwards
   this too.
 - **Construction.** `forcing_set(x, bufs)` / `ForcingSet::new` checks the slot
   count and each buffer's length (`RhsError::Shape { what: "forcing", .. }`;
@@ -1991,7 +1997,7 @@ magnitude of the variable".
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | `select(prog, *, writes="all", terms="all") -> RhsProgram` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | `halo(op, dec) -> dict[tuple[str, str], tuple[int, int]]` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | `restrict(op, dec, *, owned, storage) -> TileProgram` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[])` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[])` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_holding(&self, LaneKind, capacity: usize, arrays: &[String], scalars: &[String])` holds scalar parameters per lane beside them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64, inputs = String[])` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | `cp(u, aux, p, t, fs, cells, du=None) -> du` |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
@@ -2448,6 +2454,14 @@ keep their global 1-based values.
   the gathered values, so a new value costs no gather. The entry of the
   parameter vector is not read. A name that is no scalar parameter, or that is
   also in `inputs`, is a build error.
+- **Arrays and scalars held by each lane (Rust).** `lanes_holding(kind, capacity,
+  arrays, scalars)` holds the slots in `arrays` as `lanes_with_arrays` does and
+  the scalar parameters in `scalars` as `lanes_with_scalars` does, with the same
+  layout, refusals and errors. Nothing is gathered for a lane beforehand: what
+  depends on a named input is computed in the call, for all lanes together. It
+  suits columns whose inputs are new at every call. `lanes_with_inputs` suits
+  columns that keep theirs over many calls, because it computes what depends on
+  the inputs alone once for each column, ahead of the calls.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`

@@ -15,9 +15,9 @@ refused with ``operator_argument_captured``. A name that a loop around the call
 binds is that loop's index, which a call may pass.
 
 "Calls in scalar fields". A parameter fills a scalar field when the body spells
-it there, or passes it on to a parameter that does. A call bound to it is refused
-with ``operator_field_bound_to_call``: the field takes a literal, and a call is
-none, even one whose body is just a name.
+it there, or passes it on to a parameter that does. A call or any other
+expression node bound to it is refused with ``operator_field_bound_to_call``: the
+field takes a literal, and a node is none, whatever its value.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ from .json_walk import APPLY_OP, ExpressionTemplateError, _is_array, _is_object
 from .lower_expression_templates import (
     _bound_children,
     _BodyView,
+    _Lowering,
+    _rewrite_to_fixpoint,
     _tpl_free_leaves,
 )
 from .template_instances import _is_apply, _structural_params
@@ -60,31 +62,54 @@ class _Reads:
         self.calls: list[tuple[dict, frozenset[str]]] = []
 
 
+def _may_become_leaf(node: dict, lowering: _Lowering) -> bool:
+    """Whether a rewrite may put a name or a number in the place of ``node``, in a
+    definition's body as it is written: a definition of its op has one for a body.
+    Any other definition writes a reference, which stays a node."""
+    op = node.get("op")
+    return any(
+        not (_is_object(rule.body) or _is_array(rule.body))
+        and (
+            rule.pattern in rule.params
+            if isinstance(rule.pattern, str)
+            else _is_object(rule.pattern)
+            and (rule.pattern.get("op") == op or rule.pattern.get("op") in rule.params)
+        )
+        for rule in (*lowering.call_rules.get(op, ()), *lowering.match_rules)
+    )
+
+
 class CalledBodies:
     """Checks the calls that ``definitions``, the registry of the component
     ``owner``, resolve. What a definition's body reads is computed once."""
 
     def __init__(
-        self, definitions: dict[str, Any], owner: str, *, fields_only: bool = False
+        self,
+        definitions: dict[str, Any],
+        owner: str,
+        lowering: _Lowering | None = None,
+        *,
+        fields_only: bool = False,
     ) -> None:
         self._fields_only = fields_only
         self._definitions = definitions
         self._owner = owner
         self._bodies: dict[str, _Reads] = {}
         self._arguments = CapturedArguments(definitions)
+        self._lowering = lowering
 
     def check_definitions(self) -> None:
-        """Refuse a call in the body of any definition, called or not, that is
-        bound to a parameter which fills a scalar field."""
-        fields = CalledBodies(self._definitions, self._owner, fields_only=True)
+        """Refuse an expression node in the body of any definition, called or
+        not, that is bound to a parameter which fills a scalar field."""
+        fields = CalledBodies(self._definitions, self._owner, self._lowering, fields_only=True)
         for name in self._definitions:
             fields._body(name)
 
     def check(self, tree: Any, declared: Collection[str], scope: str) -> None:
         """Refuse ``tree``, an expression or a field of a component that
         declares ``declared``, when a loop captures a declared name, whether the
-        body or the call spells it, or when a call is bound to a parameter which
-        fills a scalar field."""
+        body or the call spells it, or when an expression node is bound to a
+        parameter which fills a scalar field."""
         reads = self._scan(tree, frozenset(), scope)
         hits = sorted(
             (n, d) for (loop, n), d in reads.captured.items() if loop is None and n in declared
@@ -140,12 +165,24 @@ class CalledBodies:
             for param, given in bindings.items():
                 if param not in inner.fields:
                     continue
-                if _is_apply(given):
+                # An operator in an uninstantiated body may rewrite to a literal.
+                if _is_object(given) and not _is_apply(given) and self._lowering is not None:
+                    if self._fields_only:
+                        if _may_become_leaf(given, self._lowering):
+                            continue  # judged where the definition is used
+                    else:
+                        given, _ = _rewrite_to_fixpoint(given, self._lowering, scope, view)
+                if _is_object(given):
+                    what = (
+                        f"a call of '{given.get('name')}'"
+                        if _is_apply(given)
+                        else f"an expression ('{given.get('op')}')"
+                    )
                     raise ExpressionTemplateError(
                         OPERATOR_FIELD_BOUND_TO_CALL,
-                        f"{scope}: a call of '{given.get('name')}' is bound to the parameter "
+                        f"{scope}: {what} is bound to the parameter "
                         f"'{param}' of definition '{node['name']}', which fills a scalar field, "
-                        "where only a literal may stand. Write the literal in place of the call "
+                        "where only a literal may stand. Write the literal in its place "
                         "(esm-spec §9.6.3 constraint 5)",
                     )
                 if isinstance(given, str) and given in params:

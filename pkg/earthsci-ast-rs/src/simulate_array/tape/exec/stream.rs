@@ -1297,6 +1297,51 @@ mod tests {
     }
 
     #[test]
+    fn spans_end_with_the_part_a_call_runs() {
+        let u = || ix("u", vec![json!("i")]);
+        let only_read = op("*", vec![op("sin", vec![u()]), json!(3.0)]);
+        let compiled = compile(doc(
+            json!({
+                "u": {"type": "unknown", "shape": ["i"]},
+                "o": {"type": "unknown", "shape": ["i"]}
+            }),
+            vec![
+                json!({"lhs": "o", "rhs": {"op": "faq", "output_idx": ["i"],
+                    "ranges": {"i": [1, 13]}, "args": [], "expr": only_read}}),
+                d_eq("u", 13, plus(op("*", vec![u(), json!(2.5)]), json!(3.5))),
+            ],
+        ));
+        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        let section = prog.section_range(Cadence::Continuous);
+        let end = section.start + prog.n_rhs as usize;
+        assert!(end < section.end, "nothing follows the part a call runs");
+
+        let mut ctx = TapeCtx::new(prog.into());
+        let inputs = CallInputs {
+            state: &[1.5; 13],
+            params: &[],
+            forcing: ForcingView::Map(&HashMap::new()),
+            forcing_epoch: None,
+            t: 0.0,
+            declared: &HashSet::new(),
+        };
+        let mut dy = [0.0; 13];
+        run_tape_inputs(&mut ctx, &inputs, &mut dy, ZeroDy::Unwritten);
+        assert_eq!(dy, [7.25; 13]);
+        // The spans follow one another up to the last instruction of the
+        // call and none reaches past it.
+        let s = &ctx.exec.stream;
+        let mut pc = section.start;
+        while pc < end {
+            let Entry::Span(span) = s.at[pc] else {
+                panic!("instruction {pc} of {end} is in no span")
+            };
+            assert!(span.end <= end, "a span {pc}..{} passes {end}", span.end);
+            pc = span.end;
+        }
+    }
+
+    #[test]
     fn bounded_payloads_and_append_only_literals() {
         let prog = program();
         let mut s = Stream::default();
