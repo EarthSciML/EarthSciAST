@@ -214,6 +214,7 @@ pub(super) fn scalar_states(
         scalar(n)
             || !fits(n)
                 && !placed.contains_key(n)
+                && axes[n].iter().flatten().any(|s| sets.contains(s))
                 && (!cells
                     || axes[n]
                         .iter()
