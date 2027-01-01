@@ -217,11 +217,13 @@ impl<'a> CalledBodies<'a> {
             for (param, given) in bindings.iter().filter(|(p, _)| inner.fields.contains(p)) {
                 let rewritten;
                 let given = match (&**given, self.lowering) {
-                    (SNode::Obj(_), Some(l)) if self.fields_only => {
-                        rewritten = possible_leaf(given, l, bv, bound);
-                        &rewritten
+                    // Judged where the definition is used.
+                    (SNode::Obj(node), Some(l)) if self.fields_only && l.may_become_leaf(node) => {
+                        continue;
                     }
-                    (SNode::Obj(node), Some(l)) if obj_op(node) != Some(APPLY_OP) => {
+                    (SNode::Obj(node), Some(l))
+                        if !self.fields_only && obj_op(node) != Some(APPLY_OP) =>
+                    {
                         match rewrite_to_fixpoint(given, l, scope, bv) {
                             Ok((value, _)) => {
                                 rewritten = value;

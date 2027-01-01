@@ -36,10 +36,7 @@ from .lower_expression_templates import (
     _bound_children,
     _BodyView,
     _Lowering,
-    _match,
-    _only_op_args,
     _rewrite_to_fixpoint,
-    _rule_reference,
     _tpl_free_leaves,
 )
 from .template_instances import _is_apply, _structural_params
@@ -65,24 +62,17 @@ class _Reads:
         self.calls: list[tuple[dict, frozenset[str]]] = []
 
 
-def _possible_leaf(node: dict, lowering: _Lowering, view: _BodyView | None, bound: frozenset[str]):
-    """Before instantiation, any matching definition might win. Follow a
-    parameter body through its captured operand, but never inline a reference."""
-    if _is_apply(node):
-        return node
-    calls = lowering.call_rules.get(node.get("op"), ()) if _only_op_args(node) else ()
-    for rule in (*calls, *lowering.match_rules):
-        if _is_object(rule.body) or _is_array(rule.body):
-            continue
-        bindings = _match(rule.pattern, node, rule.params, view, bound, set())
-        if bindings is None:
-            continue
-        value = _rule_reference(rule, bindings)
-        if _is_object(value):
-            value = _possible_leaf(value, lowering, view, bound)
-        if not _is_object(value):
-            return value
-    return node
+def _may_become_leaf(node: dict, lowering: _Lowering) -> bool:
+    """Whether a rewrite may put a name or a number in the place of ``node``, in a
+    definition's body as it is written: a definition of its op has one for a body.
+    Any other definition writes a reference, which stays a node."""
+    op = node.get("op")
+    return any(
+        not (_is_object(rule.body) or _is_array(rule.body))
+        and _is_object(rule.pattern)
+        and (rule.pattern.get("op") == op or rule.pattern.get("op") in rule.params)
+        for rule in (*lowering.call_rules.get(op, ()), *lowering.match_rules)
+    )
 
 
 class CalledBodies:
@@ -174,7 +164,8 @@ class CalledBodies:
                 # An operator in an uninstantiated body may rewrite to a literal.
                 if _is_object(given) and not _is_apply(given) and self._lowering is not None:
                     if self._fields_only:
-                        given = _possible_leaf(given, self._lowering, view, bound)
+                        if _may_become_leaf(given, self._lowering):
+                            continue  # judged where the definition is used
                     else:
                         given, _ = _rewrite_to_fixpoint(given, self._lowering, scope, view)
                 if _is_object(given):

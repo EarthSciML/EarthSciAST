@@ -845,51 +845,22 @@ fn collect_rules(
     Ok((definitions, arities))
 }
 
-// Before instantiation any matching definition might win. Follow a parameter
-// body through its captured operand without expanding references.
-pub(super) fn possible_leaf(
-    node: &Sv,
-    l: &Lowering,
-    bv: Option<&BodyView>,
-    bound: &LoopSymbols,
-) -> Sv {
-    let SNode::Obj(fields) = &**node else {
-        return node.clone();
-    };
-    if obj_op(fields) == Some(APPLY_OP) {
-        return node.clone();
-    }
-    let place = l.place();
-    for &i in place.candidates(fields) {
-        let rule = &l.definitions[i];
-        if matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_)) {
-            continue;
-        }
-        let mut binds = Binds::new();
-        if try_match(
-            &rule.pattern,
-            node,
-            &rule.param_set,
-            &mut binds,
-            bv,
-            Some(bound),
-            &mut Vec::new(),
-        ) {
-            let value = possible_leaf(&rule_reference(rule, &binds, false), l, bv, bound);
-            if !matches!(&*value, SNode::Obj(_)) {
-                return value;
-            }
-        }
-    }
-    node.clone()
-}
-
-impl Place {
-    fn candidates(&self, fields: &[(String, Sv)]) -> &[usize] {
-        match obj_op(fields).and_then(|op| self.in_scope.by_operator.get(op)) {
-            Some(calls) if only_op_args(fields) => calls,
-            _ => &self.in_scope.rules,
-        }
+impl Lowering {
+    /// Whether a rewrite may put a name or a number in the place of a node, in a
+    /// definition's body as it is written: a definition of its op has one for a
+    /// body. Any other definition writes a reference, which stays a node.
+    pub(super) fn may_become_leaf(&self, node: &[(String, Sv)]) -> bool {
+        let Some(op) = obj_op(node).filter(|op| *op != APPLY_OP) else {
+            return false;
+        };
+        let place = self.place();
+        let scope = &place.in_scope;
+        let rules = scope.by_operator.get(op).unwrap_or(&scope.rules);
+        rules.iter().map(|&i| &self.definitions[i]).any(|rule| {
+            let root = rule.pattern.get("op").and_then(Value::as_str);
+            !matches!(&*rule.body, SNode::Obj(_) | SNode::Arr(_) | SNode::Data(_))
+                && root.is_some_and(|root| root == op || rule.param_set.contains(root))
+        })
     }
 }
 
@@ -907,7 +878,12 @@ fn select_definition<'l>(
     bound: &LoopSymbols,
 ) -> Option<(&'l MatchRule, Binds)> {
     let place = l.place();
-    place.candidates(fields).iter().find_map(|&i| {
+    let calls = obj_op(fields).and_then(|op| place.in_scope.by_operator.get(op));
+    let candidates = match calls {
+        Some(calls) if only_op_args(fields) => calls,
+        _ => &place.in_scope.rules,
+    };
+    candidates.iter().find_map(|&i| {
         let rule = &l.definitions[i];
         let mut binds = Binds::new();
         let mut not_read = Vec::new();

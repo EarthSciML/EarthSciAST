@@ -218,8 +218,11 @@ documents `total(v, S)` sums over the index set `S`, and `which()` has the body
   `expression_rule_fires` are as above.
 - `expression_admitted` is valid: a literal for a `reshape` size, and an
   expression for an operand and for the bound of a dense range. Definitions
-  there, called or not, call `which()` as an operator for an index set, as in
-  `admitted`.
+  there, called or not, pass operators that a rewrite replaces by a name or a
+  number, in one pass or two. Whether one does is judged only where the definition
+  is used: `expression_reached_identity` is refused, and
+  `expression_unused_constrained` is valid. In `expression_unused_operator` the
+  operator can give no leaf, so it is refused unused.
 - `admitted` is valid: a literal for `S`, a call for an operand, a call for the
   bound of a dense range, and `which()` called as an operator, which writes its
   body in place of the call. A flatten golden pins it.

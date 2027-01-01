@@ -2,7 +2,7 @@
   "esm": "2.7.0",
   "metadata": {
     "name": "expression_admitted",
-    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, pass `which`, called as an operator, for an index set: the call becomes the name `cells`. In `reached`, `which_cells(w)` becomes `cells` because the argument `a` has the required shape (esm-spec §9.6.3 constraint 5)."
+    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, pass `which`, called as an operator, for an index set: the call becomes the name `cells`. In `reached`, `which_cells(w)` becomes `cells` because the argument `a` has the required shape, and in `two_passes` the size becomes 6 after its operand does. `unused_identity` would be refused if it were used; `expression_reached_identity` uses it (esm-spec §9.6.3 constraint 5)."
   },
   "index_sets": {
     "cells": {
@@ -46,6 +46,14 @@
         "reached_total": {
           "type": "unknown",
           "units": "1",
+          "description": "The result"
+        },
+        "reached_size": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
           "description": "The result"
         }
       },
@@ -104,6 +112,17 @@
             "op": "apply_operator",
             "args": [],
             "name": "reached",
+            "bindings": {
+              "w": "a"
+            }
+          }
+        },
+        {
+          "lhs": "reached_size",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "two_passes",
             "bindings": {
               "w": "a"
             }
@@ -244,6 +263,95 @@
             }
           },
           "body": "cells"
+        },
+        "id": {
+          "params": [
+            "x"
+          ],
+          "body": "x"
+        },
+        "size_of_six": {
+          "params": [],
+          "match": {
+            "op": "size_of",
+            "args": [
+              6
+            ]
+          },
+          "body": 6
+        },
+        "unused_two_passes": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "size_of",
+                "args": [
+                  {
+                    "op": "id",
+                    "args": [
+                      6
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "two_passes": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "size_of",
+                "args": [
+                  {
+                    "op": "id",
+                    "args": [
+                      6
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "unused_identity": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "id",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      3,
+                      3
+                    ]
+                  }
+                ]
+              }
+            }
+          }
         }
       }
     }

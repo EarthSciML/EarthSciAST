@@ -54,13 +54,11 @@ export class CalledBodies {
   constructor(
     private readonly definitions: Record<string, unknown>,
     private readonly owner: string,
-    private readonly rewrite?: (
-      node: Record<string, unknown>,
-      scope: string,
-      view: BodyView,
-      authored: boolean,
-      bound: ReadonlySet<string>,
-    ) => unknown,
+    private readonly lowering?: {
+      /** Whether a rewrite may replace a node of a written body by a name or a number. */
+      mayBecomeLeaf: (node: Record<string, unknown>) => boolean
+      rewrite: (node: unknown, scope: string, view: BodyView) => unknown
+    },
     private readonly fieldsOnly = false,
   ) {
     this.arguments = new CapturedArguments(definitions)
@@ -71,7 +69,7 @@ export class CalledBodies {
    * a parameter which fills a scalar field.
    */
   checkDefinitions(): void {
-    const fields = new CalledBodies(this.definitions, this.owner, this.rewrite, true)
+    const fields = new CalledBodies(this.definitions, this.owner, this.lowering, true)
     for (const [name, decl] of Object.entries(this.definitions)) {
       if (isObject(decl)) fields.body(name, decl)
     }
@@ -145,10 +143,11 @@ export class CalledBodies {
       const bindings = isObject(n.bindings) ? n.bindings : {}
       for (const [param, value] of Object.entries(bindings)) {
         if (!inner.fields.has(param)) continue
-        const given =
-          isObject(value) && value.op !== 'apply_operator' && this.rewrite
-            ? this.rewrite(value, scope, view, this.fieldsOnly, bound)
-            : value
+        let given = value
+        if (isObject(value) && value.op !== 'apply_operator' && this.lowering) {
+          if (!this.fieldsOnly) given = this.lowering.rewrite(value, scope, view)
+          else if (this.lowering.mayBecomeLeaf(value)) continue // judged where it is used
+        }
         if (isObject(given)) {
           const what =
             given.op === 'apply_operator'

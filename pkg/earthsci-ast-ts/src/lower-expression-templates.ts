@@ -1147,27 +1147,19 @@ function rewritePass(
   return { node: out, changed }
 }
 
-// Before instantiation any matching definition might win. A parameter body
-// yields its captured operand, which must itself be able to give a leaf.
-function possibleLeaf(
-  node: Record<string, unknown>,
-  L: Lowering,
-  view: BodyView,
-  bound: LoopSymbols,
-): unknown {
-  if (node.op === 'apply_operator') return node
-  const calls = typeof node.op === 'string' && onlyOpArgs(node) ? L.callRules.get(node.op) : undefined
-  for (const rules of [calls ?? [], L.matchRules]) {
-    for (const rule of rules) {
-      if (isObject(rule.body) || Array.isArray(rule.body)) continue
-      const bindings: Record<string, Json> = {}
-      if (!matchPattern(rule.match, node, rule.params, bindings, view, bound)) continue
-      const value = ruleReference(rule, bindings, false)
-      const leaf = isObject(value) ? possibleLeaf(value, L, view, bound) : value
-      if (!isObject(leaf)) return leaf
-    }
-  }
-  return node
+/**
+ * Whether a rewrite may put a name or a number in the place of `node`, in a
+ * definition's body as it is written: a definition of its op has one for a body. Any
+ * other definition writes a reference, which stays a node.
+ */
+function mayBecomeLeaf(node: Record<string, unknown>, L: Lowering): boolean {
+  const op = node.op
+  if (typeof op !== 'string') return false
+  return [...(L.callRules.get(op) ?? []), ...L.matchRules].some((rule) => {
+    if (isObject(rule.body) || Array.isArray(rule.body) || !isObject(rule.match)) return false
+    const root = rule.match.op
+    return root === op || (typeof root === 'string' && rule.params.has(root))
+  })
 }
 
 /**
@@ -2584,9 +2576,10 @@ export function lowerExpressionTemplates<T extends object>(
         checkCallArity(r.body, r.at, `${L.scope}.operators.${r.name}`)
       }
     }
-    const bodies = new CalledBodies(L.named, L.scope, (node, scope, view, authored, bound) =>
-      authored ? possibleLeaf(node, L, view, bound) : rewriteToFixpoint(node, L, scope, view).node,
-    )
+    const bodies = new CalledBodies(L.named, L.scope, {
+      mayBecomeLeaf: (node) => mayBecomeLeaf(node, L),
+      rewrite: (node, scope, view) => rewriteToFixpoint(node, L, scope, view).node,
+    })
     bodies.checkDefinitions()
     mapScopedFields(comp, L, L.scope, (node, Lp, scope) => {
       bodies.check(node, declaredNames(subsystemAt(comp, Lp.path)), scope)

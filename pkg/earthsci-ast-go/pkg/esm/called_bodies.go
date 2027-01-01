@@ -176,39 +176,25 @@ func (c *calledBodies) body(name string, decl map[string]any) *calledReads {
 	return r
 }
 
-// Before instantiation any matching definition might win. A parameter
-// body yields its captured operand, which must itself be able to give a leaf.
-func possibleLeaf(n map[string]any, L *lowering, bv *bodyView, bound nameSet) any {
-	if isApplyMap(n) {
-		return n
-	}
-	op, _ := n["op"].(string)
-	var calls []matchRule
-	if onlyOpArgs(n) {
-		calls = L.callRules[op]
-	}
-	for _, rules := range [][]matchRule{calls, L.rules} {
+// mayBecomeLeaf is whether a rewrite may put a name or a number in the place of
+// `node`, in a definition's body as it is written: a definition of its op has one
+// for a body. Any other definition writes a reference, which stays a node.
+func (l *lowering) mayBecomeLeaf(node map[string]any) bool {
+	op, _ := node["op"].(string)
+	for _, rules := range [][]matchRule{l.callRules[op], l.rules} {
 		for i := range rules {
-			rule := &rules[i]
-			switch rule.body.(type) {
+			switch rules[i].body.(type) {
 			case map[string]any, []any:
 				continue
 			}
-			b := map[string]any{}
-			at := &matchPlace{bound: bound, operand: true, notRead: nameSet{}}
-			if !matchPattern(rule.pattern, n, rule.params, b, bv, at) {
-				continue
-			}
-			value := ruleReference(rule, b, false)
-			if child, ok := value.(map[string]any); ok {
-				value = possibleLeaf(child, L, bv, bound)
-			}
-			if _, node := value.(map[string]any); !node {
-				return value
+			pattern, _ := rules[i].pattern.(map[string]any)
+			root, ok := pattern["op"].(string)
+			if _, wildcard := rules[i].params[root]; ok && (root == op || wildcard) {
+				return true
 			}
 		}
 	}
-	return n
+	return false
 }
 
 // scan is what the references in `tree` read through the definitions they name.
@@ -235,14 +221,12 @@ func (c *calledBodies) scan(tree any, bv *bodyView, scope string) *calledReads {
 					out.fields[given] = struct{}{}
 				}
 			case map[string]any:
-				if c.lowering != nil && !isApplyMap(given) {
-					var value any
-					var err error
-					if c.fieldsOnly {
-						value = possibleLeaf(given, c.lowering, bv, bound)
-					} else {
-						value, _, err = rewriteToFixpoint(given, c.lowering, scope, bv)
+				if c.lowering != nil && !isApplyMap(given) && c.fieldsOnly {
+					if c.lowering.mayBecomeLeaf(given) {
+						continue // judged where the definition is used
 					}
+				} else if c.lowering != nil && !isApplyMap(given) {
+					value, _, err := rewriteToFixpoint(given, c.lowering, scope, bv)
 					if err != nil {
 						out.refuse(err)
 						continue

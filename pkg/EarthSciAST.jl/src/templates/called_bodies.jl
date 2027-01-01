@@ -137,22 +137,19 @@ function _body_reads(c::_CalledBodies, name::String)
     end
 end
 
-# Before instantiation any matching definition might win. Follow a parameter
-# body through its captured operand without expanding references.
-function _possible_leaf(n, L, bv, bound)
-    op = _raw_get(n, "op")
-    op == "apply_operator" && return n
+# Whether a rewrite may put a name or a number in the place of `node`, in a
+# definition's body as it is written: a definition of its op has one for a body. Any
+# other definition writes a reference, which stays a node.
+function _may_become_leaf(node, L::_Lowering)
+    op = _raw_get(node, "op")
+    op isa AbstractString || return false
     scope = _definitions_in_scope(L)
-    calls = get(scope.by_operator, op, nothing)
-    for rule in (calls !== nothing && _only_op_args(n) ? calls : scope.rules)
-        (_is_object(rule.body) || _is_array(rule.body)) && continue
-        b = Dict{String, Any}()
-        _match_pattern(rule.pattern, n, rule.params, b, bv, bound, Set{String}()) || continue
-        value = _rule_reference(rule, b, false)
-        _is_object(value) && (value = _possible_leaf(value, L, bv, bound))
-        _is_object(value) || return value
+    for rule in get(scope.by_operator, String(op), scope.rules)
+        (_is_object(rule.body) || _is_array(rule.body) || !_is_object(rule.pattern)) && continue
+        root = _raw_get(rule.pattern, "op")
+        (root == op || (root isa AbstractString && root in rule.params)) && return true
     end
-    return n
+    return false
 end
 
 # What the references in `tree` read through the definitions they name. `bv`
@@ -174,7 +171,7 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
             string(param) in inner.fields || continue
             if _is_object(given) && _raw_get(given, "op") != "apply_operator" && c.lowering !== nothing
                 if c.fields_only
-                    given = _possible_leaf(given, c.lowering, bv, bound)
+                    _may_become_leaf(given, c.lowering) && continue  # judged where it is used
                 else
                     given, _ = _rewrite_to_fixpoint(given, c.lowering, scope; bv = bv)
                 end

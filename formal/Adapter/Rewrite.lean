@@ -213,31 +213,24 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
-/-- In an authored body any matching definition might win. A parameter body
-yields its captured operand, which must itself be able to give a leaf. -/
-private partial def Scope.couldBeLeaf (scope : Scope) (arguments : Arguments)
-    (shadowed : List String) (node : Json) : Bool :=
-  match node with
-  | .obj _ =>
-    !isReference node && scope.rules.any fun rule =>
-      let matchesRule := eligibleWithTime scope.independent scope.shapes arguments.instanceArgs
-      match matchesRule shadowed { rule with constraints := none } node with
-      | none => false
-      | some bindings =>
-        match rule.body with
-        | .str name => (bindings.lookup name).all fun arg =>
-            scope.couldBeLeaf arguments shadowed arg.value
-        | .num _ | .bool _ => true
-        | _ => false
-  | .arr _ => false
-  | _ => true
+/-- Whether a rewrite may put a name or a number in the place of `node`, in a
+definition's body as it is written: a definition of its op has one for a body. Any
+other definition writes a reference, which stays a node. -/
+private def Scope.mayBecomeLeaf (scope : Scope) (node : Json) : Bool :=
+  scope.rules.any fun rule =>
+    let leaf := match rule.body with | .obj _ | .arr _ => false | _ => true
+    let root := match rule.pattern with
+      | some pattern => (field pattern "op").bind Imports.string?
+      | none => if rule.referenceOnly then none else some (rule.defines.getD rule.name)
+    leaf && root.any fun op => rule.params.contains op || field node "op" == some (.str op)
 
-private def Scope.nodeText? (scope : Scope) (arguments : Arguments) (shadowed : List String)
-    (node : Json) : Option String := Id.run do
+/-- What a node is, for a message, or `none` for one in a written body that is
+judged where the definition is used. -/
+private def Scope.nodeText? (scope : Scope) (node : Json) : Option String :=
   let text key := ((field node key).bind Imports.string?).getD ""
-  if isReference node then return some s!"a call of '{text "name"}'"
-  if scope.asWritten && scope.couldBeLeaf arguments shadowed node then return none
-  return some s!"an expression ('{text "op"}')"
+  if isReference node then some s!"a call of '{text "name"}'"
+  else if scope.asWritten && scope.mayBecomeLeaf node then none
+  else some s!"an expression ('{text "op"}')"
 
 /-- Refuse a use of `rule` that binds a call or another expression node to a
 parameter which `body` spells in a scalar field (§9.6.3 constraint 5). A parameter
@@ -613,7 +606,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
           (path ++ ["bindings", param]) value)
       let nodes := bindings.filterMap fun (param, value) => match value with
         | .str passed => (arguments.nodes.lookup passed).map (param, ·)
-        | .obj _ => (scope.nodeText? arguments shadowed value).map (param, ·)
+        | .obj _ => (scope.nodeText? value).map (param, ·)
         | _ => none
       let passed : Arguments := {
         instanceArgs, nodes, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
