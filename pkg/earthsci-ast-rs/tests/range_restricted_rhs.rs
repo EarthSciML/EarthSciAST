@@ -4095,3 +4095,78 @@ fn a_lane_raises_where_the_whole_domain_does() {
         }
     }
 }
+
+/// An observed that nothing reads, in the three kinds of program: `y[i] =
+/// tbl[u[i]]`, read by no derivative, with `u` of one cell past the end of `tbl`.
+///
+/// This records what they do today, not what they should. An arrayed observed
+/// is evaluated at every element of its range whether or not a consumer reads it
+/// (esm-spec §4.3.3, "An arrayed observed's reads happen over its whole range"),
+/// so all three should raise. The whole-domain program does. A tile and a lane
+/// program leave out an observed that nothing reads (`clip_rules` in `range/tile.rs`),
+/// so they return. Whoever closes that gap sets `raises` for all three.
+#[test]
+fn an_observed_nothing_reads_raises_in_the_whole_domain_alone() {
+    let r = json!({"i": {"from": "x"}});
+    let u = || ix("u", vec![json!("i")]);
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": 4}, "rows": {"kind": "interval", "size": 4}}),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+            "y": {"type": "unknown", "units": "1", "shape": ["x"]},
+            "tbl": {"type": "parameter", "units": "1", "shape": ["rows"],
+                    "default": [10.0, 20.0, 30.0, 40.0]}
+        }),
+        json!([
+            {"lhs": "y", "rhs": faq_node(&["i"], r.clone(), ix("tbl", vec![u()]))},
+            {"lhs": d_of(json!("u")),
+             "rhs": faq_node(&["i"], r, json!({"op": "-", "args": [u()]}))}
+        ]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let whole_box = TileBox {
+        owned: vec![("x".to_string(), 1..=4)],
+        storage: vec![("x".to_string(), 1..=4)],
+    };
+    let tile = prog.tile(&cut("x"), &whole_box).expect("tiles");
+    let lanes = prog.lanes(columns(&["x"]), 4).expect("lanes");
+    for (u, raises) in [([1.0, 2.0, 3.0, 4.0], false), ([1.0, 2.0, 3.0, 9.0], true)] {
+        let mut du = [[f64::NAN; 4]; 3];
+        let [whole, tiled, laned] = &mut du;
+        let results = [
+            prog.eval_into(&u, &[], &p, 0.0, &fs, whole, &mut prog.new_workspace()),
+            tile.eval_into(&u, &[], &p, 0.0, &fs, tiled, &mut tile.new_workspace()),
+            lanes.eval_into(
+                &u,
+                &[],
+                &p,
+                0.0,
+                &fs,
+                &[1, 2, 3, 4],
+                4,
+                laned,
+                &mut lanes.new_workspace(),
+            ),
+        ];
+        let programs = [("whole domain", raises), ("tile", false), ("lanes", false)];
+        for ((name, raises), got) in programs.iter().zip(&results) {
+            match got {
+                Ok(()) => assert!(!raises, "{name}"),
+                Err(RhsError::Fault { code, .. }) => {
+                    assert!(
+                        *raises && *code == "E_TREEWALK_CONSTARRAY_OOB",
+                        "{name}: {code}"
+                    )
+                }
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        if !raises {
+            assert_eq!(du, [u.map(|x| -x); 3]);
+        }
+    }
+}
