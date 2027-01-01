@@ -1,0 +1,40 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "SingletonOutputAxis",
+    "description": "The integer output axis 1 repeats without a range."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "SingletonOutputAxis": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              1
+            ],
+            "ranges": {},
+            "expr": 2.0
+          }
+        }
+      ]
+    }
+  }
+}

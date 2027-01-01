@@ -1,0 +1,92 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "NestedLiteralOutput",
+    "description": "The literal i in inner is independent of the scalar parameter i of outer."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "lat": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "NestedLiteralOutput": {
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "lat"
+          ]
+        },
+        "z": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "outer",
+            "bindings": {
+              "i": "z"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "inner": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "p",
+              "i"
+            ],
+            "ranges": {
+              "q": {
+                "from": "lev"
+              },
+              "i": {
+                "from": "lat"
+              }
+            },
+            "expr": 2.0
+          }
+        },
+        "outer": {
+          "params": [
+            "i"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "inner",
+                "bindings": {
+                  "p": "q"
+                }
+              },
+              "i"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

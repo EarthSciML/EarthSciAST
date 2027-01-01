@@ -9,12 +9,10 @@
 //! Called at flatten, which every evaluator goes through, and by `validate`.
 
 use crate::Expr;
-use crate::operator_refs::{
-    CallInstance, Definition, Instances, OperatorRegistry, Reference, reference, reference_node,
-};
+use crate::operator_refs::{CallInstance, Instances, OperatorRegistry, reference, reference_node};
 use crate::types::{ExpressionNode, RangeSpec, SteppedRange};
+use crate::types::{output_name, output_symbol};
 use crate::validate::StructuralErrorCode;
-use indexmap::IndexSet;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -378,7 +376,7 @@ impl Search<'_> {
         let ranges = node.ranges.as_ref();
         let spans = outputs
             .iter()
-            .map(|s| match ranges.and_then(|r| r.get(s)) {
+            .map(|s| match ranges.and_then(|r| r.get(output_name(s))) {
                 _ if s == "1" => Span::Repeats,
                 Some(RangeSpec::Interval([lo, hi]) | RangeSpec::Strided([lo, 1, hi])) => {
                     Span::Known(*lo, *hi)
@@ -481,116 +479,135 @@ impl OutputIndices {
         }
     }
 
-    /// What is wrong with them: a symbol named twice, and the first one with no
-    /// range, which a value invention may have. In the body of a definition with
-    /// `params`, the symbol a parameter stands for is known only at the call.
-    pub(crate) fn faults(&self, params: &[String]) -> Vec<OutputIndexFault> {
+    pub(crate) fn faults(&self, env: &[(String, Axis)]) -> Vec<OutputIndexFault> {
         let outputs = &self.symbols;
+        let axes: Vec<_> = outputs
+            .iter()
+            .map(|s| resolve_axis(env, s.clone()))
+            .collect();
+        if axes.contains(&Axis::Other) {
+            return Vec::new();
+        }
+        let names: Vec<_> = axes
+            .iter()
+            .zip(outputs)
+            .map(|(axis, s)| match axis {
+                Axis::Bound(name) => output_name(name),
+                _ => output_name(s),
+            })
+            .collect();
         let fault = |code, symbol: &str, problem: &str| OutputIndexFault {
             code,
             message: format!(
                 "output_idx [{}] names the symbol '{symbol}'{problem} (esm-spec §4.3.1)",
-                outputs.join(", ")
+                names.join(", ")
             ),
-            details: serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+            details: serde_json::json!({ "output_idx": names, "symbol": symbol }),
         };
-        let repeated = first_repeated(outputs).map(|s| {
-            fault(
-                StructuralErrorCode::RepeatedOutputIndex,
-                s,
-                " more than once; a symbol names one loop, so each output axis needs its own",
-            )
-        });
-        let missing = (outputs.iter().filter(|_| !self.invents))
-            .find(|s| *s != "1" && !self.ranged.contains(*s) && !params.contains(s))
-            .map(|s| {
+        let mut seen = HashSet::new();
+        let repeated = axes
+            .iter()
+            .position(|axis| !matches!(axis, Axis::Bound(s) if s == "1") && !seen.insert(axis))
+            .map(|i| {
+                fault(
+                    StructuralErrorCode::RepeatedOutputIndex,
+                    names[i],
+                    " more than once; a symbol names one loop, so each output axis needs its own",
+                )
+            });
+        let missing = axes
+            .iter()
+            .position(|axis| match axis {
+                Axis::Bound(s) if !self.invents && s != "1" => {
+                    !self.ranged.contains(output_name(s))
+                }
+                _ => false,
+            })
+            .map(|i| {
                 fault(
                     StructuralErrorCode::OutputIndexWithoutRange,
-                    s,
+                    names[i],
                     ", which has no `ranges` entry; give the range of every output axis",
                 )
             });
         repeated.into_iter().chain(missing).collect()
     }
-
-    /// These in the expansion of `call`, or `None` when it binds one to no symbol.
-    fn bound(&self, call: &Reference<'_>, params: &[String]) -> Option<Self> {
-        let symbol = |s: &String| match call.binding(s) {
-            _ if !params.contains(s) => Some(s.clone()),
-            Some(Expr::Variable(name)) => Some(name.clone()),
-            Some(Expr::Integer(n)) => Some(n.to_string()),
-            _ => None,
-        };
-        let symbols = self.symbols.iter().map(symbol).collect::<Option<_>>()?;
-        Some(OutputIndices {
-            symbols,
-            ..self.clone()
-        })
-    }
 }
 
-/// Finds what is wrong with the output indices of the `faq`s in an expression and
-/// in the definitions it calls, whose output indices may be parameters.
+// An unresolved parameter is identified by position, independently of any
+// literal symbol in a nested body. Other expressions cannot name an axis.
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Open(usize),
+    Bound(String),
+    Other,
+}
+
+type Bindings = Vec<(String, Axis)>;
+
+fn resolve_axis(env: &[(String, Axis)], name: String) -> Axis {
+    env.iter()
+        .find(|(p, _)| *p == name)
+        .map_or_else(|| Axis::Bound(name), |(_, v)| v.clone())
+}
+
 pub(crate) struct OutputIndexCheck<'a> {
     registry: &'a OperatorRegistry,
-    /// Per definition, the output indices its calls complete.
-    open: HashMap<String, Vec<OutputIndices>>,
+    checked: HashSet<(String, Bindings)>,
 }
 
 impl<'a> OutputIndexCheck<'a> {
     pub(crate) fn new(registry: &'a OperatorRegistry) -> Self {
-        OutputIndexCheck {
+        Self {
             registry,
-            open: HashMap::new(),
+            checked: HashSet::new(),
         }
     }
 
-    /// The first fault in `e`, the body of a definition with `params` or an
-    /// expression outside one.
     pub(crate) fn fault(&mut self, e: &Expr, params: &[String]) -> Option<OutputIndexFault> {
-        let found = self.collect(e);
-        found
+        let env = params
             .iter()
-            .find_map(|o| o.faults(params).into_iter().next())
+            .enumerate()
+            .map(|(i, p)| (output_symbol(p), Axis::Open(i)))
+            .collect();
+        self.visit(e, &env)
     }
 
-    fn collect(&mut self, e: &Expr) -> IndexSet<OutputIndices> {
-        let mut found = IndexSet::new();
-        self.visit(e, &mut found);
-        found
-    }
-
-    fn visit(&mut self, e: &Expr, found: &mut IndexSet<OutputIndices>) {
-        let Expr::Operator(node) = e else {
-            return;
-        };
+    fn visit(&mut self, e: &Expr, env: &Bindings) -> Option<OutputIndexFault> {
+        let Expr::Operator(node) = e else { return None };
         if node.op == "faq" {
-            found.insert(OutputIndices::of(node));
+            if let Some(fault) = OutputIndices::of(node).faults(env).into_iter().next() {
+                return Some(fault);
+            }
         } else if let Some(call) = reference_node(node)
-            && let Some(definition) = self.registry.resolve(&call)
+            && let Some(d) = self.registry.resolve(&call)
+            && let Some(body) = &d.body
         {
-            self.complete(definition);
-            let open = &self.open[&definition.name];
-            found.extend(
-                open.iter()
-                    .filter_map(|o| o.bound(&call, &definition.params)),
-            );
+            let bindings: Bindings = d
+                .params
+                .iter()
+                .map(|p| {
+                    let value = match call.binding(p) {
+                        Some(Expr::Variable(name)) => resolve_axis(env, output_symbol(name)),
+                        Some(Expr::Integer(n)) => Axis::Bound(n.to_string()),
+                        _ => Axis::Other,
+                    };
+                    (output_symbol(p), value)
+                })
+                .collect();
+            if self.checked.insert((d.name.clone(), bindings.clone()))
+                && let Some(fault) = self.visit(body, &bindings)
+            {
+                return Some(fault);
+            }
         }
-        node.for_each_child(&mut |c| self.visit(c, found));
-    }
-
-    /// Fill in `open` for `definition`.
-    fn complete(&mut self, definition: &Definition) {
-        if self.open.contains_key(&definition.name) {
-            return;
-        }
-        self.open.insert(definition.name.clone(), Vec::new());
-        if let Some(body) = &definition.body {
-            let mut found = self.collect(body);
-            found.retain(|o| o.symbols.iter().any(|s| definition.params.contains(s)));
-            self.open
-                .insert(definition.name.clone(), found.into_iter().collect());
-        }
+        let mut fault = None;
+        node.for_each_child(&mut |c| {
+            if fault.is_none() {
+                fault = self.visit(c, env);
+            }
+        });
+        fault
     }
 }
 
@@ -1277,11 +1294,15 @@ fn interval_extents(
 ) -> Option<Vec<Option<i64>>> {
     let outputs = node.output_idx.as_ref()?;
     let ranges = node.ranges.as_ref()?;
-    let inline = |s: &String| ranges.get(s).is_some_and(|r| r.count().is_some());
+    let inline = |s: &String| {
+        ranges
+            .get(output_name(s))
+            .is_some_and(|r| r.count().is_some())
+    };
     if !outputs.iter().any(inline) {
         return None;
     }
-    let extent = |(d, s): (usize, &String)| match ranges.get(s) {
+    let extent = |(d, s): (usize, &String)| match ranges.get(output_name(s)) {
         None if s == "1" => Some(Some(1)),
         Some(RangeSpec::IndexSetRef { from, of: None }) if axes.get(d) == Some(from) => Some(None),
         Some(RangeSpec::IndexSetRef { from, of: None }) => set_size(from).map(Some),
@@ -1365,6 +1386,52 @@ mod tests {
     use serde_json::{Value, json};
 
     const DEPTH: usize = 64;
+
+    #[test]
+    fn forwarding_outputs_keep_one_binding_per_definition() {
+        let mut entries = serde_json::Map::new();
+        for k in 1..=DEPTH {
+            let faq = json!({"op":"faq","args":[],"output_idx":["x"],
+                "ranges":{"q":[1,3],format!("j{k}"):[1,2]},"expr":2});
+            let body = if k == DEPTH {
+                faq
+            } else {
+                json!({"op":"+","args":[faq,apply(k+1,&json!("x"),&json!("y"))]})
+            };
+            entries.insert(format!("s{k}"), json!({"params":["x","y"],"body":body}));
+        }
+        let registry = OperatorRegistry::from_json(entries.iter());
+        let mut check = OutputIndexCheck::new(&registry);
+        let call = |x| serde_json::from_value(apply(1, &x, &json!("y"))).unwrap();
+        assert!(check.fault(&call(json!("q")), &[]).is_none());
+        assert_eq!(check.checked.len(), DEPTH);
+        assert!(check.fault(&call(json!(1)), &[]).is_none());
+        assert!(check.fault(&call(json!("1")), &[]).is_some());
+        assert!(check.fault(&call(json!("z")), &[]).is_some());
+    }
+
+    #[test]
+    fn nested_literal_output_is_not_a_caller_parameter() {
+        let file = crate::load_string(include_str!(
+            "../../../tests/valid/faq/nested_literal_output.esm"
+        ))
+        .unwrap();
+        crate::flatten::flatten(&file).unwrap();
+    }
+
+    #[test]
+    fn singleton_and_numeric_symbol_round_trip() {
+        let wire = json!({"op": "faq", "args": [], "output_idx": [1, "1"]});
+        let node: ExpressionNode = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&node).unwrap()["output_idx"],
+            wire["output_idx"]
+        );
+        assert_eq!(
+            OutputIndices::of(&node).faults(&[])[0].details["symbol"],
+            "1"
+        );
+    }
 
     fn literal(n: usize) -> Value {
         json!({"op": "const", "args": [], "value": vec![1.0; n]})
