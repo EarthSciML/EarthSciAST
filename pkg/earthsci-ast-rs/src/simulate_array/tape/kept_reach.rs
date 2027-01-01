@@ -492,7 +492,8 @@ mod tests {
             let mut cache = ReachCache::default();
             for i in 0..100 {
                 let replay = cache.replay(&prog, &reach, &[1 << (i % 9)]);
-                assert_eq!(replay.ranges, [0..1]);
+                assert_eq!(replay.ranges.len(), 1);
+                assert_eq!(replay.ranges[0], 0..1);
             }
             assert_eq!(cache.scratch.preparations, CACHED_SETS);
         }
