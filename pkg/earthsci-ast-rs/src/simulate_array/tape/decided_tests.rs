@@ -157,6 +157,24 @@ fn each_row_runs_the_case_it_takes() {
     }
 }
 
+/// With `taken_branch` on too, whose spans belong to a group's own list, rows
+/// still run theirs and every executor gives the oracle's bits.
+#[test]
+fn rows_keep_their_lists_beside_spans_of_taken_branches() {
+    for lanes in [7, 40, 131] {
+        let mut compiled = compile(doc(lanes));
+        compiled.passes = PassSwitches::new().with("taken_branch", true).unwrap();
+        let (prog, _) = build(&compiled);
+        let both = |fs: &&FusedSpec| !fs.skips.is_empty();
+        assert_eq!(
+            with_lists(&prog).iter().any(both),
+            lanes >= 40,
+            "{lanes} lanes"
+        );
+        same_bits(&compiled);
+    }
+}
+
 /// The loops compiled for any processor give the same bits as those for
 /// AVX2: the test above, in a process that may not use them.
 #[cfg(target_arch = "x86_64")]
