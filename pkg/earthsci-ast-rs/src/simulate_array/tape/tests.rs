@@ -2937,7 +2937,7 @@ fn ab_small_boxes_run_in_their_own_executor() {
     }
     // A large box runs the same way where its runs are short: one row each.
     assert!(run(70, 80, json!("i")) > 0, "[70, 80] in runs of 80");
-    assert_eq!(run(70, 200, json!("i")), 0, "[70, 200] in runs of 200");
+    assert_eq!(run(200, 210, json!("i")), 0, "[200, 210] has no short run");
 }
 
 /// Step 4 export demotion: with no explicit request, the
