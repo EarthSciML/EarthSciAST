@@ -66,6 +66,7 @@ const _: () = {
     shared::<ForcingSet>();
     sendable::<RhsWorkspace>();
     sendable::<earthsci_ast::LaneInputs>();
+    sendable::<earthsci_ast::LaneState>();
 };
 
 /// Resolves only when `T` is not `Sync`: with a `Sync` `T` both impls apply
@@ -1291,6 +1292,85 @@ fn a_failed_gather_cannot_be_evaluated() {
         lanes.gather_lane_inputs(&mut inputs, &p[1..], 0.0, &fs, &cells, 2),
         Err(RhsError::Shape { what: "p", .. })
     ));
+}
+
+/// A lane state is the program's own, is refused until every block the program
+/// reads was written, and then keeps what it holds between the calls of any
+/// state on the same workspace, without an allocation.
+#[test]
+fn a_lane_state_is_read_in_place_and_keeps_what_is_not_written_again() {
+    // `D(u[i]) = k u[i] + w[i]`, each lane with its own `k`, in `aux`.
+    let mut doc = weighted(6);
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"] = json!({"op": "+", "args": [
+        {"op": "*", "args": ["k", idx1("u", json!("i"))]}, idx1("w", json!("i"))]});
+    let prog = program(&doc, Compiler::Native);
+    let names: Vec<String> = prog.parameters().iter().map(|s| s.name.clone()).collect();
+    let k = names.iter().find(|n| n.ends_with(".k")).unwrap().clone();
+    let cells_of_x = || earthsci_ast::LaneKind::Cells {
+        sets: vec!["x".to_string()],
+    };
+    let lanes = prog
+        .lanes_with_scalars(cells_of_x(), 4, &[], std::slice::from_ref(&k))
+        .expect("lanes");
+    let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let fs = prog.default_forcing();
+    let cells = [2, 5, 1, 6];
+    let t = [0.0; 4];
+    let mut ws = lanes.new_workspace();
+    let copied = |u: &[f64], aux: &[f64], ws: &mut _| {
+        let mut du = [f64::NAN; 4];
+        lanes
+            .eval_into(u, aux, &p, 0.0, &fs, &cells, 4, &mut du, ws)
+            .expect("a copying call");
+        du.map(f64::to_bits)
+    };
+    let in_place = |state: &mut earthsci_ast::LaneState, ws: &mut _| {
+        let mut du = [f64::NAN; 4];
+        lanes
+            .eval_state_into(state, &p, &t, &fs, &cells, 4, &mut du, ws)
+            .map(|()| du.map(f64::to_bits))
+    };
+
+    let mut one = lanes.lane_state().expect("a state");
+    assert!(one.values_mut().is_none());
+    one.block_mut(0).copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(
+        in_place(&mut one, &mut ws),
+        Err(RhsError::UnwrittenState { variable: k }),
+        "the block of `aux` was not written"
+    );
+    one.block_mut(1).copy_from_slice(&[0.5, 0.25, 0.75, 1.5]);
+    let mut two = lanes.lane_state().expect("a state");
+    two.block_mut(0).copy_from_slice(&[9.0, 8.0, 7.0, 6.0]);
+    two.block_mut(1).copy_from_slice(&[2.0; 4]);
+
+    let other = prog.lanes(cells_of_x(), 4).expect("another program");
+    assert_eq!(
+        in_place(&mut other.lane_state().expect("a state"), &mut ws),
+        Err(RhsError::ForeignProgram { what: "lane state" })
+    );
+
+    let (mut u, aux) = ([1.0, 2.0, 3.0, 4.0], [0.5, 0.25, 0.75, 1.5]);
+    for round in 0..4 {
+        // One element changes; the others are never written again.
+        u[round] = 10.0 + round as f64;
+        let want = copied(&u, &aux, &mut ws);
+        let want_two = copied(&[9.0, 8.0, 7.0, 6.0], &[2.0; 4], &mut ws);
+        let before = allocs();
+        one.values_mut().expect("written")[round] = u[round];
+        let got = (in_place(&mut one, &mut ws), in_place(&mut two, &mut ws));
+        let made = allocs() - before;
+        assert_eq!(got, (Ok(want), Ok(want_two)), "round {round}");
+        assert!(round == 0 || made == 0, "round {round}: {made} allocations");
+    }
+
+    // A call whose block was written in part gives NaN for the other lanes.
+    let mut part = lanes.lane_state().expect("a state");
+    part.block_mut(0)[0] = 1.0;
+    part.block_mut(1).copy_from_slice(&aux);
+    let du = in_place(&mut part, &mut ws).expect("an evaluation");
+    let nan = du.map(|x| f64::from_bits(x).is_nan());
+    assert_eq!(nan, [false, true, true, true]);
 }
 
 // ---------------------------------------------------------------------------

@@ -27,8 +27,8 @@ use super::forcing::{ForcingSet, ForcingSignature, ForcingSlot, RhsError, shape}
 use super::tile::{declined_error, plain_precision, refused, shell};
 use super::walk::{AxisSpec, text_hash};
 use super::{
-    Blocks, Decomposition, LaneKind, LaneLayout, ProgramModel, RhsProgram, RhsWorkspace, TileInput,
-    WsExec, build_error, check_forcing, check_lengths, check_owner, index_set_sizes,
+    Blocks, Decomposition, LaneBlock, LaneKind, LaneLayout, ProgramModel, RhsProgram, RhsWorkspace,
+    TileInput, WsExec, build_error, check_forcing, check_lengths, check_owner, index_set_sizes,
     next_program_id, slot_map, tape_fault, var_infos,
 };
 use crate::binders::{Binders, collect_binders, free_names};
@@ -303,6 +303,51 @@ impl LaneInputs {
     }
 }
 
+/// The lanes' `u` and `aux` where the program reads them
+/// ([`LaneProgram::lane_state`]), for calls that do not copy them
+/// ([`LaneProgram::eval_state_into`]). What is written stays as it is,
+/// whatever calls are made, until it is written again. A program may have
+/// several states, which share a workspace. `Send`, like a workspace.
+#[derive(Debug, Clone)]
+pub struct LaneState {
+    owner: u64,
+    /// `u`, `aux`, and after them what a call writes: the cells, the times and
+    /// the hoisted values.
+    values: Vec<f64>,
+    /// The elements of each block of `u`, then of each block of `aux`.
+    blocks: Vec<std::ops::Range<usize>>,
+    /// The blocks the program may read that were never lent for writing, and
+    /// how many they are.
+    unwritten: Vec<bool>,
+    n_unwritten: usize,
+}
+
+impl LaneState {
+    /// Block `k` to write: `layout().u[k]`, and after the blocks of `u`
+    /// those of `layout().aux`. Element `e` of lane `l` (both from 0) is at
+    /// `e * capacity + l`. An element that was never written is NaN.
+    pub fn block_mut(&mut self, k: usize) -> &mut [f64] {
+        if std::mem::take(&mut self.unwritten[k]) {
+            self.n_unwritten -= 1;
+        }
+        &mut self.values[self.blocks[k].clone()]
+    }
+
+    /// The `u` and the `aux` of the calls, `aux` behind `u`, to write; `None`
+    /// until every block the program may read was lent once
+    /// ([`Self::block_mut`]).
+    pub fn values_mut(&mut self) -> Option<&mut [f64]> {
+        let len = self.blocks.last().map_or(0, |b| b.end);
+        (self.n_unwritten == 0).then(|| &mut self.values[..len])
+    }
+}
+
+/// A call's `u` and `aux`: to be copied, or where the program reads them.
+enum Given<'a> {
+    Call(&'a [f64], &'a [f64]),
+    State(&'a mut LaneState),
+}
+
 const PROG: usize = 0;
 const GATHER: usize = 1;
 
@@ -400,17 +445,53 @@ impl LaneProgram {
         }
     }
 
+    /// The length of the state the program reads: `u`, `aux`, and per lane its
+    /// cell, its time and its hoisted values.
+    fn state_len(&self) -> usize {
+        let inner = &*self.inner;
+        inner.blocks.u_len
+            + inner.blocks.aux_len
+            + inner.capacity * (inner.sets.len() + 1 + inner.n_inputs)
+    }
+
+    /// A state for [`Self::eval_state_into`], nothing of it written. A program
+    /// that evaluates in binary32 reads rounded values and has none:
+    /// [`RhsError::StatePrecision`], naming its first state.
+    pub fn lane_state(&self) -> Result<LaneState, RhsError> {
+        let inner = &*self.inner;
+        if inner.precision.is_f32() {
+            return Err(RhsError::StatePrecision {
+                variable: (inner.layout.u.first()).map_or_else(String::new, |b| b.name.clone()),
+                declared: inner.precision,
+            });
+        }
+        let of = |blocks: &[LaneBlock], start: usize| -> Vec<_> {
+            let range = |b: &LaneBlock| {
+                let at = start + b.offset * inner.capacity;
+                at..at + b.extents.iter().product::<usize>() * inner.capacity
+            };
+            blocks.iter().map(range).collect()
+        };
+        let mut blocks = of(&inner.layout.u, 0);
+        blocks.extend(of(&inner.layout.aux, inner.blocks.u_len));
+        let unwritten: Vec<bool> = blocks.iter().map(|b| self.reads_any(b.clone())).collect();
+        Ok(LaneState {
+            owner: inner.id,
+            values: vec![f64::NAN; self.state_len()],
+            n_unwritten: unwritten.iter().filter(|&&b| b).count(),
+            blocks,
+            unwritten,
+        })
+    }
+
     /// Buffers for [`Self::eval_into`] and [`Self::eval_gathered_into`].
     pub fn new_workspace(&self) -> RhsWorkspace {
         let inner = &*self.inner;
-        let n = inner.blocks.u_len
-            + inner.blocks.aux_len
-            + inner.capacity * (inner.sets.len() + 1 + inner.n_inputs);
         let mut ctx = TapeCtx::new(Arc::clone(&inner.prog));
         ctx.set_serial();
         RhsWorkspace {
             owner: inner.id,
-            state: vec![0.0; n],
+            state: vec![0.0; self.state_len()],
             dy: Vec::new(),
             ingress: Default::default(),
             exec: WsExec::Lanes {
@@ -490,7 +571,18 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        self.run::<true>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+        self.run::<true>(
+            Given::Call(u, aux),
+            None,
+            p,
+            t,
+            None,
+            forcing,
+            cells,
+            n,
+            du,
+            ws,
+        )
     }
 
     /// Evaluate a cell batch whose coordinates the cell program has checked.
@@ -507,7 +599,18 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        self.run::<false>(u, aux, None, p, t, None, forcing, cells, n, du, ws)
+        self.run::<false>(
+            Given::Call(u, aux),
+            None,
+            p,
+            t,
+            None,
+            forcing,
+            cells,
+            n,
+            du,
+            ws,
+        )
     }
 
     /// [`Self::eval_into`] with each lane at its own time (U19): lane `l`
@@ -532,7 +635,61 @@ impl LaneProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let t = ts.first().copied().unwrap_or(0.0);
-        self.run::<true>(u, aux, None, p, t, Some(ts), forcing, cells, n, du, ws)
+        self.run::<true>(
+            Given::Call(u, aux),
+            None,
+            p,
+            t,
+            Some(ts),
+            forcing,
+            cells,
+            n,
+            du,
+            ws,
+        )
+    }
+
+    /// [`Self::eval_times_into`] on `state`, whose `u` and `aux` the program
+    /// reads where they are. What the caller does not write again is as it
+    /// was. Every lane up to the capacity is evaluated, so the lanes past `n`
+    /// hold values too, such as another lane's. While a block the program may
+    /// read was never lent for writing, the call is
+    /// [`RhsError::UnwrittenState`]. The call writes only its cells, times and
+    /// hoisted values into `state`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_state_into(
+        &self,
+        state: &mut LaneState,
+        p: &[f64],
+        ts: &[f64],
+        forcing: &ForcingSet,
+        cells: &[i32],
+        n: usize,
+        du: &mut [f64],
+        ws: &mut RhsWorkspace,
+    ) -> Result<(), RhsError> {
+        let (from, t) = (Given::State(state), ts.first().copied().unwrap_or(0.0));
+        self.run::<true>(from, None, p, t, Some(ts), forcing, cells, n, du, ws)
+    }
+
+    /// [`Self::eval_state_into`] with the hoisted reads taken from `inputs`,
+    /// as [`Self::eval_gathered_times_into`] takes them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_gathered_state_into(
+        &self,
+        state: &mut LaneState,
+        inputs: &LaneInputs,
+        p: &[f64],
+        ts: &[f64],
+        cells: &[i32],
+        n: usize,
+        du: &mut [f64],
+        ws: &mut RhsWorkspace,
+    ) -> Result<(), RhsError> {
+        let (gathered, forcing) = self.gathered(inputs)?;
+        let (from, t) = (Given::State(state), ts.first().copied().unwrap_or(0.0));
+        let gathered = Some(gathered);
+        self.run::<true>(from, gathered, p, t, Some(ts), forcing, cells, n, du, ws)
     }
 
     /// Whether the lane program may read any of the lane state's elements
@@ -725,6 +882,21 @@ impl LaneProgram {
         out
     }
 
+    /// The hoisted values of `inputs` and the forcing set they were gathered
+    /// from.
+    fn gathered<'a>(
+        &self,
+        inputs: &'a LaneInputs,
+    ) -> Result<(&'a [f64], &'a ForcingSet), RhsError> {
+        if inputs.owner != self.inner.id {
+            return Err(RhsError::ForeignProgram {
+                what: "lane inputs",
+            });
+        }
+        let forcing = inputs.forcing.as_ref().ok_or(RhsError::NotGathered)?;
+        Ok((&inputs.bufs.values, forcing))
+    }
+
     /// [`Self::eval_into`] with every hoisted read taken from `inputs`, and
     /// the forcing set they were gathered from.
     #[allow(clippy::too_many_arguments)]
@@ -740,18 +912,10 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        if inputs.owner != self.inner.id {
-            return Err(RhsError::ForeignProgram {
-                what: "lane inputs",
-            });
-        }
-        let Some(forcing) = &inputs.forcing else {
-            return Err(RhsError::NotGathered);
-        };
+        let (gathered, forcing) = self.gathered(inputs)?;
         self.run::<true>(
-            u,
-            aux,
-            Some(&inputs.bufs.values),
+            Given::Call(u, aux),
+            Some(gathered),
             p,
             t,
             None,
@@ -779,19 +943,11 @@ impl LaneProgram {
         du: &mut [f64],
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
-        if inputs.owner != self.inner.id {
-            return Err(RhsError::ForeignProgram {
-                what: "lane inputs",
-            });
-        }
-        let Some(forcing) = &inputs.forcing else {
-            return Err(RhsError::NotGathered);
-        };
+        let (gathered, forcing) = self.gathered(inputs)?;
         let t = ts.first().copied().unwrap_or(0.0);
         self.run::<true>(
-            u,
-            aux,
-            Some(&inputs.bufs.values),
+            Given::Call(u, aux),
+            Some(gathered),
             p,
             t,
             Some(ts),
@@ -803,13 +959,13 @@ impl LaneProgram {
         )
     }
 
-    /// One call: the lanes' inputs into the workspace's state, a gather of
-    /// the hoisted reads unless `gathered` holds them, then the program.
+    /// One call: what the program reads into the workspace's state or the
+    /// caller's, with a gather of the hoisted reads unless `gathered` holds
+    /// them, then the program.
     #[allow(clippy::too_many_arguments)]
     fn run<const CHECK_RANGE: bool>(
         &self,
-        u: &[f64],
-        aux: &[f64],
+        given: Given<'_>,
         gathered: Option<&[f64]>,
         p: &[f64],
         t: f64,
@@ -821,6 +977,14 @@ impl LaneProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
+        let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
+        let (u, aux) = match &given {
+            Given::Call(u, aux) => (*u, *aux),
+            Given::State(state) => {
+                self.check_state(state)?;
+                state.values[..nu + na].split_at(nu)
+            }
+        };
         check_lengths(&inner.blocks, u, aux, du, p, &inner.params)?;
         self.check_workspace(ws)?;
         check_forcing(forcing, &inner.forcing_signature)?;
@@ -849,16 +1013,23 @@ impl LaneProgram {
         };
         let mut params = std::mem::take(&mut ws.ingress.params);
         let p = self.rounded_params(&mut params, p);
+        let WsExec::Lanes { ctx, gather } = &mut ws.exec else {
+            unreachable!("a lane workspace runs a lane tape");
+        };
+        let state = match given {
+            Given::Call(u, aux) => {
+                self.copy_blocks(u, aux, &mut ws.state);
+                &mut ws.state
+            }
+            Given::State(state) => &mut state.values,
+        };
         let out = self
-            .fill::<CHECK_RANGE>(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
+            .fill::<CHECK_RANGE>(gathered, p, t, ts, forcing, cells, n, state, gather)
             .and_then(|()| {
-                let WsExec::Lanes { ctx, .. } = &mut ws.exec else {
-                    unreachable!("a lane workspace runs a lane tape");
-                };
                 let _precision = crate::precision::enter(inner.precision);
                 let scope = crate::simulate_array::FaultScope::enter();
                 let call = CallInputs {
-                    state: &ws.state,
+                    state,
                     params: p,
                     forcing: ForcingView::Slots {
                         bufs: forcing.bufs(),
@@ -875,27 +1046,28 @@ impl LaneProgram {
         out
     }
 
-    /// Write a call's lane state into `ws.state`: `u` and `aux` (rounded),
-    /// the cells, each lane's time and the hoisted values, gathered here
-    /// (with `p` rounded) unless `gathered` holds them.
-    #[allow(clippy::too_many_arguments)]
-    fn fill<const CHECK_RANGE: bool>(
-        &self,
-        u: &[f64],
-        aux: &[f64],
-        gathered: Option<&[f64]>,
-        p: &[f64],
-        t: f64,
-        ts: Option<&[f64]>,
-        forcing: &ForcingSet,
-        cells: &[i32],
-        n: usize,
-        ws: &mut RhsWorkspace,
-    ) -> Result<(), RhsError> {
+    /// That `state` is this program's and holds what it may read: one
+    /// comparison of each once it does.
+    fn check_state(&self, state: &LaneState) -> Result<(), RhsError> {
+        if state.owner != self.inner.id {
+            return Err(RhsError::ForeignProgram { what: "lane state" });
+        }
+        if state.n_unwritten == 0 {
+            return Ok(());
+        }
+        let layout = &self.inner.layout;
+        let mut blocks = layout.u.iter().chain(&layout.aux).zip(&state.unwritten);
+        let (block, _) = blocks.find(|(_, unwritten)| **unwritten).expect("counted");
+        Err(RhsError::UnwrittenState {
+            variable: block.name.clone(),
+        })
+    }
+
+    /// Copy `u` and `aux`, rounded, to the start of `state`: only what the
+    /// tape may read; it mirrors no other variable.
+    fn copy_blocks(&self, u: &[f64], aux: &[f64], state: &mut [f64]) {
         let inner = &*self.inner;
-        let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
-        let cap = inner.capacity;
-        let state = &mut ws.state;
+        let nu = inner.blocks.u_len;
         let copy = |dst: &mut [f64], src: &[f64]| {
             if inner.precision.is_f32() {
                 for (dst, &src) in dst.iter_mut().zip(src) {
@@ -905,7 +1077,6 @@ impl LaneProgram {
                 dst.copy_from_slice(src);
             }
         };
-        // Only what the tape may read; it mirrors no other variable.
         for &(off, len) in &inner.reads {
             let (lo, hi) = (off, off + len);
             if lo < nu {
@@ -917,6 +1088,27 @@ impl LaneProgram {
                 copy(&mut state[a..hi], &aux[a - nu..hi - nu]);
             }
         }
+    }
+
+    /// Write what a call adds to the blocks in `state`: the cells, each lane's
+    /// time and the hoisted values, gathered here (with `p` rounded) unless
+    /// `gathered` holds them.
+    #[allow(clippy::too_many_arguments)]
+    fn fill<const CHECK_RANGE: bool>(
+        &self,
+        gathered: Option<&[f64]>,
+        p: &[f64],
+        t: f64,
+        ts: Option<&[f64]>,
+        forcing: &ForcingSet,
+        cells: &[i32],
+        n: usize,
+        state: &mut [f64],
+        gather: &mut GatherBufs,
+    ) -> Result<(), RhsError> {
+        let inner = &*self.inner;
+        let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
+        let cap = inner.capacity;
         self.write_cells::<CHECK_RANGE>(state, nu + na, cells, n)?;
         let tat = nu + na + cap * inner.sets.len();
         for (l, x) in state[tat..tat + cap].iter_mut().enumerate() {
@@ -930,9 +1122,6 @@ impl LaneProgram {
         match gathered {
             Some(g) => state[at..at + len].copy_from_slice(g),
             None => {
-                let WsExec::Lanes { gather, .. } = &mut ws.exec else {
-                    unreachable!("a lane workspace runs a lane tape");
-                };
                 let d = inner.sets.len();
                 // The gather reads the cells after its values' room.
                 gather.state[len..len + cap * d]

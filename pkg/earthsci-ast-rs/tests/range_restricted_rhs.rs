@@ -1720,6 +1720,8 @@ fn assert_lanes_match(prog: &RhsProgram, lanes: &LaneProgram, ext: &[i64], t: f6
 /// are `eval_times_into` and `eval_gathered_times_into`, and every padding
 /// lane, given lane 0's state, equals lane 0 (it takes `ts[0]` and lane 0's
 /// cell); otherwise `eval_into` and `eval_gathered_into` at `time_of(0)`.
+/// Every batch is also evaluated in two lane states, one written again for
+/// each batch as a whole, the other only where the batch differs.
 fn assert_lanes_match_at(
     prog: &RhsProgram,
     lanes: &LaneProgram,
@@ -1779,6 +1781,8 @@ fn assert_lanes_match_at(
         .collect();
     let mut lws = lanes.new_workspace();
     let mut inputs = lanes.lane_inputs();
+    let mut whole_state = lanes.lane_state().expect("a binary64 program");
+    let mut kept_state = whole_state.clone();
     for (k, batch) in cells.chunks(cap).enumerate() {
         let ts: Vec<f64> = (0..batch.len()).map(|l| time_of(k * cap + l)).collect();
         let wanted: Vec<Vec<f64>> = ts.iter().map(|&t| want_at(t)).collect();
@@ -1871,6 +1875,49 @@ fn assert_lanes_match_at(
                 .eval_gathered_into(&u, &[], &inputs, &p, t, &cs, batch.len(), &mut du, &mut lws)
                 .expect("gathered lane eval");
             check(&du, "eval_gathered_into");
+        }
+        for (b, block) in lay.u.iter().enumerate() {
+            let len = block.extents.iter().product::<usize>() * cap;
+            whole_state
+                .block_mut(b)
+                .copy_from_slice(&u[block.offset * cap..][..len]);
+        }
+        match kept_state.values_mut() {
+            Some(kept) => {
+                for (kept, x) in kept.iter_mut().zip(&u) {
+                    if kept.to_bits() != x.to_bits() {
+                        *kept = *x;
+                    }
+                }
+            }
+            None => kept_state.clone_from(&whole_state),
+        }
+        let at: Vec<f64> = (ts.iter())
+            .map(|&x| if per_lane_times { x } else { t })
+            .collect();
+        for (state, what) in [
+            (&mut whole_state, "written again"),
+            (&mut kept_state, "kept"),
+        ] {
+            let mut du = vec![f64::NAN; lay.u_len];
+            lanes
+                .eval_state_into(state, &p, &at, &fs, &cs, batch.len(), &mut du, &mut lws)
+                .expect("lane eval in place");
+            check(&du, &format!("eval_state_into, {what}"));
+            let mut du = vec![f64::NAN; lay.u_len];
+            lanes
+                .eval_gathered_state_into(
+                    state,
+                    &inputs,
+                    &p,
+                    &at,
+                    &cs,
+                    batch.len(),
+                    &mut du,
+                    &mut lws,
+                )
+                .expect("gathered lane eval in place");
+            check(&du, &format!("eval_gathered_state_into, {what}"));
         }
     }
 }
