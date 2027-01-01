@@ -5,8 +5,8 @@ use super::RhsProgram;
 use crate::precision::Precision;
 use crate::provider::{ProviderError, check_provider_shape};
 use ndarray::ArrayD;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 /// Why a program evaluation (`eval_into`) failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub enum RhsError {
     ForcingSignature { detail: String },
     /// A forcing-slot index past the end of a set of `slots` slots.
     SlotIndex { slot: usize, slots: usize },
+    /// [`ForcingSet::refill`] on a set that has a clone (`slot` is `None`), or
+    /// whose buffer of `slot` has another owner. Nothing was written.
+    ForcingShared { slot: Option<usize> },
     /// Lane inputs that hold no successful gather: never gathered, or the
     /// last gather failed.
     NotGathered,
@@ -87,6 +90,16 @@ impl std::fmt::Display for RhsError {
             RhsError::SlotIndex { slot, slots } => write!(
                 f,
                 "forcing slot {slot} is out of range: the set has {slots} slot(s), indexed from 0"
+            ),
+            RhsError::ForcingShared { slot: None } => write!(
+                f,
+                "the forcing set has a clone and cannot be refilled; make a new one with \
+                 `replace_slots`"
+            ),
+            RhsError::ForcingShared { slot: Some(slot) } => write!(
+                f,
+                "the buffer of forcing slot {slot} has another owner and cannot be refilled; \
+                 give the slot a new one with `replace_slots`"
             ),
             RhsError::NotGathered => write!(
                 f,
@@ -194,12 +207,36 @@ fn next_epoch() -> u64 {
 /// buffer per [`RhsProgram::forcing_slots`] entry, stamped with a
 /// process-unique epoch. Refresh is a swap: [`Self::replace`] makes a new set
 /// (a new epoch) sharing every other buffer, and a call on the new set
-/// re-runs what reads forcing. Cheap to clone; `Send + Sync`.
+/// re-runs what reads forcing. A caller that keeps one set for itself may
+/// instead write new values into it ([`Self::refill`]). Cheap to clone;
+/// `Send + Sync`.
 #[derive(Debug, Clone)]
 pub struct ForcingSet {
     epoch: u64,
     signature: ForcingSignature,
     bufs: Arc<[Arc<[f64]>]>,
+    /// The epoch the set and its clones have now, for what is kept for one
+    /// ([`Self::liveness`]).
+    current: Arc<AtomicU64>,
+}
+
+/// Tells whether a set still has the epoch it had when this was made.
+#[derive(Debug)]
+pub(super) struct Liveness {
+    epoch: u64,
+    current: Weak<AtomicU64>,
+}
+
+impl Liveness {
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Whether some set with this epoch is left. Once false, no call can be
+    /// given the epoch again.
+    pub(super) fn alive(&self) -> bool {
+        (self.current.upgrade()).is_some_and(|now| now.load(Ordering::Relaxed) == self.epoch)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -259,11 +296,8 @@ impl ForcingSet {
             check_len(slot, buf)?;
             round_buffer(buf, precision);
         }
-        Ok(ForcingSet {
-            epoch: next_epoch(),
-            signature: ForcingSignature { slots, precisions },
-            bufs: bufs.into(),
-        })
+        let signature = ForcingSignature { slots, precisions };
+        Ok(ForcingSet::made(signature, bufs.into()))
     }
 
     /// A new set, with a new epoch, sharing every buffer but `slot`'s.
@@ -292,11 +326,59 @@ impl ForcingSet {
             round_buffer(&mut buf, self.signature.precisions[slot]);
             list[slot] = buf;
         }
-        Ok(ForcingSet {
-            epoch: next_epoch(),
-            signature: self.signature.clone(),
-            bufs: all,
-        })
+        Ok(ForcingSet::made(self.signature.clone(), all))
+    }
+
+    fn made(signature: ForcingSignature, bufs: Arc<[Arc<[f64]>]>) -> ForcingSet {
+        let epoch = next_epoch();
+        ForcingSet {
+            epoch,
+            signature,
+            bufs,
+            current: Arc::new(AtomicU64::new(epoch)),
+        }
+    }
+
+    /// Copy new values into the buffers of the slots `values` names, and give
+    /// the set a new epoch. It allocates nothing, where [`Self::replace_slots`]
+    /// makes a new set of new buffers.
+    ///
+    /// Only for a set and buffers that are this one's alone. With a clone of
+    /// the set left (lane inputs hold one of the set they were gathered from),
+    /// or with another owner of a named buffer, it returns
+    /// [`RhsError::ForcingShared`]; use `replace_slots` then. On any error the
+    /// set is as it was. A slot named twice holds the later values.
+    pub fn refill<'a, I>(&mut self, values: I) -> Result<(), RhsError>
+    where
+        I: IntoIterator<Item = (usize, &'a [f64])>,
+        I::IntoIter: Clone,
+    {
+        let values = values.into_iter();
+        let slots = &self.signature.slots;
+        let Some(list) = Arc::get_mut(&mut self.bufs) else {
+            return Err(RhsError::ForcingShared { slot: None });
+        };
+        // All of them before the first is written.
+        for (slot, new) in values.clone() {
+            let Some(s) = slots.get(slot) else {
+                return Err(RhsError::SlotIndex {
+                    slot,
+                    slots: slots.len(),
+                });
+            };
+            check_len(s, new)?;
+            if Arc::get_mut(&mut list[slot]).is_none() {
+                return Err(RhsError::ForcingShared { slot: Some(slot) });
+            }
+        }
+        for (slot, new) in values {
+            let buf = Arc::get_mut(&mut list[slot]).expect("checked to have one owner");
+            buf.copy_from_slice(new);
+            round_buffer(&mut list[slot], self.signature.precisions[slot]);
+        }
+        self.epoch = next_epoch();
+        self.current.store(self.epoch, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The set's epoch, unique in the process.
@@ -322,11 +404,14 @@ impl ForcingSet {
         &self.bufs
     }
 
-    /// Alive while some clone of this set is: a set's buffers list is its
-    /// own (a new set, even from [`Self::replace`], makes a new one), so
-    /// once this is dead the set's epoch can never be passed again.
-    pub(super) fn liveness(&self) -> std::sync::Weak<[Arc<[f64]>]> {
-        Arc::downgrade(&self.bufs)
+    /// Alive while some clone of this set is and no [`Self::refill`] has given
+    /// it another epoch. It holds no reference to the buffers, which would
+    /// keep them from being refilled.
+    pub(super) fn liveness(&self) -> Liveness {
+        Liveness {
+            epoch: self.epoch,
+            current: Arc::downgrade(&self.current),
+        }
     }
 
     /// Whether this set was made for `slots` (the same list, or an equal one).
