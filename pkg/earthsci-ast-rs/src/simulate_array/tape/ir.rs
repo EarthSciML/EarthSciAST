@@ -1745,6 +1745,72 @@ const OFFSETS_ROW: usize = 16;
 /// The most positions an [`InnerOffsets`] holds.
 const OFFSETS_MAX: usize = 1024;
 
+/// The rows of a [`ChunkGather`]: the positions over its first `axes` axes, in
+/// row-major order, each with the source offset those axes give it.
+///
+/// A gather may have any number of axes, and a call makes no list of them. The
+/// last of these axes, which changes from row to row, has its coordinate kept;
+/// the offset of the ones before it is worked out again when it wraps.
+struct Rows<'a> {
+    gather: &'a ChunkGather,
+    axes: usize,
+    /// The coordinate along the last of the axes.
+    inner: usize,
+    /// The position over the axes before it, and their source offset (`None`
+    /// in the ghost).
+    outer: usize,
+    outer_off: Option<i64>,
+}
+
+impl<'a> Rows<'a> {
+    /// From row `row` on.
+    #[inline(always)]
+    fn at(gather: &'a ChunkGather, axes: usize, row: usize) -> Self {
+        let n = axes.checked_sub(1).map_or(1, |a| gather.shape[a]);
+        let mut rows = Rows {
+            gather,
+            axes,
+            inner: row % n,
+            outer: row / n,
+            outer_off: None,
+        };
+        rows.outer_off = rows.of_outer();
+        rows
+    }
+
+    #[inline(always)]
+    fn of_outer(&self) -> Option<i64> {
+        let g = self.gather;
+        let (mut rest, mut off) = (self.outer, 0i64);
+        for a in (0..self.axes.saturating_sub(1)).rev() {
+            off += g.strides[a] * g.coord(a, rest % g.shape[a])? as i64;
+            rest /= g.shape[a];
+        }
+        Some(off)
+    }
+
+    /// The row's source offset, or `None` in the ghost.
+    #[inline(always)]
+    fn offset(&self) -> Option<i64> {
+        let off = self.outer_off?;
+        let Some(a) = self.axes.checked_sub(1) else {
+            return Some(off);
+        };
+        let g = self.gather;
+        Some(off + g.strides[a] * g.coord(a, self.inner)? as i64)
+    }
+
+    #[inline(always)]
+    fn next(&mut self) {
+        self.inner += 1;
+        if self.axes > 0 && self.inner == self.gather.shape[self.axes - 1] {
+            self.inner = 0;
+            self.outer += 1;
+            self.outer_off = self.of_outer();
+        }
+    }
+}
+
 impl ChunkGather {
     /// `self` with [`Self::offsets`] built when the gather has no ghost, is
     /// not a plain shift and its innermost rows are shorter than
@@ -1792,7 +1858,7 @@ impl ChunkGather {
 
     /// [`Self::fill`] through [`Self::offsets`]: each period of the
     /// innermost axes is one pass over the offsets from the leading axes'
-    /// source offset, carried from period to period like an odometer.
+    /// source offset ([`Rows`]).
     ///
     /// # Safety
     /// As for [`Self::fill`], with `src` already advanced by `base`.
@@ -1808,18 +1874,13 @@ impl ChunkGather {
         let offs = &t.offs[..];
         let p = offs.len();
         let lead = self.shape.len() - t.axes;
-        let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, lead);
-        let mut q = at / p;
+        let mut rows = Rows::at(self, lead, at / p);
         let mut r = at % p;
-        let mut off = 0i64;
-        for a in (0..lead).rev() {
-            idx[a] = q % self.shape[a];
-            q /= self.shape[a];
-            off += self.strides[a] * (self.segs[a][0].2 + idx[a]) as i64;
-        }
         let mut k = 0usize;
         while k < c {
             let len = (c - k).min(p - r);
+            // A gather with offsets has no ghost.
+            let off = rows.offset().unwrap_or(0);
             unsafe {
                 let base = src.offset(off as isize);
                 let d = std::slice::from_raw_parts_mut(dst.add(k), len);
@@ -1829,15 +1890,7 @@ impl ChunkGather {
             }
             k += len;
             r = 0;
-            for a in (0..lead).rev() {
-                idx[a] += 1;
-                off += self.strides[a];
-                if idx[a] < self.shape[a] {
-                    break;
-                }
-                idx[a] = 0;
-                off -= self.strides[a] * self.shape[a] as i64;
-            }
+            rows.next();
         }
     }
 
@@ -1902,10 +1955,10 @@ impl ChunkGather {
     }
 
     /// Write output positions `at .. at + c` into `dst[0 .. c]`, one row of
-    /// the innermost axis at a time: the leading axes' source offset is
-    /// carried from row to row like an odometer, and each row is its
-    /// innermost-axis segments copied and the gaps between them zeroed. A
-    /// plain shift ([`Self::flat_shift`]) is copied in one piece instead.
+    /// the innermost axis at a time: each row, from the leading axes' source
+    /// offset ([`Rows`]), is its innermost-axis segments copied and the gaps
+    /// between them zeroed. A plain shift ([`Self::flat_shift`]) is copied in
+    /// one piece instead.
     ///
     /// # Safety
     /// `src` must hold the plan's source box row-major and `dst` `c`
@@ -1928,21 +1981,12 @@ impl ChunkGather {
         let nd = self.shape.len();
         let last = self.shape[nd - 1];
         let s_last = self.strides[nd - 1];
-        // The leading coordinates of the first row, and each one's source
-        // contribution (`None` in the ghost).
-        let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, nd - 1);
-        let mut part: SmallVec<[Option<i64>; 4]> = SmallVec::from_elem(None, nd - 1);
-        let mut rest = at / last;
-        for a in (0..nd - 1).rev() {
-            idx[a] = rest % self.shape[a];
-            rest /= self.shape[a];
-            part[a] = self.coord(a, idx[a]).map(|x| self.strides[a] * x as i64);
-        }
+        let mut rows = Rows::at(self, nd - 1, at / last);
         let mut col = at % last;
         let mut k = 0usize;
         while k < c {
             let len = (c - k).min(last - col);
-            let off = part.iter().try_fold(0i64, |o, p| p.map(|p| o + p));
+            let off = rows.offset();
             unsafe {
                 let d = std::slice::from_raw_parts_mut(dst.add(k), len);
                 match off {
@@ -1979,18 +2023,7 @@ impl ChunkGather {
             }
             k += len;
             col = 0;
-            // Next row: advance the leading odometer.
-            let mut a = nd - 1;
-            while a > 0 {
-                a -= 1;
-                idx[a] += 1;
-                if idx[a] < self.shape[a] {
-                    part[a] = self.coord(a, idx[a]).map(|x| self.strides[a] * x as i64);
-                    break;
-                }
-                idx[a] = 0;
-                part[a] = self.coord(a, 0).map(|x| self.strides[a] * x as i64);
-            }
+            rows.next();
         }
     }
 
@@ -2025,30 +2058,23 @@ impl ChunkGather {
     }
 
     /// [`Self::fill`] for a gather that [`covers_box`](Self::covers_box): each
-    /// element's source offset carried from the previous one, the innermost
-    /// axis fastest.
+    /// row's source offset carried from the one before.
     ///
     /// # Safety
     /// As for [`Self::fill`].
     #[inline(always)]
     unsafe fn fill_covered(&self, src: *const f64, at: usize, c: usize, dst: *mut f64) {
-        let nd = self.shape.len();
-        let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, nd);
-        let mut off = 0i64;
-        let mut rest = at;
-        for a in (0..nd).rev() {
-            idx[a] = rest % self.shape[a];
-            rest /= self.shape[a];
-            off += self.strides[a] * (self.segs[a][0].2 + idx[a]) as i64;
-        }
-        let last = nd - 1;
+        let last = self.shape.len() - 1;
         let (n_last, s_last) = (self.shape[last], self.strides[last]);
-        let mut col = idx[last];
+        let mut rows = Rows::at(self, last, at / n_last);
+        let mut col = at % n_last;
+        // The source offset of the innermost axis's first element.
+        let first = s_last * self.segs[last][0].2 as i64;
         let mut copied = 0;
         while copied < c {
             let len = (c - copied).min(n_last - col);
             // The innermost stride is constant for the rest of this row.
-            // Update the leading coordinates only when crossing a row boundary.
+            let off = rows.offset().unwrap_or(0) + first + s_last * col as i64;
             unsafe {
                 let row = src.offset(off as isize);
                 let out = std::slice::from_raw_parts_mut(dst.add(copied), len);
@@ -2063,20 +2089,8 @@ impl ChunkGather {
                 }
             }
             copied += len;
-            if copied == c {
-                break;
-            }
-            off -= col as i64 * s_last;
             col = 0;
-            for a in (0..last).rev() {
-                idx[a] += 1;
-                off += self.strides[a];
-                if idx[a] < self.shape[a] {
-                    break;
-                }
-                idx[a] = 0;
-                off -= self.strides[a] * self.shape[a] as i64;
-            }
+            rows.next();
         }
     }
 

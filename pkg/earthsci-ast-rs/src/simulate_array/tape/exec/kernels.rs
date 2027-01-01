@@ -37,12 +37,12 @@ fn total(shape: &[usize]) -> usize {
 /// The axes `shape` and the strides of `M` views over it, with axes of one
 /// element dropped and neighbours every view walks as one axis merged.
 /// Row-major order over the result is row-major order over `shape`.
-fn merge_axes<const M: usize>(shape: &[usize], subs: &[Rv]) -> (DimU, [DimI; M]) {
+fn merge_axes<const M: usize>(shape: &[usize], subs: &[Rv]) -> (CallDims, [DimI; M]) {
     let stride = |d: usize, a: usize| match &subs[d] {
         Rv::S(_) => 0,
         Rv::V { strides, .. } => strides[a],
     };
-    let mut dims = DimU::new();
+    let mut dims = CallDims::new();
     let mut st: [DimI; M] = std::array::from_fn(|_| DimI::new());
     for (a, &n) in shape.iter().enumerate() {
         if n == 1 {
@@ -108,7 +108,7 @@ unsafe fn gather_rows<const M: usize>(
         weight: order.map(|d| weight[d]),
         order,
     };
-    let mut pos = DimU::from_elem(0, nd);
+    let mut pos = CallDims::from_elem(0, nd);
     for _ in 0..total(outer) {
         let at = order.map(|d| ps[d]);
         // SAFETY: the views hold the box, so every row's subscripts are read
@@ -454,7 +454,7 @@ unsafe fn zip_loop2(
             return;
         }
         let outer = tot / inner;
-        let mut idx = DimU::from_elem(0, n);
+        let mut idx = CallDims::from_elem(0, n);
         let (mut aoff, mut boff) = (0i64, 0i64);
         let mut dp = dst;
         for _ in 0..outer {
@@ -562,7 +562,7 @@ pub(super) unsafe fn ew_select(dst: *mut f64, shape: &[usize], cond: &Rv, a: &Rv
         }
         let (ci, ai, bi) = (cstr[n - 1], astr[n - 1], bstr[n - 1]);
         let outer = tot / inner;
-        let mut idx = DimU::from_elem(0, n);
+        let mut idx = CallDims::from_elem(0, n);
         let (mut coff, mut aoff, mut boff) = (0i64, 0i64, 0i64);
         let mut dp = dst;
         for _ in 0..outer {
@@ -639,7 +639,7 @@ pub(super) unsafe fn copy_strided(
             return;
         }
         let outer = tot / inner;
-        let mut idx = DimU::from_elem(0, n);
+        let mut idx = CallDims::from_elem(0, n);
         let (mut doff, mut soff) = (0i64, 0i64);
         for _ in 0..outer {
             let mut dp = dst.offset(doff as isize);
@@ -718,7 +718,7 @@ unsafe fn zero_uncovered(plan: &GatherPlan, out: *mut f64, exact: bool) {
     if next < inner {
         gaps.push((next, inner));
     }
-    let mut idx = DimU::from_elem(0, nd);
+    let mut idx = CallDims::from_elem(0, nd);
     for row in 0..tot / inner {
         let p = unsafe { out.add(row * inner) };
         if (0..nd - 1).all(|d| seg_covers(plan, d, idx[d])) {
@@ -764,7 +764,7 @@ pub(super) unsafe fn fill_strided(dst: *mut f64, dstr: &[i64], shape: &[usize], 
         }
         let di = dstr[n - 1];
         let outer = tot / inner;
-        let mut idx = DimU::from_elem(0, n);
+        let mut idx = CallDims::from_elem(0, n);
         let mut doff = 0i64;
         for _ in 0..outer {
             let mut dp = dst.offset(doff as isize);
@@ -894,8 +894,8 @@ pub(super) unsafe fn gather_with(
     // 4. Segment-copy schedule (mixed-radix over per-axis segment picks,
     //    axis 0 fastest — disjoint blocks, so order is immaterial).
     let out_rm = rm_strides(&plan.shape);
-    let mut pick = DimU::from_elem(0, out_ndim);
-    let mut bshape = DimU::from_elem(0, out_ndim);
+    let mut pick = CallDims::from_elem(0, out_ndim);
+    let mut bshape = CallDims::from_elem(0, out_ndim);
     loop {
         let mut dbase = 0i64;
         let mut sbase = 0i64;
@@ -1127,25 +1127,30 @@ pub(super) unsafe fn reduce_strided(
         return;
     }
     // Output (row-major) step of each kept source axis; 0 for a folded one.
-    let mut ostep: DimI = DimI::from_elem(0, nd);
-    let mut st = 1i64;
-    for d in (0..nd).rev() {
-        if !axes.contains(&(d as u8)) {
-            ostep[d] = st;
-            st *= shape[d] as i64;
+    let folded = |d: usize| axes.contains(&(d as u8));
+    let ostep = |d: usize| -> i64 {
+        let after = (d + 1..nd).filter(|&k| !folded(k));
+        if folded(d) {
+            0
+        } else {
+            after.map(|k| shape[k] as i64).product()
         }
-    }
+    };
     // `(extent, source step, output step)`, outermost first, with the
     // reversed axis walked by a negative step from its last element.
     let mut base = 0i64;
-    let mut dims: SmallVec<[(usize, i64, i64); 6]> = SmallVec::new();
-    let kept = (0..nd).filter(|d| !axes.contains(&(*d as u8)));
-    let walk: SmallVec<[usize; 6]> = if axes.is_sorted() {
-        (0..nd).collect()
-    } else {
-        axes.iter().map(|&a| a as usize).chain(kept).collect()
-    };
-    for d in walk {
+    let mut dims: SmallVec<[(usize, i64, i64); CALL_AXES]> = SmallVec::new();
+    let sorted = axes.is_sorted();
+    for k in 0..nd {
+        // The `k`-th axis of the walk.
+        let d = match axes.get(k) {
+            _ if sorted => k,
+            Some(&a) => a as usize,
+            None => (0..nd)
+                .filter(|&d| !folded(d))
+                .nth(k - axes.len())
+                .expect("the kept axes follow the folded ones"),
+        };
         let mut s = strides[d];
         if reverse && axes.first() == Some(&(d as u8)) {
             base += s * (shape[d] as i64 - 1);
@@ -1154,14 +1159,15 @@ pub(super) unsafe fn reduce_strided(
         if shape[d] == 1 {
             continue;
         }
+        let o = ostep(d);
         if let Some(last) = dims.last_mut() {
             let n = shape[d] as i64;
-            if last.1 == s * n && last.2 == ostep[d] * n {
-                *last = (last.0 * shape[d], s, ostep[d]);
+            if last.1 == s * n && last.2 == o * n {
+                *last = (last.0 * shape[d], s, o);
                 continue;
             }
         }
-        dims.push((shape[d], s, ostep[d]));
+        dims.push((shape[d], s, o));
     }
     unsafe {
         let src = src.offset(base as isize);
@@ -1248,7 +1254,7 @@ const FOLD_LANES: usize = 4;
 fn for_rows(dims: &[(usize, i64, i64)], mut row: impl FnMut(i64, i64)) {
     let n = dims.len();
     let rows: usize = dims.iter().map(|d| d.0).product();
-    let mut idx: SmallVec<[usize; 6]> = SmallVec::from_elem(0, n);
+    let mut idx: CallDims = SmallVec::from_elem(0, n);
     let (mut soff, mut doff) = (0i64, 0i64);
     for _ in 0..rows {
         row(soff, doff);
@@ -1347,7 +1353,7 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
     // A subscript that varies along the last axis alone (one per lane) is
     // resolved once for all rows.
     if rows > 1 && (0..last).all(|a| shape[a] == 1 || istr[a] == 0) {
-        let outer: SmallVec<[(usize, i64, i64); 4]> =
+        let outer: SmallVec<[(usize, i64, i64); CALL_AXES]> =
             (0..last).map(|a| (shape[a], step_out[a], 0)).collect();
         let mut offsets = [0i64; 128];
         'gather: {
@@ -1380,7 +1386,7 @@ pub(super) unsafe fn index_gather(dst: *mut f64, spec: &IndexGatherSpec, src: &S
             return;
         }
     }
-    let mut pos: DimU = DimU::from_elem(0, last);
+    let mut pos: CallDims = CallDims::from_elem(0, last);
     let (mut soff, mut ioff) = (base, 0i64);
     let mut k = 0usize;
     for _ in 0..rows {
@@ -1455,13 +1461,13 @@ unsafe fn index_gather_runs(
         FULL_STRIDED_RUNS.set(FULL_STRIDED_RUNS.get() + 1);
     }
     // Row steps of the output within one run.
-    let mut rows: SmallVec<[(usize, i64, i64); 4]> = SmallVec::new();
+    let mut rows: SmallVec<[(usize, i64, i64); CALL_AXES]> = SmallVec::new();
     let mut out_step = run as i64;
     for a in head..split {
         out_step /= shape[a] as i64;
         rows.push((shape[a], step_out[a], out_step));
     }
-    let mut lead: SmallVec<[(usize, i64, i64); 4]> = SmallVec::new();
+    let mut lead: SmallVec<[(usize, i64, i64); CALL_AXES]> = SmallVec::new();
     for a in 0..head {
         lead.push((shape[a], step_out[a], istr[a]));
     }
@@ -1547,8 +1553,8 @@ pub(super) unsafe fn data_gather(
         }
         return faulted;
     }
-    let mut ptrs: SmallVec<[*const f64; 4]> = SmallVec::with_capacity(m);
-    let mut strs: SmallVec<[DimI; 4]> = SmallVec::with_capacity(m);
+    let mut ptrs: SmallVec<[*const f64; CALL_AXES]> = SmallVec::with_capacity(m);
+    let mut strs: SmallVec<[DimI; CALL_AXES]> = SmallVec::with_capacity(m);
     for sub in subs {
         match sub {
             Rv::S(v) => {
@@ -1561,8 +1567,8 @@ pub(super) unsafe fn data_gather(
             }
         }
     }
-    let mut offs: SmallVec<[i64; 4]> = SmallVec::from_elem(0, m);
-    let mut pos: DimU = DimU::from_elem(0, nd);
+    let mut offs: DimI = DimI::from_elem(0, m);
+    let mut pos: CallDims = CallDims::from_elem(0, nd);
     for k in 0..n {
         let at = spec.at(|d| unsafe { *ptrs[d].offset(offs[d] as isize) });
         let x = read(at, &mut faulted);

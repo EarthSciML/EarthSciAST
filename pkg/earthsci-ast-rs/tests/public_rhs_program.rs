@@ -807,6 +807,103 @@ fn a_search_for_an_out_of_range_read_allocates_nothing() {
         .expect_err("the last cell reads position 24 of 20");
 }
 
+/// Reads over five axes and more: a smaller array spread over the box, a slice
+/// of the state itself, and neighbours along the two innermost axes, which
+/// leave the box at its end; and a sum over the axes on both sides of two
+/// others. With up to eight axes no call after the first two allocates. With
+/// nine a call may, and the values are still the interpreter's.
+#[test]
+fn a_read_over_many_axes_allocates_nothing() {
+    for n_axes in [5, 6, 8, 9] {
+        let axes = &["x", "y", "z", "a", "b", "c", "d", "e", "f"][9 - n_axes..];
+        let sizes = &[2, 2, 2, 2, 3, 2, 3, 5, 4][9 - n_axes..];
+        let ranges: serde_json::Map<String, serde_json::Value> = (axes.iter().zip(sizes))
+            .map(|(a, n)| (a.to_string(), json!([1, n])))
+            .collect();
+        let read = |name: &str, at: &[serde_json::Value]| {
+            let args: Vec<_> = std::iter::once(json!(name)).chain(at.to_vec()).collect();
+            json!({"op": "index", "args": args})
+        };
+        let here: Vec<serde_json::Value> = axes.iter().map(|a| json!(a)).collect();
+        let moved = |k: usize, to: serde_json::Value| {
+            let mut at = here.clone();
+            at[k] = to;
+            read("u", &at)
+        };
+        let next = |a: &str| json!({"op": "+", "args": [a, 1]});
+        let terms = json!([
+            {"op": "*", "args": [read("v", &[json!("b"), json!("e")]), read("u", &here)]},
+            {"op": "*", "args": [read("v", &[json!("d"), json!("e")]), 0.5]},
+            moved(n_axes - 1, next("f")),
+            moved(n_axes - 2, next("e")),
+            moved(n_axes - 1, json!(2))
+        ]);
+        // Over every axis but `d` and `e`, which lie between the folded ones.
+        let folded: serde_json::Map<String, serde_json::Value> = (ranges.iter())
+            .filter(|(a, _)| !["d", "e"].contains(&a.as_str()))
+            .map(|(a, r)| (a.clone(), r.clone()))
+            .collect();
+        // A native sum is over a box of at most eight axes.
+        let total = if n_axes > 8 {
+            json!(1)
+        } else {
+            json!({"op": "faq", "args": [], "output_idx": [], "ranges": folded,
+                "expr": read("u", &here)})
+        };
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "many_axes"},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "units": "1", "default": 1.0, "shape": axes},
+                    "v": {"type": "unknown", "units": "1", "default": 1.0, "shape": ["d", "e"]}
+                },
+                "equations": [
+                    {"lhs": {"op": "faq", "args": [], "output_idx": axes, "ranges": ranges,
+                        "expr": {"op": "D", "args": [read("u", &here)], "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": axes, "ranges": ranges,
+                        "expr": {"op": "+", "args": terms}}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["d", "e"],
+                        "ranges": {"d": [1, 3], "e": [1, 5]},
+                        "expr": {"op": "D", "args": [read("v", &[json!("d"), json!("e")])],
+                            "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["d", "e"],
+                        "ranges": {"d": [1, 3], "e": [1, 5]},
+                        "expr": total}}
+                ]
+            }}
+        });
+        let prog = program(&doc, Compiler::Native);
+        let fs = prog.default_forcing();
+        let u: Vec<f64> = (0..prog.n_states())
+            .map(|k| 1.0 + 0.01 * k as f64)
+            .collect();
+        let want = eval(&prog, &u, &[], 0.0, &fs);
+        let oracle = program(&doc, Compiler::Interpreter);
+        let plain = eval(&oracle, &u, &[], 0.0, &oracle.default_forcing());
+        for (k, (x, y)) in want.iter().zip(&plain).enumerate() {
+            assert!(
+                (x - y).abs() <= 1e-12 * y.abs(),
+                "{n_axes} axes, state {k}: {x} against {y}"
+            );
+        }
+        let mut du = vec![0.0; prog.n_states()];
+        let mut ws = prog.new_workspace();
+        for call in 0..6 {
+            let before = allocs();
+            prog.eval_into(&u, &[], &[], 0.0, &fs, &mut du, &mut ws)
+                .expect("eval");
+            let n = allocs() - before;
+            println!("{n_axes} axes: call {call} made {n} allocations");
+            assert_eq!(bits(&du), bits(&want));
+            assert!(
+                call < 2 || n == 0 || n_axes > 8,
+                "{n_axes} axes: call {call} made {n} allocations"
+            );
+        }
+    }
+}
+
 /// Several slots filled at once: the set a chain of `replace` makes.
 #[test]
 fn replace_slots_equals_a_chain_of_replace() {

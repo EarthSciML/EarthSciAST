@@ -86,7 +86,7 @@ pub(super) fn run_range(
 
     // The open recurrence sweep, if any: the `Sweep` instruction's position
     // and the 0-based frame cell its body is evaluating.
-    let mut sweep: Option<(usize, SmallVec<[usize; 4]>)> = None;
+    let mut sweep: Option<(usize, CallDims)> = None;
     // The open sweep runs scalar for one recurrence step, a row having
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
@@ -393,7 +393,7 @@ pub(super) fn run_range(
                     pc += 1 + sw.body_len as usize;
                     continue;
                 }
-                let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, sw.shape.len());
+                let mut cell = CallDims::from_elem(0, sw.shape.len());
                 cell[sw.axis as usize] = first_step;
                 unsafe { write_coords(sw, &cell, slab) };
                 sweep = Some((pc, cell));
@@ -401,7 +401,7 @@ pub(super) fn run_range(
             Instr::ScalarRead { src, spec, out } => {
                 let sp = &prog.tables.scalar_reads[*spec as usize];
                 let sv = resolve_src(src, env, slab);
-                let raw: SmallVec<[i64; 4]> = sp
+                let raw: DimI = sp
                     .subs
                     .iter()
                     .map(|o| subscript_of(resolve_scalar(o, env, slab)))
@@ -2300,7 +2300,7 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 }
             }
             let sv = resolve_src(src, env, slab);
-            let subs: SmallVec<[Rv; 4]> = spec
+            let subs: SmallVec<[Rv; CALL_AXES]> = spec
                 .subs
                 .iter()
                 .map(|o| resolve_rv(o, &spec.shape, env, slab))
