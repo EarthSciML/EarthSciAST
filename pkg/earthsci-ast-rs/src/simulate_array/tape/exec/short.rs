@@ -170,7 +170,14 @@ const MAX_SHORT_RUNS: usize = 1024;
 /// A larger box with an input read through a position list stays with the
 /// chunked loops: at such run lengths its groups take from 34% fewer to 12%
 /// more here, so the length does not decide for them.
+///
+/// A group whose rows have lists of their own ([`FusedSpec::by_row`]) runs here
+/// whatever its size: the chunked loops run one list for all rows, and the pass
+/// that made the lists weighed them against those loops.
 pub(crate) fn runs_short(fs: &FusedSpec) -> bool {
+    if fs.by_row.is_some() {
+        return true;
+    }
     let (elems, runs) = (fs.n_elems(), fs.schedule.n_runs);
     if elems <= MAX_ELEMS {
         return runs <= MAX_RUNS;

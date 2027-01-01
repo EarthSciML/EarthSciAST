@@ -34,9 +34,10 @@
 //! an observed is still evaluated over its whole range, and its faults are
 //! raised whichever element a consumer picks.
 //!
-//! **Where it applies.** To the groups [`ShortCode`] runs, and of those to the
-//! ones the lists make cheaper ([`cost`]): a group over rows of a few lanes may
-//! be read in one go, which splitting it into rows would end.
+//! **Where it applies.** To the groups the lists make cheaper by estimate
+//! ([`cost`]), which [`ShortCode`] then runs: a group over rows of a few lanes
+//! may be read in one go, which splitting it into rows would end, and a large
+//! box otherwise runs in loops that cost less per element ([`cost_in_chunks`]).
 //!
 //! [`ShortCode`]: super::exec::ShortCode
 
@@ -482,7 +483,13 @@ fn micro_value(op: &MicroOp, get: impl Fn(&MRef) -> Option<f64>) -> Option<f64> 
 
 fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<RowLists> {
     let select = |m: &MicroOp| matches!(m, MicroOp::Select { .. });
-    if !fs.micro.iter().any(select) || !super::exec::runs_short(fs) || crate::precision::is_f32() {
+    if !fs.micro.iter().any(select) || crate::precision::is_f32() {
+        return None;
+    }
+    // A larger box read at positions the group is given stays with the loops
+    // that read them chunk by chunk.
+    let short = super::exec::runs_short(fs);
+    if !short && fs.inputs.iter().any(|i| i.index.is_some()) {
         return None;
     }
     let all = Renamed::of(fs)?;
@@ -617,8 +624,48 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     let all = (fs.micro.len(), reads(&fs.micro));
     let n_in = fs.inputs.len();
     let with = |s: &Stretch| cost(lists[s.list as usize], n_in, s.len as usize);
-    let without = |r: &FusedRun| cost(all, n_in, r.len as usize);
-    (out.stretches.iter().map(with).sum::<usize>() < runs.iter().map(without).sum()).then_some(out)
+    let without = |r: &FusedRun| match short {
+        true => cost(all, n_in, r.len as usize),
+        false => cost_in_chunks(all, r.len as usize),
+    };
+    let split: usize = out.stretches.iter().map(with).sum();
+    let whole: usize = runs.iter().map(without).sum();
+    #[cfg(test)]
+    let (split, whole) = forced::weigh(split, whole);
+    (split < whole).then_some(out)
+}
+
+/// For the test that holds the estimate against counts: what was estimated on
+/// this thread, and a choice made in its place.
+#[cfg(test)]
+pub(super) mod forced {
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static SPLIT: Cell<Option<bool>> = const { Cell::new(None) };
+        static SEEN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Split every group that has something to decide, or none (`None`: as
+    /// estimated), in the builds of `f`; with the estimates of both forms.
+    pub(in super::super) fn with<R>(
+        split: Option<bool>,
+        f: impl FnOnce() -> R,
+    ) -> (R, Vec<(usize, usize)>) {
+        SEEN.take();
+        SPLIT.set(split);
+        let r = f();
+        SPLIT.set(None);
+        (r, SEEN.take())
+    }
+
+    pub(super) fn weigh(split: usize, whole: usize) -> (usize, usize) {
+        SEEN.with_borrow_mut(|s| s.push((split, whole)));
+        match SPLIT.get() {
+            None => (split, whole),
+            Some(true) => (0, 1),
+            Some(false) => (1, 0),
+        }
+    }
 }
 
 /// The most stretches of a group: each has a piece laid out, and a list may be
@@ -626,21 +673,60 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
 const MAX_STRETCHES: usize = 1024;
 
 /// About how many instructions a list of `ops` micro-ops and `reads` inputs
-/// read through a plan takes over `len` elements of a group of `n_in` inputs:
-/// to set a piece and each input up, to start a loop, for a block of it and for
-/// an element read. Over a short row setting up costs the most, so that a box
-/// of short rows run in one go may cost less than its rows one by one. The
-/// numbers are fitted to instructions counted over the groups of the chemistry
-/// column's equilibrium documents at 4 to 128 lanes, with AVX2.
+/// read through a plan takes over `len` elements of a group of `n_in` inputs
+/// in the loops for short runs. Over a short row setting up costs the most, so
+/// that a box of short rows run in one go may cost less than its rows one by
+/// one.
+///
+/// **The numbers** are instructions, fitted to counts over the groups of the
+/// chemistry column's equilibrium documents at 4 to 320 lanes, in a release
+/// build on an Intel Xeon Gold 6248 with the AVX2 loops. Another processor
+/// runs the same loops and so about the same instructions. The loops without
+/// AVX2 and in WebAssembly take more per block; the numbers were not fitted to
+/// them.
+///
+/// **When they are wrong** a program takes more instructions than with the pass
+/// off. Its results are the same, whichever form is chosen.
+///
+/// **To fit them again** after a change of the loops, run
+///
+/// ```text
+/// cargo test --release --lib the_cheaper_form_is_chosen -- --ignored --nocapture
+/// ```
+///
+/// which prints the estimated and the counted instructions of both forms and
+/// fails where the chosen one is dearer by more than its margin.
 fn cost((ops, reads): (usize, usize), n_in: usize, len: usize) -> usize {
+    /// To take up a piece of at most `SHORT` elements.
     const PIECE: usize = 60;
+    /// To find one input of the group for a piece, read by the list or not.
     const INPUT: usize = 16;
+    /// To start the loop of one micro-op over a piece.
     const LOOP: usize = 45;
+    /// One micro-op over one block of `BLOCK` elements.
     const PER_BLOCK: usize = 10;
-    const PER_READ: usize = 3;
     let (pieces, blocks) = (
         len.div_ceil(super::exec::SHORT),
         len.div_ceil(super::exec::BLOCK),
     );
     pieces * (PIECE + n_in * INPUT + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
+}
+
+/// One element read through a plan.
+const PER_READ: usize = 3;
+
+/// As [`cost`], in the chunked loops, which run a larger box: they take longer
+/// to set up and less per element.
+fn cost_in_chunks((ops, reads): (usize, usize), len: usize) -> usize {
+    /// To take up a chunk of a run.
+    const CHUNK: usize = 400;
+    /// To start the loop of one micro-op over a chunk.
+    const LOOP: usize = 250;
+    /// One micro-op over one block of `BLOCK` elements.
+    const PER_BLOCK: usize = 3;
+    let (chunks, blocks) = (
+        len.div_ceil(super::exec::FCHUNK),
+        len.div_ceil(super::exec::BLOCK),
+    );
+    chunks * (CHUNK + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
 }

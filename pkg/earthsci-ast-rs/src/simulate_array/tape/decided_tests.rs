@@ -10,6 +10,7 @@ use crate::passes::PassSwitches;
 use crate::simulate_array::{ArrayCompiled, take_const_array_oob};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Rows of the fixture.
 const ROWS: i64 = 6;
@@ -132,7 +133,7 @@ fn same_bits(compiled: &ArrayCompiled) {
 /// with the pass on and off, whether or not a row ends with a block.
 #[test]
 fn each_row_runs_the_case_it_takes() {
-    for lanes in [2, 3, 7, 8, 40, 131] {
+    for lanes in [2, 3, 7, 8, 40, 131, 300] {
         let mut compiled = compile(doc(lanes));
         let (prog, fired) = build(&compiled);
         let groups = with_lists(&prog);
@@ -273,4 +274,88 @@ fn an_observed_no_case_reads_still_faults() {
         let code = "E_TREEWALK_CONSTARRAY_OOB";
         assert!(got.as_ref().is_some_and(|m| m.contains(code)), "{got:?}");
     }
+}
+
+/// The instructions this thread runs in user mode, where the processor's
+/// counters may be read.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn instructions() -> Option<impl FnMut() -> u64> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    // `perf_event_attr`, first version: the type (hardware) and the size, the
+    // event (instructions), then at byte 40 the flags `exclude_kernel` and
+    // `exclude_hv`.
+    let attr: [u64; 8] = [64 << 32, 1, 0, 0, 0, 1 << 5 | 1 << 6, 0, 0];
+    let fd: i64;
+    // SAFETY: `perf_event_open(&attr, this thread, any processor, no group,
+    // no flags)` reads the 64 bytes of `attr` and writes no memory.
+    unsafe {
+        std::arch::asm!("syscall", inlateout("rax") 298_i64 => fd,
+            in("rdi") attr.as_ptr(), in("rsi") 0, in("rdx") -1_i64, in("r10") -1_i64, in("r8") 0,
+            out("rcx") _, out("r11") _, options(nostack));
+    }
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: the call returned a descriptor that nothing else owns.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+    Some(move || {
+        let mut n = [0; 8];
+        file.read_exact(&mut n).expect("a counter");
+        u64::from_ne_bytes(n)
+    })
+}
+
+/// The estimate the pass chooses by, against instructions counted: the form it
+/// chooses takes at most a tenth more per call than the other. Prints what the
+/// numbers in [`super::decided`] are fitted to.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "counts instructions: needs an optimized build and readable hardware counters \
+            (cargo test --release --lib the_cheaper_form_is_chosen -- --ignored --nocapture)"]
+fn the_cheaper_form_is_chosen() {
+    use super::decided::forced;
+    assert!(
+        !cfg!(debug_assertions),
+        "needs an optimized build: --release"
+    );
+    let mut count = instructions().expect("the processor's instruction counter cannot be read");
+    let mut dearer = Vec::new();
+    println!("lanes, document: estimated split/whole; counted per call split/whole; chosen");
+    for lanes in [2, 4, 8, 16, 32, 64, 128, 256, 320] {
+        for (name, doc) in [("sum", doc(lanes)), ("cases", cases(lanes, lane("a")))] {
+            let compiled = compile(doc);
+            let n = compiled.state_variable_names().len();
+            let state = vec![1.5; n];
+            let params = compiled.debug_resolve_params(&HashMap::new());
+            let mut run = |split: Option<bool>| {
+                let (prog, seen) = forced::with(split, || build(&compiled).0);
+                assert!(!seen.is_empty(), "a group has something to decide");
+                let mut scratch = compiled.new_scratch();
+                scratch.install_tape(Arc::new(prog));
+                let (mut dy, mut stats) = (vec![0.0; n], Default::default());
+                let mut least = u64::MAX;
+                for _ in 0..20 {
+                    let before = count();
+                    compiled.debug_eval_rhs_into(
+                        &state,
+                        0.0,
+                        &params,
+                        &mut dy,
+                        &mut scratch,
+                        &mut stats,
+                    );
+                    least = least.min(count() - before);
+                }
+                (least, seen)
+            };
+            let ((split, _), (whole, _)) = (run(Some(true)), run(Some(false)));
+            let (chosen, seen) = run(None);
+            println!("{lanes}, {name}: {seen:?}; {split}/{whole}; {chosen}");
+            if chosen * 10 > split.min(whole) * 11 {
+                dearer.push((lanes, name, chosen, split, whole));
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:?}");
 }
