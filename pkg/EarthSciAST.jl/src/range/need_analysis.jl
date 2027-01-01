@@ -17,8 +17,8 @@
 # One loop variable's binding: the global cells it ranges over; the cut axis
 # it is aligned with ("" for none); its offsets relative to the reading output
 # cell (`dlo > dhi` when unknown); whether it is a contraction index; whether
-# its value is only known at run time; whether it is an output index of a nested
-# array read at a contraction index.
+# its value is only known at run time; the cut axes swept by contractions reaching
+# this index through nested reads ("" for a range without a cut axis).
 struct _Bind
     cells::_ISet
     axis::String
@@ -26,9 +26,9 @@ struct _Bind
     dhi::Int
     contracted::Bool
     runtime::Bool
-    swept::Bool
+    swept::Tuple{Vararg{String}}
 end
-_Bind(cells, axis, dlo, dhi, contracted, runtime) = _Bind(cells, axis, dlo, dhi, contracted, runtime, false)
+_Bind(cells, axis, dlo, dhi, contracted, runtime) = _Bind(cells, axis, dlo, dhi, contracted, runtime, ())
 _Bind(cells::_ISet) = _Bind(cells, "", 1, 0, false, false)
 _has_offsets(b::_Bind) = b.dlo <= b.dhi
 _with_cells(b::_Bind, c::_ISet) = _Bind(c, b.axis, b.dlo, b.dhi, b.contracted, b.runtime, b.swept)
@@ -38,7 +38,7 @@ function _bind_merge(a::_Bind, b::_Bind)
     hi = _has_offsets(a) ? (_has_offsets(b) ? max(a.dhi, b.dhi) : a.dhi) : b.dhi
     return _Bind(
         _iset_union(a.cells, b.cells), isempty(a.axis) ? b.axis : a.axis,
-        lo, hi, a.contracted || b.contracted, a.runtime || b.runtime, a.swept || b.swept
+        lo, hi, a.contracted || b.contracted, a.runtime || b.runtime, Tuple(union(a.swept, b.swept))
     )
 end
 
@@ -360,11 +360,11 @@ function _bind_sub(
     end
     # A nested array's output index read at a contraction index, the `k` of
     # `Σ_q (u[k] for k)[q]`, runs over what that index does.
-    swept = any(v -> env[v].contracted || env[v].swept, vars)
     if cut !== nothing
         aligned = any(v -> env[v].axis == cut[1], vars)
         for v in vars
-            (env[v].contracted || (env[v].swept && !aligned)) && throw(
+            b = env[v]
+            (b.contracted || cut[1] in b.swept || (!aligned && !isempty(b.swept))) && throw(
                 _global_locality(
                     rule, dimset,
                     "it contracts (or scans) over the index `$v` along it"
@@ -417,6 +417,7 @@ function _bind_sub(
         al = unique!([env[v].axis for v in vars if !isempty(env[v].axis)])
         length(al) == 1 && length(vars) == 1 && (axis = al[1])
     end
+    swept = Tuple(s for v in vars for s in env[v].swept)
     isempty(axis) && return _Bind(image, "", 1, 0, false, false, swept)
     indom(g) = cut === nothing || g in _axis_domain(ctx.axes, axis, face)
     dlo, dhi = typemax(Int), typemin(Int)
@@ -448,8 +449,8 @@ function _bind_sub(
             end
         end
     end
-    dlo > dhi && return _Bind(image, axis, 1, 0, false, false)
-    return _Bind(image, axis, dlo, dhi, false, false)
+    dlo > dhi && return _Bind(image, axis, 1, 0, false, false, swept)
+    return _Bind(image, axis, dlo, dhi, false, false, swept)
 end
 
 function _is_arrayish(ctx::_NeedCtx, e::ASTExpr)
@@ -581,7 +582,8 @@ end
 # The binding of a contraction index over the `ranges` entry `r`.
 function _contraction_bind(ctx::_NeedCtx, r)
     cells = _range_cells_or_nothing(ctx, r)
-    return _Bind(something(cells, _ISet()), "", 1, 0, true, cells === nothing)
+    axis = r isa IndexSetRef ? get(ctx.axes.cut, r.from, ("", false))[1] : ""
+    return _Bind(something(cells, _ISet()), "", 1, 0, true, cells === nothing, (axis,))
 end
 
 # The build-time integer value of subscript `e` under the loop bindings `env`

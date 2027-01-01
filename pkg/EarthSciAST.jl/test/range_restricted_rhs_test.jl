@@ -1099,6 +1099,25 @@ end
             ),
         ]
     )
+    @testset "a ragged contraction indexes a computed array of cut states" begin
+        doc = deepcopy(ragged_doc)
+        rate = only(eq["rhs"] for eq in doc["models"]["M"]["equations"] if eq["lhs"] == "rate")
+        rate["expr"] = ix(jfaq(ix("u", "k"), ["k"], Dict("k" => Dict("from" => "parents"))), "j")
+        prog = rhs_program(esm_problem(doc, (0.0, 1.0); program_build = true))
+        dec = Decomposition(axes = ["parents" => (period = nothing,)])
+        for f in (
+                () -> halo(prog, dec),
+                () -> restrict(prog, dec; owned = ("parents" => 1:2,), storage = ("parents" => 1:3,))
+            )
+            err = try
+                f()
+            catch e
+                e
+            end
+            @test err isa SimulateError && err.code == "range_global_locality"
+        end
+    end
+
     @testset "keeps $named" for (doc, named, rate) in (
             (join_doc, "M.cell_class", [3.0, 5.0, 5.0, 3.0]),
             (ragged_doc, "M.count", [10.0, 50.0, 150.0]),
@@ -1538,6 +1557,37 @@ _rrt_eq_ab(body) = Dict(
     @test code(() -> restrict(total, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
         "range_global_locality"
     @test halo(total, cut("y")) == Dict(("M.u", "y") => (0, 0))
+
+    shift = _rrt_op("-", _rrt_op("+", "i", "s"), 1)
+    cyclic = _rrt_faq(
+        ["s", "n"], Dict("s" => from("x"), "n" => from("y")),
+        _rrt_ix("u", _rrt_op("ifelse", _rrt_op(">", shift, nx), _rrt_op("-", shift, nx), shift), "n")
+    )
+    let (prog, _) = program("total", cyclic)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+        @test code(() -> restrict(prog, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
+            "range_global_locality"
+    end
+
+    # The derived set has no declared size and its producer starts at 2,
+    # so the observed extent cannot be inferred as a dense 1-based range.
+    observed = _rrt_faq(["k"], Dict("k" => [2, nx]), _rrt_ix("u", "k"))
+    observed["id"] = "producer"
+    doc = _rrt_rate_doc(
+        Dict(
+            "x" => Dict("kind" => "interval", "size" => nx),
+            "subset" => Dict("kind" => "derived", "from_faq" => "producer")
+        ),
+        "x", Dict("v" => Dict("type" => "unknown", "shape" => ["subset"])),
+        [
+            Dict("lhs" => "v", "rhs" => observed),
+            Dict("lhs" => "rate", "rhs" => _rrt_faq(["i"], Dict("i" => from("x")), _rrt_ix("v", 1))),
+        ]
+    )
+    prog = rhs_program(esm_problem(doc, (0.0, 1.0); program_build = true))
+    @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+    @test code(() -> restrict(prog, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
+        "range_global_locality"
 
     for (name, arg, reach) in (("difference", u2, (0, 1)), ("stencil", u_at_step, (1, 0)))
         prog, p = program(name, arg)
