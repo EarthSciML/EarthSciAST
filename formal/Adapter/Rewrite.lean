@@ -691,11 +691,13 @@ private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
   checkCapturedArguments scope shadowed lowered.tree
   return view
 
-/-- Refuse a call bound to a parameter that fills a scalar field in the body of
-any definition, used or not (§9.6.3 constraint 5). -/
-private def checkDefinitionBodies (scope : Scope) : Except Failure Unit := do
+/-- Check unused definitions as written (§9.6.3 constraint 5). Expansion already
+checked reached bodies with the argument shapes needed for constrained rewrites. -/
+private def checkDefinitionBodies (scope : Scope) (state : ExpansionState) : Except Failure Unit := do
+  let reached := Std.HashSet.ofList (state.landings.keys.map (·.definition))
   let written := { scope with asWritten := true, rewriteMatches := false, declared := [] }
   let _ ← (scope.rules.forM fun rule => do
+    if reached.contains rule.name then return
     let unbound : Arguments := { instanceArgs := rule.params.map (·, {}) }
     let _ ← expandTree .roots { written with mounts := rule.mounts } unbound [] 0 maxRewritePasses [] [] []
       rule.body).run {}
@@ -942,7 +944,6 @@ private def projectScope (document component : Json) (authored : Option Json)
     enums := (field document "enums").getD .null } rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
-  checkDefinitionBodies scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
     else [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
   let action : Expansion (List (String × TreeView) × List TreeView) := do
@@ -954,6 +955,7 @@ private def projectScope (document component : Json) (authored : Option Json)
       lowerRoot { scope with rewriteMatches := !libraryPayload, libraryPayload } mode transform.body
     return (roots, transforms)
   let ((roots, transforms), state) ← action.run {}
+  checkDefinitionBodies scope state
   let tree := Json.obj ((roots.map fun (key, view) => (key, view.tree)) ++
     [("coupling", .arr (transforms.map (·.tree)))])
   let targets := roots.flatMap (·.2.targets) ++ transforms.zipIdx.flatMap fun (view, index) =>

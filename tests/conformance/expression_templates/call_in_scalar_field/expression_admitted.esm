@@ -2,7 +2,7 @@
   "esm": "2.7.0",
   "metadata": {
     "name": "expression_admitted",
-    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, and of `reached` pass `which`, called as an operator, for an index set: the call becomes the name `cells` (esm-spec §9.6.3 constraint 5)."
+    "description": "Valid: `literal` passes a number for the size; `operand` passes an expression for a parameter that is only an operand; `bound` passes an expression for the bound of a dense range. The bodies of `unused` and `unused_reference`, which nothing calls, pass `which`, called as an operator, for an index set: the call becomes the name `cells`. In `reached`, `which_cells(w)` becomes `cells` because the argument `a` has the required shape (esm-spec §9.6.3 constraint 5)."
   },
   "index_sets": {
     "cells": {
@@ -224,11 +224,26 @@
             "bindings": {
               "v": "w",
               "S": {
-                "op": "which",
-                "args": []
+                "op": "which_cells",
+                "args": [
+                  "w"
+                ]
               }
             }
           }
+        },
+        "which_cells": {
+          "params": [
+            "x"
+          ],
+          "where": {
+            "x": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": "cells"
         }
       }
     }

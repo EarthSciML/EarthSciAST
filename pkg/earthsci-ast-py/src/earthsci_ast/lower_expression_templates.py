@@ -438,7 +438,7 @@ def _where_satisfied(
         if not isinstance(b, str) or p in not_read:
             return False
         if bv is not None and b in bv.params:
-            if bv.kinds[b] != _shape_entry(req):
+            if bv.kinds.get(b) != _shape_entry(req):
                 return False
             continue
         shp = shape_env.get(b)
