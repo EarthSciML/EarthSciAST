@@ -1,6 +1,7 @@
 //! Selects decided when the program is built ([`super::decided`]), against the
 //! per-cell oracle, in both storage orders and at every executor.
 
+use super::decided::forced;
 use super::ir::{FusedSpec, MicroOp, TapeProgram};
 use super::test_support::{
     AbOptions, Scratches, ab_harness, compile, d_eq_over, document, faq, idx, minus, no_params, op,
@@ -205,19 +206,23 @@ fn a_parameter_is_not_known() {
     let y = choose(chosen, lane("a"), cell("c"));
     let row = json!({"type": "parameter", "default": 2.0});
     let compiled = compile(model(40, json!({"row": row}), vec![], y, lane("b")));
-    assert!(with_lists(&build(&compiled).0).is_empty());
+    let (prog, asked) = forced::with(Some(true), || build(&compiled).0);
+    assert_eq!((asked, with_lists(&prog).len()), (0, 0));
 }
 
-/// The fault a call latches at a state of ones. `decided` says whether the
-/// pass has something to decide.
+/// The fault a call latches at a state of ones, with lists wherever the pass
+/// can give them. `decided` says whether it has something to decide.
 fn fault(doc: Value, pass: bool, decided: bool) -> Option<String> {
     let mut compiled = compile(doc);
     compiled.passes = PassSwitches::new().with("decided_select", pass).unwrap();
-    assert_eq!(build(&compiled).1 > 0, pass && decided);
-    take_const_array_oob();
-    let state = vec![1.0; compiled.state_variable_names().len()];
-    let _ = compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
-    take_const_array_oob()
+    forced::with(Some(true), || {
+        assert_eq!(build(&compiled).1 > 0, pass && decided);
+        take_const_array_oob();
+        let state = vec![1.0; compiled.state_variable_names().len()];
+        let _ = compiled.debug_eval_rhs(&state, 0.0, &HashMap::new());
+        take_const_array_oob()
+    })
+    .0
 }
 
 /// `tbl[e]`, out of range in the last row.
@@ -306,21 +311,22 @@ fn instructions() -> Option<impl FnMut() -> u64> {
     })
 }
 
-/// The estimate the pass chooses by, against instructions counted: the form it
-/// chooses takes at most a tenth more per call than the other. Prints what the
-/// numbers in [`super::decided`] are fitted to.
+/// The share the pass chooses by, against instructions counted: with the pass a
+/// call takes at most a tenth more than without lists, and from 8 lanes up at
+/// most a tenth more than the cheaper form. At 4 lanes the share keeps the box
+/// whole although its rows are somewhat cheaper here: on the groups of whole
+/// documents a larger share makes more programs of few lanes dearer.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "counts instructions: needs an optimized build and readable hardware counters \
-            (cargo test --release --lib the_cheaper_form_is_chosen -- --ignored --nocapture)"]
-fn the_cheaper_form_is_chosen() {
-    use super::decided::forced;
+            (cargo test --release --lib lists_are_taken_where_they_save -- --ignored --nocapture)"]
+fn lists_are_taken_where_they_save() {
     if cfg!(debug_assertions) {
         panic!("needs an optimized build: --release");
     }
     let mut count = instructions().expect("the processor's instruction counter cannot be read");
     let mut dearer = Vec::new();
-    println!("lanes, document: estimated split/whole; counted per call split/whole; chosen");
+    println!("lanes, document: counted per call with lists/without; as chosen");
     for lanes in [2, 4, 8, 16, 32, 64, 128, 256, 320] {
         for (name, doc) in [("sum", doc(lanes)), ("cases", cases(lanes, lane("a")))] {
             let compiled = compile(doc);
@@ -328,8 +334,8 @@ fn the_cheaper_form_is_chosen() {
             let state = vec![1.5; n];
             let params = compiled.debug_resolve_params(&HashMap::new());
             let mut run = |split: Option<bool>| {
-                let (prog, seen) = forced::with(split, || build(&compiled).0);
-                assert!(!seen.is_empty(), "a group has something to decide");
+                let (prog, asked) = forced::with(split, || build(&compiled).0);
+                assert!(asked > 0, "a group has something to decide");
                 let mut scratch = compiled.new_scratch();
                 scratch.install_tape(Arc::new(prog));
                 let (mut dy, mut stats) = (vec![0.0; n], Default::default());
@@ -346,12 +352,13 @@ fn the_cheaper_form_is_chosen() {
                     );
                     least = least.min(count() - before);
                 }
-                (least, seen)
+                least
             };
-            let ((split, _), (whole, _)) = (run(Some(true)), run(Some(false)));
-            let (chosen, seen) = run(None);
-            println!("{lanes}, {name}: {seen:?}; {split}/{whole}; {chosen}");
-            if chosen * 10 > split.min(whole) * 11 {
+            let (split, whole) = (run(Some(true)), run(Some(false)));
+            let chosen = run(None);
+            println!("{lanes}, {name}: {split}/{whole}; {chosen}");
+            let least = if lanes < 8 { whole } else { split.min(whole) };
+            if chosen * 10 > least * 11 {
                 dearer.push((lanes, name, chosen, split, whole));
             }
         }

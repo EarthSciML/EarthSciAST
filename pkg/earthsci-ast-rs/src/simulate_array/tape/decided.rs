@@ -34,10 +34,10 @@
 //! an observed is still evaluated over its whole range, and its faults are
 //! raised whichever element a consumer picks.
 //!
-//! **Where it applies.** To the groups the lists make cheaper by estimate
-//! ([`cost`]), which [`ShortCode`] then runs: a group over rows of a few lanes
-//! may be read in one go, which splitting it into rows would end, and a large
-//! box otherwise runs in loops that cost less per element ([`cost_in_chunks`]).
+//! **Where it applies.** To the groups whose lists take at most [`SHARE`] of
+//! the work of every micro-op over the whole box ([`work`]); [`ShortCode`] then
+//! runs them. Rows of a few lanes one by one may be more work than the box in
+//! one go.
 //!
 //! [`ShortCode`]: super::exec::ShortCode
 
@@ -312,11 +312,10 @@ fn value_of(prog: &TapeProgram, known: &[Option<Known>], ins: &Instr) -> Option<
 }
 
 /// Give each group [`FusedSpec::by_row`] where a select is decided along some
-/// row and the lists cost less. Returns how many groups have lists.
+/// row and the lists are less work. Returns how many groups have lists.
 pub(super) fn decide_selects(prog: &mut TapeProgram, known: &BuildTime) -> usize {
-    let primed = super::fuse::primed_slots(prog);
     let lists: Vec<_> = (prog.fused.iter())
-        .map(|fs| lists_of(prog, fs, known, &primed))
+        .map(|fs| lists_of(prog, fs, known))
         .collect();
     let mut n = 0;
     for (fs, by_row) in prog.fused.iter_mut().zip(lists) {
@@ -482,12 +481,7 @@ fn micro_value(op: &MicroOp, get: impl Fn(&MRef) -> Option<f64>) -> Option<f64> 
     })
 }
 
-fn lists_of(
-    prog: &TapeProgram,
-    fs: &FusedSpec,
-    known: &BuildTime,
-    primed: &[bool],
-) -> Option<RowLists> {
+fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<RowLists> {
     let select = |m: &MicroOp| matches!(m, MicroOp::Select { .. });
     if !fs.micro.iter().any(select) || crate::precision::is_f32() {
         return None;
@@ -611,143 +605,60 @@ fn lists_of(
             from += len;
         }
     }
-    // What a list costs over a row is counted from its own micro-ops and reads.
-    let reads = |micro: &[MicroOp]| {
-        let mut read = vec![false; fs.inputs.len()];
-        for m in micro {
-            for_each_operand(m, |r| {
-                if let MRef::In(i) = *r {
-                    read[i as usize] = true;
-                }
-            });
-        }
-        let gathered = |(inp, read): (&FusedInput, bool)| read && inp.gather.is_some();
-        fs.inputs.iter().zip(read).filter(|x| gathered(*x)).count()
-    };
-    let lists: Vec<_> = (out.lists.iter())
-        .map(|l| (l.micro.len(), reads(&l.micro)))
-        .collect();
-    let all = (fs.micro.len(), reads(&fs.micro));
-    let n_in = fs.inputs.len();
-    let with = |s: &Stretch| cost(lists[s.list as usize], n_in, s.len as usize);
-    let without = |r: &FusedRun| match short {
-        true => cost(all, n_in, r.len as usize),
-        false => cost_in_chunks(all, r.len as usize),
-    };
-    let split: usize = out.stretches.iter().map(with).sum();
-    let kept = fs.inputs.iter().any(|i| {
-        let ready = super::fuse::ready_before_steps(primed, &i.src);
-        ready && i.gather.as_deref().is_some_and(|g| g.whole)
-    });
-    let whole = runs.iter().map(without).sum::<usize>() + if kept { KEPT } else { 0 };
+    let of_rows: usize = (out.stretches.iter())
+        .map(|s| work(out.lists[s.list as usize].micro.len(), s.len))
+        .sum();
+    let of_box: usize = runs.iter().map(|r| work(fs.micro.len(), r.len)).sum();
+    let chosen = of_rows * SHARE.1 <= of_box * SHARE.0;
     #[cfg(test)]
-    let (split, whole) = forced::weigh(split, whole);
-    (split < whole).then_some(out)
+    let chosen = forced::choice(chosen);
+    chosen.then_some(out)
 }
 
 /// The most stretches of a group: each has a piece laid out, and a list may be
 /// its own.
 const MAX_STRETCHES: usize = 1024;
 
-/// About how many instructions a list of `ops` micro-ops and `reads` inputs
-/// read through a plan takes over `len` elements of a group of `n_in` inputs
-/// in the loops for short runs. Over a short row setting up costs the most, so
-/// that a box of short rows run in one go may cost less than its rows one by
-/// one.
+/// A group takes its lists where their [`work`] is at most three fifths of the
+/// box's. The choice is between two forms with the same bits, so the number
+/// decides speed alone.
 ///
-/// **The numbers** are instructions, fitted to counts over the groups of the
-/// chemistry column's equilibrium documents at 4 to 320 lanes, in a release
-/// build on an Intel Xeon Gold 6248 with the AVX2 loops. Another processor
-/// runs the same loops and so about the same instructions. The loops without
-/// AVX2 and in WebAssembly take more per block; the numbers were not fitted to
-/// them.
-///
-/// **When they are wrong** a program takes more instructions than with the pass
-/// off. Its results are the same, whichever form is chosen.
-///
-/// **To fit them again** after a change of the loops, run
-///
-/// ```text
-/// cargo test --release --lib the_cheaper_form_is_chosen -- --ignored --nocapture
-/// ```
-///
-/// which prints the estimated and the counted instructions of both forms and
-/// fails where the chosen one is dearer by more than its margin.
-fn cost((ops, reads): (usize, usize), n_in: usize, len: usize) -> usize {
-    /// To take up a piece of at most `SHORT` elements.
-    const PIECE: usize = 60;
-    /// To find one input of the group for a piece, read by the list or not.
-    const INPUT: usize = 16;
-    /// To copy one input where a piece does not end with a block.
-    const PADDED: usize = 40;
-    /// To start the loop of one micro-op over a piece.
-    const LOOP: usize = 45;
-    /// One micro-op over one block of `BLOCK` elements.
-    const PER_BLOCK: usize = 10;
-    let (pieces, blocks) = (
-        len.div_ceil(super::exec::SHORT),
-        len.div_ceil(super::exec::BLOCK),
-    );
-    let input = match len.is_multiple_of(super::exec::BLOCK) {
-        true => INPUT,
-        false => INPUT + PADDED,
-    };
-    pieces * (PIECE + n_in * input + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
+/// Counted on the groups of an atmospheric chemistry column (Intel Xeon Gold
+/// 6248, AVX2 loops), any share from 0.55 to 0.95 saves about as much; a
+/// larger one makes more groups of few lanes dearer. The test
+/// `lists_are_taken_where_they_save` counts both forms.
+const SHARE: (usize, usize) = (3, 5);
+
+/// The work of `ops` micro-ops over `len` elements: the loops started, one for
+/// each micro-op over each piece of at most `SHORT` elements, and the blocks
+/// of `BLOCK` elements they run over.
+fn work(ops: usize, len: u32) -> usize {
+    let len = len as usize;
+    ops * (len.div_ceil(super::exec::SHORT) + len.div_ceil(super::exec::BLOCK))
 }
 
-/// One element read through a plan.
-const PER_READ: usize = 3;
-
-/// To run a group that keeps reads from call to call (`mark_invariant_reads`),
-/// which is run apart from the instructions around it. A group with lists
-/// keeps none.
-const KEPT: usize = 2000;
-
-/// As [`cost`], in the chunked loops, which run a larger box: they take longer
-/// to set up and less per element.
-fn cost_in_chunks((ops, reads): (usize, usize), len: usize) -> usize {
-    /// To take up a chunk of a run.
-    const CHUNK: usize = 400;
-    /// To start the loop of one micro-op over a chunk.
-    const LOOP: usize = 250;
-    /// One micro-op over one block of `BLOCK` elements.
-    const PER_BLOCK: usize = 3;
-    let (chunks, blocks) = (
-        len.div_ceil(super::exec::FCHUNK),
-        len.div_ceil(super::exec::BLOCK),
-    );
-    chunks * (CHUNK + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
-}
-
-/// For the test that holds the estimate against counts: what was estimated on
-/// this thread, and a choice made in its place.
+/// For the test that counts both forms: whether a group had something to
+/// decide on this thread, and a choice made in its place.
 #[cfg(test)]
 pub(super) mod forced {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     thread_local! {
-        static SPLIT: Cell<Option<bool>> = const { Cell::new(None) };
-        static SEEN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+        static LISTS: Cell<Option<bool>> = const { Cell::new(None) };
+        static ASKED: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Split every group that has something to decide, or none (`None`: as
-    /// estimated), in the builds of `f`; with the estimates of both forms.
-    pub(in super::super) fn with<R>(
-        split: Option<bool>,
-        f: impl FnOnce() -> R,
-    ) -> (R, Vec<(usize, usize)>) {
-        SEEN.take();
-        SPLIT.set(split);
+    /// Lists for every group that has something to decide, or for none (`None`:
+    /// as the pass chooses), in the builds of `f`; with how many it had.
+    pub(in super::super) fn with<R>(lists: Option<bool>, f: impl FnOnce() -> R) -> (R, usize) {
+        ASKED.set(0);
+        LISTS.set(lists);
         let r = f();
-        SPLIT.set(None);
-        (r, SEEN.take())
+        LISTS.set(None);
+        (r, ASKED.get())
     }
 
-    pub(super) fn weigh(split: usize, whole: usize) -> (usize, usize) {
-        SEEN.with_borrow_mut(|s| s.push((split, whole)));
-        match SPLIT.get() {
-            None => (split, whole),
-            Some(true) => (0, 1),
-            Some(false) => (1, 0),
-        }
+    pub(super) fn choice(chosen: bool) -> bool {
+        ASKED.set(ASKED.get() + 1);
+        LISTS.get().unwrap_or(chosen)
     }
 }
