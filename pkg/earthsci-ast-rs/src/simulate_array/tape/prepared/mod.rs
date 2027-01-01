@@ -15,6 +15,7 @@ pub(super) mod chains;
 pub(super) mod dy;
 pub(super) mod lane_fold;
 
+use super::super::{DimI, DimU};
 use super::ir::*;
 use super::layout::rm_strides;
 use super::positions::Positions;
@@ -68,6 +69,9 @@ pub(in crate::simulate_array::tape) struct Prepared {
     pub(in crate::simulate_array::tape) node_elems: Vec<Vec<usize>>,
     /// Per fused group, the scratch space needed for whole-read gathers.
     pub(in crate::simulate_array::tape) whole_reads: Vec<WholeReads>,
+    /// Logical source shape and strides by ScalarRead spec for reversed programs.
+    /// In row-major programs resolve_src already borrows both.
+    pub(super) reversed_reads: Vec<(DimU, DimI)>,
     /// Per slot, the row-major strides of its box: what an operand's view
     /// over its own box walks, looked up instead of computed again at every
     /// execution of every instruction that reads or writes the slot.
@@ -146,7 +150,18 @@ impl Prepared {
         let plan_full = plans_full(prog);
         let plan_positions = plan_positions(prog, &plan_full);
         let tables = prog.slot_tables();
+        let mut reversed_reads = if prog.col_major {
+            vec![(DimU::new(), DimI::new()); prog.tables.scalar_reads.len()]
+        } else {
+            Vec::new()
+        };
         for (pc, ins) in prog.instrs.iter().enumerate() {
+            if prog.col_major
+                && let Instr::ScalarRead { src, spec, .. } = ins
+            {
+                reversed_reads[*spec as usize] =
+                    super::layout::logical_view(super::layout::src_shape(prog, src), true);
+            }
             if let Instr::Gather { src, plan, .. } = ins {
                 let i = *plan as usize;
                 if plan_positions[i].is_some() {
@@ -228,6 +243,7 @@ impl Prepared {
                 .collect(),
             lane_codes,
             slot_off,
+            reversed_reads,
             slot_rm: prog
                 .tables
                 .slots

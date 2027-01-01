@@ -130,9 +130,16 @@ pub(crate) fn dy_strides(prog: &TapeProgram, shape: &[usize]) -> DimI {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LOGICAL_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The logical box of an array stored over `stored`, and the stride in storage
 /// of each of its axes.
 pub(crate) fn logical_view(stored: &[usize], col_major: bool) -> (DimU, DimI) {
+    #[cfg(test)]
+    LOGICAL_VIEWS.set(LOGICAL_VIEWS.get() + 1);
     if col_major {
         let logical: DimU = stored.iter().rev().copied().collect();
         let strides = cm_strides(&logical);
