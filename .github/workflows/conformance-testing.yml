@@ -1026,7 +1026,9 @@ jobs:
       # additional solver and I/O features of the workspace suite above.
       - name: Run narrative crate tests
         if: ${{ !cancelled() && matrix.docs }}
-        run: cargo test --locked -p earthsci-narrative
+        run: |
+          cargo test --locked -p earthsci-narrative \
+            --config 'profile.test.package.earthsci-ast.opt-level=0'
 
       # The scaling gates time and count the code the stable compiler emits, as
       # the scheduled sweep does, so this leg makes stable the default toolchain

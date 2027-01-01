@@ -116,7 +116,11 @@ jobs:
             pkg/earthsci-ast-rs/wasm
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build narrative pages
-        run: cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build
+        run: |
+          cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.earthsci-ast.opt-level=0' \
+            --bin esm-narrative -- build
 
       # The browser build of the Rust binding and the `@preview/esm` Typst
       # package, into docs/static/ (served at /ast/wasm/ and /ast/typst/,

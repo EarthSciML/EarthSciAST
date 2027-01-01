@@ -29,6 +29,15 @@ class RustWorkflows(unittest.TestCase):
         self.assertEqual(len(matches), 1, name)
         return matches[0]
 
+    def test_narrative_builds_keep_unoptimized_profiles(self):
+        docs = self.step(job_steps("docs", "bundle"), "Build narrative pages")["run"]
+        tests = self.step(
+            job_steps("conformance-testing", "rust-tests"), "Run narrative crate tests"
+        )["run"]
+        self.assertIn("--config 'profile.dev.package.\"*\".opt-level=0'", docs)
+        self.assertIn("--config 'profile.dev.package.earthsci-ast.opt-level=0'", docs)
+        self.assertIn("--config 'profile.test.package.earthsci-ast.opt-level=0'", tests)
+
     def test_compiler_cache_save_requires_successful_build(self):
         save_tests = "Save Rust compiler cache"
         cases = (
