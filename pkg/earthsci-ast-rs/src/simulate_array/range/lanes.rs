@@ -3696,14 +3696,20 @@ fn element_params(inst: &CallInstance) -> impl Fn(usize) -> String + use<> {
 /// The index set each output axis of the array `faq` `body` runs over: the
 /// set a range is `from`; for a range `[1, n]`, the one set of length `n`
 /// the body reads the output index along (as a subscript of a variable
-/// whose axes are known). An axis with no such set stays anonymous without
-/// obscuring the named axes. The output indices must be distinct (repeated
-/// indices define a diagonal, not an array of that rank).
+/// whose axes are known), in the bodies of the operators it applies too. An
+/// axis with no such set stays anonymous without obscuring the named axes.
+/// The output indices must be distinct (repeated indices define a diagonal,
+/// not an array of that rank).
 fn faq_output_sets(
     body: &Expr,
     sizes: &HashMap<String, i64>,
     axes: &HashMap<String, Vec<Option<String>>>,
+    ops: &Instances,
 ) -> Option<Vec<Option<String>>> {
+    let scope = &AxisScope {
+        axes,
+        reference: None,
+    };
     let Expr::Operator(f) = body else {
         return None;
     };
@@ -3719,7 +3725,7 @@ fn faq_output_sets(
                 crate::types::RangeSpec::Interval([1, n]) => {
                     let mut read = HashSet::new();
                     if let Some(e) = f.expr.as_deref() {
-                        subscript_sets(e, o, axes, &mut read);
+                        subscript_sets(e, o, scope, ops, &mut read);
                     }
                     read.retain(|s| sizes.get(s) == Some(n));
                     let mut read = read.into_iter();
@@ -3734,13 +3740,22 @@ fn faq_output_sets(
         .collect()
 }
 
+/// The axes of the names an expression reads: inside an operator's body a
+/// parameter is what the reference binds it to, in the reference's own scope.
+struct AxisScope<'a> {
+    axes: &'a HashMap<String, Vec<Option<String>>>,
+    reference: Option<(&'a HashMap<String, Expr>, &'a AxisScope<'a>)>,
+}
+
 /// The index sets `e` reads the loop symbol `o` along: the axis of each
 /// `index(v, …)` subscript that is `o` itself, `v` a variable with known
-/// axes. A nested binder of `o` hides it.
+/// axes. A nested binder of `o` hides it. A reference that binds `o` itself
+/// to a parameter reads along what its body reads that parameter along.
 fn subscript_sets(
     e: &Expr,
     o: &str,
-    axes: &HashMap<String, Vec<Option<String>>>,
+    scope: &AxisScope<'_>,
+    ops: &Instances,
     out: &mut HashSet<String>,
 ) {
     let Expr::Operator(n) = e else {
@@ -3753,15 +3768,31 @@ fn subscript_sets(
         && let Some(base) = n.args.first()
     {
         for (d, s) in n.args[1..].iter().enumerate() {
-            if matches!(s, Expr::Variable(x) if x == o) {
-                array_axis_sets(base, d, n.args.len() - 1, axes, out);
+            if is_variable(s, o) {
+                array_axis_sets(base, d, n.args.len() - 1, scope, ops, out);
             }
         }
     }
+    if n.op == APPLY_OP
+        && let Some(bindings) = &n.bindings
+        && let Ok(inst) = ops.instance_of_node(n)
+    {
+        let inside = AxisScope {
+            axes: scope.axes,
+            reference: Some((bindings, scope)),
+        };
+        for (param, _) in bindings.iter().filter(|(_, v)| is_variable(v, o)) {
+            subscript_sets(&inst.body, param, &inside, ops, out);
+        }
+    }
     n.any_child(&mut |c| {
-        subscript_sets(c, o, axes, out);
+        subscript_sets(c, o, scope, ops, out);
         false
     });
+}
+
+fn is_variable(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Variable(x) if x == name)
 }
 
 /// The index sets axis `d` of the rank-`rank` array `base` runs along: a
@@ -3774,12 +3805,17 @@ fn array_axis_sets(
     base: &Expr,
     d: usize,
     rank: usize,
-    axes: &HashMap<String, Vec<Option<String>>>,
+    scope: &AxisScope<'_>,
+    ops: &Instances,
     out: &mut HashSet<String>,
 ) {
     match base {
         Expr::Variable(v) => {
-            if let Some(Some(set)) = axes.get(v).and_then(|a| a.get(d)) {
+            if let Some((bindings, outer)) = scope.reference
+                && let Some(given) = bindings.get(v)
+            {
+                array_axis_sets(given, d, rank, outer, ops, out);
+            } else if let Some(Some(set)) = scope.axes.get(v).and_then(|a| a.get(d)) {
                 out.insert(set.clone());
             }
         }
@@ -3798,14 +3834,14 @@ fn array_axis_sets(
                 }
                 _ => {
                     if let Some(e) = f.expr.as_deref() {
-                        subscript_sets(e, o, axes, out);
+                        subscript_sets(e, o, scope, ops, out);
                     }
                 }
             }
         }
         Expr::Operator(m) if m.op == "makearray" => {
             for v in m.values.iter().flatten() {
-                array_axis_sets(v, d, rank, axes, out);
+                array_axis_sets(v, d, rank, scope, ops, out);
             }
         }
         _ => {}
@@ -4520,7 +4556,9 @@ pub(super) fn build(
         let table = prog.inner.shapes.axes(var);
         let named = table.is_some_and(|a| a.iter().all(|s| sizes.contains_key(s)));
         let from_faq = match rule {
-            AlgebraicRule::Scalar { body, .. } if !named => faq_output_sets(body, &sizes, &axes),
+            AlgebraicRule::Scalar { body, .. } if !named => {
+                faq_output_sets(body, &sizes, &axes, &compiled.operators)
+            }
             _ => None,
         };
         if !cells_mode
