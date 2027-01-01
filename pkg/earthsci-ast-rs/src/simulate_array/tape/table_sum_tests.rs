@@ -121,3 +121,41 @@ fn without_fusion_or_narrowing_the_sum_is_replaced_too() {
         assert_eq!(replaced(doc(8, ["l", "e"], false), passes), 1, "{off} off");
     }
 }
+
+#[test]
+fn table_sum_rounds_products_and_sums_in_float32() {
+    let mut model = doc(8, ["l", "e"], false);
+    for var in model["models"]["M"]["variables"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        var["element_type"] = json!("Float32");
+    }
+    let (prog, _) = super::test_support::oracle_ab(model);
+    assert!(prog.instrs.iter().enumerate().any(|(pc, i)| {
+        i.opcode() == "TableSum" && prog.precision[pc] == crate::precision::Precision::Float32
+    }));
+}
+
+#[test]
+fn table_sum_preserves_exported_reads() {
+    use super::ir::Instr;
+    use super::table_sum::sum_table_reads;
+
+    let mut compiled = compile(doc(8, ["l", "e"], false));
+    compiled.passes = PassSwitches::new().with("table_sum", false).unwrap();
+    let mut prog = compiled.build_tape_opts(&HashSet::new(), None).0.unwrap();
+    let read = prog
+        .instrs
+        .iter()
+        .find_map(|i| match i {
+            Instr::IndexGather { out, .. } => Some(*out),
+            _ => None,
+        })
+        .unwrap();
+    prog.exports.push(("read".into(), read));
+    assert_eq!(sum_table_reads(&mut prog), 0);
+    prog.exports.pop();
+    assert_eq!(sum_table_reads(&mut prog), 1);
+}
