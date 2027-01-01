@@ -3,8 +3,8 @@
 //! evaluated alone, bit for bit.
 
 use earthsci_ast::{
-    Compiler, ForcingSet, LaneKind, LaneProgram, ProblemOptions, RhsProgram, esm_problem,
-    rhs_program,
+    Compiler, ForcingSet, LaneKind, LaneProgram, ProblemOptions, RhsProgram, RhsWorkspace,
+    esm_problem, rhs_program,
 };
 use serde_json::{Value, json};
 
@@ -136,6 +136,21 @@ fn values(n: usize, lane: usize) -> Vec<f64> {
 /// arrays) in every lane, and each lane's column alone. Every lane also has
 /// its own value of each scalar parameter in the layout's `aux`.
 fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
+    let mut ws = lanes.new_workspace();
+    check_call(prog, lanes, arrays, 0, &mut ws);
+    if arrays && !lanes.layout().aux.is_empty() {
+        // Reuse the workspace and states, changing only the held inputs.
+        check_call(prog, lanes, arrays, lanes.layout().capacity, &mut ws);
+    }
+}
+
+fn check_call(
+    prog: &RhsProgram,
+    lanes: &LaneProgram,
+    arrays: bool,
+    input_offset: usize,
+    ws: &mut RhsWorkspace,
+) {
     let whole = prog.layout().clone();
     let lay = lanes.layout().clone();
     let cap = lay.capacity;
@@ -148,7 +163,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
     let mut alone = Vec::new();
     for l in 0..cap {
         let state = values(whole.u_len, l);
-        let kz = values(LEV, l + 50);
+        let kz = values(LEV, l + input_offset + 50);
         for b in &lay.u {
             let at = whole.block(&b.name).expect("a state of the column").base;
             for e in 0..b.extents.iter().product::<usize>() {
@@ -162,7 +177,7 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
         for b in &lay.aux {
             let mut names = prog.parameters().iter().map(|p| &p.name);
             let at = names.position(|n| *n == b.name).expect("a parameter");
-            own_p[at] = 0.2 + 0.9 * l as f64;
+            own_p[at] = 0.2 + 0.9 * (l + input_offset) as f64;
             aux[b.offset * cap + l] = own_p[at];
         }
         let own = ForcingSet::new(prog, vec![kz.into()]).expect("the column's own array");
@@ -190,9 +205,8 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
         shared.clone()
     };
     let mut du = vec![f64::NAN; lay.u_len];
-    let mut ws = lanes.new_workspace();
     lanes
-        .eval_into(&u, &aux, &p, 0.5, &set, &[], cap, &mut du, &mut ws)
+        .eval_into(&u, &aux, &p, 0.5, &set, &[], cap, &mut du, ws)
         .expect("the lanes");
     for b in &lay.u {
         let at = whole.block(&b.name).expect("a state of the column").base;
@@ -213,7 +227,15 @@ fn check(prog: &RhsProgram, lanes: &LaneProgram, arrays: bool) {
 /// Every array form of [`column`] at 1, 3 and 8 lanes, `kz` shared by the
 /// lanes and held per lane, alone and together with the scalar `b`.
 pub fn check_whole_columns() {
-    let prog = program(&column());
+    let mut doc = column();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["forcing"] = json!({"type": "unknown"});
+    let equations = model["equations"].as_array_mut().unwrap();
+    let slab_rate = &mut equations[8]["rhs"];
+    *slab_rate = op("+", json!([slab_rate.take(), "forcing"]));
+    equations.push(json!({"lhs": "forcing", "rhs": op("*", json!([
+        "b", ix(json!("kz"), &[json!(2)])]))}));
+    let prog = program(&doc);
     let columns = || LaneKind::Columns { sets: vec![] };
     for cap in [1, 3, 8] {
         check(&prog, &prog.lanes(columns(), cap).expect("lanes"), false);
