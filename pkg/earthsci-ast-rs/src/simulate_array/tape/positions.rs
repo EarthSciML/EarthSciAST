@@ -140,7 +140,7 @@ impl Positions {
         }
     }
 
-    #[cfg(test)]
+    /// Every position, in order.
     pub(in crate::simulate_array::tape) fn list(&self) -> Vec<u32> {
         match &self.0 {
             Held::Each(at) => at.to_vec(),

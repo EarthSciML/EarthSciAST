@@ -1153,18 +1153,18 @@ impl InputAt {
 }
 
 #[derive(Clone, Copy)]
-enum OutputAt {
+pub(super) enum OutputAt {
     Slab(usize),
     Derivative(usize),
     Unstored,
 }
 
 impl OutputAt {
-    fn new(slot: SlotId, slab: Slab, dy_home: &[usize]) -> Self {
+    pub(super) fn new(slot: SlotId, slot_off: &[usize], dy_home: &[usize]) -> Self {
         match dy_home.get(slot as usize) {
             Some(&super::UNSTORED) => Self::Unstored,
             Some(&off) if off != usize::MAX => Self::Derivative(off),
-            _ => Self::Slab(slab.off(slot)),
+            _ => Self::Slab(slot_off[slot as usize]),
         }
     }
 
@@ -1264,12 +1264,12 @@ impl Resolved {
         self.outs.extend(
             fs.outputs
                 .iter()
-                .map(|&(reg, slot)| (reg, OutputAt::new(slot, slab, dy_home))),
+                .map(|&(reg, slot)| (reg, OutputAt::new(slot, slab.offsets(), dy_home))),
         );
         self.red = fs
             .reduce
             .as_ref()
-            .map(|r| OutputAt::new(r.out, slab, dy_home));
+            .map(|r| OutputAt::new(r.out, slab.offsets(), dy_home));
     }
 }
 

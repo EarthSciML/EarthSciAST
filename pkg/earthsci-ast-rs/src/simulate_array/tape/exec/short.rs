@@ -23,49 +23,49 @@ use smallvec::SmallVec;
 
 /// The most elements of a run executed at a time, and the distance between
 /// registers.
-const SHORT: usize = 128;
+pub(super) const SHORT: usize = 128;
 
 /// The elements a kernel computes at a time. A run is rounded up to whole
 /// blocks; what is computed past its end stays in the registers and is read by
 /// nothing.
-const BLOCK: usize = 4;
+pub(super) const BLOCK: usize = 4;
 
 type Block = [f64; BLOCK];
 
 /// What a group's micro-ops need to run here, worked out once per program.
 #[derive(Clone, Debug)]
 pub(crate) struct ShortCode {
-    ops: Vec<ShortOp>,
+    pub(super) ops: Vec<ShortOp>,
     /// Outputs written by their micro-op on whole blocks.
-    stored: SmallVec<[u64; 2]>,
+    pub(super) stored: SmallVec<[u64; 2]>,
     /// How each input is found for a run.
-    inputs: Vec<InputAt>,
+    pub(super) inputs: Vec<InputAt>,
     /// Registers, the input registers included.
-    n_regs: usize,
-    group: GroupCode,
+    pub(super) n_regs: usize,
+    pub(super) group: GroupCode,
 }
 
 /// The runs of a group and what surrounds its micro-ops, laid out for one
 /// pass over the whole box.
 #[derive(Clone, Debug)]
-struct GroupCode {
-    runs: Vec<FusedRun>,
-    pieces: Vec<Piece>,
+pub(super) struct GroupCode {
+    pub(super) runs: Vec<FusedRun>,
+    pub(super) pieces: Vec<Piece>,
     /// Per input, how a read of the whole box goes through its plan.
-    whole: Vec<Option<Positions>>,
+    pub(super) whole: Vec<Option<Positions>>,
     /// The inputs brought to a register before the micro-ops of a run.
-    loads: Vec<u16>,
-    fold: Option<FoldKernel>,
+    pub(super) loads: Vec<u16>,
+    pub(super) fold: Option<FoldKernel>,
 }
 
 /// At most [`SHORT`] elements of a run.
 #[derive(Clone, Debug)]
-struct Piece {
-    run: usize,
-    done: usize,
-    len: usize,
+pub(super) struct Piece {
+    pub(super) run: usize,
+    pub(super) done: usize,
+    pub(super) len: usize,
     /// Per entry of [`GroupCode::loads`], the read through its plan.
-    reads: Vec<Option<Positions>>,
+    pub(super) reads: Vec<Option<Positions>>,
 }
 
 /// The positions the box elements `at` read through `plan`, or `None` when
@@ -108,23 +108,24 @@ const MAX_ELEMS: usize = 1024;
 
 /// Folds `c` values at box offset `at` into a group's reduction, whose shape
 /// is the second argument ([`FusedReduce`]'s `n_inner`, or its `trail`).
-type FoldKernel = unsafe fn(acc: *mut f64, n: usize, at: usize, init: f64, v: *const f64, c: usize);
+pub(super) type FoldKernel =
+    unsafe fn(acc: *mut f64, n: usize, at: usize, init: f64, v: *const f64, c: usize);
 
 #[derive(Clone, Copy, Debug)]
-struct ShortOp {
-    kernel: Kernel,
+pub(super) struct ShortOp {
+    pub(super) kernel: Kernel,
     /// The operands' entries in the operand table.
-    a: u16,
-    b: u16,
-    c: u16,
-    out: u16,
+    pub(super) a: u16,
+    pub(super) b: u16,
+    pub(super) c: u16,
+    pub(super) out: u16,
     /// The output the micro-op may write instead of its register.
-    direct: u16,
+    pub(super) direct: u16,
 }
 
 /// `dst[k] = f(a[k], b[k], c[k])` for the first `len` elements at least, one
 /// instance per scalar function.
-type Kernel = unsafe fn(dst: *mut f64, len: usize, a: &At, b: &At, c: &At);
+pub(super) type Kernel = unsafe fn(dst: *mut f64, len: usize, a: &At, b: &At, c: &At);
 
 /// How a kernel runs a scalar function that captures nothing.
 #[derive(Clone, Copy)]
@@ -392,7 +393,7 @@ fn kernel(m: &MicroOp) -> Option<Kernel> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum InputAt {
+pub(super) enum InputAt {
     /// At the box offset of the run.
     Aligned,
     /// In its own register.
@@ -404,14 +405,14 @@ enum InputAt {
     ShiftedOne(u16),
 }
 
-const NONE: u16 = u16::MAX;
+pub(super) const NONE: u16 = u16::MAX;
 
 /// One operand: its first element and how far the next block is (0 for a value
 /// the whole run shares, held in a block of its own).
 #[derive(Clone, Copy, Debug)]
-struct At {
-    ptr: *const f64,
-    step: usize,
+pub(super) struct At {
+    pub(super) ptr: *const f64,
+    pub(super) step: usize,
 }
 
 /// The buffers a group is run with, kept between groups.
@@ -427,7 +428,7 @@ pub(super) struct ShortScratch {
 
 impl ShortCode {
     /// [`Self::of`], worked out the first time `fs` runs.
-    fn cached(fs: &FusedSpec) -> Option<&ShortCode> {
+    pub(super) fn cached(fs: &FusedSpec) -> Option<&ShortCode> {
         fs.short.get_or_init(|| ShortCode::of(fs)).as_ref()
     }
 
@@ -508,6 +509,21 @@ pub(in crate::simulate_array::tape) fn without_short_groups<R>(f: impl FnOnce() 
 #[cfg(test)]
 pub(in crate::simulate_array::tape) fn take_short_groups() -> usize {
     RAN.replace(0)
+}
+
+/// Whether small groups run outside the chunked executor (always, but for
+/// [`without_short_groups`]).
+pub(super) fn enabled() -> bool {
+    #[cfg(test)]
+    return ENABLED.get();
+    #[cfg(not(test))]
+    true
+}
+
+/// Count a group run by the stream with those run here.
+#[cfg(test)]
+pub(super) fn note_group() {
+    RAN.set(RAN.get() + 1);
 }
 
 /// Run group `g` over its whole box, or do nothing and return `false` when it

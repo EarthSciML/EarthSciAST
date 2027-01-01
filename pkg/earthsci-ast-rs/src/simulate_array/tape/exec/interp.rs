@@ -57,6 +57,7 @@ pub(super) fn run_range(
         parked,
         pending,
         scalar,
+        stream,
         rows,
         layout,
         scratch,
@@ -90,6 +91,18 @@ pub(super) fn run_range(
     // stopped there (see `rows`), and the steps after it go back to rows.
     let mut rows_resume = false;
     scalar.ensure(prog, slot_off, *layout);
+    // The stream holds binary64 instructions run whole on this thread.
+    let streams = !exports_active
+        && call_split == 1
+        && !prog.is_function
+        && prog.precision.is_empty()
+        && !crate::precision::is_f32()
+        && super::short::enabled();
+    let lay = super::stream::Layout {
+        slot_off,
+        mirror: env.mirror,
+        dy_home,
+    };
     let mut pc = range.start;
     // The next segmented-reduction chain that may split (see `chain`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +275,17 @@ pub(super) fn run_range(
                     continue;
                 }
             }
+        }
+        if streams
+            && let Some(span) = stream.span(prog, &lay, *layout, pc)
+            && span.end <= limit
+        {
+            // SAFETY: decoded against this call's layout and mirror, every
+            // instruction before it has run, and the instruction loop runs
+            // on the calling thread alone.
+            unsafe { stream.run(span, env, slab, dy) };
+            pc = span.end;
+            continue;
         }
         // A recurrence sweep runs row by row where its body allows (see
         // `rows`), decoded under the call's precision as the scalar code is.
