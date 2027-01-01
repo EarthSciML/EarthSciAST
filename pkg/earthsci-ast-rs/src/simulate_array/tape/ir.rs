@@ -2588,12 +2588,14 @@ pub(crate) struct SweepSpec {
     /// The variable the recurrence defines, as the compiled model spells it:
     /// the name an unavailable self-read's fault message carries.
     pub var: String,
-    /// The array being built: the whole frame, row-major, origin all 1s.
+    /// The array being built: the whole frame, origin all 1s, stored as its
+    /// program stores every array ([`TapeProgram::col_major`]).
     pub out: SlotId,
     /// One scalar slot per frame axis, in `output_idx` order, holding the
     /// current cell's 1-based coordinate while the body runs.
     pub coords: SmallVec<[SlotId; 4]>,
-    /// The frame's extents (origin all 1s).
+    /// The frame's extents (origin all 1s), in logical coordinates, as
+    /// everything here is.
     pub shape: DimU,
     /// The recurrence axis: the outermost loop, ascending.
     pub axis: u8,
@@ -2667,9 +2669,10 @@ impl SweepSpec {
         self.order().fold(0, |o, d| o * self.shape[d] + cell[d])
     }
 
-    /// Row-major flat offset of the 0-based frame cell `cell` in `out`.
-    pub(crate) fn flat(&self, cell: &[usize]) -> usize {
-        (0..self.shape.len()).fold(0, |o, d| o * self.shape[d] + cell[d])
+    /// Flat offset of the 0-based frame cell `cell` in `out`, as its program
+    /// stores it ([`slab_flat`]).
+    pub(crate) fn flat(&self, cell: &[usize], col_major: bool) -> usize {
+        slab_flat(&self.shape, cell, col_major)
     }
 }
 
@@ -3058,7 +3061,8 @@ pub(crate) enum ScalarReadAt {
 
 impl ScalarReadSpec {
     /// Resolve the 1-based subscripts `raw` (each already rounded by
-    /// [`subscript_of`]) against a source of extents `src_shape`. `cur` is the
+    /// [`subscript_of`]) against a source of logical extents `src_shape`, to a
+    /// logical position (`super::layout::logical_view`). `cur` is the
     /// sweep's current 0-based cell, read only by a self-read.
     ///
     /// The single definition every executor calls, so their reads cannot

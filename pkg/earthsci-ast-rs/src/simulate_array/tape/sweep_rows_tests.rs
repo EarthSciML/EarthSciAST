@@ -492,6 +492,80 @@ fn rows_three_axis_frame() {
     assert_eq!(st.demotions, 0, "{st:?}");
 }
 
+/// A recurrence over a state of two axes, whose cells also read the state
+/// beside them and across it.
+pub(super) fn two_axis_state_doc() -> Value {
+    let (ni, nj) = (5, 3);
+    let u = |a: Value, b: Value| ix("u", vec![a, b]);
+    let next = |x: &str| op("+", vec![json!(x), json!(1)]);
+    // `u[i + 1, j]` leaves the box on the last `i`, `u[i, j + 1]` on the last
+    // `j`; `u[j, 2]` reads across the lanes.
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            op("+", vec![u(json!("i"), json!(1)), u(next("i"), json!("j"))]),
+            op(
+                "+",
+                vec![
+                    op("*", vec![json!(0.7), prev(), u(json!("i"), next("j"))]),
+                    op("*", vec![u(next("i"), json!("j")), u(json!("j"), json!(2))]),
+                ],
+            ),
+        ],
+    );
+    let cells = json!({"i": [1, ni], "j": [1, nj]});
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "sweep_layout"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["i", "j"]},
+                "r": {"type": "unknown", "shape": ["i", "j"]}
+            },
+            "equations": [
+                {"lhs": "r", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": cells, "expr": body}},
+                {
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                            "expr": {"op": "D", "args": [u(json!("i"), json!("j"))], "wrt": "t"},
+                            "ranges": cells},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                            "ranges": cells,
+                            "expr": op("*", vec![json!(-0.01), r_at(json!("i"), json!("j"))])}
+                }
+            ]
+        }}
+    })
+}
+
+/// A recurrence over a state of two axes is stored axis-reversed with its
+/// program. Its frame, its subscripts and its order stay the document's: a
+/// read past the end of one axis is still that axis's (the extents differ),
+/// and the row walk, the scalar sweep and the oracle give the same bits,
+/// which are also those of the program as lowered.
+#[test]
+fn a_reversed_program_keeps_its_recurrence() {
+    let mut compiled = compile(two_axis_state_doc());
+    let st = rows_vs_scalar(&compiled, 4, -2.0, 2.0);
+    assert!(st.done > 0, "{st:?}");
+
+    let run = |compiled: &ArrayCompiled| {
+        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        let reversed = prog.col_major;
+        let state = seeded_state(compiled.state_variable_names().len(), 3, -2.0, 2.0);
+        let pv = compiled.debug_resolve_params(&Default::default());
+        let mut s = scratch_with(compiled, prog);
+        (reversed, fast_dy(compiled, &mut s, &state, 0.0, &pv))
+    };
+    let (reversed, dy) = run(&compiled);
+    assert!(reversed);
+    compiled.passes = compiled.passes.with("sweep_layout", false).unwrap();
+    let (reversed, as_lowered) = run(&compiled);
+    assert!(!reversed);
+    assert_bits_eq(&dy, &as_lowered, "reversed vs as lowered");
+}
+
 pub(super) fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Value {
     json!({
         "esm": "2.0.0",

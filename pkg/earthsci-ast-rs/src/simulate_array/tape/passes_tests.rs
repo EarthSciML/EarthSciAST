@@ -49,6 +49,12 @@ fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
             2.0,
         ),
         (
+            "recurrence",
+            super::sweep_rows_tests::two_axis_state_doc(),
+            -2.0,
+            2.0,
+        ),
+        (
             "scan",
             super::tests::makearray_scan_doc(7, 3, "from_bottom"),
             -2.0,
@@ -224,7 +230,11 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
 
 /// The passes that act on what another pass makes and so do not run without
 /// it, each with that pass; its summary in the registry says so.
-const NEEDS: [(&str, &str); 2] = [("taken_branch", "fuse"), ("sum_layout", "state_layout")];
+const NEEDS: [(&str, &str); 3] = [
+    ("taken_branch", "fuse"),
+    ("sum_layout", "state_layout"),
+    ("sweep_layout", "state_layout"),
+];
 
 #[test]
 fn a_pass_switched_off_leaves_every_other_pass_running() {
