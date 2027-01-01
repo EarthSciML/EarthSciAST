@@ -1,0 +1,56 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_unused_name_collision",
+    "description": "The unused definition passes 3 + 3 to shaped as its size. The identity definition f(f) only matches calls to f. The size must be refused with operator_field_bound_to_call."
+  },
+  "models": {
+    "M": {
+      "variables": {},
+      "equations": [],
+      "operators": {
+        "shaped": {
+          "params": [
+            "v",
+            "n"
+          ],
+          "body": {
+            "op": "reshape",
+            "args": [
+              "v"
+            ],
+            "shape": [
+              "n"
+            ]
+          }
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "shaped",
+            "bindings": {
+              "v": "w",
+              "n": {
+                "op": "+",
+                "args": [
+                  3,
+                  3
+                ]
+              }
+            }
+          }
+        },
+        "f": {
+          "params": [
+            "f"
+          ],
+          "body": "f"
+        }
+      }
+    }
+  }
+}

@@ -73,8 +73,9 @@ private structure Arguments where
   expanded : Values := []
   -- A reference stays opaque even when its explicit expansion is a bare variable.
   instanceArgs : InstanceEnv := []
-  -- The parameters bound to a call, by the use or by the uses around it.
-  calls : List String := []
+  -- The parameters bound to an expression node, by the use or by the uses around it.
+  -- Each with what the node is, for a message.
+  nodes : List (String × String) := []
   deriving Inhabited
 
 private structure Scope where
@@ -212,15 +213,36 @@ where
 private def isReference (tree : Json) : Bool :=
   field tree "op" matches some (.str "apply_operator")
 
-/-- Refuse a use of `rule` that binds a call to a parameter which `body` spells
-in a scalar field (§9.6.3 constraint 5). A parameter that `body` passes on is
-bound to a call in that use too (`Arguments.calls`). -/
+/-- Whether a rewrite may put a name or a number in the place of `node`, in a
+definition's body as it is written: a definition of its op has one for a body. Any
+other definition writes a reference, which stays a node. -/
+private def Scope.mayBecomeLeaf (scope : Scope) (node : Json) : Bool :=
+  scope.rules.any fun rule =>
+    let leaf := match rule.body with | .obj _ | .arr _ => false | _ => true
+    leaf && match rule.pattern with
+      | some (.str name) => rule.params.contains name
+      | some pattern =>
+        ((field pattern "op").bind Imports.string?).any fun op =>
+          rule.params.contains op || field node "op" == some (.str op)
+      | none => !rule.referenceOnly && field node "op" == some (.str (rule.defines.getD rule.name))
+
+/-- What a node is, for a message, or `none` for one in a written body that is
+judged where the definition is used. -/
+private def Scope.nodeText? (scope : Scope) (node : Json) : Option String :=
+  let text key := ((field node key).bind Imports.string?).getD ""
+  if isReference node then some s!"a call of '{text "name"}'"
+  else if scope.asWritten && scope.mayBecomeLeaf node then none
+  else some s!"an expression ('{text "op"}')"
+
+/-- Refuse a use of `rule` that binds a call or another expression node to a
+parameter which `body` spells in a scalar field (§9.6.3 constraint 5). A parameter
+that `body` passes on is bound to a node in that use too (`Arguments.nodes`). -/
 private def checkFieldArguments (arguments : Arguments) (rule : Rule) (body : Json) :
     Except Failure Unit := do
-  if arguments.calls.isEmpty then return
-  if let some param := (fieldNames body).find? arguments.calls.contains then
+  if arguments.nodes.isEmpty then return
+  if let some (param, node) := (fieldNames body).findSome? fun name => arguments.nodes.find? (·.1 == name) then
     throw ⟨"operator_field_bound_to_call",
-      s!"a call is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
+      s!"{node} is bound to the parameter '{param}' of definition '{rule.name}', which fills a scalar field"⟩
 
 /-- The symbols of `loops`, bound by nodes of a body, as they read where the body
 is used: a parameter names the loop its argument spells. -/
@@ -436,8 +458,8 @@ private structure VisitKey where
   remaining : Nat
   /-- The variables whose names loops around the use bind. -/
   loops : List String
-  /-- The parameters bound to a call. -/
-  calls : List String
+  /-- The parameters bound to an expression node. -/
+  nodes : List (String × String)
   deriving BEq, Hashable
 
 private inductive Projection where
@@ -584,10 +606,12 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let views ← bindings.mapM fun (param, value) => do
         return (param, ← expandTree mode scope arguments origins depth remaining shadowed around
           (path ++ ["bindings", param]) value)
-      let calls := (bindings.filter fun (_, value) =>
-        isReference value || (Imports.string? value).any arguments.calls.contains).map Prod.fst
+      let nodes := bindings.filterMap fun (param, value) => match value with
+        | .str passed => (arguments.nodes.lookup passed).map (param, ·)
+        | .obj _ => (scope.nodeText? value).map (param, ·)
+        | _ => none
       let passed : Arguments := {
-        instanceArgs, calls, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
+        instanceArgs, nodes, expanded := if materialize then views.map (fun (p, view) => (p, view.tree)) else [] }
       let depth := max depth ((origin.map (·.depth)).getD 0)
       let currentInstance := instanceKey name instanceArgs
       let targets := if track then (path, currentInstance) :: views.flatMap (·.2.targets) else []
@@ -597,7 +621,7 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
       let loops := (arguments.loops shadowed ++ around).filter scope.declared.contains
         |>.eraseDups.mergeSort fun a b => decide (a ≤ b)
       let key : Option VisitKey := if materialize then none else
-        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops, calls⟩
+        some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining, loops, nodes⟩
       if let some key := key then
         if (← get).completed.contains key then return ⟨tree, targets⟩
       let symbols := instanceArgs.filterMap fun (param, arg) =>
@@ -675,11 +699,13 @@ private def lowerRoot (scope : Scope) (mode : Projection) (tree : Json)
   checkCapturedArguments scope shadowed lowered.tree
   return view
 
-/-- Refuse a call bound to a parameter that fills a scalar field in the body of
-any definition, used or not (§9.6.3 constraint 5). -/
-private def checkDefinitionBodies (scope : Scope) : Except Failure Unit := do
+/-- Check unused definitions as written (§9.6.3 constraint 5). Expansion already
+checked reached bodies with the argument shapes needed for constrained rewrites. -/
+private def checkDefinitionBodies (scope : Scope) (state : ExpansionState) : Except Failure Unit := do
+  let reached := Std.HashSet.ofList (state.landings.keys.map (·.definition))
   let written := { scope with asWritten := true, rewriteMatches := false, declared := [] }
   let _ ← (scope.rules.forM fun rule => do
+    if reached.contains rule.name then return
     let unbound : Arguments := { instanceArgs := rule.params.map (·, {}) }
     let _ ← expandTree .roots { written with mounts := rule.mounts } unbound [] 0 maxRewritePasses [] [] []
       rule.body).run {}
@@ -926,7 +952,6 @@ private def projectScope (document component : Json) (authored : Option Json)
     enums := (field document "enums").getD .null } rules
   LibraryEnums.checkBlock (".".intercalate path) scope.enums
   validateRegistry scope
-  checkDefinitionBodies scope
   let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
     else [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
   let action : Expansion (List (String × TreeView) × List TreeView) := do
@@ -938,6 +963,7 @@ private def projectScope (document component : Json) (authored : Option Json)
       lowerRoot { scope with rewriteMatches := !libraryPayload, libraryPayload } mode transform.body
     return (roots, transforms)
   let ((roots, transforms), state) ← action.run {}
+  checkDefinitionBodies scope state
   let tree := Json.obj ((roots.map fun (key, view) => (key, view.tree)) ++
     [("coupling", .arr (transforms.map (·.tree)))])
   let targets := roots.flatMap (·.2.targets) ++ transforms.zipIdx.flatMap fun (view, index) =>

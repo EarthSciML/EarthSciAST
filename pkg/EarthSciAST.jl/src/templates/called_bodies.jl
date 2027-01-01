@@ -16,9 +16,9 @@
 # around the call binds is that loop's index, which a call may pass.
 #
 # "Calls in scalar fields". A parameter fills a scalar field when the body spells
-# it there, or passes it on to a parameter that does. A call bound to it is
-# refused with `operator_field_bound_to_call`: the field takes a literal, and a
-# call is none, even one whose body is just a name.
+# it there, or passes it on to a parameter that does. A call or any other
+# expression node bound to it is refused with `operator_field_bound_to_call`: the
+# field takes a literal, and a node is none, whatever its value.
 
 """
     _CalledReads
@@ -54,14 +54,18 @@ struct _CalledBodies
     fields_only::Bool
     bodies::Dict{String, _CalledReads}
     arguments::_CapturedArguments
+    lowering::Union{Nothing, _Lowering}
 end
-_CalledBodies(named::AbstractDict, owner; fields_only = false) =
-    _CalledBodies(named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named))
+_CalledBodies(named::AbstractDict, owner, lowering = nothing; fields_only = false) =
+    _CalledBodies(
+    named, String(owner), fields_only, Dict{String, _CalledReads}(), _CapturedArguments(named),
+    lowering
+)
 
 # Refuse a call in the body of any definition, called or not, that is bound to a
 # parameter which fills a scalar field.
 function _check_definition_bodies(c::_CalledBodies)
-    fields = _CalledBodies(c.named, c.owner; fields_only = true)
+    fields = _CalledBodies(c.named, c.owner, c.lowering; fields_only = true)
     return foreach(name -> _body_reads(fields, name), _key_names(c.named))
 end
 
@@ -106,14 +110,17 @@ _refuse_argument(scope, name, definition, param) = throw(
     )
 )
 
-_refuse_field_call(scope, call, param, callee) = throw(
+_refuse_field_node(scope, node, param, callee) = throw(
     ExpressionTemplateError(
         ERROR_CODES.OPERATOR_FIELD_BOUND_TO_CALL,
-        "$scope: a call of '$(_raw_get(call, "name"))' is bound to the parameter '$param' of " *
+        "$scope: $(_node_text(node)) is bound to the parameter '$param' of " *
             "definition '$callee', which fills a scalar field, where only a literal may stand. " *
-            "Write the literal in place of the call (esm-spec §9.6.3 constraint 5)"
+            "Write the literal in its place (esm-spec §9.6.3 constraint 5)"
     )
 )
+
+_node_text(node) = _is_apply_node(node) ? "a call of '$(_raw_get(node, "name"))'" :
+    "an expression ('$(_raw_get(node, "op"))')"
 
 # What the body of the definition `name` reads.
 function _body_reads(c::_CalledBodies, name::String)
@@ -128,6 +135,26 @@ function _body_reads(c::_CalledBodies, name::String)
         end
         reads
     end
+end
+
+# Whether a rewrite may put a name or a number in the place of `node`, in a
+# definition's body as it is written: a definition of its op has one for a body. Any
+# other definition writes a reference, which stays a node.
+function _may_become_leaf(node, L::_Lowering)
+    op = _raw_get(node, "op")
+    op isa AbstractString || return false
+    scope = _definitions_in_scope(L)
+    for rule in get(scope.by_operator, String(op), scope.rules)
+        (_is_object(rule.body) || _is_array(rule.body)) && continue
+        if rule.pattern isa AbstractString
+            rule.pattern in rule.params && return true
+            continue
+        end
+        _is_object(rule.pattern) || continue
+        root = _raw_get(rule.pattern, "op")
+        (root == op || (root isa AbstractString && root in rule.params)) && return true
+    end
+    return false
 end
 
 # What the references in `tree` read through the definitions they name. `bv`
@@ -147,7 +174,15 @@ function _called_reads(c::_CalledBodies, tree, bv::Union{Nothing, _BodyView}, sc
         _is_object(bindings) || (bindings = Dict{String, Any}())
         for (param, given) in pairs(bindings)
             string(param) in inner.fields || continue
-            _is_apply_node(given) && _refuse_field_call(scope, given, param, callee)
+            if _is_object(given) && _raw_get(given, "op") != "apply_operator" && c.lowering !== nothing
+                if c.fields_only
+                    _may_become_leaf(given, c.lowering) && continue  # judged where it is used
+                else
+                    given, _ = _rewrite_to_fixpoint(given, c.lowering, scope; bv = bv)
+                end
+            end
+            _is_object(given) &&
+                _refuse_field_node(scope, given, param, callee)
             given isa AbstractString && is_param(given) && push!(out.fields, String(given))
         end
         for (name, definition) in inner.free

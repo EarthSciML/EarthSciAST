@@ -1,0 +1,106 @@
+{
+  "esm": "2.7.0",
+  "metadata": {
+    "name": "expression_unused_constrained",
+    "description": "The unused wrapper has no instance shape for w. The constrained operator can return the literal cells, so the shape check waits for an instance."
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 6
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "cells"
+          ],
+          "default": 2.0,
+          "description": "An array over cells"
+        },
+        "reached_total": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The result"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "reached_total",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "a",
+              "S": "cells"
+            }
+          }
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "v",
+            "S"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [
+              "v"
+            ],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "S"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "k"
+              ]
+            }
+          }
+        },
+        "which_cells": {
+          "params": [
+            "x"
+          ],
+          "where": {
+            "x": {
+              "shape": [
+                "cells"
+              ]
+            }
+          },
+          "body": "cells"
+        },
+        "unused": {
+          "params": [
+            "w"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "total",
+            "bindings": {
+              "v": "w",
+              "S": {
+                "op": "which_cells",
+                "args": [
+                  "w"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

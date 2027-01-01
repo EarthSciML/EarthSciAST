@@ -438,7 +438,7 @@ def _where_satisfied(
         if not isinstance(b, str) or p in not_read:
             return False
         if bv is not None and b in bv.params:
-            if bv.kinds[b] != _shape_entry(req):
+            if bv.kinds.get(b) != _shape_entry(req):
                 return False
             continue
         shp = shape_env.get(b)
@@ -2324,7 +2324,7 @@ def _lower_expression_templates_kept(file: dict) -> dict:
             _check_call_arity(entry["transform"], Lt, f"{L.scope} coupling transform")
         for r in sorted(instances, key=lambda r: r.name):
             _check_call_arity(r.body, r.at, f"{L.scope}.operators.{r.name}")
-        bodies = CalledBodies(L.named, L.scope)
+        bodies = CalledBodies(L.named, L.scope, L)
         bodies.check_definitions()
         for owner, k, _at, fscope in scoped_fields(comp, L):
             bodies.check(owner[k], _declared_names(owner), fscope)
