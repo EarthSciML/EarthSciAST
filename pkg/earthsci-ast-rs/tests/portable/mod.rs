@@ -27,6 +27,7 @@
 
 pub mod lanes;
 pub mod rhs;
+pub mod rows;
 
 use earthsci_ast::{
     Alg, Compiler, ProblemOptions, Rhs, SolveOptions, esm_problem, load_document, rhs_program,

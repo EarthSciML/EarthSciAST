@@ -20,6 +20,11 @@ fn referenced_array_projections() {
 }
 
 #[test]
+fn sums_over_a_table() {
+    portable::rows::check_a_sum_over_a_table();
+}
+
+#[test]
 fn lane_forms_beyond_a_column() {
     portable::lanes::check_forms_beyond_a_column();
 }
