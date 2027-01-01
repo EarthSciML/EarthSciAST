@@ -197,7 +197,7 @@ pub(super) fn vec_op_code(op: &str) -> VecOp {
     }
 }
 
-/// Whether `expr` mentions the variable `name` anywhere: in any expression
+/// Whether `expr` reads `name` from the enclosing scope: in any expression
 /// field of a node (the operands, a nested `faq`'s body, a `makearray` region
 /// value, the bindings of an operator reference, whose definition's body is
 /// closed over everything else), or as the parent index a ragged range is
@@ -208,6 +208,10 @@ pub(super) fn expr_mentions(expr: &Expr, name: &str) -> bool {
         Expr::Variable(v) => v == name,
         Expr::Number(_) | Expr::Integer(_) => false,
         Expr::Operator(n) => {
+            // A nested FAQ's output and contracted indices shadow outer names.
+            if n.op == "faq" && n.binders(crate::binders::Binders::LOOP).contains(&name) {
+                return false;
+            }
             n.any_child(&mut |c| expr_mentions(c, name))
                 || n.ranges
                     .iter()

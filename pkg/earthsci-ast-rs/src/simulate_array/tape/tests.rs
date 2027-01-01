@@ -1376,6 +1376,11 @@ fn a_body_that_reads_the_cell_is_no_prefix_scan() {
     for (body, scans) in [
         (call(json!(2)), true),
         (call(json!("i")), false),
+        (
+            json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]},
+                   "expr": call(json!("i"))}),
+            true,
+        ),
         (call(at(json!("i"))), false),
         (call(call(json!("i"))), false),
         (inner(json!({"from": "members", "of": ["j"]})), true),
