@@ -2256,11 +2256,7 @@ def _check_variable_references(
     list_members: dict[int, set[str]] = {}
     parameter_suffixes: set[str] | None = None
     has_mounts: bool | None = None
-    # The template pass resolves a call against the component's registry, which
-    # a subsystem inherits from its parent; it stays on the top level.
-    for owner, m, sites, ancestors in _component_reference_sites(
-        data, nested=template_sites is None
-    ):
+    for owner, m, sites, ancestors in _component_reference_sites(data):
         subsystems = m.get("subsystems") or {}
         # A component's own declarations: what a bare name in it names (§4.6).
         # A subsystem's are not in `global_symbols`, which holds the top level.
@@ -2297,7 +2293,7 @@ def _check_variable_references(
             if template_sites is not None:
                 if not _contains_template_reference(expr):
                     continue
-                expr = template_sites(expr, m, location)
+                expr = template_sites(expr, ancestors[0] if ancestors else m, location)
             if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
 
@@ -2956,25 +2952,21 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                     )
 
 
-def _component_reference_sites(data: dict[str, Any], *, nested: bool = True):
+def _component_reference_sites(data: dict[str, Any]):
     """Yield ``(name, component, sites, ancestors)`` for every component whose
     expressions the reference-integrity check walks: each model's full site
     list and each reaction system's, reaction rates included (with its inline
-    subsystems' at every depth when ``nested``, ``ancestors`` being the
+    subsystems' at every depth, ``ancestors`` being the
     models that enclose one, outermost first, or a reaction subsystem's
     top-level system)."""
     for mname, m in (data.get("models") or {}).items():
         if not isinstance(m, dict):
             continue
-        if nested:
-            yield from _model_tree_reference_sites(m, mname, pointer_token(mname), ())
-        else:
-            yield mname, m, _model_expression_sites(m, pointer_token(mname)), ()
+        yield from _model_tree_reference_sites(m, mname, pointer_token(mname), ())
     for location, rs, top in _components_and_subsystems(data, "reaction_systems"):
-        if rs is top or nested:
-            sites = _reaction_system_expression_sites(rs, location, include_rates=True)
-            owner = _owner_name(location)
-            yield owner, rs, sites, () if rs is top else (top,)
+        sites = _reaction_system_expression_sites(rs, location, include_rates=True)
+        owner = _owner_name(location)
+        yield owner, rs, sites, () if rs is top else (top,)
 
 
 def _model_tree_reference_sites(

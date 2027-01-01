@@ -5133,7 +5133,8 @@ impl<'a> Namespacer<'a> {
         // Without a captured name the instance's reads are not needed: they
         // take an instance of every reference below it.
         let in_part = || {
-            let (reads, binders) = instance.reads_with_captures(ops);
+            let reads = instance.reads(ops);
+            let binders = &reads.captures;
             reads.free.iter().any(|n| captures.contains(n.as_str()))
                 || binders.iter().any(|(p, everywhere)| {
                     let mut found = false;

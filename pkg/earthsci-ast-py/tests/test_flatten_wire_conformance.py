@@ -60,7 +60,8 @@ def test_a_call_passes_a_declared_name_or_a_loop_index():
         load_string(json.dumps(document))
 
 
-def test_a_loop_binds_only_the_arguments_inside_it():
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_loop_binds_only_the_arguments_inside_it(nested):
     """``k`` is passed for ``p``, which the body reads beside its loop over ``k``."""
     fixture = TIER / "fixtures" / "loop_index_through_nested_call.esm"
     document = json.loads(fixture.read_text())
@@ -77,5 +78,13 @@ def test_a_loop_binds_only_the_arguments_inside_it():
         "name": "beside",
         "bindings": {"p": "k", "v": "v"},
     }
-    with pytest.raises(SchemaValidationError, match="'M.k' referenced in equation"):
+    if nested:
+        document["models"]["M"] = {
+            "variables": {},
+            "equations": [],
+            "expression_templates": model.pop("expression_templates"),
+            "subsystems": {"child": model},
+        }
+    owner = "M.child" if nested else "M"
+    with pytest.raises(SchemaValidationError, match=f"'{owner}.k' referenced in equation"):
         load_string(json.dumps(document))
