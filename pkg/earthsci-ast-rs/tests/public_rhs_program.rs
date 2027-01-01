@@ -894,7 +894,6 @@ fn a_read_over_many_axes_allocates_nothing() {
             prog.eval_into(&u, &[], &[], 0.0, &fs, &mut du, &mut ws)
                 .expect("eval");
             let n = allocs() - before;
-            println!("{n_axes} axes: call {call} made {n} allocations");
             assert_eq!(bits(&du), bits(&want));
             assert!(
                 call < 2 || n == 0 || n_axes > 8,

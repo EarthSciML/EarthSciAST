@@ -1754,59 +1754,77 @@ const OFFSETS_MAX: usize = 1024;
 struct Rows<'a> {
     gather: &'a ChunkGather,
     axes: usize,
-    /// The coordinate along the last of the axes.
+    /// The coordinate along the last of the axes, and that axis's extent (1
+    /// when there is none).
     inner: usize,
+    n: usize,
+    /// What a step along it adds to the offset, where its source moves evenly
+    /// along the whole axis; otherwise each row's coordinate is looked up.
+    step: Option<i64>,
     /// The position over the axes before it, and their source offset (`None`
     /// in the ghost).
     outer: usize,
     outer_off: Option<i64>,
+    /// The row's source offset, `None` in the ghost.
+    off: Option<i64>,
 }
 
 impl<'a> Rows<'a> {
     /// From row `row` on.
     #[inline(always)]
     fn at(gather: &'a ChunkGather, axes: usize, row: usize) -> Self {
-        let n = axes.checked_sub(1).map_or(1, |a| gather.shape[a]);
+        let last = axes.checked_sub(1);
+        let n = last.map_or(1, |a| gather.shape[a]);
+        let even = |a: &usize| matches!(gather.segs[*a][..], [(0, len, _)] if len == n);
         let mut rows = Rows {
             gather,
             axes,
             inner: row % n,
+            n,
+            step: last.filter(even).map(|a| gather.strides[a]),
             outer: row / n,
             outer_off: None,
+            off: None,
         };
-        rows.outer_off = rows.of_outer();
+        rows.seek_outer();
         rows
     }
 
     #[inline(always)]
-    fn of_outer(&self) -> Option<i64> {
+    fn seek_outer(&mut self) {
         let g = self.gather;
-        let (mut rest, mut off) = (self.outer, 0i64);
-        for a in (0..self.axes.saturating_sub(1)).rev() {
-            off += g.strides[a] * g.coord(a, rest % g.shape[a])? as i64;
-            rest /= g.shape[a];
-        }
-        Some(off)
+        let mut rest = self.outer;
+        self.outer_off = (0..self.axes.saturating_sub(1))
+            .rev()
+            .try_fold(0i64, |off, a| {
+                let at = rest % g.shape[a];
+                rest /= g.shape[a];
+                Some(off + g.strides[a] * g.coord(a, at)? as i64)
+            });
+        self.seek_inner();
     }
 
-    /// The row's source offset, or `None` in the ghost.
     #[inline(always)]
-    fn offset(&self) -> Option<i64> {
-        let off = self.outer_off?;
-        let Some(a) = self.axes.checked_sub(1) else {
-            return Some(off);
-        };
+    fn seek_inner(&mut self) {
         let g = self.gather;
-        Some(off + g.strides[a] * g.coord(a, self.inner)? as i64)
+        self.off = match self.axes.checked_sub(1) {
+            None => self.outer_off,
+            Some(a) => (self.outer_off.zip(g.coord(a, self.inner)))
+                .map(|(off, at)| off + g.strides[a] * at as i64),
+        };
     }
 
     #[inline(always)]
     fn next(&mut self) {
         self.inner += 1;
-        if self.axes > 0 && self.inner == self.gather.shape[self.axes - 1] {
+        if self.inner == self.n {
             self.inner = 0;
             self.outer += 1;
-            self.outer_off = self.of_outer();
+            self.seek_outer();
+        } else if let Some(step) = self.step {
+            self.off = self.off.map(|off| off + step);
+        } else {
+            self.seek_inner();
         }
     }
 }
@@ -1880,7 +1898,7 @@ impl ChunkGather {
         while k < c {
             let len = (c - k).min(p - r);
             // A gather with offsets has no ghost.
-            let off = rows.offset().unwrap_or(0);
+            let off = rows.off.unwrap_or(0);
             unsafe {
                 let base = src.offset(off as isize);
                 let d = std::slice::from_raw_parts_mut(dst.add(k), len);
@@ -1986,7 +2004,7 @@ impl ChunkGather {
         let mut k = 0usize;
         while k < c {
             let len = (c - k).min(last - col);
-            let off = rows.offset();
+            let off = rows.off;
             unsafe {
                 let d = std::slice::from_raw_parts_mut(dst.add(k), len);
                 match off {
@@ -2074,7 +2092,7 @@ impl ChunkGather {
         while copied < c {
             let len = (c - copied).min(n_last - col);
             // The innermost stride is constant for the rest of this row.
-            let off = rows.offset().unwrap_or(0) + first + s_last * col as i64;
+            let off = rows.off.unwrap_or(0) + first + s_last * col as i64;
             unsafe {
                 let row = src.offset(off as isize);
                 let out = std::slice::from_raw_parts_mut(dst.add(copied), len);
