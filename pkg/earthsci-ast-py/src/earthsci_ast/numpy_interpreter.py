@@ -775,8 +775,9 @@ def _apply_pow(a: Any, b: Any) -> Any:
         return _c_pow(a, b)
     if type(r) is complex:
         return _c_pow(a, b)
-    if type(r) is np.ndarray and np.ndim(b) == 0 and b == 0.5:
-        return np.where(np.isneginf(a), np.inf, r + 0.0)
+    # NumPy gives a scalar for a zero-dimensional array, so the operands tell.
+    if np.ndarray in (type(a), type(b)) and np.ndim(b) == 0 and b == 0.5:
+        return np.where(np.isneginf(a), np.inf, r + 0.0)[()]
     return r
 
 

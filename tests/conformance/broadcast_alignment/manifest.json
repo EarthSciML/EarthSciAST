@@ -1353,6 +1353,32 @@
       }
     },
     {
+      "id": "split_definition_repeated_set",
+      "path": "fixtures/split_definition_repeated_set.esm",
+      "model": "SplitDefinitionRepeatedSet",
+      "golden": "golden/split_definition_repeated_set.json",
+      "tags": [
+        "piecewise",
+        "esm-spec-4.3.4"
+      ],
+      "note": "Authored here. State-free.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "split_definition_recurrence_small_pieces",
       "path": "fixtures/split_definition_recurrence_small_pieces.esm",
       "model": "SplitDefinitionRecurrenceSmallPieces",

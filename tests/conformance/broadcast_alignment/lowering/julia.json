@@ -1167,6 +1167,28 @@
         ]
       }
     ],
+    "split_definition_repeated_set": [
+      {
+        "lowering": {
+          "counts": {},
+          "kernels": {},
+          "parameters": {},
+          "passes": {
+            "interning": 6,
+            "simplification": 1
+          },
+          "rules": [
+            "observed SplitDefinitionRepeatedSet.w: output_compiled"
+          ],
+          "structure": {
+            "n_obs_inlined": 2
+          }
+        },
+        "tests": [
+          "cells"
+        ]
+      }
+    ],
     "split_definition_scalar_joined": [
       {
         "lowering": {

@@ -324,8 +324,7 @@ class _CellReader:
         named = _named_axes(array)
         frame_sets = [self.sets[d] for d in self.frame]
         if named is not None:
-            if len(set(named)) == len(named) and all(self.sets.count(s) == 1 for s in named):
-                along = [self.sets.index(s) for s in named]
+            if (along := self._axes_along(named)) is not None:
                 return [(self.loops[d].count, d, self.loops[d].source is None) for d in along]
             if None not in frame_sets and named != frame_sets:
                 raise self.mismatch(
@@ -348,6 +347,16 @@ class _CellReader:
                 f"of extents {extents}"
             )
         return [(n, d, False) for n, d in zip(extents, self.frame)]
+
+    def _axes_along(self, sets: list[str]) -> list[int] | None:
+        """The axis of the unknown each of ``sets``, the index sets of an array, lies
+        along; ``None`` where they do not name distinct ones. Axes over one set are
+        told apart by their order, which only an array over the same sets has."""
+        if sets == self.sets:
+            return list(range(len(sets)))
+        if any(self.sets.count(s) != 1 or sets.count(s) != 1 for s in sets):
+            return None
+        return [self.sets.index(s) for s in sets]
 
     def mismatch(self, detail: str) -> SimulationError:
         return SimulationError(
@@ -488,13 +497,12 @@ class _CellReader:
             shape = self.system.shapes.get(expr)
             if not shape:
                 return expr
-            if shape == self.sets:
-                return _node("index", expr, *cell)
-            if any(self.sets.count(s) != 1 or shape.count(s) != 1 for s in shape):
+            along = self._axes_along(shape)
+            if along is None:
                 raise self.mismatch(
                     f"reads '{expr}' over {shape}, which are not axes of '{self.name}'"
                 )
-            return _node("index", expr, *(cell[self.sets.index(s)] for s in shape))
+            return _node("index", expr, *(cell[d] for d in along))
         if not isinstance(expr, ExprNode):
             return expr
         if id(expr) in done:
