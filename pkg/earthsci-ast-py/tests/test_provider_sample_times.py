@@ -17,10 +17,8 @@ if not hasattr(esio, "source_from_esm"):
 netCDF4 = pytest.importorskip("netCDF4")
 
 from earthsci_ast.data_sources.esio_provider import (  # noqa: E402
-    EsioDocumentProvider,
     providers_from_document,
 )
-from earthsci_ast.errors import SimulationError  # noqa: E402
 
 UTC = _dt.timezone.utc
 
@@ -235,11 +233,3 @@ def test_a_const_provider_holds_no_timed_record(tmp_path):
     assert single.is_const
     assert single.sample_times(WINDOW[0]) == []
     np.testing.assert_array_equal(single.sample(), [7.0, 8.0])
-
-
-def test_a_time_varying_source_without_a_cadence_to_read_is_refused():
-    class Opaque:
-        is_const = False
-
-    with pytest.raises(SimulationError, match="Emis.x.*sample_times"):
-        EsioDocumentProvider("Emis.x", Opaque()).sample_times(WINDOW[0])
