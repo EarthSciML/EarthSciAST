@@ -2935,7 +2935,9 @@ fn ab_small_boxes_run_in_their_own_executor() {
         assert!(run(ni, nj, json!("i")) > 0, "[{ni}, {nj}] is a small box");
         assert!(run(ni, nj, json!(2)) > 0, "[{ni}, {nj}] is a small box");
     }
-    assert_eq!(run(70, 80, json!("i")), 0, "[70, 80] is a large box");
+    // A large box runs the same way where its runs are short: one row each.
+    assert!(run(70, 80, json!("i")) > 0, "[70, 80] in runs of 80");
+    assert_eq!(run(200, 210, json!("i")), 0, "[200, 210] has no short run");
 }
 
 /// Step 4 export demotion: with no explicit request, the

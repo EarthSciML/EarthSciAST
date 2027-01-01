@@ -1,13 +1,14 @@
-//! Fused groups over small boxes.
+//! Fused groups over small boxes, or over large ones in short runs.
 //!
 //! A call of a few lanes runs a group over a box of one to a few hundred
-//! elements. The chunked loops of [`super::fused`] then spend their time
-//! around the loops: each operand is resolved for each micro-op, each kernel
-//! has a loop per kind of operand, and each loop starts with a scalar part. A
-//! group over a small box is executed here instead: its operands are laid out
-//! in one table per piece of a run, every kernel is one loop over blocks of
-//! [`BLOCK`] elements, and the registers lie [`SHORT`] elements apart, so they
-//! share the nearest cache.
+//! elements, and a larger box may still be read in runs of a few lanes each.
+//! The chunked loops of [`super::fused`] then spend their time around the
+//! loops: each operand is resolved for each micro-op, each kernel has a loop
+//! per kind of operand, and each loop starts with a scalar part. Such a group
+//! is executed here instead: its operands are laid out in one table per piece
+//! of a run, every kernel is one loop over blocks of [`BLOCK`] elements, and
+//! the registers lie [`SHORT`] elements apart, so they share the nearest
+//! cache. [`runs_here`] decides.
 //!
 //! The kernels are the same scalar functions applied to the same elements in
 //! the same order, so every value has the bits the chunked loops give it.
@@ -99,12 +100,39 @@ fn positions(plan: &ChunkGather, at: std::ops::Range<usize>) -> Option<Positions
     .map(Positions::of)
 }
 
-/// The most runs of a group [`run_group`] runs.
+/// The largest box that runs here whatever the length of its runs.
+const MAX_ELEMS: usize = 1024;
+
+/// The most runs of such a box.
 const MAX_RUNS: usize = 256;
 
-/// The largest box of such a group. A larger one spends little of its time
-/// around the loops.
-const MAX_ELEMS: usize = 1024;
+/// The most runs of a larger box. Each run has a piece laid out, and the gain
+/// goes down as they no longer fit the nearest cache: the same group of eight
+/// operations over runs of 112 elements takes 8% fewer instructions here at 128
+/// runs, 5% fewer at 512 and 1% more at 1,024.
+const MAX_SHORT_RUNS: usize = 1024;
+
+/// Whether the group runs here. A run is a stretch of the box over which
+/// every input advances by its own constant step.
+///
+/// The chunked loops take up a group anew for each run, and run it in loops
+/// that cost less per element than the blocks here. So for a box larger than
+/// [`MAX_ELEMS`] the length of its runs decides: it runs here when they are
+/// shorter than a piece on average. Measured in instructions over the groups
+/// of the chemistry column's documents with AVX2, by mean run length: 64
+/// elements 11 to 52% fewer here, 112 elements 1 to 43% fewer, 128 elements
+/// from 36% fewer to 30% more, about 256 elements 54% more in all.
+///
+/// A larger box with an input read through a position list stays with the
+/// chunked loops: at such run lengths its groups take from 34% fewer to 12%
+/// more here, so the length does not decide for them.
+fn runs_here(fs: &FusedSpec) -> bool {
+    let (elems, runs) = (fs.n_elems(), fs.schedule.n_runs);
+    if elems <= MAX_ELEMS {
+        return runs <= MAX_RUNS;
+    }
+    runs <= MAX_SHORT_RUNS && elems < SHORT * runs && fs.inputs.iter().all(|i| i.gather.is_none())
+}
 
 /// Folds `c` values at box offset `at` into a group's reduction, whose shape
 /// is the second argument ([`FusedReduce`]'s `n_inner`, or its `trail`).
@@ -432,10 +460,10 @@ impl ShortCode {
         fs.short.get_or_init(|| ShortCode::of(fs)).as_ref()
     }
 
-    /// The code of `fs`, or `None` when its box is large or it has a micro-op
-    /// the chunked loops alone execute.
+    /// The code of `fs`, or `None` when the chunked loops run it: where
+    /// [`runs_here`] says no, or for a micro-op they alone execute.
     fn of(fs: &FusedSpec) -> Option<ShortCode> {
-        if fs.n_elems() > MAX_ELEMS || fs.schedule.n_runs > MAX_RUNS || !fs.scan_fuse.is_empty() {
+        if !runs_here(fs) || !fs.scan_fuse.is_empty() {
             return None;
         }
         let n_regs = fs.n_regs as usize + fs.n_load_regs as usize;
