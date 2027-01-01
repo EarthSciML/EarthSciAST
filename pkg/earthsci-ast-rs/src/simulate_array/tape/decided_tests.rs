@@ -198,6 +198,31 @@ fn each_row_runs_its_case_without_avx2() {
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
+#[test]
+fn lists_are_keyed_by_decisions() {
+    // Only row one reads the inner choice, but its decision differs on row two.
+    let y = choose(is(1), choose(is(2), lane("a"), lane("b")), cell("c"));
+    let compiled = compile(model(40, json!({}), vec![], y, lane("b")));
+    let (prog, _) = forced::with(Some(true), || build(&compiled).0);
+    assert!(with_lists(&prog).iter().any(|fs| {
+        let rows = fs.by_row.as_ref().unwrap();
+        rows.lists.len() == 3 && rows.lists[1] == rows.lists[2]
+    }));
+}
+
+#[test]
+fn oversized_groups_skip_schedule_expansion() {
+    use super::decided::{BuildTime, decide_selects};
+
+    let (mut prog, _) = build(&compile(doc(40)));
+    let known = BuildTime::of(&prog);
+    let fs = prog.fused.iter_mut().find(|f| f.by_row.is_some()).unwrap();
+    fs.shape = [1025, 40].into_iter().collect();
+    // Make expanded() fail on its initial reservation if the limit comes too late.
+    fs.schedule.n_runs = usize::MAX;
+    decide_selects(&mut prog, &known);
+}
+
 /// A condition on a parameter is not decided when the program is built, since
 /// a run may set another value.
 #[test]

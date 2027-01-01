@@ -15,7 +15,7 @@
 //! This pass works the conditions out when the program is built and gives each
 //! row the list of micro-ops that row needs ([`FusedSpec::by_row`]): a select
 //! whose condition is known reads as the operand it takes, and micro-ops
-//! nothing reads any more are left out. Rows with equal lists share one, so a
+//! nothing reads any more are left out. Rows with matching decisions share one, so a
 //! group holds at most one list per row, and neighbours that share one run
 //! together where the group ran them together. The group, its box, its inputs and
 //! its storage stay as they are, and an executor that ignores the lists
@@ -503,6 +503,11 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     if !fs.micro.iter().any(select) || crate::precision::is_f32() {
         return None;
     }
+    // Check the row limit before cloning inputs or expanding repeated runs.
+    let row = *fs.shape.last()?;
+    if row == 0 || fs.n_elems() / row > MAX_STRETCHES {
+        return None;
+    }
     let all = Renamed::of(fs)?;
     let inputs: Vec<Option<Known>> = (fs.inputs.iter())
         .map(|i| known.source(prog, &i.src).filter(|_| i.index.is_none()))
@@ -556,13 +561,7 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     if !any {
         return None;
     }
-    let row = *fs.shape.last()?;
     let runs = fs.schedule.expanded();
-    // Every row of a run that holds several is a stretch of its own, until the
-    // next one takes the same list.
-    if fs.n_elems() / row > MAX_STRETCHES {
-        return None;
-    }
     let mut out = RowLists {
         lists: Vec::new(),
         stretches: Vec::new(),
@@ -598,16 +597,10 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
             let list = match by.get(&taken) {
                 Some(&l) => l,
                 None => {
-                    let list = all.list(fs, &taken)?;
-                    let at = match out.lists.iter().position(|l| *l == list) {
-                        Some(at) => at,
-                        None => {
-                            out.lists.push(list);
-                            out.lists.len() - 1
-                        }
-                    };
-                    by.insert(taken, at as u16);
-                    at as u16
+                    let at = out.lists.len() as u16;
+                    out.lists.push(all.list(fs, &taken)?);
+                    by.insert(taken, at);
+                    at
                 }
             };
             match out.stretches.last_mut() {
