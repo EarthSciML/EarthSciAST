@@ -266,7 +266,7 @@ impl Stream {
             }
             pc += 1;
         }
-        (pc > start).then(|| Span {
+        (pc > start).then_some(Span {
             end: pc,
             words: (from as u32, self.words.len() as u32),
         })
