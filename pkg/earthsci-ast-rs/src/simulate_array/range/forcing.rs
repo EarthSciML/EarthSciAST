@@ -5,8 +5,9 @@ use super::RhsProgram;
 use crate::precision::Precision;
 use crate::provider::{ProviderError, check_provider_shape};
 use ndarray::ArrayD;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Why a program evaluation (`eval_into`) failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,6 +494,45 @@ pub fn forcing_from_sample(
 /// [`RhsProgram::default_forcing`] and [`forcing_from_sample`] alike.
 pub(super) fn column_major(a: &ArrayD<f64>) -> Arc<[f64]> {
     a.view().reversed_axes().iter().copied().collect()
+}
+
+/// The buffers of one repeated number that some forcing set holds, by length
+/// and the number's bits. Many slots of many programs have such a default, and
+/// the programs are built by separate calls with no common owner, so the table
+/// is the process's. It owns no buffer, but a weak reference keeps the memory
+/// of one whose last set is gone: such entries are removed when
+/// [`repeated_buffer`] adds one.
+static REPEATED: Mutex<BTreeMap<(usize, u64), Weak<[f64]>>> = Mutex::new(BTreeMap::new());
+
+/// The buffer of `len` times `value` at `precision`, one for all that ask for
+/// the same while any of them holds it. No set writes into a buffer it shares
+/// ([`round_buffer`] copies one first), so none can change another's default.
+pub(super) fn repeated_buffer(len: usize, value: f64, precision: Precision) -> Arc<[f64]> {
+    let value = if precision.is_f32() {
+        precision.round(value)
+    } else {
+        value
+    };
+    let mut table = REPEATED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (len, value.to_bits());
+    if let Some(buf) = table.get(&key).and_then(Weak::upgrade) {
+        return buf;
+    }
+    table.retain(|_, buf| buf.strong_count() > 0);
+    let buf: Arc<[f64]> = std::iter::repeat_n(value, len).collect();
+    table.insert(key, Arc::downgrade(&buf));
+    buf
+}
+
+/// The default buffer of a slot from its dense values: [`repeated_buffer`]'s
+/// where they are one number, else its own.
+pub(super) fn default_buffer(a: &ArrayD<f64>, precision: Precision) -> Arc<[f64]> {
+    match a.first() {
+        Some(x) if a.iter().all(|v| v.to_bits() == x.to_bits()) => {
+            repeated_buffer(a.len(), *x, precision)
+        }
+        _ => column_major(a),
+    }
 }
 
 fn check_len(slot: &ForcingSlot, buf: &[f64]) -> Result<(), RhsError> {

@@ -735,9 +735,7 @@ impl ArrayCompiled {
     /// otherwise the dense field it denotes over that shape.
     pub(crate) fn forcing_default(&self, name: &str) -> Option<Option<ArrayD<f64>>> {
         let entry = self.forcing_defaults.get(name)?;
-        Some(entry.as_ref().and_then(|(shape, values)| {
-            ArrayD::from_shape_vec(ndarray::IxDyn(shape), values.clone()).ok()
-        }))
+        Some(entry.as_ref().and_then(ForcingDefault::to_array))
     }
 
     /// A clonable handle to the external forcing buffer (PR-1, ess-14f.7). A

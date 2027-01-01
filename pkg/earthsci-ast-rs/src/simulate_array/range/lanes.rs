@@ -623,8 +623,9 @@ impl LaneProgram {
     /// program with the same lane sets and names. An array the lane program
     /// reads for all lanes at once must be the same buffer in both forcing
     /// sets, as in sets made from one with [`ForcingSet::replace`], or the copy
-    /// is refused, even where the values are equal; the parameters not gathered per lane are
-    /// those the evaluation is given.
+    /// is refused, even where the values are equal. (Default buffers of one
+    /// repeated number are one buffer in every set.) The parameters not
+    /// gathered per lane are those the evaluation is given.
     pub fn copy_lane_inputs(
         &self,
         inputs: &mut LaneInputs,

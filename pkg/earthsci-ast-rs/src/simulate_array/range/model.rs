@@ -3,7 +3,8 @@
 //! threads.
 
 use crate::simulate_array::{
-    AlgebraicRule, ArrayCompiled, ConstArrayScope, RhsRule, RuntimeMode, StateDefault, VarShape,
+    AlgebraicRule, ArrayCompiled, ConstArrayScope, ForcingDefault, RhsRule, RuntimeMode,
+    StateDefault, VarShape,
 };
 use crate::types::IndexSet;
 use indexmap::IndexMap;
@@ -36,7 +37,7 @@ pub(in crate::simulate_array) struct ProgramModel {
     pub(in crate::simulate_array) declared_names: HashSet<String>,
     pub(in crate::simulate_array) forcing_decls: IndexMap<String, Option<Vec<usize>>>,
     pub(in crate::simulate_array) declared_forcing_shapes: IndexMap<String, Option<Vec<usize>>>,
-    pub(in crate::simulate_array) forcing_defaults: HashMap<String, Option<(Vec<usize>, Vec<f64>)>>,
+    pub(in crate::simulate_array) forcing_defaults: HashMap<String, Option<ForcingDefault>>,
     pub(in crate::simulate_array) unvalued_shaped_params: Vec<String>,
     pub(in crate::simulate_array) invention_params: Vec<String>,
 }
