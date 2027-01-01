@@ -48,6 +48,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 mod regions;
+mod shares;
 
 /// The starting name for the loop symbol every rewritten rule runs over.
 const LANE: &str = "__lane";
@@ -3435,7 +3436,26 @@ fn elementwise_loop(
             Expr::Number(_) | Expr::Integer(_) => Some(e.clone()),
             Expr::Variable(v) => match axes.get(v).filter(|a| !a.is_empty()) {
                 None => Some(e.clone()),
+                // Over the result's own sets in their order, one of which it
+                // may have twice.
+                Some(a)
+                    if a.iter()
+                        .map(Option::as_deref)
+                        .eq(sets.iter().map(|s| Some(*s))) =>
+                {
+                    let at = loops.iter().map(|l| Expr::Variable(l.clone()));
+                    Some(op_node(
+                        "index",
+                        std::iter::once(e.clone()).chain(at).collect(),
+                    ))
+                }
                 Some(a) => {
+                    // A set the result has twice names no one axis of it.
+                    if (a.iter())
+                        .any(|x| sets.iter().filter(|s| Some(**s) == x.as_deref()).count() > 1)
+                    {
+                        return None;
+                    }
                     let mut args = vec![e.clone()];
                     for set in a {
                         let d = sets.iter().position(|s| Some(*s) == set.as_deref())?;
@@ -3747,6 +3767,127 @@ fn faq_output_sets(
         .collect()
 }
 
+/// Name the axes of the observeds of a state that are declared over index sets
+/// of their own (a derivative's shared factors, over sets named by their
+/// lengths). A subscript is a position, so such an axis that the definition
+/// reads an array along, over one lane set of its length, is that lane set's:
+/// the observed is read and computed at the lane's own cell. `cells` lanes have
+/// no other form for it. Columns can hold the whole axis where no state's array
+/// is read along it, so there only those count.
+///
+/// An observed of `t` and no state that `cells` lanes can hold whole this way is
+/// named too, so that a call computes it at its cells and not over the domain;
+/// `original` takes its own axes, for a reader that needs other cells.
+///
+/// Returns every array's axes, those of the other observeds of no state named
+/// alike: they keep their own in `axes`, as no lane computes them.
+fn name_lane_axes<'a>(
+    compiled: &ProgramModel,
+    shapes: &'a crate::simulate_array::ShapeTable,
+    original: &mut HashMap<String, &'a [String]>,
+    axes: &mut HashMap<String, Vec<Option<String>>>,
+    sets: &[String],
+    sizes: &HashMap<String, i64>,
+    cells: bool,
+) -> HashMap<String, Vec<Option<String>>> {
+    let mut per_lane: HashSet<String> = compiled.var_shapes.keys().cloned().collect();
+    let mut of_time: HashSet<String> = HashSet::from(["t".to_string()]);
+    let mut known = axes.clone();
+    if !cells {
+        known.retain(|n, _| per_lane.contains(n));
+    }
+    // Elementwise operands align by the names they are declared with.
+    let all = compiled
+        .observed_rules
+        .iter()
+        .map(|r| observed_var(r).to_string());
+    let forms = lane_forms(compiled, &all.collect(), axes, sizes);
+    for rule in &forms {
+        let var = observed_var(rule);
+        let body = rule_body(rule);
+        let free = crate::expression::free_variables(body);
+        let of_state = free.iter().any(|n| per_lane.contains(n));
+        let timed = free.iter().any(|n| of_time.contains(n));
+        if timed {
+            of_time.insert(var.to_string());
+        }
+        let Some(own) = axes.get(var).filter(|a| !a.is_empty()) else {
+            if of_state {
+                per_lane.insert(var.to_string());
+            }
+            continue;
+        };
+        if !of_state && !cells {
+            continue;
+        }
+        let mut named = own.clone();
+        for d in 0..own.len() {
+            let Some(n) = own[d]
+                .as_ref()
+                .filter(|s| !sets.contains(s))
+                .and_then(|s| sizes.get(s))
+            else {
+                continue;
+            };
+            let mut search = AxisSearch {
+                axes: &known,
+                ops: &compiled.operators,
+                memo: HashMap::new(),
+                #[cfg(test)]
+                visits: 0,
+            };
+            let mut read = HashSet::new();
+            match rule {
+                AlgebraicRule::Scalar { body, .. } => {
+                    search.definition_axis_sets(body, d, own.len(), &mut read);
+                }
+                // The loop that reads an array `faq` whole ([`wholesale_loop`]).
+                AlgebraicRule::ArrayLoop { body, .. }
+                    if matches!(&**body, Expr::Operator(n) if n.op == "index"
+                        && matches!(n.args.first(), Some(Expr::Operator(f)) if is_array_faq(f))) =>
+                {
+                    search.definition_axis_sets(body, d, own.len(), &mut read);
+                }
+                AlgebraicRule::ArrayLoop {
+                    output_idx_names, ..
+                }
+                | AlgebraicRule::Recurrence {
+                    output_idx_names, ..
+                } => {
+                    if let Some(o) = output_idx_names.get(d) {
+                        search.subscript_sets(body, o, &mut read);
+                    }
+                }
+            }
+            let found: HashSet<String> = (read.into_iter())
+                .filter_map(|r| search.resolve(r))
+                .filter(|s| sets.contains(s) && sizes.get(s) == Some(n))
+                .collect();
+            let mut found = found.into_iter();
+            if let (Some(set), None) = (found.next(), found.next())
+                && !named.contains(&Some(set.clone()))
+            {
+                named[d] = Some(set);
+            }
+        }
+        known.insert(var.to_string(), named.clone());
+        if of_state {
+            per_lane.insert(var.to_string());
+            axes.insert(var.to_string(), named);
+        } else if timed
+            && named.iter().flatten().filter(|s| sets.contains(s)).count() == named.len()
+            && named != *own
+            && let Some(table) = shapes.axes(var)
+        {
+            original.insert(var.to_string(), table);
+            axes.insert(var.to_string(), named);
+        }
+    }
+    let mut all = axes.clone();
+    all.extend(known);
+    all
+}
+
 /// Keep array reads symbolic until the caller supplies the array.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum AxisRead {
@@ -3825,6 +3966,31 @@ impl AxisSearch<'_> {
             self.subscript_sets(c, o, out);
             false
         });
+    }
+
+    /// The index sets a definition's right-hand side `body` reads along its axis
+    /// `d` of `rank`: those of its loop there, whichever set that is `from`, or
+    /// of each region of a `makearray`.
+    fn definition_axis_sets(
+        &mut self,
+        body: &Expr,
+        d: usize,
+        rank: usize,
+        out: &mut HashSet<AxisRead>,
+    ) {
+        let array = match body {
+            Expr::Operator(n) if n.op == "index" => n.args.first().unwrap_or(body),
+            _ => body,
+        };
+        match array {
+            Expr::Operator(f) if is_array_faq(f) => {
+                let outs = f.output_idx.as_deref().filter(|o| o.len() == rank);
+                if let (Some(outs), Some(e)) = (outs, f.expr.as_deref()) {
+                    self.subscript_sets(e, &outs[d], out);
+                }
+            }
+            _ => self.array_axis_sets(body, d, rank, out),
+        }
     }
 
     /// The index sets axis `d` of the rank-`rank` array `base` runs along: a
@@ -4188,14 +4354,22 @@ fn rewrite(
     }
     let mut rhs = Vec::new();
     for rule in &compiled.rhs_rules {
-        // A 0-d state of a model whose lanes are over no index set: one
-        // value per lane, its derivative the loop over the lanes.
+        // A 0-d state a lane holds (the model's own where the lanes are over no
+        // index set): one value per lane, its derivative the loop over the
+        // lanes.
         if let RhsRule::Scalar { body, .. } = rule
             && let Some(var) = rule.state(&compiled.var_shapes)
             && timing.lane_scalars.contains(var)
         {
             rw.rule = format!("D({var})");
-            let body = rw.expr(body, &LScope::default())?;
+            // A share reads each total at the lane's own cell.
+            let sc = LScope {
+                lane_syms: (sets.iter())
+                    .map(|s| (shares::share_sym(s), s.clone()))
+                    .collect(),
+                ..LScope::default()
+            };
+            let body = rw.expr(body, &sc)?;
             rhs.push(RhsRule::ArrayLoop {
                 var_name: var.to_string(),
                 output_idx_names: vec![lane.clone()],
@@ -4411,6 +4585,7 @@ fn per_lane_times(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     prog: &RhsProgram,
     kind: &LaneKind,
@@ -4419,6 +4594,7 @@ pub(super) fn build(
     arrays: &[String],
     inputs: &[String],
     scalars: &[String],
+    scalar_states: bool,
 ) -> Result<LaneProgram, SimulateError> {
     let compiled = &*prog.inner.model;
     let precision = plain_precision(compiled, "lane")?;
@@ -4598,6 +4774,17 @@ pub(super) fn build(
             axes.insert(var.to_string(), a);
         }
     }
+    // The elementwise forms align by these, the names before the lanes' own.
+    let mut form_axes = axes.clone();
+    let named_axes = name_lane_axes(
+        compiled,
+        &prog.inner.shapes,
+        &mut original_axes,
+        &mut axes,
+        &sets,
+        &sizes,
+        cells_mode,
+    );
     // A state the lanes cannot hold that no rule reads and whose own rows
     // are zero is carried: left out of the lane layout, with its rules.
     // In automatic tiling, a 0-d state whose own rows are zero is the same
@@ -4610,6 +4797,19 @@ pub(super) fn build(
     let slots = per_lane.iter().filter(|s| s.shape.is_empty());
     broadcast.extend(slots.map(|s| s.name.clone()));
     broadcast.extend(held_scalars.iter().cloned());
+    // The 0-d states of the operator itself: a total over the cells, and one
+    // that other rules read.
+    let with_shares;
+    let mut shares = HashSet::new();
+    let compiled: &ProgramModel = if scalar_states && !scalar_lanes {
+        let found = shares::scalar_states(prog, compiled, &named_axes, &sets, &sizes)?;
+        broadcast.extend(found.shares.iter().chain(&found.read).cloned());
+        shares = found.shares;
+        with_shares = found.model;
+        &with_shares
+    } else {
+        compiled
+    };
     let carried = carried_states(
         prog, compiled, &axes, &sets, cells_mode, &broadcast, automatic,
     )?;
@@ -4684,7 +4884,7 @@ pub(super) fn build(
         }
     }
     let cap = capacity as i64;
-    let mut lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
+    let mut lane_rules = lane_forms(compiled, &no_hoist, &form_axes, &sizes);
     let mut rewrite_with = |timed: bool, whole: &HashSet<String>| loop {
         let timing = Timing::new(
             compiled,
@@ -4725,8 +4925,10 @@ pub(super) fn build(
         let Some((var, axis, original)) = keep_whole else {
             return result;
         };
-        axes.get_mut(&var).expect("an inferred observed axis")[axis] = Some(original);
-        lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
+        for axes in [&mut axes, &mut form_axes] {
+            axes.get_mut(&var).expect("an inferred observed axis")[axis] = Some(original.clone());
+        }
+        lane_rules = lane_forms(compiled, &no_hoist, &form_axes, &sizes);
     };
     let (rw, timing) = if reads_t(compiled) {
         per_lane_times(compiled, &no_hoist, |whole| rewrite_with(true, whole)).or_else(|why| {
@@ -5041,7 +5243,7 @@ pub(super) fn build(
             shared: Shared::new(&gather),
             slot_of,
             timing,
-            layout: layout.lane_public(&sets, capacity),
+            layout: layout.lane_public(&sets, capacity, &shares),
             blocks: layout,
             forcing_signature,
             capacity,

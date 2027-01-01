@@ -172,6 +172,38 @@ fn a_steady_tile_call_allocates_nothing() {
 }
 
 #[test]
+fn a_steady_call_of_lanes_with_shares_allocates_nothing() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares_own_axes.esm");
+    let doc = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let prog = program(&doc, Compiler::Native);
+    let kind = LaneKind::Cells {
+        sets: vec!["lon".into(), "lat".into()],
+    };
+    let lanes = prog.lanes_with_shares(kind, 9).expect("lanes");
+    let lay = lanes.layout();
+    let (u, aux) = (vec![1.25; lay.u_len], vec![1.0; lay.aux_len]);
+    let cells: Vec<i32> = (0..9).flat_map(|c| [c % 3 + 1, c / 3 + 1]).collect();
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut du = vec![f64::NAN; lay.u_len];
+    let mut ws = lanes.new_workspace();
+    let mut before = 0;
+    for call in 0..13 {
+        if call == 3 {
+            before = allocs();
+        }
+        lanes
+            .eval_into(&u, &aux, &p, 0.0, &fs, &cells, 9, &mut du, &mut ws)
+            .expect("eval");
+    }
+    assert_eq!(allocs() - before, 0, "a warm call of share lanes allocated");
+    assert!(du.iter().all(|x| x.is_finite()));
+}
+
+#[test]
 fn the_interpreter_does_not_allocate_a_dense_makearray_mask_per_cell() {
     let mut doc = stencil(MASK_SIZE as i64);
     doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
@@ -2571,7 +2603,7 @@ fn an_interval_faq_observed_is_named_only_from_a_plain_read() {
     assert!(computed_whole(&lanes, &prog, "M.g"));
 }
 
-/// An observed with no lane set is computed over the whole domain, where a
+/// An observed that reads other cells is computed over the whole domain, where a
 /// lane array holds only the batch's lanes: one reading an observed computed
 /// per lane takes it over the whole domain too, and one reading a state is
 /// refused.
@@ -2589,7 +2621,7 @@ fn an_observed_computed_over_the_whole_domain_reads_no_lane_array() {
                 {"lhs": "s", "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
                     json!({"op": "cos", "args": [{"op": "+", "args": ["t", "i"]}]}))},
                 {"lhs": "q", "rhs": faq_node(&["j"], json!({"j": {"from": "k"}}),
-                    ix(read, vec![json!("j")]))},
+                    ix(read, vec![json!({"op": "-", "args": [6, "j"]})]))},
                 {"lhs": d_of(json!("u")),
                  "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
                      json!({"op": "*", "args": [ix("q", vec![json!("i")]), ix("u", vec![json!("i")])]}))}

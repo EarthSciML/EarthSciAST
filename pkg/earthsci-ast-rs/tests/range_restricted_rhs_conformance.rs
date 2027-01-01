@@ -1122,6 +1122,176 @@ fn lanes_case(c: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// An operator with 0-d states: each share against the whole-domain program's
+/// term of that cell, and the shares of every cell against its total.
+fn lanes_shares(c: &Value, rel: f64) -> Result<(), String> {
+    let op = program(c).map_err(|e| format!("build: {e}"))?;
+    let lane_sets = names(&c["lane_sets"]);
+    let terms = c["shares"].as_object().unwrap();
+    let whole = op.layout().clone();
+    let (gu, gaux) = global_state(&op);
+    let p = op.parameter_vector(&Default::default()).expect("defaults");
+    let fs = op.default_forcing();
+    for bt in c["batches"].as_array().unwrap() {
+        let bid = bt["id"].as_str().unwrap();
+        let cap = bt["capacity"].as_u64().unwrap() as usize;
+        let n = bt["n"].as_u64().unwrap() as usize;
+        let lanes = op
+            .lanes_with_shares(lane_kind(c), cap)
+            .map_err(|e| format!("{bid}: lanes_with_shares: {e}"))?;
+        let lay = lanes.layout().clone();
+        let given = bt["given"].as_object().unwrap();
+        for b in lay.u.iter().chain(&lay.aux) {
+            if b.share != terms.contains_key(&b.name) {
+                return Err(format!("{}: share is {}", b.name, b.share));
+            }
+        }
+        for name in terms.keys().chain(given.keys()) {
+            let b = lay.block(name).ok_or(format!("no block of {name}"))?;
+            if !b.sets.is_empty() {
+                return Err(format!("{name}: its block is over {:?}", b.sets));
+            }
+        }
+        for name in names(&c["left_out"]) {
+            if lay.block(&name).is_some() {
+                return Err(format!("{name} has a block"));
+            }
+        }
+        let cells: Vec<Vec<i64>> = (bt["cells"].as_array().unwrap().iter())
+            .map(|t| serde_json::from_value(t.clone()).unwrap())
+            .collect();
+        let flat: Vec<i32> = cells.iter().flatten().map(|&x| x as i32).collect();
+        let times: Vec<f64> = match bt.get("times") {
+            Some(t) => serde_json::from_value(t.clone()).unwrap(),
+            None => vec![0.0; cap],
+        };
+        let value = |name: &str, l: usize| given.get(name).map(|v| v[l].as_f64().unwrap());
+        // Each lane's state is that of its cell in a whole domain holding the
+        // lane's values of the given states. What no rule reads, and every
+        // lane past `n`, is NaN.
+        let gather = |blocks: &[earthsci_ast::LaneBlock], len: usize, of: &[f64]| {
+            let mut x = vec![f64::NAN; len];
+            for b in blocks
+                .iter()
+                .filter(|b| !b.share || given.contains_key(&b.name))
+            {
+                for l in 0..n {
+                    for e in 0..b.extents.iter().product::<usize>() {
+                        x[(b.offset + e) * cap + l] = value(&b.name, l).unwrap_or_else(|| {
+                            let at = lane_global(&whole, &b.name, &lane_sets, &cells[l], e);
+                            of[whole.block(&b.name).unwrap().slot(&at).unwrap()]
+                        });
+                    }
+                }
+            }
+            x
+        };
+        let u = gather(&lay.u, lay.u_len, &gu);
+        let aux = gather(&lay.aux, lay.aux_len, &gaux);
+        let wholes: Vec<Vec<f64>> = (0..n)
+            .map(|l| {
+                let (mut u, mut aux) = (gu.clone(), gaux.clone());
+                for name in given.keys() {
+                    let of = if whole.u.iter().any(|b| b.name == *name) {
+                        &mut u
+                    } else {
+                        &mut aux
+                    };
+                    of[whole.block(name).unwrap().base] = value(name, l).unwrap();
+                }
+                let mut du = vec![f64::NAN; whole.u_len];
+                op.eval_into(
+                    &u,
+                    &aux,
+                    &p,
+                    times[l],
+                    &fs,
+                    &mut du,
+                    &mut op.new_workspace(),
+                )
+                .expect("whole-domain evaluation");
+                du
+            })
+            .collect();
+        let check = |du: &[f64], how: &str| -> Result<(), String> {
+            for b in &lay.u {
+                let of = terms.get(&b.name).map_or(&*b.name, |t| t.as_str().unwrap());
+                for l in 0..n {
+                    for e in 0..b.extents.iter().product::<usize>() {
+                        let at = lane_global(&whole, of, &lane_sets, &cells[l], e);
+                        let want = wholes[l][whole.block(of).unwrap().slot(&at).unwrap()];
+                        let got = du[(b.offset + e) * cap + l];
+                        if got.to_bits() != want.to_bits() {
+                            return Err(format!(
+                                "{bid}{how}: lane {} of {}: {got}, not {want}",
+                                l + 1,
+                                b.name
+                            ));
+                        }
+                    }
+                }
+                if b.share && bt["every_cell"] == true {
+                    let shares = &du[b.offset * cap..][..n];
+                    let total = wholes[0][whole.block(&b.name).unwrap().base];
+                    let size: f64 = shares.iter().map(|x| x.abs()).sum();
+                    if (shares.iter().sum::<f64>() - total).abs() > rel * size {
+                        return Err(format!("{bid}{how}: the shares of {} miss {total}", b.name));
+                    }
+                }
+            }
+            Ok(())
+        };
+        let mut ws = lanes.new_workspace();
+        let mut du = vec![f64::NAN; lay.u_len];
+        lanes
+            .eval_times_into(&u, &aux, &p, &times, &fs, &flat, n, &mut du, &mut ws)
+            .map_err(|e| format!("{bid}: {e}"))?;
+        check(&du, "")?;
+        let mut inputs = lanes.lane_inputs();
+        lanes
+            .gather_lane_inputs(&mut inputs, &p, times[0], &fs, &flat, n)
+            .map_err(|e| format!("{bid}: gather_lane_inputs: {e}"))?;
+        du.fill(f64::NAN);
+        lanes
+            .eval_gathered_times_into(&u, &aux, &inputs, &p, &times, &flat, n, &mut du, &mut ws)
+            .map_err(|e| format!("{bid} (pre-gathered): {e}"))?;
+        check(&du, " (pre-gathered)")?;
+    }
+    Ok(())
+}
+
+fn lanes_shares_error(c: &Value) -> Result<(), String> {
+    let op = program(c).map_err(|e| format!("build: {e}"))?;
+    let cap = c["capacity"].as_u64().unwrap() as usize;
+    match op.lanes_with_shares(lane_kind(c), cap) {
+        Ok(_) => return Err("lanes_with_shares succeeded; an error was expected".to_string()),
+        Err(e) => check_error(&e, &c["expect_error"])?,
+    }
+    // Without shares, no lanes hold a 0-d state that a rule writes or reads.
+    match op.lanes(lane_kind(c), cap) {
+        Ok(_) => Err("lanes succeeded; an error was expected".to_string()),
+        Err(e) if code_of(&e) == "range_box_invalid" => Ok(()),
+        Err(e) => Err(format!("lanes: {e}")),
+    }
+}
+
+#[test]
+fn shares_of_a_total() {
+    let m = &manifest()["share_cases"];
+    let rel = m["sum_tolerance"]["rel"].as_f64().unwrap();
+    let failures: Vec<String> = (m["cases"].as_array().unwrap().iter())
+        .filter_map(|c| {
+            let res = match c["kind"].as_str().unwrap() {
+                "lanes_shares" => lanes_shares(c, rel),
+                "lanes_shares_error" => lanes_shares_error(c),
+                other => Err(format!("unknown case kind `{other}`")),
+            };
+            res.err().map(|e| format!("{}: {e}", c["id"]))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 fn lanes_error(c: &Value) -> Result<(), String> {
     let op = program(c).map_err(|e| format!("build: {e}"))?;
     match op.lanes(lane_kind(c), c["capacity"].as_u64().unwrap() as usize) {

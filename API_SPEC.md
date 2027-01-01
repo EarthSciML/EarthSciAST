@@ -1991,7 +1991,7 @@ magnitude of the variable".
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | `select(prog, *, writes="all", terms="all") -> RhsProgram` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | `halo(op, dec) -> dict[tuple[str, str], tuple[int, int]]` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | `restrict(op, dec, *, owned, storage) -> TileProgram` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[])` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_holding(&self, LaneKind, capacity: usize, arrays: &[String], scalars: &[String])` holds scalar parameters per lane beside them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[], shares = false)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_holding(&self, LaneKind, capacity: usize, arrays: &[String], scalars: &[String])` holds scalar parameters per lane beside them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together; `lanes_with_shares(&self, LaneKind, capacity: usize)` admits 0-d states ("Shares of a total" below) | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64, inputs = String[])` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | `cp(u, aux, p, t, fs, cells, du=None) -> du` |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
@@ -2049,7 +2049,9 @@ column-major strides. A whole-domain program's layout is the same record with
 storage = owned = the variable's global box. `LaneLayout` holds `u` and `aux`
 lists of `LaneBlock { name, sets, extents, offset }` — the variable's non-lane
 index sets, their extents and its offset in units of lanes (below; 1-based in
-Julia, 0-based in Rust and Python) — and the lane sets.
+Julia, 0-based in Rust and Python) — and the lane sets. In Julia and Rust a
+`LaneBlock` also has `share`, true where `du` is a lane's share of a total
+("Shares of a total" below).
 
 ##### Selection (normative)
 
@@ -2286,6 +2288,53 @@ keep their global 1-based values.
   reads, or whose own rule writes rows other than zero, is refused with
   `range_box_invalid`, naming the state and the rule. A lane program without
   a carried state is unchanged by this rule.
+- **Shares of a total (Julia and Rust).** `lanes(op, kind, sets; shares =
+  true)` and `lanes_with_shares(kind, capacity)` are `lanes` for an operator
+  that also has 0-d states beside its lane sets. Each such state is one value
+  per lane, a `LaneBlock` with no sets:
+  - *A share.* A state whose rule is a *total over the lane sets* has a block
+    with `share` true. `du_L` at lane `l` is the lane's share: the rule with
+    each total in it replaced by its term at `cells[:, l]`. The caller adds the
+    shares; over every cell once they add up to `G_k(…)` of the state, within
+    rounding, as the order of the additions differs.
+  - *A state that rules read.* A state whose own rows are zero and that some
+    rule reads, directly or through an observed, has a block with `share`
+    false, in `u_L` when the operator writes the state and in `aux_L` when it only
+    reads it. A call is given its value for each lane, and
+    lane `l` equals `G_k` at a state that holds lane `l`'s value. One value in
+    every lane is the whole-domain state.
+  - *A state nothing reads*, of zero rows, is carried: it has no block, and its
+    `G_k` is 0.
+
+  A state whose rule is a total may itself be read by rules. Its block has
+  `share` true, and a call is then given its value for each lane in `u_L` too;
+  the `u_L` of a share that no rule reads is ignored. An operator with no total
+  has no block with `share` true: its 0-d states are then only read.
+
+  A **total** is a scalar `faq` (no output index) whose `⊕` is `+`, with no
+  `key`, `distinct` or `join`, in which one loop runs over each lane set,
+  whole: `from` that set, or `[1, n]`. Its term at a cell is the element, at
+  that cell, of the same `faq` with those loops as its output indices (esm-spec
+  §4.3.1): a further loop stays a sum inside the cell, and the `filter` chooses
+  between the body and 0. A loop `[1, n]` runs over the lane set of an axis it
+  subscripts by itself. One that subscripts no axis of a set runs over the
+  first lane set left, in the order of `sets`, that has `n` cells, the loops
+  taken in the order of their names.
+
+  The rules that are totals over the lane sets are a total, zero (as in "Carried
+  states"), and, of such rules `T`, `U`: `T + U`, `T - U` and `-T`; a product of
+  one `T` and factors that are the same in every lane; `T / c` and `ifelse(c,
+  T, U)` with `c` the same in every lane; and a 0-d observed defined by one. An
+  expression is the same in every lane when it reads no array state, directly
+  or through an observed; in a product whose factors all are, the first that is
+  a total is `T`.
+
+  Any other rule has no term per cell and is refused with `range_box_invalid`,
+  naming the state and why: a constant or a 0-d state added to a total, a
+  reduction other than `+`, a sum over part of a lane set or over only some of
+  them, a product of two totals of the state, any other function of a total. A
+  total whose term reads another cell is refused as any such read is ("Reads").
+  Without `shares`, a 0-d state beside lane sets is carried or refused.
 - **Layout.** `u_L`, `aux_L` and `du_L` are species-major with the lane index
   fastest. Variable `v`, in flat-layout order, holds `C_v` column elements (the
   product of its non-lane extents; 1 for `cells`), at offset `off_v = Σ_{v'
@@ -2360,6 +2409,19 @@ keep their global 1-based values.
   lane form, the build is refused. A sum counts as one when its gates or bounds
   use an output index along a lane set, a template parameter bound to one, or
   any output index of an array written inside the definition and read at one.
+- **Observeds over index sets of their own (Julia and Rust).** An observed of a
+  state may be declared over an index set that is not a lane set but is as long
+  as one (a derivative's shared factors, over sets named by their lengths).
+  A subscript is a position, so where its definition reads arrays along that axis
+  by the loop index alone, over exactly one lane set of that length, the axis is
+  that lane set's: the observed is computed per lane at the lane's own cell, and
+  a read of it is a read along that set. So is, for `cells`, one of `t` and no
+  state whose every axis is then a lane set, so that a call computes it at its
+  cells and not over the domain. For `columns` only the arrays of a state
+  count, and the observeds of one: a column can hold the whole of an axis that
+  none of them is read along. An axis that nothing is so read along keeps its own
+  set. Elementwise operands align by the sets they are declared over (esm-spec
+  §4.3.4), whatever lanes take the axes to be.
 - **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
   read through the body of the instance it names and never expanded. A
   binding that names a lane array (a state, or an observed computed per
