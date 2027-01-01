@@ -8,8 +8,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use earthsci_ast::{
-    AxisCut, Compiler, Decomposition, LaneKind, LaneProgram, ProblemOptions, RhsError, RhsProgram,
-    RhsSelection, SimulateError, TermOrigin, TileBox, TileProgram, esm_problem, rhs_program,
+    AxisCut, Compiler, Decomposition, LaneKind, LaneProgram, PassSwitches, ProblemOptions,
+    RhsError, RhsProgram, RhsSelection, SimulateError, TermOrigin, TileBox, TileProgram,
+    esm_problem, rhs_program,
 };
 use serde_json::json;
 
@@ -4168,5 +4169,97 @@ fn an_observed_nothing_reads_raises_in_the_whole_domain_alone() {
         if !raises {
             assert_eq!(du, [u.map(|x| -x); 3]);
         }
+    }
+}
+
+/// The `unread_rows` pass changes no result and no fault, in each kind of
+/// program. Of `mid[i, e]` the derivative reads row 2 alone. Its other rows hold
+/// arithmetic, which the pass leaves out, and in row 5 a read of `tbl` at a
+/// position the state gives, which it does not.
+#[test]
+fn unread_rows_changes_no_result_and_no_fault() {
+    const N: usize = 64;
+    let op = |o: &str, args: serde_json::Value| json!({"op": o, "args": args});
+    let r = json!({"i": {"from": "x"}, "e": {"from": "e"}});
+    let u = || ix("u", vec![json!("i"), json!("e")]);
+    let at = |v: &str| ix(v, vec![json!("i"), json!("e")]);
+    let row = |e: usize| op("==", json!(["e", e]));
+    let read = ix("tbl", vec![op("+", json!([u(), 1]))]);
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": N}, "e": {"kind": "interval", "size": 6},
+               "rows": {"kind": "interval", "size": 4}}),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x", "e"], "default": 1.0},
+            "far": {"type": "unknown", "units": "1", "shape": ["x", "e"]},
+            "mid": {"type": "unknown", "units": "1", "shape": ["x", "e"]},
+            "tbl": {"type": "parameter", "units": "1", "shape": ["rows"],
+                    "default": [10.0, 20.0, 30.0, 40.0]}
+        }),
+        json!([
+            {"lhs": "far", "rhs": faq_node(&["i", "e"], r.clone(),
+                op("^", json!([op("exp", json!([u()])), op("sqrt", json!([u()]))])))},
+            {"lhs": "mid", "rhs": faq_node(&["i", "e"], r.clone(),
+                op("ifelse", json!([row(5), read, op("log", json!([at("far")]))])))},
+            {"lhs": d_of(json!("u")), "rhs": faq_node(&["i", "e"], r,
+                op("ifelse", json!([row(2), at("mid"), op("-", json!([u()]))])))}
+        ]),
+    );
+    let whole_box = TileBox {
+        owned: vec![("x".to_string(), 1..=N as i64)],
+        storage: vec![("x".to_string(), 1..=N as i64)],
+    };
+    let cells: Vec<i32> = (1..=N as i32).collect();
+    let run = |on: bool, past: bool| {
+        let options = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            passes: PassSwitches::new().with("unread_rows", on).unwrap(),
+            ..Default::default()
+        };
+        let prob = esm_problem(&doc, (0.0, 1.0), options).expect("builds");
+        let prog = rhs_program(&prob).expect("program");
+        let p = prog.parameter_vector(&Default::default()).expect("p");
+        let fs = prog.default_forcing();
+        let tile = prog.tile(&cut("x"), &whole_box).expect("tiles");
+        let lanes = prog.lanes(columns(&["x"]), N).expect("lanes");
+        // `u[x, e]` at 1 to 3, and one cell of row 5 past the table.
+        let mut u: Vec<f64> = (0..6 * N).map(|k| 1.0 + (k % 3) as f64).collect();
+        if past {
+            u[4 * N + 7] = 9.0;
+        }
+        let bits = |r: Result<(), RhsError>, du: Vec<f64>| match r {
+            Ok(()) => Ok(du.iter().map(|x| x.to_bits()).collect::<Vec<_>>()),
+            Err(RhsError::Fault { code, .. }) => Err(code),
+            Err(e) => panic!("{e}"),
+        };
+        let mut du = vec![0.0; 6 * N];
+        let whole = prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut prog.new_workspace());
+        let whole = bits(whole, du);
+        let mut du = vec![0.0; 6 * N];
+        let tiled = tile.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut tile.new_workspace());
+        let tiled = bits(tiled, du);
+        // A lane program holds the lanes of an element together, as the whole
+        // state holds its first axis.
+        let mut du = vec![0.0; 6 * N];
+        let mut ws = lanes.new_workspace();
+        let laned = lanes.eval_into(&u, &[], &p, 0.0, &fs, &cells, N, &mut du, &mut ws);
+        let fired = |records: &[earthsci_ast::PassRecord]| {
+            let r = records.iter().find(|r| r.name == "unread_rows");
+            r.expect("a record").fired
+        };
+        let fired = [fired(tile.passes()), fired(lanes.passes())];
+        ([whole, tiled, bits(laned, du)], fired)
+    };
+    for past in [false, true] {
+        let (on, fired) = run(true, past);
+        let (off, none) = run(false, past);
+        assert_eq!(on, off, "past the table: {past}");
+        assert!(fired.iter().all(|&n| n > 0) && none == [0, 0], "{fired:?}");
+        for got in &on {
+            assert_eq!(
+                got.as_ref().err(),
+                past.then_some(&"E_TREEWALK_CONSTARRAY_OOB")
+            );
+        }
+        assert!(on.iter().all(|got| *got == on[0]), "one result for all");
     }
 }
