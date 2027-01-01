@@ -1141,6 +1141,78 @@ mod tests {
     }
 
     #[test]
+    fn warm_span_refreshes_each_groups_operands() {
+        use super::super::regfile::RegFile;
+
+        // Different lengths keep the two expressions in separate fused groups.
+        let u = ix("u", vec![json!("i")]);
+        let v = ix("v", vec![json!("j")]);
+        let a = plus(op("*", vec![u, json!(2.5)]), json!(3.5));
+        let b = plus(op("sin", vec![v.clone()]), op("cos", vec![v]));
+        let compiled = compile(doc(
+            json!({
+                "u": {"type": "unknown", "shape": ["i"]},
+                "v": {"type": "unknown", "shape": ["j"]}
+            }),
+            vec![
+                d_eq("u", 13, a),
+                d_eq_over("v", &["j"], json!({"j": [1, 17]}), b),
+            ],
+        ));
+        let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+        let counts: Vec<_> = prog
+            .instrs
+            .iter()
+            .filter_map(|ins| {
+                let Instr::Fused { spec } = ins else {
+                    return None;
+                };
+                let fs = &prog.fused[*spec as usize];
+                Some((fs.scalars.len(), ShortCode::cached(fs).unwrap().n_regs))
+            })
+            .collect();
+        assert_eq!(counts.len(), 2, "{counts:?}");
+        let (shared, regs) = (counts[0].0, counts[1].1);
+        assert!(shared > counts[1].0 && regs > counts[0].1, "{counts:?}");
+
+        let mut ctx = TapeCtx::new(prog.into());
+        let inputs = CallInputs {
+            state: &[1.5; 30],
+            params: &[],
+            forcing: ForcingView::Map(&HashMap::new()),
+            forcing_epoch: None,
+            t: 0.0,
+            declared: &HashSet::new(),
+        };
+        let mut dy = [0.0; 30];
+        let mut loans = Vec::new();
+        for _ in 0..2 {
+            run_tape_inputs(&mut ctx, &inputs, &mut dy, ZeroDy::Unwritten);
+            let s = &ctx.exec.stream;
+            let Entry::Span(span) = s.at[0] else {
+                panic!("expected a stream span")
+            };
+            assert_eq!(span.end, s.at.len());
+            let used = span.groups.unwrap();
+            assert_eq!((used.shared as usize, used.regs as usize), (shared, regs));
+
+            // Take back the file just returned and keep it out of the next run.
+            let file = RegFile::take(s.regs_len());
+            let base = file.as_ptr();
+            for k in 0..shared {
+                assert_eq!(s.tables.at[s.n_in + k].ptr, base.wrapping_add(k * BLOCK));
+            }
+            for r in 0..regs {
+                assert_eq!(
+                    s.tables.at[s.n_in + s.n_shared + r].ptr,
+                    base.wrapping_add(s.n_shared * BLOCK + r * SHORT)
+                );
+            }
+            loans.push(file);
+        }
+    }
+
+    #[test]
     fn warm_spans_follow_the_layout() {
         let mut ctx = TapeCtx::new(program().into());
         ctx.exec.stream.lazy = true;
