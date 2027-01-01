@@ -314,8 +314,9 @@ fn value_of(prog: &TapeProgram, known: &[Option<Known>], ins: &Instr) -> Option<
 /// Give each group [`FusedSpec::by_row`] where a select is decided along some
 /// row and the lists cost less. Returns how many groups have lists.
 pub(super) fn decide_selects(prog: &mut TapeProgram, known: &BuildTime) -> usize {
+    let primed = super::fuse::primed_slots(prog);
     let lists: Vec<_> = (prog.fused.iter())
-        .map(|fs| lists_of(prog, fs, known))
+        .map(|fs| lists_of(prog, fs, known, &primed))
         .collect();
     let mut n = 0;
     for (fs, by_row) in prog.fused.iter_mut().zip(lists) {
@@ -481,7 +482,12 @@ fn micro_value(op: &MicroOp, get: impl Fn(&MRef) -> Option<f64>) -> Option<f64> 
     })
 }
 
-fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<RowLists> {
+fn lists_of(
+    prog: &TapeProgram,
+    fs: &FusedSpec,
+    known: &BuildTime,
+    primed: &[bool],
+) -> Option<RowLists> {
     let select = |m: &MicroOp| matches!(m, MicroOp::Select { .. });
     if !fs.micro.iter().any(select) || crate::precision::is_f32() {
         return None;
@@ -629,43 +635,14 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
         false => cost_in_chunks(all, r.len as usize),
     };
     let split: usize = out.stretches.iter().map(with).sum();
-    let whole: usize = runs.iter().map(without).sum();
+    let kept = fs.inputs.iter().any(|i| {
+        let ready = super::fuse::ready_before_steps(primed, &i.src);
+        ready && i.gather.as_deref().is_some_and(|g| g.whole)
+    });
+    let whole = runs.iter().map(without).sum::<usize>() + if kept { KEPT } else { 0 };
     #[cfg(test)]
     let (split, whole) = forced::weigh(split, whole);
     (split < whole).then_some(out)
-}
-
-/// For the test that holds the estimate against counts: what was estimated on
-/// this thread, and a choice made in its place.
-#[cfg(test)]
-pub(super) mod forced {
-    use std::cell::{Cell, RefCell};
-    thread_local! {
-        static SPLIT: Cell<Option<bool>> = const { Cell::new(None) };
-        static SEEN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Split every group that has something to decide, or none (`None`: as
-    /// estimated), in the builds of `f`; with the estimates of both forms.
-    pub(in super::super) fn with<R>(
-        split: Option<bool>,
-        f: impl FnOnce() -> R,
-    ) -> (R, Vec<(usize, usize)>) {
-        SEEN.take();
-        SPLIT.set(split);
-        let r = f();
-        SPLIT.set(None);
-        (r, SEEN.take())
-    }
-
-    pub(super) fn weigh(split: usize, whole: usize) -> (usize, usize) {
-        SEEN.with_borrow_mut(|s| s.push((split, whole)));
-        match SPLIT.get() {
-            None => (split, whole),
-            Some(true) => (0, 1),
-            Some(false) => (1, 0),
-        }
-    }
 }
 
 /// The most stretches of a group: each has a piece laid out, and a list may be
@@ -701,6 +678,8 @@ fn cost((ops, reads): (usize, usize), n_in: usize, len: usize) -> usize {
     const PIECE: usize = 60;
     /// To find one input of the group for a piece, read by the list or not.
     const INPUT: usize = 16;
+    /// To copy one input where a piece does not end with a block.
+    const PADDED: usize = 40;
     /// To start the loop of one micro-op over a piece.
     const LOOP: usize = 45;
     /// One micro-op over one block of `BLOCK` elements.
@@ -709,11 +688,20 @@ fn cost((ops, reads): (usize, usize), n_in: usize, len: usize) -> usize {
         len.div_ceil(super::exec::SHORT),
         len.div_ceil(super::exec::BLOCK),
     );
-    pieces * (PIECE + n_in * INPUT + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
+    let input = match len.is_multiple_of(super::exec::BLOCK) {
+        true => INPUT,
+        false => INPUT + PADDED,
+    };
+    pieces * (PIECE + n_in * input + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
 }
 
 /// One element read through a plan.
 const PER_READ: usize = 3;
+
+/// To run a group that keeps reads from call to call (`mark_invariant_reads`),
+/// which is run apart from the instructions around it. A group with lists
+/// keeps none.
+const KEPT: usize = 2000;
 
 /// As [`cost`], in the chunked loops, which run a larger box: they take longer
 /// to set up and less per element.
@@ -729,4 +717,37 @@ fn cost_in_chunks((ops, reads): (usize, usize), len: usize) -> usize {
         len.div_ceil(super::exec::BLOCK),
     );
     chunks * (CHUNK + ops * LOOP) + blocks * ops * PER_BLOCK + len * reads * PER_READ
+}
+
+/// For the test that holds the estimate against counts: what was estimated on
+/// this thread, and a choice made in its place.
+#[cfg(test)]
+pub(super) mod forced {
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static SPLIT: Cell<Option<bool>> = const { Cell::new(None) };
+        static SEEN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Split every group that has something to decide, or none (`None`: as
+    /// estimated), in the builds of `f`; with the estimates of both forms.
+    pub(in super::super) fn with<R>(
+        split: Option<bool>,
+        f: impl FnOnce() -> R,
+    ) -> (R, Vec<(usize, usize)>) {
+        SEEN.take();
+        SPLIT.set(split);
+        let r = f();
+        SPLIT.set(None);
+        (r, SEEN.take())
+    }
+
+    pub(super) fn weigh(split: usize, whole: usize) -> (usize, usize) {
+        SEEN.with_borrow_mut(|s| s.push((split, whole)));
+        match SPLIT.get() {
+            None => (split, whole),
+            Some(true) => (0, 1),
+            Some(false) => (1, 0),
+        }
+    }
 }

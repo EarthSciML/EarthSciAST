@@ -315,10 +315,9 @@ fn instructions() -> Option<impl FnMut() -> u64> {
             (cargo test --release --lib the_cheaper_form_is_chosen -- --ignored --nocapture)"]
 fn the_cheaper_form_is_chosen() {
     use super::decided::forced;
-    assert!(
-        !cfg!(debug_assertions),
-        "needs an optimized build: --release"
-    );
+    if cfg!(debug_assertions) {
+        panic!("needs an optimized build: --release");
+    }
     let mut count = instructions().expect("the processor's instruction counter cannot be read");
     let mut dearer = Vec::new();
     println!("lanes, document: estimated split/whole; counted per call split/whole; chosen");

@@ -1982,14 +1982,8 @@ pub(super) fn allocate_registers(
 // Reads kept across calls.
 // ---------------------------------------------------------------------------
 
-/// Keep whole reads in CONTINUOUS groups only when their slots were
-/// produced by setup and are never written in CONTINUOUS. In particular,
-/// a setup group can write a gather's source in its own pre-reduction.
-/// Limit retained boxes to the same element budget as one whole read.
-pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
-    if prog.is_function {
-        return;
-    }
+/// Per slot, whether setup produces it and CONTINUOUS never writes it.
+pub(super) fn primed_slots(prog: &TapeProgram) -> Vec<bool> {
     let continuous = prog.section_range(Cadence::Continuous);
     let (setup, body) = prog.instrs.split_at(continuous.start);
     let tables = prog.slot_tables();
@@ -2000,6 +1994,30 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
     for ins in body {
         ins.for_each_def(&tables, |s| primed[s as usize] = false);
     }
+    primed
+}
+
+/// Whether `src` holds its values before the first step and keeps them, given
+/// [`primed_slots`]. A constant payload never changes.
+pub(super) fn ready_before_steps(primed: &[bool], src: &SrcRef) -> bool {
+    match *src {
+        SrcRef::Slot(s) => primed[s as usize],
+        SrcRef::Const(_) => true,
+        SrcRef::State(_) => false,
+    }
+}
+
+/// Keep whole reads in CONTINUOUS groups only when their slots were
+/// produced by setup and are never written in CONTINUOUS. In particular,
+/// a setup group can write a gather's source in its own pre-reduction.
+/// Limit retained boxes to the same element budget as one whole read.
+pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
+    if prog.is_function {
+        return;
+    }
+    let primed = primed_slots(prog);
+    let continuous = prog.section_range(Cadence::Continuous);
+    let body = &prog.instrs[continuous.start..];
     let mut remaining = WHOLE_READ_MAX_ELEMS;
     for ins in body {
         let Instr::Fused { spec } = ins else { continue };
@@ -2011,12 +2029,7 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
         }
         let n_elems = fs.n_elems();
         for inp in &mut fs.inputs {
-            // A constant payload never changes: primed like a setup slot.
-            let ready = match inp.src {
-                SrcRef::Slot(s) => primed[s as usize],
-                SrcRef::Const(_) => true,
-                SrcRef::State(_) => false,
-            };
+            let ready = ready_before_steps(&primed, &inp.src);
             if let Some(g) = inp.gather.as_deref_mut()
                 && g.whole
                 && ready
