@@ -136,6 +136,50 @@ pub(super) mod lane_form {
     }
 }
 
+/// For a test: the rows of a source that a gather of these parts reads for the
+/// elements `at`, as the walk marks them and element by element.
+#[cfg(test)]
+pub(super) fn gather_rows(
+    segs: &[Vec<(usize, usize, usize)>],
+    strides: &[i64],
+    shape: &[usize],
+    base: i64,
+    src: &[usize],
+    at: Range<usize>,
+) -> (Vec<bool>, Vec<bool>) {
+    let g = ChunkGather {
+        segs: segs.iter().map(|s| s.clone().into()).collect(),
+        strides: strides.iter().copied().collect(),
+        shape: shape.iter().copied().collect(),
+        whole: false,
+        base,
+        offsets: None,
+        repeat: 0,
+        invariant: false,
+    };
+    let marked = |f: &dyn Fn(&mut Reads)| {
+        let mut r = Reads {
+            slots: vec![Need::none(src)],
+            states: Vec::new(),
+            groups: Vec::new(),
+            sums: Vec::new(),
+        };
+        f(&mut r);
+        match r.slots.remove(0) {
+            Need::Rows(rows) => rows.to_vec(),
+            Need::Whole => vec![true; src[0]],
+        }
+    };
+    let slot = SrcRef::Slot(0);
+    let by_stretch = marked(&|r| r.positions(&slot, src, &g, at.clone()));
+    let by_element = marked(&|r| {
+        for o in at.clone().filter_map(|k| g.src_offset(k)) {
+            r.elements(&slot, src, o as usize..o as usize + 1);
+        }
+    });
+    (by_stretch, by_element)
+}
+
 /// What a walk found of one program.
 struct Reads {
     slots: Vec<Need>,
@@ -290,6 +334,42 @@ impl Reads {
         }
     }
 
+    /// What `g` reads of `src`, a box of extents `shape`, for the elements `at`
+    /// of its own box: by stretches of its last axis, not one by one.
+    fn positions(&mut self, src: &SrcRef, shape: &[usize], g: &ChunkGather, at: Range<usize>) {
+        let Some(last) = g.shape.len().checked_sub(1) else {
+            return self.all_of(src);
+        };
+        let (n, step) = (g.shape[last], g.strides[last]);
+        let src_row = rows_of(shape).map_or(1, |r| r.1 as i64);
+        let mut flat = at.start;
+        while flat < at.end {
+            let (row, i) = (flat / n, flat % n);
+            let end = ((row + 1) * n).min(at.end);
+            let to = i + (end - flat);
+            flat = end;
+            // The ghost reads nothing.
+            let Some(lead) = g.leading_offset(row) else {
+                continue;
+            };
+            for &(o, l, so) in &g.segs[last] {
+                let (p, q) = (o.max(i), (o + l).min(to));
+                if p >= q {
+                    continue;
+                }
+                let off = |k: usize| lead + step * (so + k - o) as i64;
+                let (a, b) = (off(p).min(off(q - 1)), off(p).max(off(q - 1)));
+                if step.abs() <= 1 || a / src_row == b / src_row {
+                    self.elements(src, shape, a as usize..b as usize + 1);
+                } else {
+                    for k in p..q {
+                        self.elements(src, shape, off(k) as usize..off(k) as usize + 1);
+                    }
+                }
+            }
+        }
+    }
+
     /// The source of a gather, read for the rows `need` of its box.
     fn gathered(&mut self, src: &SrcRef, plan: &GatherPlan, need: &Need) {
         if self.full(src) {
@@ -304,11 +384,7 @@ impl Reads {
         };
         let at = chunked(plan);
         for row in (0..rows.len()).filter(|&k| rows[k]) {
-            for flat in row * len..(row + 1) * len {
-                if let Some(o) = at.src_offset(flat) {
-                    self.elements(src, &plan.src_shape, o as usize..o as usize + 1);
-                }
-            }
+            self.positions(src, &plan.src_shape, &at, row * len..(row + 1) * len);
         }
     }
 
@@ -464,9 +540,7 @@ impl Reads {
                 let at = run.out_off as usize + s.from as usize;
                 let n = s.len as usize;
                 if let Some(g) = &inp.gather {
-                    for o in (at..at + n).filter_map(|k| g.src_offset(k)) {
-                        self.elements(&inp.src, &inp.src_shape, o as usize..o as usize + 1);
-                    }
+                    self.positions(&inp.src, &inp.src_shape, g, at..at + n);
                     continue;
                 }
                 let from = match inp.shifted_ix.map(|s| run.in_off[s as usize]) {

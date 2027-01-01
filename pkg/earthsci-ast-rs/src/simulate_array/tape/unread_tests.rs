@@ -275,3 +275,32 @@ fn no_operation_left_out_can_raise() {
         assert!(take_const_array_oob().is_none(), "{f}");
     }
 }
+
+/// The stretches a gather reads mark the rows that its elements, one by one,
+/// do: shifts, a ghost, a swapped axis and a wrap.
+#[test]
+fn a_gather_reads_the_rows_of_its_elements() {
+    use super::unread::gather_rows;
+    let (src, out) = ([6usize, 8], [6usize, 8]);
+    let whole = |n: usize| vec![(0, n, 0)];
+    let cases = [
+        (vec![whole(6), whole(8)], vec![8i64, 1], 0i64),
+        (vec![vec![(1, 5, 0)], whole(8)], vec![8, 1], 0),
+        (vec![whole(6), vec![(0, 3, 5), (3, 5, 0)]], vec![8, 1], 0),
+        (
+            vec![vec![(0, 2, 4), (2, 4, 0)], vec![(2, 4, 1)]],
+            vec![8, 1],
+            0,
+        ),
+        (vec![whole(6), whole(6)], vec![1, 8], 0),
+        (vec![whole(6), whole(8)], vec![8, 0], 3),
+    ];
+    for (segs, strides, base) in cases {
+        for at in [0..48, 0..8, 9..13, 15..34, 40..41] {
+            let shape = [out[0], segs[1].iter().map(|s| s.0 + s.1).max().unwrap()];
+            let at = at.start.min(shape[0] * shape[1])..at.end.min(shape[0] * shape[1]);
+            let (got, want) = gather_rows(&segs, &strides, &shape, base, &src, at.clone());
+            assert_eq!(got, want, "{segs:?} {strides:?} {at:?}");
+        }
+    }
+}

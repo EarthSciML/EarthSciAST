@@ -1927,9 +1927,21 @@ impl ChunkGather {
     /// The flat source offset of output position `flat`, or `None` in the
     /// ghost (the per-element definition the reference executor uses).
     pub(crate) fn src_offset(&self, flat: usize) -> Option<i64> {
+        self.offset_of_axes(self.shape.len(), flat)
+    }
+
+    /// What the axes before the last one add to the offset of every element of
+    /// row `row` of the output, or `None` in the ghost.
+    pub(super) fn leading_offset(&self, row: usize) -> Option<i64> {
+        self.offset_of_axes(self.shape.len() - 1, row)
+    }
+
+    /// The offset of position `flat` of the box of the first `n` axes.
+    #[inline(always)]
+    fn offset_of_axes(&self, n: usize, flat: usize) -> Option<i64> {
         let mut rest = flat;
         let mut off = 0i64;
-        for a in (0..self.shape.len()).rev() {
+        for a in (0..n).rev() {
             let i = rest % self.shape[a];
             rest /= self.shape[a];
             off += self.strides[a] * self.coord(a, i)? as i64;
