@@ -29,7 +29,9 @@ class RustWorkflows(unittest.TestCase):
         workspace = subprocess.check_output(
             ["cargo", "locate-project", "--workspace", "--manifest-path", narrative / "Cargo.toml"]
         )
-        self.assertEqual(Path(json.loads(workspace)["root"]), ROOT / "pkg/earthsci-ast-rs/Cargo.toml")
+        self.assertEqual(
+            Path(json.loads(workspace)["root"]), ROOT / "pkg/earthsci-ast-rs/Cargo.toml"
+        )
         self.assertFalse((narrative / "Cargo.lock").exists())
 
     def step(self, steps, name):
