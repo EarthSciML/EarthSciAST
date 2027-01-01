@@ -239,6 +239,7 @@ cell inside `n`.
 | `lanes_index_elementwise.esm` | `lanes_index_elementwise_cells`, `lanes_index_elementwise_columns` | 4: a read at one element of an elementwise operation over the states (`index(a a + c0 b + 1, i, j)`, and one nested in another), each array operand read at the element and the scalar one as it is (esm-spec §4.3.4), by cells lanes over both sets and by column lanes over one |
 | `lanes_time_observed_whole_domain.esm` | `lanes_time_observed_whole_domain` | 4, U19: observeds of `t` that read other cells of the lane set (a contraction over it, a `makearray` region one cell back) computed over the whole domain once per call: equal to the whole-domain program at one time, and at mixed times refused or computed per lane (`whole_domain_time_fill`) |
 | `global_horizontal_sum.esm` | `global_horizontal_sum_halo`, `global_horizontal_sum_restrict`, `global_horizontal_sum_uncut` | decision 8: a horizontal sum refused along the cut axis, accepted when that axis is not cut |
+| `global_argument_sum.esm` | `global_argument_sum_uncut` | the same sum made by an operator over an array computed in its call |
 | `global_scalar_state.esm` | `global_scalar_state_restrict`, `global_scalar_state_halo` | decision 8: a 0-d state write refused on a tile |
 | `esd/problems/advection_1d_ppm_periodic.esm` (N = 16) | `esd_ppm_1d_periodic` | 1, 2: 1-D PPM, periodic by explicit wrap slabs, halo (3, 2) |
 | `esd/problems/advection_1d_inflow_ppm.esm` (N = 16) | `esd_ppm_1d_inflow` | 1, 2: 1-D PPM with an inflow boundary |

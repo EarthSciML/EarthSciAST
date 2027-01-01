@@ -36,6 +36,7 @@ EXTENTS = {
     "face_state_1d": {"x": 10, "x_nodes": 11},
     "selection_two_operator": {"x": 10},
     "global_horizontal_sum": {"x": 6, "y": 5},
+    "global_argument_sum": {"x": 6, "y": 5},
     "global_scalar_state": {"x": 6},
     "esd_ppm_1d_periodic": {"x": 16},
     "esd_ppm_1d_inflow": {"x": 16},
@@ -79,6 +80,7 @@ DOCS = {
     "lanes_recurrence_other_axis": {"document": "fixtures/lanes_recurrence_other_axis.esm"},
     "lanes_index_elementwise": {"document": "fixtures/lanes_index_elementwise.esm"},
     "global_horizontal_sum": {"document": "fixtures/global_horizontal_sum.esm"},
+    "global_argument_sum": {"document": "fixtures/global_argument_sum.esm"},
     "global_scalar_state": {"document": "fixtures/global_scalar_state.esm"},
     "esd_ppm_1d_periodic": {
         "document": "fixtures/esd/problems/advection_1d_ppm_periodic.esm",
@@ -257,6 +259,14 @@ TILE_CASES = [
         dec([axis("y")]),
         halo(("Sum.u", "y", 0, 0)),
         ["tile_partition", "contraction_along_whole_axis"],
+    ),
+    (
+        "global_argument_sum_uncut",
+        "global_argument_sum",
+        SELECT_ALL,
+        dec([axis("y")]),
+        halo(("ArgumentSum.u", "y", 0, 0)),
+        ["tile_partition", "contraction_along_whole_axis", "array_argument"],
     ),
 ]
 

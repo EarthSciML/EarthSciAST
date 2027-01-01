@@ -694,7 +694,7 @@ function _rd_faq!(w::_RdWalk, o::OpExpr, subs, env::_RdEnv; positions::Bool = tr
         elseif subs === nothing
             _rd_choice(w, cells)
         else
-            r = rd[x]
+            r = rd[x] isa IndexSetRef ? Any[1, maximum(cells)] : rd[x]
             step = length(r) == 3 ? something(_region_int(w.ctx, r[2]), 1) : 1
             lo = something(_region_int(w.ctx, r[1]), 1)
             c = _rd_clip!(inner, positions ? _rd_coordinate(subs[d], lo, step) : subs[d], cells)
@@ -1072,9 +1072,9 @@ function _rd_report(spec::_ReadsSpec, ctx::_NeedCtx, model, cls, parts, index_se
         haskey(arrays, n) && continue
         dims = get(ctx.extents, n, nothing)
         v = get(model.variables, n, nothing)
-        (dims === nothing || any(iszero, dims)) && v !== nothing && _is_array_shape(v.shape) &&
+        (dims === nothing || any(x -> x === nothing || iszero(x), dims)) && v !== nothing && _is_array_shape(v.shape) &&
             (dims = something(extent(v.shape), dims, Int[]))
-        arrays[n] = _RdArray(:observed, UnitRange{Int}[1:x for x in something(dims, Int[])])
+        arrays[n] = _RdArray(:observed, UnitRange{Int}[1:something(x, 0) for x in something(dims, Int[])])
     end
     return _RdReport(
         ctx, arrays, tables, defs, Dict{String, Vector{_Read}}(), Set{String}(), Ref(0)

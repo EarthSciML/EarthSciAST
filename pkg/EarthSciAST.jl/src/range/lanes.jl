@@ -2104,9 +2104,10 @@ function _range_restrict_parts(
             Dict{String, Union{Nothing, Int}}()
         ), Dict{String, UnitRange{Int}}(),
         Dict{String, UnitRange{Int}}(), Dict{String, Vector{String}}(),
-        Dict{String, Vector{Int}}(), Set{String}(),
+        Dict{String, Vector{Union{Nothing, Int}}}(), Set{String}(),
         Dict{String, ASTExpr}(), Dict{String, ASTExpr}(), Set{String}(),
-        spec.params, arrays, Set{String}(), Dict{Tuple{String, String}, Tuple{Int, Int}}(),
+        spec.params, arrays, Set{String}(), index_sets, parts.derived_extents,
+        Dict{Tuple{String, String}, Tuple{Int, Int}}(),
         Set{String}(), Dict{String, Vector{_Bind}}(), String[], Set{String}()
     )
     livein = Set{String}(String(k) for k in keys(param_arrays))
