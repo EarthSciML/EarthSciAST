@@ -226,15 +226,9 @@ unsafe fn run_body<const F32: bool>(
             let x = x.offset((w.x_lane * k as i64) as isize);
             *out.add(k) = lanes_sum::<1, false, F32>(w, x, table, &[*p])[0];
         }
-        // After the last row, the chunk offset can take us past one-past-end.
+        // The final stride of a later chunk can land past one-past-end.
         out = out.wrapping_add(lanes);
     });
-}
-
-/// A value of the working precision, binary32 under `F32`.
-#[inline(always)]
-fn round<const F32: bool>(v: f64) -> f64 {
-    if F32 { f64::from(v as f32) } else { v }
 }
 
 /// The sums of `N` lanes at one kept position, all their terms. `NEXT` says
@@ -275,7 +269,13 @@ unsafe fn lanes_sum<const N: usize, const NEXT: bool, const F32: bool>(
                     },
                 )
             };
-            acc = std::array::from_fn(|k| round::<F32>(acc[k] + round::<F32>(x[k] * v[k])));
+            acc = std::array::from_fn(|k| {
+                if F32 {
+                    f64::from(acc[k] as f32 + (x[k] as f32) * (v[k] as f32))
+                } else {
+                    acc[k] + x[k] * v[k]
+                }
+            });
         }
     });
     acc

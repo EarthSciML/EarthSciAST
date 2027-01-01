@@ -474,6 +474,8 @@ fn run_program(
                 let folded: Vec<usize> = sum.axes.iter().map(|&a| a as usize).collect();
                 let extents: Vec<usize> = folded.iter().map(|&a| gather.shape[a]).collect();
                 let desc = &prog.tables.slots[*out as usize];
+                let mul = binary_kernel_of(BinCode::Mul);
+                let add = binary_kernel_of(BinCode::Add);
                 let mut acc = ArrayD::<f64>::from_elem(IxDyn(&desc.shape[..]), sum.init);
                 let mut at = vec![0; gather.shape.len()];
                 for (cell, y) in acc.indexed_iter_mut() {
@@ -484,7 +486,7 @@ fn run_program(
                         for (&a, &p) in folded.iter().zip(ndarray::Dimension::slice(&term)) {
                             at[a] = p;
                         }
-                        *y += xv[IxDyn(&at)] * read[IxDyn(&at)];
+                        *y = add(*y, mul(xv[IxDyn(&at)], read[IxDyn(&at)]));
                     }
                 }
                 slots[*out as usize] = Some(RefVal::Arr(acc));
