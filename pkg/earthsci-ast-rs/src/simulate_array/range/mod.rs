@@ -2448,6 +2448,60 @@ mod tests {
         }
     }
 
+    /// The compiled state has the published order, whichever kinds of state a
+    /// document has, so its workspace holds no copy of the state.
+    #[test]
+    fn a_whole_domain_workspace_holds_no_state() {
+        for (states, order) in [
+            (["a[2]", "b", "c[2]", "d"], ["b", "d", "a", "c"]),
+            (["d[2]", "a[2]", "c[2]", "b[2]"], ["a", "b", "c", "d"]),
+            (["d", "a", "c", "b"], ["a", "b", "c", "d"]),
+        ] {
+            let (mut variables, mut equations) = (json!({}), vec![]);
+            for s in states {
+                let name = &s[..1];
+                variables[name] = json!({"type": "unknown", "default": 1.0});
+                if s.len() > 1 {
+                    variables[name]["shape"] = json!(["cell"]);
+                }
+                equations.push(json!({"lhs": {"op": "D", "args": [name], "wrt": "t"},
+                    "rhs": {"op": "*", "args": [2.0, name]}}));
+            }
+            let doc = json!({
+                "esm": "2.6.0",
+                "metadata": {"name": "state order"},
+                "index_sets": {"cell": {"kind": "interval", "size": 2}},
+                "models": {"M": {"variables": variables, "equations": equations}}
+            });
+            let options = ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            };
+            let prob = crate::esm_problem(&doc, (0.0, 1.0), options).expect("problem");
+            let prog = rhs_program(&prob).expect("program");
+            let published: Vec<_> = (prog.state_layout().iter())
+                .map(|b| b.name.rsplit('.').next().unwrap())
+                .collect();
+            assert_eq!(published, order);
+            let ws = prog.new_workspace();
+            assert_eq!((ws.state.len(), ws.dy.len()), (0, 0), "{states:?}");
+            // The Problem's own rows come in the same order.
+            let mut rows: Vec<String> = (prob.state_variable_names().iter())
+                .map(|n| {
+                    n.split('[')
+                        .next()
+                        .unwrap()
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            rows.dedup();
+            assert_eq!(rows, order);
+        }
+    }
+
     #[test]
     fn rhs_program_reuses_problem_build_when_forcing_cadence_matches() {
         let doc = json!({
