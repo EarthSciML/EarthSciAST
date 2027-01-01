@@ -3706,9 +3706,12 @@ fn faq_output_sets(
     axes: &HashMap<String, Vec<Option<String>>>,
     ops: &Instances,
 ) -> Option<Vec<Option<String>>> {
-    let scope = &AxisScope {
+    let mut search = AxisSearch {
         axes,
-        reference: None,
+        ops,
+        memo: HashMap::new(),
+        #[cfg(test)]
+        visits: 0,
     };
     let Expr::Operator(f) = body else {
         return None;
@@ -3725,10 +3728,14 @@ fn faq_output_sets(
                 crate::types::RangeSpec::Interval([1, n]) => {
                     let mut read = HashSet::new();
                     if let Some(e) = f.expr.as_deref() {
-                        subscript_sets(e, o, scope, ops, &mut read);
+                        search.subscript_sets(e, o, &mut read);
                     }
-                    read.retain(|s| sizes.get(s) == Some(n));
-                    let mut read = read.into_iter();
+                    let sets: HashSet<_> = read
+                        .into_iter()
+                        .filter_map(|dep| search.resolve(dep))
+                        .filter(|s| sizes.get(s) == Some(n))
+                        .collect();
+                    let mut read = sets.into_iter();
                     match (read.next(), read.next()) {
                         (Some(k), None) => Some(k),
                         _ => None,
@@ -3740,112 +3747,129 @@ fn faq_output_sets(
         .collect()
 }
 
-/// The axes of the names an expression reads: inside an operator's body a
-/// parameter is what the reference binds it to, in the reference's own scope.
-struct AxisScope<'a> {
+/// Keep array reads symbolic until the caller supplies the array.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum AxisRead {
+    Set(String),
+    Array(String, usize, usize),
+}
+
+struct AxisSearch<'a> {
     axes: &'a HashMap<String, Vec<Option<String>>>,
-    reference: Option<(&'a HashMap<String, Expr>, &'a AxisScope<'a>)>,
+    ops: &'a Instances,
+    // Instances retains each instance, so its address is stable throughout the search.
+    memo: HashMap<(usize, String), Arc<HashSet<AxisRead>>>,
+    #[cfg(test)]
+    visits: usize,
 }
 
-/// The index sets `e` reads the loop symbol `o` along: the axis of each
-/// `index(v, …)` subscript that is `o` itself, `v` a variable with known
-/// axes. A nested binder of `o` hides it. A reference that binds `o` itself
-/// to a parameter reads along what its body reads that parameter along.
-fn subscript_sets(
-    e: &Expr,
-    o: &str,
-    scope: &AxisScope<'_>,
-    ops: &Instances,
-    out: &mut HashSet<String>,
-) {
-    let Expr::Operator(n) = e else {
-        return;
-    };
-    if n.ranges.as_ref().is_some_and(|r| r.contains_key(o)) {
-        return;
-    }
-    if n.op == "index"
-        && let Some(base) = n.args.first()
-    {
-        for (d, s) in n.args[1..].iter().enumerate() {
-            if is_variable(s, o) {
-                array_axis_sets(base, d, n.args.len() - 1, scope, ops, out);
-            }
+impl AxisSearch<'_> {
+    fn resolve(&self, read: AxisRead) -> Option<String> {
+        match read {
+            AxisRead::Set(set) => Some(set),
+            AxisRead::Array(v, d, _) => self.axes.get(&v)?.get(d)?.clone(),
         }
     }
-    if n.op == APPLY_OP
-        && let Some(bindings) = &n.bindings
-        && let Ok(inst) = ops.instance_of_node(n)
-    {
-        let inside = AxisScope {
-            axes: scope.axes,
-            reference: Some((bindings, scope)),
+
+    /// The index sets `e` reads the loop symbol `o` along: the axis of each
+    /// `index(v, …)` subscript that is `o` itself, `v` a variable with known
+    /// axes. A nested binder of `o` hides it. A reference that binds `o` itself
+    /// to a parameter reads along what its body reads that parameter along.
+    fn subscript_sets(&mut self, e: &Expr, o: &str, out: &mut HashSet<AxisRead>) {
+        let Expr::Operator(n) = e else {
+            return;
         };
-        for (param, _) in bindings.iter().filter(|(_, v)| is_variable(v, o)) {
-            subscript_sets(&inst.body, param, &inside, ops, out);
+        if n.ranges.as_ref().is_some_and(|r| r.contains_key(o)) {
+            return;
         }
-    }
-    n.any_child(&mut |c| {
-        subscript_sets(c, o, scope, ops, out);
-        false
-    });
-}
-
-fn is_variable(e: &Expr, name: &str) -> bool {
-    matches!(e, Expr::Variable(x) if x == name)
-}
-
-/// The index sets axis `d` of the rank-`rank` array `base` runs along: a
-/// variable's recorded axis; for an array `faq` the set its output index
-/// there runs over, or the sets its body reads that index along; for a
-/// `makearray` those of each region value (an array `faq` region value
-/// carries its region's axes, esm-spec §4.3.2), so an observed assembled
-/// from regions keeps the axes its values read along.
-fn array_axis_sets(
-    base: &Expr,
-    d: usize,
-    rank: usize,
-    scope: &AxisScope<'_>,
-    ops: &Instances,
-    out: &mut HashSet<String>,
-) {
-    match base {
-        Expr::Variable(v) => {
-            if let Some((bindings, outer)) = scope.reference
-                && let Some(given) = bindings.get(v)
-            {
-                array_axis_sets(given, d, rank, outer, ops, out);
-            } else if let Some(Some(set)) = scope.axes.get(v).and_then(|a| a.get(d)) {
-                out.insert(set.clone());
+        if n.op == "index"
+            && let Some(base) = n.args.first()
+        {
+            for (d, s) in n.args[1..].iter().enumerate() {
+                if is_variable(s, o) {
+                    self.array_axis_sets(base, d, n.args.len() - 1, out);
+                }
             }
         }
-        Expr::Operator(f) if f.op == "faq" => {
-            let Some(o) = f
-                .output_idx
-                .as_deref()
-                .filter(|o| o.len() == rank)
-                .map(|o| &o[d])
-            else {
-                return;
-            };
-            match f.ranges.as_ref().and_then(|r| r.get(o)) {
-                Some(crate::types::RangeSpec::IndexSetRef { from, of: None }) => {
-                    out.insert(from.clone());
-                }
-                _ => {
-                    if let Some(e) = f.expr.as_deref() {
-                        subscript_sets(e, o, scope, ops, out);
+        if n.op == APPLY_OP
+            && let Some(bindings) = &n.bindings
+            && let Ok(inst) = self.ops.instance_of_node(n)
+        {
+            for (param, _) in bindings.iter().filter(|(_, v)| is_variable(v, o)) {
+                let key = (Arc::as_ptr(&inst) as usize, param.clone());
+                let reads = if let Some(reads) = self.memo.get(&key) {
+                    Arc::clone(reads)
+                } else {
+                    #[cfg(test)]
+                    {
+                        self.visits += 1;
+                    }
+                    let mut reads = HashSet::new();
+                    self.subscript_sets(&inst.body, param, &mut reads);
+                    let reads = Arc::new(reads);
+                    self.memo.insert(key, Arc::clone(&reads));
+                    reads
+                };
+                for read in reads.iter() {
+                    if let AxisRead::Array(v, d, rank) = read
+                        && let Some(given) = bindings.get(v)
+                    {
+                        self.array_axis_sets(given, *d, *rank, out);
+                    } else if let Some(set) = self.resolve(read.clone()) {
+                        out.insert(AxisRead::Set(set));
                     }
                 }
             }
         }
-        Expr::Operator(m) if m.op == "makearray" => {
-            for v in m.values.iter().flatten() {
-                array_axis_sets(v, d, rank, scope, ops, out);
-            }
-        }
-        _ => {}
+        n.any_child(&mut |c| {
+            self.subscript_sets(c, o, out);
+            false
+        });
     }
+
+    /// The index sets axis `d` of the rank-`rank` array `base` runs along: a
+    /// variable's recorded axis; for an array `faq` the set its output index
+    /// there runs over, or the sets its body reads that index along; for a
+    /// `makearray` those of each region value (an array `faq` region value
+    /// carries its region's axes, esm-spec §4.3.2), so an observed assembled
+    /// from regions keeps the axes its values read along.
+    fn array_axis_sets(&mut self, base: &Expr, d: usize, rank: usize, out: &mut HashSet<AxisRead>) {
+        match base {
+            Expr::Variable(v) => {
+                out.insert(AxisRead::Array(v.clone(), d, rank));
+            }
+            Expr::Operator(f) if f.op == "faq" => {
+                let Some(o) = f
+                    .output_idx
+                    .as_deref()
+                    .filter(|o| o.len() == rank)
+                    .map(|o| &o[d])
+                else {
+                    return;
+                };
+                match f.ranges.as_ref().and_then(|r| r.get(o)) {
+                    Some(crate::types::RangeSpec::IndexSetRef { from, of: None }) => {
+                        out.insert(AxisRead::Set(from.clone()));
+                    }
+                    _ => {
+                        if let Some(e) = f.expr.as_deref() {
+                            self.subscript_sets(e, o, out);
+                        }
+                    }
+                }
+            }
+            Expr::Operator(m) if m.op == "makearray" => {
+                for v in m.values.iter().flatten() {
+                    self.array_axis_sets(v, d, rank, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_variable(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Variable(x) if x == name)
 }
 
 /// `var = f`, `f` an array `faq` over the whole of each of `var`'s axes, as
@@ -5629,6 +5653,34 @@ mod tests {
             defs["sum"]["body"] =
                 json!({"op":"+", "args":[broadcast, {"op":"index","args":gather}]});
             check(&defs);
+        }
+    }
+
+    #[test]
+    fn shared_operator_axes_visit_each_body_once() {
+        let mut defs = json!({"op0":{"params":["x","i"],"body":{"op":"index","args":["x","i"]}}});
+        let call = |level: usize, x: &str| json!({"op":"apply_operator","name":format!("op{level}"),"args":[],"bindings":{"x":x,"i":"i"}});
+        for level in 1..=10 {
+            let child = call(level - 1, "x");
+            defs[format!("op{level}")] =
+                json!({"params":["x","i"],"body":{"op":"+","args":[child,child]}});
+        }
+        let ops = Instances::new(crate::operator_refs::OperatorRegistry::from_json(
+            defs.as_object().unwrap(),
+        ));
+        let expr: Expr =
+            serde_json::from_value(json!({"op":"+","args":[call(10,"a"),call(10,"b")]})).unwrap();
+        let mut search = AxisSearch {
+            axes: &HashMap::new(),
+            ops: &ops,
+            memo: HashMap::new(),
+            visits: 0,
+        };
+        let mut reads = HashSet::new();
+        search.subscript_sets(&expr, "i", &mut reads);
+        assert_eq!(search.visits, 11);
+        for name in ["a", "b"] {
+            assert!(reads.contains(&AxisRead::Array(name.into(), 0, 1)));
         }
     }
 
