@@ -226,7 +226,8 @@ unsafe fn run_body<const F32: bool>(
             let x = x.offset((w.x_lane * k as i64) as isize);
             *out.add(k) = lanes_sum::<1, false, F32>(w, x, table, &[*p])[0];
         }
-        out = out.add(lanes);
+        // After the last row, the chunk offset can take us past one-past-end.
+        out = out.wrapping_add(lanes);
     });
 }
 
@@ -289,7 +290,7 @@ mod tests {
     /// not-a-number position and infinite terms among them.
     #[test]
     fn every_form_has_the_bits_of_the_plain_sum() {
-        for lanes in [2usize, 3, 4, 7, 8, 130, 259] {
+        for lanes in [2usize, 3, 4, 7, 8, AHEAD + 1, 130, 259] {
             let (rows, kept, deep) = (6usize, 3usize, 5usize);
             let noise = |k: usize| ((k * 7919 + 13) % 1009) as f64 / 97.0 - 5.0;
             let mut x: Vec<f64> = (0..rows * lanes).map(noise).collect();
