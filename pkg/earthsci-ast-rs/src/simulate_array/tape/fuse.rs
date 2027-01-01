@@ -1650,7 +1650,7 @@ pub(super) fn micro_out(op: &MicroOp) -> GroupIx {
 /// register's last writer is followed by no read of it, which `reduce_reg`
 /// (an absorbed reduction's register) is not, and which no other output
 /// names, in ascending micro-op order.
-fn direct_stores(
+pub(super) fn direct_stores(
     micro: &[MicroOp],
     outputs: &[(GroupIx, SlotId)],
     reduce_reg: Option<GroupIx>,
@@ -2690,6 +2690,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         n_folded_gathers: (folded.len() + folded_index.len()) as u32,
         skips,
         short: Default::default(),
+        by_row: None,
     });
     fx.sink.instrs.push((Instr::Fused { spec: spec_ix }, first));
     for ix in deferred {

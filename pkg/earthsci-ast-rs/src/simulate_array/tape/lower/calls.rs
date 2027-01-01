@@ -313,8 +313,8 @@ pub(super) enum Layout {
 /// state layout (of a program with sums in order only with `sum_layout`, of one
 /// with a recurrence only with `sweep_layout`),
 /// rerolling, narrowing, pruning, fusion (with the sinking of build-time
-/// broadcasts it folds, and the spans of `taken_branch` inside each group, and
-/// the marking of the whole reads the executor keeps across calls), and call
+/// broadcasts it folds, the spans of `taken_branch` inside each group, the
+/// lists of `decided_select` for its runs, and the marking of the whole reads the executor keeps across calls), and call
 /// batching; then liveness and slab coloring, which give every slot its storage
 /// and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
@@ -406,6 +406,8 @@ pub(super) fn finish_program(
         prog.n_rhs = cont;
     }
     if passes.on(Pass::Fuse) {
+        let decided =
+            (passes.on(Pass::DecidedSelect)).then(|| super::super::decided::BuildTime::of(prog));
         let sunk = super::super::sink::sink_const_broadcasts(prog);
         let taken_branch = passes.on(Pass::TakenBranch);
         super::super::fuse::fuse_program(prog, cfg, taken_branch);
@@ -416,6 +418,12 @@ pub(super) fn finish_program(
         }
         if passes.on(Pass::Prune) {
             super::super::prune::split_output_only(prog);
+        }
+        if let Some(known) = decided {
+            counts.note(
+                Pass::DecidedSelect,
+                super::super::decided::decide_selects(prog, &known),
+            );
         }
     }
     if prog.is_function {

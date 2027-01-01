@@ -121,6 +121,7 @@ pub(crate) enum Pass {
     Prune,
     Fuse,
     TakenBranch,
+    DecidedSelect,
     CallBatching,
     SmallerBatches,
     KeptReach,
@@ -128,7 +129,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 24] = [
+    pub(crate) const ALL: [Pass; 25] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -150,6 +151,7 @@ impl Pass {
         Pass::Prune,
         Pass::Fuse,
         Pass::TakenBranch,
+        Pass::DecidedSelect,
         Pass::CallBatching,
         Pass::SmallerBatches,
         Pass::KeptReach,
@@ -177,7 +179,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 24] = [
+pub const PASSES: [PassInfo; 25] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -386,6 +388,18 @@ pub const PASSES: [PassInfo; 24] = [
         summary: "inside a fused group, the operations only one operand of a select reads \
                   run as one span, which a chunk of elements skips when none of its \
                   elements takes that operand (needs `fuse`)",
+    },
+    PassInfo {
+        name: "decided_select",
+        level: PassLevel::Backend,
+        // A list of operations per row of a processor's loops: an accelerator
+        // program keeps one form for the whole box.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "inside a fused group over short rows, a select whose condition the build \
+                  knows along a row is replaced there by the operand it takes, and what \
+                  nothing reads any more is left out (needs `fuse`)",
     },
     PassInfo {
         name: "call_batching",

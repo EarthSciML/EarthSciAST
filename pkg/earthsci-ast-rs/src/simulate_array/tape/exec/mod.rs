@@ -89,7 +89,7 @@ mod stream;
 mod table_sum;
 #[cfg(test)]
 pub(super) use rows::{RowStats, force_rows, take_row_stats};
-pub(crate) use short::ShortCode;
+pub(crate) use short::{BLOCK, SHORT, ShortCode, runs_short};
 #[cfg(test)]
 pub(super) use short::{take_short_groups, without_short_groups};
 #[cfg(test)]
