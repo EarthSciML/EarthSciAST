@@ -5854,6 +5854,25 @@
     "notes": "An initial condition over rows 1 to 5 of a state declared over 4: it may set some of the state's cells, but only cells the state has. Rejected with `array_shape_mismatch` (esm-spec \u00a711.4.3).",
     "is_valid": false
   },
+  "output_index_without_range.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/OutputIndexWithoutRange/equations/0/rhs",
+        "code": "output_index_without_range",
+        "message": "output_idx [g, l] names the symbol 'g', which has no `ranges` entry; give the range of every output axis (esm-spec \u00a74.3.1)",
+        "details": {
+          "output_idx": [
+            "g",
+            "l"
+          ],
+          "symbol": "g"
+        }
+      }
+    ],
+    "notes": "A `faq` that names `g` in its `output_idx` and gives it no range, though the read `index(u, g, l)` runs over `lat`. Rejected with `output_index_without_range` (esm-spec \u00a74.3.1).",
+    "is_valid": false
+  },
   "repeated_output_index.esm": {
     "schema_errors": [],
     "structural_errors": [

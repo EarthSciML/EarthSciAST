@@ -58,6 +58,9 @@
               ]
             },
             "ranges": {
+              "edge": {
+                "from": "faces"
+              },
               "f": {
                 "from": "faces"
               }

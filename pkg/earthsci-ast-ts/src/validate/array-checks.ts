@@ -39,8 +39,7 @@ import {
   mismatchDetails,
   mismatchMessage,
   namedAxes,
-  repeatedMessage,
-  repeatedOutputIndices,
+  outputIndexFaults,
   scalarParameter,
   shapeMismatch,
 } from '../shape-cover.js'
@@ -311,8 +310,8 @@ export function validateDeclaredShapeCover(
 }
 
 /**
- * Reject an `output_idx` that names one symbol more than once: a symbol names
- * one loop, so two output axes would share one index (esm-spec §4.3.1).
+ * Reject an `output_idx` that names one symbol more than once, or one with no
+ * range (esm-spec §4.3.1).
  */
 export function validateOutputIndices(
   component: Model | ReactionSystem,
@@ -321,14 +320,7 @@ export function validateOutputIndices(
   const errors: StructuralError[] = []
   forEachExpressionScope(component, componentPath, (scope) => {
     for (const { expr, path } of scope) {
-      for (const { outputs, symbol } of repeatedOutputIndices(expr)) {
-        errors.push({
-          path,
-          code: ERROR_CODES.REPEATED_OUTPUT_INDEX,
-          message: repeatedMessage(outputs, symbol),
-          details: { output_idx: outputs, symbol },
-        })
-      }
+      for (const fault of outputIndexFaults(expr)) errors.push({ path, ...fault })
     }
   })
   return errors

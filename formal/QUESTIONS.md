@@ -1322,3 +1322,13 @@ with a pending question among its own clauses.
 - Readings: (a) an array stands for its element at the cell the output indices name, and is refused where there are none; (b) any array there is refused, and the author writes `index`; (c) a contracted index over the same set makes the read ambiguous.
 - Recommendation: (a). A nested `faq` that rebinds the outer index name is an ordinary spelling. Reading (c) has no support in the text: the axes of the result are the output indices (§4.3.4), and index symbols are local to their `faq` (§4.3).
 - Ruling: Ruled 2026-12-27: reading (a). `faq_array_body` with no output index; with output indices the array is aligned as in §4.3.4, or refused with `array_shape_mismatch`. Clauses `spec.4.3.1.array-in-reduction-refused` and `spec.4.3.1.array-read-at-cell`; fixtures `faq_body_array_*` in `tests/conformance/array_expression_forms/` and the refusals in `tests/conformance/build_refusals/`.
+
+## Q-186 esm-spec.md §4.3.1: what is the range of an output index that `ranges` leaves out?
+- Clauses: `spec.4.3.1.output-symbols-have-ranges`
+- Phase: 3
+- Found by: comparing the evaluators on arrays in the body of a `faq` (Q-185)
+- Problem: §4.3.1 said that indices not listed in `ranges` "are inferred at runtime from the operand shapes", without saying how: from `index(a, i)` alone, or also from `index(a, i + 1)`, and what two arrays of different sizes give.
+- What the bindings did when the question was asked: Python and Rust failed when the model was evaluated; Lean took the extent from a bare subscript into a known array. Of about 4,170 documents in three repositories, none relied on the inference.
+- Readings: (a) the range must be written; (b) every evaluator infers it, by rules the spec would have to add.
+- Recommendation: (a).
+- Ruling: Ruled 2027-01-01: reading (a). An `output_idx` symbol without a range is refused with `output_index_without_range`, except in a node with a `key` or `distinct`. Fixtures `tests/invalid/faq/output_index_without_range.esm` and `definition_output_without_range` in `tests/conformance/declared_shape_cover/`.

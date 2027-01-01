@@ -447,6 +447,15 @@
       "note": "A symbol named twice is repeated_output_index, by validate and at flatten."
     },
     {
+      "id": "spec.4.3.1.output-symbols-have-ranges",
+      "section": "4.3.1",
+      "quote": "Each symbol of `output_idx` MUST have one, or the document is refused with `output_index_without_range` (§9.6.6)",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Reported by validate and refused at flatten, except in a node with a key or distinct. Nothing is inferred from the operands (Q-186)."
+    },
+    {
       "id": "spec.4.3.1.1.no-private-recurrence-op",
       "section": "4.3.1.1",
       "quote": "the format ships no separate `scan` / `fold` / `recur` operator and a binding MUST NOT introduce one under a private op name",

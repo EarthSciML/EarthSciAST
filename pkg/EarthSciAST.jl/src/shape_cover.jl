@@ -251,29 +251,109 @@ function _first_repeated_index(outs)
     return nothing
 end
 
-_repeated_index_text(outs, sym) =
-    "output_idx [$(join(outs, ", "))] names the symbol '$sym' more than once; a symbol names " *
-    "one loop, so each output axis needs its own (esm-spec §4.3.1)"
+# The output indices of a `faq`, and which symbols it has ranges for. A value
+# invention's axis is over what it finds, so it needs no range.
+struct _OutputIndices
+    symbols::Vector{String}     # "1" is a singleton axis
+    ranged::Set{String}
+    invents::Bool
+end
 
-# The first `output_idx` in `e` that names a symbol twice, with that symbol.
-function _repeated_output_index(e::ASTExpr)
-    found = nothing
+function _OutputIndices(e::OpExpr)
+    body = e.expr_body
+    return _OutputIndices(
+        e.output_idx === nothing ? String[] : String[string(s) for s in e.output_idx],
+        e.ranges === nothing ? Set{String}() : Set{String}(keys(e.ranges)),
+        e.key !== nothing || e.distinct === true || (body isa OpExpr && body.op == "distinct")
+    )
+end
+
+Base.:(==)(a::_OutputIndices, b::_OutputIndices) =
+    a.symbols == b.symbols && a.ranged == b.ranged && a.invents == b.invents
+Base.hash(o::_OutputIndices, h::UInt) = hash(o.symbols, hash(o.ranged, hash(o.invents, h)))
+
+"""
+    _output_index_faults(o::_OutputIndices, params = String[]) -> Vector{@NamedTuple{code, symbol, text}}
+
+What is wrong with the output indices `o` (esm-spec §4.3.1): a symbol named twice, and
+the first one with no range, which a value invention may have. In the body of a
+definition with `params`, the symbol a parameter stands for is known only at the call.
+"""
+function _output_index_faults(o::_OutputIndices, params::Vector{String} = String[])
+    faults = @NamedTuple{code::String, symbol::String, text::String}[]
+    fault!(code, symbol, problem) = push!(
+        faults, (;
+            code, symbol,
+            text = "output_idx [$(join(o.symbols, ", "))] names the symbol '$symbol'$problem (esm-spec §4.3.1)",
+        )
+    )
+    repeated = _first_repeated_index(String[s for s in o.symbols if s != "1"])
+    repeated === nothing || fault!(
+        ERROR_CODES.REPEATED_OUTPUT_INDEX, repeated,
+        " more than once; a symbol names one loop, so each output axis needs its own"
+    )
+    o.invents && return faults
+    for s in o.symbols
+        (s == "1" || s in o.ranged || s in params) && continue
+        fault!(
+            ERROR_CODES.OUTPUT_INDEX_WITHOUT_RANGE, s,
+            ", which has no `ranges` entry; give the range of every output axis"
+        )
+        break
+    end
+    return faults
+end
+
+# `o` in the expansion of `call`, or `nothing` when it binds one to no symbol.
+function _bound_outputs(o::_OutputIndices, call::OpExpr, params::Vector{String})
+    symbols = String[]
+    for s in o.symbols
+        if s in params
+            b = call.bindings === nothing ? nothing : get(call.bindings, s, nothing)
+            s = b isa VarExpr ? b.name : b isa IntExpr ? string(b.value) : return nothing
+        end
+        push!(symbols, s)
+    end
+    return _OutputIndices(symbols, o.ranged, o.invents)
+end
+
+# The output indices of the `faq`s in `e` and of those a call in `e` completes:
+# a definition's output index may be its parameter. `open` holds, per definition,
+# the output indices its calls complete.
+function _all_outputs(e::ASTExpr, ctx, open::Dict{String, Vector{_OutputIndices}})
+    found = OrderedSet{_OutputIndices}()
     foreach_subexpr_once(e) do x
-        found === nothing && x isa OpExpr && x.output_idx !== nothing || return nothing
-        s = _first_repeated_index(x.output_idx)
-        s === nothing || (found = (x.output_idx, s))
+        x isa OpExpr || return nothing
+        if _is_faq_op(x.op)
+            push!(found, _OutputIndices(x))
+        elseif x.op == "apply_operator" && x.name !== nothing
+            t = _ew_template(ctx, x.name)
+            t === nothing && return nothing
+            for o in _open_outputs(x.name, t, ctx, open)
+                bound = _bound_outputs(o, x, first(t))
+                bound === nothing || push!(found, bound)
+            end
+        end
         nothing
     end
     return found
 end
 
+function _open_outputs(name::String, (params, body)::Tuple{Vector{String}, ASTExpr}, ctx, open)
+    haskey(open, name) && return open[name]
+    open[name] = _OutputIndices[]
+    return open[name] = _OutputIndices[
+        o for o in _all_outputs(body, ctx, open) if any(in(params), o.symbols)
+    ]
+end
+
 """
     _shape_cover_refusal(st::FlattenState) -> Union{FlattenRefusal, Nothing}
 
-The refusal of an `output_idx` that names a symbol twice
-(`repeated_output_index`, esm-spec §4.3.1), or of a definition, a `D(u)`
-right-hand side or a solved initial condition that does not cover the
-declared shape (`array_shape_mismatch`, §6.3, §11.4.3).
+The refusal of an `output_idx` that names a symbol twice or one without a range
+(`repeated_output_index`, `output_index_without_range`, esm-spec §4.3.1), or of a
+definition, a `D(u)` right-hand side or a solved initial condition that does not
+cover the declared shape (`array_shape_mismatch`, §6.3, §11.4.3).
 
 Reads the equations as they stand before the elementwise lift
 (`_lift_elementwise_applications_flat!`): a lifted right-hand side is a `faq`
@@ -281,25 +361,26 @@ over the declared shape whatever its body holds, so an array of another extent
 inside it would go unseen.
 """
 function _shape_cover_refusal(st::FlattenState)
-    function repeated(site, e)
-        found = _repeated_output_index(e)
-        found === nothing && return nothing
-        code = ERROR_CODES.REPEATED_OUTPUT_INDEX
-        return FlattenRefusal(code, "[$code] $(site()): $(_repeated_index_text(found...))")
-    end
     equations = _pool_equations(st.equations)
     ctx = _ElementwiseContext(isempty(st.template_registry) ? nothing : st.template_registry)
+    open = Dict{String, Vector{_OutputIndices}}()
+    function outputs(site, e, params = String[])
+        for o in _all_outputs(e, ctx, open), found in _output_index_faults(o, params)
+            return FlattenRefusal(found.code, "[$(found.code)] $(site()): $(found.text)")
+        end
+        return nothing
+    end
     for eqs in (equations, st.init_equations), eq in eqs, e in (eq.lhs, eq.rhs)
-        r = repeated(() -> "the equation of $(_ic_text(eq.lhs))", e)
+        r = outputs(() -> "the equation of $(_ic_text(eq.lhs))", e)
         r === nothing || return r
     end
     for (name, e) in st.field_ics
-        r = repeated(() -> "the initial condition of $name", e)
+        r = outputs(() -> "the initial condition of $name", e)
         r === nothing || return r
     end
     for name in keys(st.template_registry)
         t = _ew_template(ctx, name)
-        r = t === nothing ? nothing : repeated(() -> "the definition `$name`", last(t))
+        r = t === nothing ? nothing : outputs(() -> "the definition `$name`", last(t), first(t))
         r === nothing || return r
     end
     sizes = _index_set_sizes(st.index_sets)

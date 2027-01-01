@@ -9,10 +9,14 @@
 //! Called at flatten, which every evaluator goes through, and by `validate`.
 
 use crate::Expr;
-use crate::operator_refs::{CallInstance, Instances, reference};
+use crate::operator_refs::{
+    CallInstance, Definition, Instances, OperatorRegistry, Reference, reference, reference_node,
+};
 use crate::types::{ExpressionNode, RangeSpec, SteppedRange};
+use crate::validate::StructuralErrorCode;
+use indexmap::IndexSet;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// What a right-hand side gives values to.
@@ -445,31 +449,149 @@ pub(crate) fn first_repeated(outputs: &[String]) -> Option<&str> {
         .find(|s| *s != "1" && !seen.insert(*s))
 }
 
-/// The first `output_idx` in `e` that names a symbol twice, with the symbol.
-pub(crate) fn repeated_output_index(e: &Expr) -> Option<(Vec<String>, String)> {
-    let Expr::Operator(node) = e else {
-        return None;
-    };
-    if let Some(outputs) = &node.output_idx
-        && let Some(s) = first_repeated(outputs)
-    {
-        return Some((outputs.clone(), s.to_string()));
-    }
-    let mut found = None;
-    node.any_child(&mut |c| {
-        found = repeated_output_index(c);
-        found.is_some()
-    });
-    found
+/// What is wrong with the `output_idx` of a `faq` (esm-spec §4.3.1).
+pub(crate) struct OutputIndexFault {
+    pub code: StructuralErrorCode,
+    pub message: String,
+    pub details: serde_json::Value,
 }
 
-/// The refusal's text for the symbol `s` of `outputs`.
-pub(crate) fn repeated_message(outputs: &[String], s: &str) -> String {
-    format!(
-        "output_idx [{}] names the symbol '{s}' more than once; a symbol names one loop, so each \
-         output axis needs its own (esm-spec §4.3.1)",
-        outputs.join(", ")
-    )
+/// The output indices of a `faq`, and which symbols it has ranges for.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct OutputIndices {
+    symbols: Vec<String>,
+    ranged: BTreeSet<String>,
+    /// Whether the node is a value invention, whose axis is over what it finds.
+    invents: bool,
+}
+
+impl OutputIndices {
+    pub(crate) fn of(node: &ExpressionNode) -> Self {
+        let distinct_body =
+            matches!(node.expr.as_deref(), Some(Expr::Operator(b)) if b.op == "distinct");
+        OutputIndices {
+            symbols: node.output_idx.clone().unwrap_or_default(),
+            ranged: node
+                .ranges
+                .iter()
+                .flatten()
+                .map(|(s, _)| s.clone())
+                .collect(),
+            invents: node.key.is_some() || node.distinct == Some(true) || distinct_body,
+        }
+    }
+
+    /// What is wrong with them: a symbol named twice, and the first one with no
+    /// range, which a value invention may have. In the body of a definition with
+    /// `params`, the symbol a parameter stands for is known only at the call.
+    pub(crate) fn faults(&self, params: &[String]) -> Vec<OutputIndexFault> {
+        let outputs = &self.symbols;
+        let fault = |code, symbol: &str, problem: &str| OutputIndexFault {
+            code,
+            message: format!(
+                "output_idx [{}] names the symbol '{symbol}'{problem} (esm-spec §4.3.1)",
+                outputs.join(", ")
+            ),
+            details: serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+        };
+        let repeated = first_repeated(outputs).map(|s| {
+            fault(
+                StructuralErrorCode::RepeatedOutputIndex,
+                s,
+                " more than once; a symbol names one loop, so each output axis needs its own",
+            )
+        });
+        let missing = (outputs.iter().filter(|_| !self.invents))
+            .find(|s| *s != "1" && !self.ranged.contains(*s) && !params.contains(s))
+            .map(|s| {
+                fault(
+                    StructuralErrorCode::OutputIndexWithoutRange,
+                    s,
+                    ", which has no `ranges` entry; give the range of every output axis",
+                )
+            });
+        repeated.into_iter().chain(missing).collect()
+    }
+
+    /// These in the expansion of `call`, or `None` when it binds one to no symbol.
+    fn bound(&self, call: &Reference<'_>, params: &[String]) -> Option<Self> {
+        let symbol = |s: &String| match call.binding(s) {
+            _ if !params.contains(s) => Some(s.clone()),
+            Some(Expr::Variable(name)) => Some(name.clone()),
+            Some(Expr::Integer(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let symbols = self.symbols.iter().map(symbol).collect::<Option<_>>()?;
+        Some(OutputIndices {
+            symbols,
+            ..self.clone()
+        })
+    }
+}
+
+/// Finds what is wrong with the output indices of the `faq`s in an expression and
+/// in the definitions it calls, whose output indices may be parameters.
+pub(crate) struct OutputIndexCheck<'a> {
+    registry: &'a OperatorRegistry,
+    /// Per definition, the output indices its calls complete.
+    open: HashMap<String, Vec<OutputIndices>>,
+}
+
+impl<'a> OutputIndexCheck<'a> {
+    pub(crate) fn new(registry: &'a OperatorRegistry) -> Self {
+        OutputIndexCheck {
+            registry,
+            open: HashMap::new(),
+        }
+    }
+
+    /// The first fault in `e`, the body of a definition with `params` or an
+    /// expression outside one.
+    pub(crate) fn fault(&mut self, e: &Expr, params: &[String]) -> Option<OutputIndexFault> {
+        let found = self.collect(e);
+        found
+            .iter()
+            .find_map(|o| o.faults(params).into_iter().next())
+    }
+
+    fn collect(&mut self, e: &Expr) -> IndexSet<OutputIndices> {
+        let mut found = IndexSet::new();
+        self.visit(e, &mut found);
+        found
+    }
+
+    fn visit(&mut self, e: &Expr, found: &mut IndexSet<OutputIndices>) {
+        let Expr::Operator(node) = e else {
+            return;
+        };
+        if node.op == "faq" {
+            found.insert(OutputIndices::of(node));
+        } else if let Some(call) = reference_node(node)
+            && let Some(definition) = self.registry.resolve(&call)
+        {
+            self.complete(definition);
+            let open = &self.open[&definition.name];
+            found.extend(
+                open.iter()
+                    .filter_map(|o| o.bound(&call, &definition.params)),
+            );
+        }
+        node.for_each_child(&mut |c| self.visit(c, found));
+    }
+
+    /// Fill in `open` for `definition`.
+    fn complete(&mut self, definition: &Definition) {
+        if self.open.contains_key(&definition.name) {
+            return;
+        }
+        self.open.insert(definition.name.clone(), Vec::new());
+        if let Some(body) = &definition.body {
+            let mut found = self.collect(body);
+            found.retain(|o| o.symbols.iter().any(|s| definition.params.contains(s)));
+            self.open
+                .insert(definition.name.clone(), found.into_iter().collect());
+        }
+    }
 }
 
 /// An index set an aggregation ranges over and the target does not have.

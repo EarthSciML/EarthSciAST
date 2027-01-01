@@ -402,6 +402,7 @@ def test_build_rejects_an_unmaterialized_from_faq_producer():
     rhs = doc["models"]["EdgeProducer"]["equations"][0]["rhs"]
     del rhs["distinct"]
     del rhs["key"]
+    rhs["ranges"]["edge"] = {"from": "edges"}
     with pytest.raises(
         ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum"
     ) as exc:

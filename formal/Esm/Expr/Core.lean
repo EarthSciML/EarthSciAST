@@ -50,7 +50,9 @@ The evaluator covers the scalar operations and the array operations below:
 * scalar `bool_and_or` (`CONFORMANCE_SPEC` §5.6.1), with exact zero/one
   results and NaN counted as a nonzero admitted term.
 
-The model infers an omitted range from a bare subscript into a known array.
+The evaluator takes an omitted range from a bare subscript into a known array. A
+document cannot omit the range of an output index (`esm-spec.md` §4.3.1): the
+adapter refuses it.
 Ragged contractions visit each parent's positions in order. Resolved join
 gates admit only matching positions and preserve the FAQ's visiting order.
 Signed zeros are

@@ -186,9 +186,11 @@ def test_a_shared_operand_is_placed_once():
     with patch.object(shape_cover, "_args", wraps=shape_cover._args) as args:
         assert shape_cover.mismatch(placed, ["x"], shape_cover.WHOLE, {"x": 3}) is None
         assert args.call_count == depth
-    with patch.object(shape_cover, "first_repeated", wraps=shape_cover.first_repeated) as check:
-        assert shape_cover.repeated_output_index(placed) is None
-        assert check.call_count == depth + 2  # operators, aggregation and its body
+    with patch.object(
+        shape_cover, "output_index_faults", wraps=shape_cover.output_index_faults
+    ) as check:
+        assert shape_cover.output_index_fault(placed) is None
+        assert check.call_count == 1
     while placed.op == "+":
         assert placed.args[0] is placed.args[1]
         placed = placed.args[0]
