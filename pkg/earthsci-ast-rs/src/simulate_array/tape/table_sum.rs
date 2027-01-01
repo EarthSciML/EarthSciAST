@@ -52,7 +52,10 @@ pub(super) fn sum_table_reads(prog: &mut TapeProgram) -> usize {
     }
     let du = DefUse::of(prog);
     let guarded = prog.guarded_positions();
-    let exported = |s: SlotId| prog.exports.iter().any(|&(_, e)| e == s);
+    let mut exported = vec![false; prog.tables.slots.len()];
+    for &(_, slot) in &prog.exports {
+        exported[slot as usize] = true;
+    }
     // The one instruction that defines `s`, where every call runs it.
     let def = |s: SlotId| {
         let pc = du.first_def[s as usize];
@@ -60,7 +63,9 @@ pub(super) fn sum_table_reads(prog: &mut TapeProgram) -> usize {
     };
     // As `def`, for a value of this section that one instruction alone reads.
     let inner = |s: SlotId| {
-        def(s).filter(|pc| cont.contains(pc) && du.readers[s as usize].len() == 1 && !exported(s))
+        def(s).filter(|pc| {
+            cont.contains(pc) && du.readers[s as usize].len() == 1 && !exported[s as usize]
+        })
     };
     let settled = |r: &SrcRef| !matches!(r, SrcRef::Slot(s) if def(*s).is_none());
     let masks = std::cell::OnceCell::new();
