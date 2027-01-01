@@ -739,7 +739,7 @@ dependencies = [
  "petgraph",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -802,7 +802,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "time",
 ]
 
@@ -1538,7 +1538,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8677f7e6cdd34853d824de6d4394395aff5f4d00e388e75b7366e08fefe91236"
 dependencies = [
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1557,7 +1557,7 @@ dependencies = [
  "parking_lot",
  "rayon",
  "smallvec",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2339,7 +2339,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0c8352e5715be57c27c37152188eed61fd9402c869b71a23d981e8e19685638"
 dependencies = [
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2352,7 +2352,7 @@ dependencies = [
  "memmap2",
  "ndarray",
  "netcdf-core",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2814,7 +2814,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -2836,7 +2836,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3589,11 +3589,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.27"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.27",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -3609,14 +3609,13 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.27"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "unicode-ident",
 ]
 
 [[package]]
@@ -4388,7 +4387,7 @@ dependencies = [
  "rayon_iter_concurrent_limit",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "thread_local",
  "unsafe_cell_slice",
  "uuid",
@@ -4414,7 +4413,7 @@ dependencies = [
  "inventory",
  "itertools",
  "rayon",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "tinyvec",
  "zarrs_metadata",
  "zarrs_plugin",
@@ -4446,7 +4445,7 @@ dependencies = [
  "inventory",
  "itertools",
  "rayon",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "unsafe_cell_slice",
  "zarrs_chunk_grid",
  "zarrs_data_type",
@@ -4468,7 +4467,7 @@ dependencies = [
  "paste",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "zarrs_metadata",
  "zarrs_plugin",
 ]
@@ -4487,7 +4486,7 @@ dependencies = [
  "page_size",
  "pathdiff",
  "positioned-io",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "walkdir",
  "zarrs_storage",
 ]
@@ -4503,7 +4502,7 @@ dependencies = [
  "monostate",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -4518,7 +4517,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "zarrs_metadata",
 ]
 
@@ -4531,7 +4530,7 @@ dependencies = [
  "paste",
  "regex",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -4544,7 +4543,7 @@ dependencies = [
  "bytes",
  "derive_more",
  "itertools",
- "thiserror 2.0.27",
+ "thiserror 2.0.24",
  "unsafe_cell_slice",
 ]
 

@@ -1,4 +1,4 @@
-"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo, Git, and PyYAML installed (also tomli on Python < 3.11).
 
 python3 scripts/test_ci_rust_workflows.py
 """
@@ -15,6 +15,11 @@ from pathlib import Path
 
 import yaml
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -24,6 +29,18 @@ def job_steps(workflow, job):
 
 
 class RustWorkflows(unittest.TestCase):
+    def test_release_thiserror_versions_match(self):
+        def versions(crate):
+            lock = tomllib.loads((ROOT / "pkg" / crate / "Cargo.lock").read_text())
+            return {
+                (pkg["name"], pkg["version"])
+                for pkg in lock["package"]
+                if pkg["name"] in ("thiserror", "thiserror-impl")
+                and pkg["version"].startswith("2.")
+            }
+
+        self.assertEqual(versions("earthsci-ast-rs"), versions("earthsci-narrative"))
+
     def step(self, steps, name):
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1, name)
