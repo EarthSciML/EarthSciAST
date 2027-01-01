@@ -26,32 +26,36 @@ thread_local! {
 }
 
 /// A slab of at least `len` elements, of any values: the smallest free one
-/// that is large enough, else a new one in place of the largest free one.
-pub(super) fn take(len: usize) -> Vec<f64> {
+/// that fits, else a new one replacing the largest free one only if we
+/// will keep it. The flag records a previously retained large slab.
+pub(super) fn take(len: usize, recurs: bool) -> (Vec<f64>, bool) {
     if len == 0 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let free = FREE.try_with(|f| {
         let mut f = f.borrow_mut();
         let fits = (0..f.len())
             .filter(|&k| f[k].len() >= len)
             .min_by_key(|&k| f[k].len());
+        if fits.is_none() && !recurs && len > FIRST_KEPT {
+            return None;
+        }
         let k = fits.or_else(|| (0..f.len()).max_by_key(|&k| f[k].len()))?;
         Some(f.swap_remove(k))
     });
     let mut slab = free.ok().flatten().unwrap_or_default();
+    let retained = slab.len() >= len && slab.len() > FIRST_KEPT;
     if slab.len() < len {
         drop(slab);
         slab = vec![0.0; len];
     }
     spoil(&mut slab);
-    slab
+    (slab, retained)
 }
 
-/// Take `slab` back. `recurs`: its borrower's program has primed before, so
-/// it will again.
-pub(super) fn give(slab: Vec<f64>, recurs: bool) {
-    if slab.is_empty() || !(recurs || slab.len() <= FIRST_KEPT) {
+/// Take `slab` back. Keep large slabs for repeat borrowers or if already retained.
+pub(super) fn give(slab: Vec<f64>, keep_large: bool) {
+    if slab.is_empty() || !(keep_large || slab.len() <= FIRST_KEPT) {
         return;
     }
     // At thread exit the list may be gone; the slab is then freed.
@@ -67,6 +71,15 @@ pub(super) fn spoil(slab: &mut [f64]) {
             *v = if k % 2 == 0 { f64::NAN } else { 9.0e15 };
         }
     }
+}
+
+#[cfg(test)]
+pub(in crate::simulate_array::tape) fn enlarge_free_slabs() {
+    FREE.with(|f| {
+        for slab in f.borrow_mut().iter_mut() {
+            slab.resize(FIRST_KEPT + 1, 0.0);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -89,14 +102,14 @@ mod tests {
         give(vec![0.0; 8], false);
         give(vec![0.0; 32], false);
         give(vec![0.0; 16], false);
-        let a = take(10);
+        let a = take(10, false).0;
         assert_eq!(a.len(), 16);
         assert!(a[0].is_nan() && a[1] == 9.0e15);
         // None fits: the largest free one goes.
-        let b = take(40);
+        let b = take(40, false).0;
         assert_eq!(b.len(), 40);
         assert_eq!(free_lens(), [8]);
-        assert!(take(0).is_empty());
+        assert!(take(0, false).0.is_empty());
         assert_eq!(free_lens(), [8]);
         clear();
     }

@@ -303,6 +303,7 @@ struct Scratch {
 /// The instructions selected for a partial replay and the tables they affect.
 #[derive(Default)]
 pub(super) struct Replay {
+    reserved: bool,
     pub(super) ranges: Vec<Range<usize>>,
     pub(super) refresh: Vec<RefreshTarget>,
 }
@@ -341,6 +342,10 @@ impl Replay {
     /// Make room for any choice, here and in `scratch`, so that choosing into
     /// them allocates nothing from now on.
     fn reserve(&mut self, reach: &KeptReach, scratch: &mut Scratch) {
+        if self.reserved {
+            return;
+        }
+        self.reserved = true;
         let parts = reach.parts.len();
         let by_slot = reach.by_slot();
         let targets = by_slot.values().map(Vec::len).sum();
@@ -410,6 +415,22 @@ mod tests {
     use crate::simulate_array::tape::test_support::{compile, superop_cfg};
     use serde_json::{Map, json};
     use std::collections::HashSet;
+
+    #[test]
+    fn reused_replay_reserves_only_once() {
+        let mut reach = KeptReach {
+            params: vec![],
+            parts: vec![],
+            readers: vec![],
+            refresh_by_slot: OnceLock::from(FxHashMap::default()),
+        };
+        let mut replay = Replay::default();
+        let mut scratch = Scratch::default();
+        replay.reserve(&reach, &mut scratch);
+        // A later eviction must not consult the refresh index again.
+        reach.refresh_by_slot.take();
+        replay.reserve(&reach, &mut scratch);
+    }
 
     #[test]
     fn broad_replay_merges_reached_parts_in_tape_order() {

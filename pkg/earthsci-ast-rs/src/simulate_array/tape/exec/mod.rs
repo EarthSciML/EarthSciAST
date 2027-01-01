@@ -396,6 +396,7 @@ pub(super) struct FuncFrames {
     pub(super) ctx: Box<TapeCtx>,
     /// The slab is lent for a run ([`lent`]), not the context's own.
     pub(super) lent: bool,
+    retained: bool,
     /// The slab length of one frame.
     pub(super) frame_len: usize,
     #[cfg(test)]
@@ -501,6 +502,7 @@ impl FuncFrames {
         FuncFrames {
             ctx,
             lent,
+            retained: false,
             frame_len: prog.slab.total_elems,
             #[cfg(test)]
             measured_slab: frame_measurement().map(|counts| MeasuredSlab { counts, elems: 0 }),
@@ -521,7 +523,7 @@ impl FuncFrames {
     /// primes the context again, as it would a new one.
     fn give_back(&mut self, recurs: bool) {
         let exec = &mut self.ctx.exec;
-        lent::give(std::mem::take(&mut exec.slab), recurs);
+        lent::give(std::mem::take(&mut exec.slab), recurs || self.retained);
         exec.invalid_forcing.fill(false);
         self.primed = false;
         self.cap = 1;

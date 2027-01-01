@@ -79,6 +79,7 @@ impl<'m> TapeBuilder<'m> {
                     seq: *seq,
                     path: Vec::new(),
                     what: FaultWhat::Every(m),
+                    positions: Vec::new(),
                     read: None,
                 });
             }
