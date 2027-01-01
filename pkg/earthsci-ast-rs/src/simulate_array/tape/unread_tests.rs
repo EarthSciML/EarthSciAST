@@ -7,7 +7,7 @@ use super::test_support::{
     AbOptions, Scratches, ab_harness, apply, compile, count_where, d_eq_over, faq, idx, minus,
     no_params, op, plus, superop_cfg,
 };
-use super::unread::elements_run;
+use super::unread::{lane_form, operations_run};
 use crate::passes::PassSwitches;
 use crate::simulate_array::{ArrayCompiled, BinCode, UnCode, take_const_array_oob};
 use crate::simulate_array::{binary_kernel_of, unary_kernel_of};
@@ -16,17 +16,19 @@ use std::collections::{HashMap, HashSet};
 
 const LANES: [i64; 6] = [3, 7, 8, 40, 131, 300];
 
-/// From this many lanes on the reader's rows run lists of their own, so that
-/// some of its reads are of some rows only.
+/// From this many lanes on a group that runs a third of its rows, one by one,
+/// is less work than its box.
 const APART: i64 = 40;
 
 fn switched(on: bool) -> PassSwitches {
     PassSwitches::new().with("unread_rows", on).unwrap()
 }
 
-/// The program of `compiled` and how many instructions leave rows out.
+/// The program of `compiled`, its observeds asked for by nobody, and how many
+/// instructions leave rows out.
 fn build(compiled: &ArrayCompiled) -> (TapeProgram, u64) {
-    let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
+    let all = || compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
+    let (prog, report) = lane_form::with(all);
     let fired = (report.passes.iter()).find(|r| r.name == "unread_rows");
     (prog.unwrap(), fired.unwrap().fired)
 }
@@ -47,7 +49,7 @@ fn same_bits(doc: &Value) -> u64 {
             scratches: Scratches::Warm,
             row_major_and_split: true,
         };
-        ab_harness(&compiled, &opts);
+        lane_form::with(|| ab_harness(&compiled, &opts));
     }
     assert_eq!(build(&compiled).1, 0);
     fired
@@ -68,8 +70,8 @@ fn two_rows(of_rows: Value, other: Value) -> Value {
     choose(op("or", vec![is(2), is(5)]), of_rows, other)
 }
 
-/// A value of a value, whose rows are a not-a-number, an infinity or neither
-/// for some lanes, and of which two rows are read, each twice.
+/// A value whose rows are a not-a-number, an infinity or neither for some lanes,
+/// read one row further on where the reader takes it: of its rows 3 and 6 only.
 pub(super) fn chain(lanes: i64) -> Value {
     let root = op("/", vec![op("sqrt", vec![cell("c")]), json!(0.0)]);
     let power = op("^", vec![cell("mid"), lane("a")]);
@@ -77,9 +79,20 @@ pub(super) fn chain(lanes: i64) -> Value {
         over(lanes, "mid", root),
         over(lanes, "far", plus(power, op("log", vec![cell("mid")]))),
     ];
-    let y = two_rows(op("*", vec![cell("far"), cell("far")]), cell("c"));
+    let next = idx(json!("far"), &[json!("l"), plus(json!("e"), json!(1))]);
+    let y = two_rows(op("*", vec![next.clone(), next]), cell("c"));
     let vars = json!({"mid": array(), "far": array()});
     model(lanes, vars, eqs, y, lane("b"))
+}
+
+/// An observed a caller can ask for is read whole.
+#[test]
+fn an_exported_value_keeps_its_rows() {
+    let compiled = compile(chain(40));
+    let all = || compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
+    let report = all().1;
+    let fired = report.passes.iter().find(|r| r.name == "unread_rows");
+    assert_eq!(fired.map(|r| (r.ran, r.fired)), Some((true, 0)));
 }
 
 #[test]
@@ -88,10 +101,12 @@ fn rows_nothing_reads_are_left_out() {
         let doc = chain(lanes);
         let fired = same_bits(&doc);
         let (prog, _) = build(&compile(doc));
-        let run: usize = prog.fused.iter().map(elements_run).sum();
-        let all: usize = prog.fused.iter().map(|f| f.n_elems()).sum();
-        assert_eq!(fired > 0, lanes >= APART, "{lanes} lanes");
-        assert!(fired == 0 || run < all);
+        let run: usize = prog.fused.iter().map(operations_run).sum();
+        let all: usize = (prog.fused.iter())
+            .map(|f| f.n_elems() * f.micro.len())
+            .sum();
+        assert!(fired > 0 || lanes < APART, "{lanes} lanes");
+        assert_eq!(run < all, fired > 0, "{lanes} lanes");
     }
 }
 
@@ -121,11 +136,8 @@ fn rows_read_through_a_reference() {
             let fired = same_bits(&doc);
             let (prog, _) = build(&compile(doc));
             assert!(count_where(&prog, |i| matches!(i, Instr::Call { .. })) > 0);
-            assert_eq!(
-                fired > 0,
-                !whole && lanes >= APART,
-                "{lanes} lanes, whole {whole}"
-            );
+            assert!(fired > 0 || whole || lanes < APART, "{lanes} lanes");
+            assert!(fired == 0 || !whole, "{lanes} lanes");
         }
     }
 }
@@ -177,8 +189,7 @@ fn a_table_sum_leaves_rows_out() {
         let (prog, _) = build(&compile(doc));
         for sum in &prog.tables.table_sums {
             let read: Vec<usize> = (0..sum.rows.len()).filter(|&r| sum.rows[r]).collect();
-            let want = if lanes >= APART { vec![1, 4] } else { vec![] };
-            assert_eq!(read, want, "{lanes} lanes");
+            assert_eq!(read, [1, 4], "{lanes} lanes");
         }
         assert_eq!(prog.tables.table_sums.len(), 1, "{lanes} lanes");
     }

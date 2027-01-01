@@ -2395,11 +2395,17 @@ pub(crate) struct Stretch {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MicroList {
     pub micro: Vec<MicroOp>,
-    /// The register of each output.
+    /// The register of each output, or [`Self::NOT_READ`].
     pub outputs: SmallVec<[GroupIx; 2]>,
     pub direct: SmallVec<[(u32, u32); 2]>,
     /// The register a reduction folds.
     pub reduce: Option<GroupIx>,
+}
+
+impl MicroList {
+    /// In place of an output's register: nothing reads the output in these
+    /// rows, and it is not written ([`super::unread`]).
+    pub const NOT_READ: GroupIx = GroupIx::MAX;
 }
 
 /// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).

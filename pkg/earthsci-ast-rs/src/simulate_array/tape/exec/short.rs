@@ -74,7 +74,7 @@ impl ShortList {
     /// piece, which is `whole` when it ends with a block.
     #[inline(always)]
     pub(super) fn copies(&self, k: usize, whole: bool) -> bool {
-        !whole || !bit(&self.stored, k)
+        (!whole || !bit(&self.stored, k)) && self.outs[k] != MicroList::NOT_READ
     }
 
     /// Whether the list needs input `i` of `fs` brought to its register. A

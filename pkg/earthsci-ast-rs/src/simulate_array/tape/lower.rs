@@ -4786,7 +4786,12 @@ pub(super) fn build_tape_program(
     }
 
     // ---- exports -----------------------------------------------------------
-    let exports = b.compute_exports(observed_rules, compiled.tape_serves_passes());
+    // No call of a tile or a lane program returns an observed: each gives `du`
+    // alone. Only a Problem's own program is ever asked to publish.
+    let exports = match tile {
+        Some(_) => Vec::new(),
+        None => b.compute_exports(observed_rules, compiled.tape_serves_passes()),
+    };
 
     // ---- flatten + fusion + liveness + coloring ----------------------------
     let rules_for_refusal: Vec<RuleInfo> = b.rules.clone();

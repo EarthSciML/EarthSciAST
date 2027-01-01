@@ -8,6 +8,7 @@
 use super::super::ArrayCompiled;
 use super::ir::Cadence;
 use super::test_support::{AbOptions, Scratches, ab_harness, compile, no_params, superop_cfg};
+use super::unread::lane_form;
 use crate::passes::{PassLevel, PassRecord, PassSwitches, optimization_passes};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -205,7 +206,10 @@ fn every_backend_pass_fires_on_some_fixture() {
         // Every backend pass switched on, those off by default included.
         let mut compiled = compile(doc);
         compiled.passes = all_backend_on();
-        for r in records(&compiled, true) {
+        // As a Problem's program, and as a lane program, which publishes no
+        // observed and so may leave rows of one out.
+        let lane = lane_form::with(|| records(&compiled, true));
+        for r in records(&compiled, true).into_iter().chain(lane) {
             *fired.entry(r.name).or_default() += r.fired;
         }
     }
@@ -295,7 +299,8 @@ fn a_pass_over_fused_groups_runs_without_fusion() {
         for (label, doc, _, _) in fixtures() {
             let mut compiled = compile(doc);
             let of = |compiled: &ArrayCompiled| {
-                let r = records(compiled, true).into_iter().find(|r| r.name == name);
+                let all = lane_form::with(|| records(compiled, true));
+                let r = all.into_iter().find(|r| r.name == name);
                 r.unwrap()
             };
             fired += of(&compiled).fired;

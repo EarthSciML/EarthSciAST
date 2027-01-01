@@ -1,7 +1,8 @@
 //! Programs whose loops are compiled apart for each kind of processor, on
 //! small documents: each target's own form against its own interpreter.
 
-use super::check_native_rhs_doc;
+use super::{check_native_rhs_doc, supply_state_defaults};
+use earthsci_ast::{Compiler, LaneKind, PassSwitches, ProblemOptions, esm_problem, rhs_program};
 use serde_json::{Value, json};
 
 fn at(name: &str, subs: &[&str]) -> Value {
@@ -104,5 +105,68 @@ pub fn check_cases_by_row() {
             ],
         );
         check_native_rhs_doc(&format!("cases by row, {lanes} lanes"), &text);
+    }
+}
+
+/// Two rows of `y` read `far`, one row further on; its other rows are a
+/// not-a-number or an infinity for some lanes, and nothing reads them. A lane
+/// program leaves them out with the `unread_rows` pass on, for the same bytes.
+pub fn check_rows_nothing_reads() {
+    let op = |o: &str, args: Value| json!({"op": o, "args": args});
+    for lanes in LANES.into_iter().chain([64]) {
+        let (a, c) = (at("a", &["l"]), at("c", &["l", "e"]));
+        let power = op("^", json!([op("log", json!([c])), a]));
+        let far = op(
+            "/",
+            json!([op("exp", json!([power])), op("-", json!([c, 1.0]))]),
+        );
+        let next = op("index", json!(["far", "l", op("+", json!(["e", 1]))]));
+        let taken = op(
+            "or",
+            json!([op("==", json!(["e", 2])), op("==", json!(["e", 5]))]),
+        );
+        let y = op("ifelse", json!([taken, op("*", json!([next, next])), c]));
+        let text = document(
+            lanes,
+            json!({"a": state(&["l"]), "c": state(&["l", "e"]), "y": state(&["l", "e"]),
+                   "far": state(&["l", "e"])}),
+            vec![
+                json!({"lhs": "far", "rhs": over(&["l", "e"], far)}),
+                rate("y", &["l", "e"], y),
+                rate("a", &["l"], json!(0.0)),
+                rate("c", &["l", "e"], json!(0.0)),
+            ],
+        );
+        check_native_rhs_doc(&format!("rows nothing reads, {lanes} lanes"), &text);
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        supply_state_defaults(&mut doc);
+        let run = |on: bool| {
+            let options = ProblemOptions {
+                compiler: Some(Compiler::Native),
+                passes: PassSwitches::new().with("unread_rows", on).unwrap(),
+                ..Default::default()
+            };
+            let prob = esm_problem(&doc, (0.0, 1.0), options).expect("builds");
+            let prog = rhs_program(&prob).expect("program");
+            let sets = vec!["l".to_string()];
+            let lane = prog
+                .lanes(LaneKind::Columns { sets }, lanes)
+                .expect("lanes");
+            let record = lane.passes().iter().find(|r| r.name == "unread_rows");
+            let fired = record.map_or(0, |r| r.fired);
+            let n = lane.layout().u_len;
+            let u: Vec<f64> = (0..n).map(|i| (i % 7) as f64 - 2.0).collect();
+            let (mut du, mut ws) = (vec![0.0; n], lane.new_workspace());
+            let cells: Vec<i32> = (1..=lanes as i32).collect();
+            let p = prog.parameter_vector(&Default::default()).unwrap();
+            let fs = prog.default_forcing();
+            lane.eval_into(&u, &[], &p, 0.0, &fs, &cells, lanes, &mut du, &mut ws)
+                .expect("eval");
+            (fired, du.iter().map(|x| x.to_bits()).collect::<Vec<_>>())
+        };
+        let (on, off) = (run(true), run(false));
+        assert_eq!(on.1, off.1, "{lanes} lanes");
+        assert_eq!(off.0, 0);
+        assert!(on.0 > 0 || lanes < 64, "{lanes} lanes");
     }
 }

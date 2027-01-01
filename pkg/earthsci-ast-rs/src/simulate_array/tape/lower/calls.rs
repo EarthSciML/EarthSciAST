@@ -285,7 +285,7 @@ impl FuncTable {
         counts.absorb(&self.lowering);
         for mut prog in std::mem::take(&mut self.progs) {
             prog.funcs = done.clone();
-            lay_out_and_fuse(
+            let not_run = lay_out_and_fuse(
                 &mut prog,
                 Layout::Forced(col_major),
                 passes,
@@ -293,7 +293,14 @@ impl FuncTable {
                 counts,
                 &mut self.payloads,
             )?;
-            finish_program(&mut prog, passes, &faults, counts, &mut self.payloads);
+            finish_program(
+                &mut prog,
+                passes,
+                &not_run,
+                &faults,
+                counts,
+                &mut self.payloads,
+            );
             faults.push(prog.can_fault_with(&faults));
             done.push(Arc::new(prog));
         }
@@ -317,7 +324,8 @@ pub(super) enum Layout {
 /// broadcasts it folds, the spans of `taken_branch` inside each group and the
 /// lists of `decided_select` for its runs). The functions a program calls are
 /// laid out like it, so they are finished between this and [`finish_program`].
-/// What each pass did is added to `counts`.
+/// What each pass did is added to `counts`. Returns the lists of rows that
+/// `decided_select` found and no group runs.
 pub(super) fn lay_out_and_fuse(
     prog: &mut TapeProgram,
     layout: Layout,
@@ -325,7 +333,7 @@ pub(super) fn lay_out_and_fuse(
     cfg: super::super::fuse::SuperopCfg,
     counts: &mut PassCounts,
     payloads: &mut PayloadHashes,
-) -> Result<(), String> {
+) -> Result<super::super::decided::NotRun, String> {
     if passes.on(Pass::ConstDedup) {
         counts.note(Pass::ConstDedup, super::super::dedup::dedup_const(prog));
     }
@@ -420,13 +428,13 @@ pub(super) fn lay_out_and_fuse(
     }
     // A pass on fused groups runs on a program without any too, and finds
     // nothing: its record says that it ran whatever other pass is off.
+    let mut not_run = Default::default();
     if let Some(known) = decided {
-        counts.note(
-            Pass::DecidedSelect,
-            super::super::decided::decide_selects(prog, &known),
-        );
+        let n;
+        (n, not_run) = super::super::decided::decide_selects(prog, &known);
+        counts.note(Pass::DecidedSelect, n);
     }
-    Ok(())
+    Ok(not_run)
 }
 
 /// The passes after fusion: the rows `unread_rows` leaves out, which follow
@@ -438,12 +446,13 @@ pub(super) fn lay_out_and_fuse(
 pub(super) fn finish_program(
     prog: &mut TapeProgram,
     passes: PassSwitches,
+    not_run: &super::super::decided::NotRun,
     funcs_fault: &[bool],
     counts: &mut PassCounts,
     payloads: &mut PayloadHashes,
 ) {
-    if passes.on(Pass::Fuse) && passes.on(Pass::UnreadRows) {
-        let n = super::super::unread::leave_out_unread(prog);
+    if passes.on(Pass::UnreadRows) {
+        let n = super::super::unread::leave_out_unread(prog, not_run);
         counts.note(Pass::UnreadRows, n);
     }
     if prog.is_function {

@@ -268,6 +268,11 @@ fn cases_by_row() {
 }
 
 #[wasm_bindgen_test]
+fn rows_nothing_reads() {
+    portable::rows::check_rows_nothing_reads();
+}
+
+#[wasm_bindgen_test]
 fn sums_over_a_table() {
     portable::rows::check_a_sum_over_a_table();
 }

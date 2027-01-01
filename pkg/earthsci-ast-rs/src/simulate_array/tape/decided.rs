@@ -312,18 +312,32 @@ fn value_of(prog: &TapeProgram, known: &[Option<Known>], ins: &Instr) -> Option<
 }
 
 /// Give each group [`FusedSpec::by_row`] where a select is decided along some
-/// row and the lists are less work. Returns how many groups have lists.
-pub(super) fn decide_selects(prog: &mut TapeProgram, known: &BuildTime) -> usize {
+/// row and the lists are less work. Returns how many groups have lists, and
+/// the lists of the others.
+pub(super) fn decide_selects(prog: &mut TapeProgram, known: &BuildTime) -> (usize, NotRun) {
     let lists: Vec<_> = (prog.fused.iter())
         .map(|fs| lists_of(prog, fs, known))
         .collect();
-    let mut n = 0;
-    for (fs, by_row) in prog.fused.iter_mut().zip(lists) {
-        n += usize::from(by_row.is_some());
-        fs.by_row = by_row.map(Box::new);
+    let (mut n, mut not_run) = (0, NotRun::default());
+    for (k, (fs, lists)) in prog.fused.iter_mut().zip(lists).enumerate() {
+        let Some(lists) = lists else { continue };
+        let chosen = takes_lists(fs) && worth(fs, &lists);
+        #[cfg(test)]
+        let chosen = takes_lists(fs) && forced::choice(chosen);
+        if chosen {
+            n += 1;
+            fs.by_row = Some(Box::new(lists));
+        } else {
+            not_run.insert(k as u32, lists);
+        }
     }
-    n
+    (n, not_run)
 }
+
+/// Per group, the lists of its rows that are more work than its box. The group
+/// runs its box, and still no result depends on an operand that its lists do
+/// not read: a select gives the other one.
+pub(super) type NotRun = FxHashMap<u32, RowLists>;
 
 /// A group's micro-ops, each defining the register of its own number.
 struct Renamed {
@@ -489,9 +503,6 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
     if !fs.micro.iter().any(select) || crate::precision::is_f32() {
         return None;
     }
-    if !takes_lists(fs) {
-        return None;
-    }
     let all = Renamed::of(fs)?;
     let inputs: Vec<Option<Known>> = (fs.inputs.iter())
         .map(|i| known.source(prog, &i.src).filter(|_| i.index.is_none()))
@@ -611,10 +622,7 @@ fn lists_of(prog: &TapeProgram, fs: &FusedSpec, known: &BuildTime) -> Option<Row
             from += len;
         }
     }
-    let chosen = worth(fs, &out);
-    #[cfg(test)]
-    let chosen = forced::choice(chosen);
-    chosen.then_some(out)
+    Some(out)
 }
 
 /// Whether a group can run rows by lists of their own. A larger box read at

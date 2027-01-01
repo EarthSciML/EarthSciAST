@@ -9,7 +9,9 @@
 //! them leave them out.
 //!
 //! **What is left out.** Arithmetic, and sums over a table, for the rows of
-//! their box (the elements of the innermost axis) that no instruction reads.
+//! their box (the elements of the innermost axis) that no instruction reads. A
+//! group of operations with several results leaves out, row by row, what only
+//! the results not read there need.
 //! The value's box and storage stay as they are; a row left out holds whatever
 //! its storage held.
 //!
@@ -28,9 +30,11 @@
 //! for the rows the caller reads. Only the program is looked at, never a value
 //! of a call.
 
-use super::decided;
+use super::decided::{self, NotRun};
+use super::fuse::{for_each_operand, micro_out};
 use super::ir::*;
 use crate::simulate_array::BinCode;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::ops::Range;
 
@@ -113,22 +117,40 @@ fn quiet(op: &MicroOp) -> bool {
     }
 }
 
+/// For a test: take a program's exports as read by nobody, as in a lane
+/// program, whose observeds no caller can ask for.
+#[cfg(test)]
+pub(super) mod lane_form {
+    use std::cell::Cell;
+    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
+
+    pub(in super::super) fn with<R>(f: impl FnOnce() -> R) -> R {
+        ON.set(true);
+        let r = f();
+        ON.set(false);
+        r
+    }
+
+    pub(super) fn on() -> bool {
+        ON.get()
+    }
+}
+
 /// What a walk found of one program.
 struct Reads {
     slots: Vec<Need>,
     /// Of each state variable; in a function, its array arguments.
     states: Vec<Need>,
-    /// Per group that may leave rows out, its stretches some output of which
-    /// is read.
-    groups: Vec<(u32, Vec<Stretch>)>,
+    /// Per group that may leave something out, what it then runs.
+    groups: Vec<(u32, RowLists)>,
     /// Per sum over a table that may leave rows out, the rows read.
     sums: Vec<(u32, Vec<bool>)>,
 }
 
 impl Reads {
     /// Walk `prog` backwards. `result` is what its caller reads of a
-    /// function's result.
-    fn walk(prog: &TapeProgram, result: Option<&Need>) -> Reads {
+    /// function's result, `not_run` the rows' lists of groups that run their box.
+    fn walk(prog: &TapeProgram, not_run: &NotRun, result: Option<&Need>) -> Reads {
         let mut r = Reads {
             slots: (prog.tables.slots.iter())
                 .map(|s| {
@@ -148,6 +170,10 @@ impl Reads {
             sums: Vec::new(),
         };
         for (_, s) in &prog.exports {
+            #[cfg(test)]
+            if result.is_none() && lane_form::on() {
+                continue;
+            }
             r.slots[*s as usize] = result.cloned().unwrap_or(Need::Whole);
         }
         let du = DefUse::of(prog);
@@ -162,7 +188,7 @@ impl Reads {
                 Instr::Fused { spec } if plain => {
                     let fs = &prog.fused[*spec as usize];
                     let may = fs.outputs.iter().all(|o| single(o.1));
-                    if let Some(live) = r.group(fs, may) {
+                    if let Some(live) = r.group(fs, not_run.get(spec), may) {
                         r.groups.push((*spec, live));
                     }
                 }
@@ -199,6 +225,16 @@ impl Reads {
         }
     }
 
+    /// Whether a further read of `src` changes nothing: it is read in full, or
+    /// it is no value of the program.
+    fn full(&self, src: &SrcRef) -> bool {
+        match *src {
+            SrcRef::Slot(s) => self.slots[s as usize].part().is_none(),
+            SrcRef::State(k) => self.states[k as usize].part().is_none(),
+            SrcRef::Const(_) => true,
+        }
+    }
+
     fn all_of(&mut self, src: &SrcRef) {
         if let Some(n) = self.of(src) {
             *n = Need::Whole;
@@ -215,11 +251,30 @@ impl Reads {
 
     /// `ins` reads the whole of whatever it reads.
     fn whole(&mut self, prog: &TapeProgram, ins: &Instr) {
-        ins.for_each_read(&prog.slot_tables(), |s| {
-            self.slots[s as usize] = Need::Whole;
-        });
-        if !matches!(ins, Instr::ConstArray { .. } | Instr::Ramp { .. }) {
-            self.states.fill(Need::Whole);
+        match ins {
+            Instr::ConstArray { .. } | Instr::Ramp { .. } => {}
+            Instr::Bin { a, b, .. } => [a, b].into_iter().for_each(|o| self.operand(o)),
+            Instr::Un { a, .. } | Instr::Neg { a, .. } | Instr::Copy { a, .. } => self.operand(a),
+            Instr::Select { cond, a, b, .. } => {
+                [cond, a, b].into_iter().for_each(|o| self.operand(o));
+            }
+            Instr::Gather { src, .. } | Instr::Reduce { src, .. } | Instr::Scan { src, .. } => {
+                self.all_of(src);
+            }
+            Instr::Fused { spec } => {
+                let fs = &prog.fused[*spec as usize];
+                fs.scalars.iter().for_each(|o| self.operand(o));
+                let pre = fs.pre.iter().map(|p| &p.src);
+                let inputs = fs.inputs.iter().map(|i| &i.src);
+                pre.chain(inputs).for_each(|s| self.all_of(s));
+            }
+            // Any state may be among them.
+            _ => {
+                ins.for_each_read(&prog.slot_tables(), |s| {
+                    self.slots[s as usize] = Need::Whole;
+                });
+                self.states.fill(Need::Whole);
+            }
         }
     }
 
@@ -237,6 +292,9 @@ impl Reads {
 
     /// The source of a gather, read for the rows `need` of its box.
     fn gathered(&mut self, src: &SrcRef, plan: &GatherPlan, need: &Need) {
+        if self.full(src) {
+            return;
+        }
         let n: usize = plan.shape.iter().product();
         let (Need::Rows(rows), true) = (need, n <= MAX_GATHERED) else {
             return self.all_of(src);
@@ -264,7 +322,7 @@ impl Reads {
         let of_function = (need.part().is_some() && func.exports.len() == 1)
             .then(|| &func.tables.slots[func.exports[0].1 as usize].shape)
             .filter(|s| *s == shape)
-            .map(|_| Reads::walk(func, Some(need)).states);
+            .map(|_| Reads::walk(func, &NotRun::default(), Some(need)).states);
         for (k, src) in call.arrays.iter().enumerate() {
             let read = of_function.as_ref().and_then(|s| s.get(k));
             let Some(Need::Rows(read)) = read else {
@@ -281,89 +339,101 @@ impl Reads {
         }
     }
 
-    /// What a group reads, given what is read of its outputs; the stretches it
-    /// has to run where it `may` leave some out.
-    fn group(&mut self, fs: &FusedSpec, may: bool) -> Option<Vec<Stretch>> {
+    /// What a group reads, given what is read of its outputs; the lists and
+    /// stretches it has to run where it `may` leave something out.
+    fn group(&mut self, fs: &FusedSpec, not_run: Option<&RowLists>, may: bool) -> Option<RowLists> {
         for o in &fs.scalars {
             self.operand(o);
         }
         if let Some(pre) = &fs.pre {
             self.all_of(&pre.src);
         }
-        let by_row = fs.pre.is_none()
-            && fs.reduce.is_none()
-            && fs.interleave.is_none()
+        let partly = |o: &(GroupIx, SlotId)| self.slots[o.1 as usize].part().is_some();
+        let may = may
+            && fs.outputs.len() <= 64
+            && fs.outputs.iter().any(partly)
             && fs.micro.iter().all(quiet);
+        if !may && fs.inputs.iter().all(|i| self.full(&i.src)) {
+            return None;
+        }
         let Some((_, len)) = rows_of(&fs.shape) else {
             fs.inputs.iter().for_each(|i| self.all_of(&i.src));
             return None;
         };
         let runs = fs.schedule.expanded();
-        // By the rows of the lists it has, or else of its runs.
-        let stretches: Vec<Stretch> = match &fs.by_row {
-            Some(b) => b.stretches.clone(),
-            None => (runs.iter().enumerate())
-                .flat_map(|(k, run)| {
-                    let (first, n) = (run.out_off as usize, run.len as usize);
-                    let mut from = 0;
-                    std::iter::from_fn(move || {
-                        (from < n).then(|| {
-                            let at = from;
-                            from += (len - (first + at) % len).min(n - at);
-                            Stretch {
-                                run: k as u32,
-                                from: at as u32,
-                                len: (from - at) as u32,
-                                list: 0,
-                            }
-                        })
-                    })
-                })
-                .collect(),
+        // By the rows of its lists, run or not, or else of its runs.
+        let (stretches, mut lists) = match fs.by_row.as_deref().or(not_run) {
+            Some(b) => (b.stretches.clone(), b.lists.clone()),
+            None => {
+                let whole = |(k, r): (usize, &FusedRun)| Stretch {
+                    run: k as u32,
+                    from: 0,
+                    len: r.len,
+                    list: 0,
+                };
+                (
+                    runs.iter().enumerate().map(whole).collect(),
+                    vec![own_list(fs)],
+                )
+            }
         };
+        // Bit `k` for output `k`.
+        let all = (0..fs.outputs.len().min(64)).fold(0, |m, k| m | 1u64 << k);
+        let mut cut: FxHashMap<(u16, u64), u16> = FxHashMap::default();
         let mut live: Vec<Stretch> = Vec::new();
         let mut left_out = false;
         for s in &stretches {
-            // A stretch of a list may cover several rows, some of them read.
+            // A stretch of a list may cover several rows, each read or not.
             let first = runs[s.run as usize].out_off as usize;
             let (mut from, end) = (s.from as usize, (s.from + s.len) as usize);
             while from < end {
                 let row = (first + from) / len;
                 let n = ((row + 1) * len - (first + from)).min(end - from);
-                let read = (fs.outputs.iter()).any(|o| self.slots[o.1 as usize].any(row..row + 1));
-                if by_row && !read {
-                    left_out = true;
-                } else {
-                    match live.last_mut() {
-                        Some(l)
-                            if l.run == s.run
-                                && l.list == s.list
-                                && (l.from + l.len) as usize == from =>
-                        {
-                            l.len += n as u32;
-                        }
-                        _ => live.push(Stretch {
-                            from: from as u32,
-                            len: n as u32,
-                            ..*s
-                        }),
-                    }
-                }
+                let at = from as u32;
                 from += n;
+                let read = |o: &(GroupIx, SlotId)| self.slots[o.1 as usize].any(row..row + 1);
+                let mask = if may {
+                    (fs.outputs.iter().enumerate()).fold(0, |m, (k, o)| m | u64::from(read(o)) << k)
+                } else {
+                    all
+                };
+                left_out |= mask != all;
+                if mask == 0 && fs.reduce.is_none() {
+                    continue;
+                }
+                let list = if mask == all {
+                    s.list
+                } else {
+                    *cut.entry((s.list, mask)).or_insert_with(|| {
+                        let l = without(&lists[s.list as usize], mask);
+                        let known = lists.iter().position(|o| *o == l);
+                        known.unwrap_or_else(|| {
+                            lists.push(l);
+                            lists.len() - 1
+                        }) as u16
+                    })
+                };
+                match live.last_mut() {
+                    Some(l) if l.run == s.run && l.list == list && l.from + l.len == at => {
+                        l.len += n as u32;
+                    }
+                    _ => live.push(Stretch {
+                        run: s.run,
+                        from: at,
+                        len: n as u32,
+                        list,
+                    }),
+                }
             }
         }
-        let lists: Vec<&[MicroOp]> = match &fs.by_row {
-            Some(b) => b.lists.iter().map(|l| &l.micro[..]).collect(),
-            None => vec![&fs.micro],
-        };
         let used: Vec<Vec<bool>> = (lists.iter())
-            .map(|ops| {
+            .map(|l| {
                 let mut used = vec![false; fs.inputs.len()];
-                for op in *ops {
+                for op in &l.micro {
                     if matches!(op, MicroOp::Scan { .. } | MicroOp::Load { .. }) {
                         used.fill(true);
                     }
-                    super::fuse::for_each_operand(op, |m| {
+                    for_each_operand(op, |m| {
                         if let MRef::In(i) = *m {
                             used[i as usize] = true;
                         }
@@ -374,6 +444,9 @@ impl Reads {
             .collect();
         let n_read: usize = live.iter().map(|s| s.len as usize).sum();
         for (i, inp) in fs.inputs.iter().enumerate() {
+            if inp.index.is_none() && self.full(&inp.src) {
+                continue;
+            }
             if let Some(ix) = &inp.index {
                 // Read wherever the positions say, and so are they.
                 self.all_of(&inp.src);
@@ -409,40 +482,77 @@ impl Reads {
                 self.elements(&inp.src, &inp.src_shape, lo..hi + 1);
             }
         }
-        (may && left_out).then_some(live)
+        left_out.then_some(RowLists {
+            lists,
+            stretches: live,
+        })
+    }
+}
+
+/// The micro-ops of the group itself as a list.
+fn own_list(fs: &FusedSpec) -> MicroList {
+    MicroList {
+        micro: fs.micro.clone(),
+        outputs: fs.outputs.iter().map(|o| o.0).collect(),
+        direct: fs.direct.clone(),
+        reduce: fs.reduce.as_ref().map(|r| r.reg),
+    }
+}
+
+/// `list` without what only the outputs not in `mask` need.
+fn without(list: &MicroList, mask: u64) -> MicroList {
+    let read = |k: usize| mask >> k & 1 != 0;
+    let outputs: SmallVec<[GroupIx; 2]> = (list.outputs.iter().enumerate())
+        .map(|(k, &reg)| if read(k) { reg } else { MicroList::NOT_READ })
+        .collect();
+    // The registers read after each micro-op, from the last one back.
+    let mut live: FxHashSet<GroupIx> = outputs.iter().chain(&list.reduce).copied().collect();
+    let mut keep = vec![false; list.micro.len()];
+    for (op, keep) in list.micro.iter().zip(&mut keep).rev() {
+        *keep = live.remove(&micro_out(op));
+        if *keep {
+            for_each_operand(op, |m| {
+                if let MRef::Reg(r) = *m {
+                    live.insert(r);
+                }
+            });
+        }
+    }
+    let mut at = 0;
+    let number: Vec<u32> = (keep.iter())
+        .map(|&k| {
+            at += u32::from(k);
+            at - u32::from(k)
+        })
+        .collect();
+    MicroList {
+        micro: (list.micro.iter().zip(&keep))
+            .filter(|(_, k)| **k)
+            .map(|(op, _)| op.clone())
+            .collect(),
+        outputs,
+        direct: (list.direct.iter())
+            .filter(|d| read(d.1 as usize))
+            .map(|&(op, k)| (number[op as usize], k))
+            .collect(),
+        reduce: list.reduce,
     }
 }
 
 /// Leave out the rows nothing reads (see the module docs). Returns how many
 /// instructions have some.
-pub(super) fn leave_out_unread(prog: &mut TapeProgram) -> usize {
+pub(super) fn leave_out_unread(prog: &mut TapeProgram, not_run: &NotRun) -> usize {
     if prog.is_function || crate::precision::is_f32() {
         return 0;
     }
-    let Reads { groups, sums, .. } = Reads::walk(prog, None);
+    let Reads { groups, sums, .. } = Reads::walk(prog, not_run, None);
     let mut n = 0;
-    for (spec, live) in groups {
+    for (spec, rows) in groups {
         let fs = &mut prog.fused[spec as usize];
-        if let Some(b) = &mut fs.by_row {
-            b.stretches = live;
-            n += 1;
-            continue;
-        }
-        if !fs.skips.is_empty() || !decided::takes_lists(fs) {
-            continue;
-        }
-        let outputs: SmallVec<[GroupIx; 2]> = fs.outputs.iter().map(|o| o.0).collect();
-        let lists = RowLists {
-            lists: vec![MicroList {
-                micro: fs.micro.clone(),
-                outputs,
-                direct: fs.direct.clone(),
-                reduce: None,
-            }],
-            stretches: live,
-        };
-        if decided::worth(fs, &lists) {
-            fs.by_row = Some(Box::new(lists));
+        // Less work than the lists it runs now.
+        let fewer = fs.by_row.is_some();
+        if fewer || fs.skips.is_empty() && decided::takes_lists(fs) && decided::worth(fs, &rows) {
+            fs.by_row = Some(Box::new(rows));
             n += 1;
         }
     }
@@ -453,10 +563,12 @@ pub(super) fn leave_out_unread(prog: &mut TapeProgram) -> usize {
     n
 }
 
-/// The elements of its box a group runs.
+/// The micro-ops a group runs, each counted once per element it computes.
 #[cfg(test)]
-pub(super) fn elements_run(fs: &FusedSpec) -> usize {
-    (fs.by_row.as_ref()).map_or(fs.n_elems(), |b| {
-        b.stretches.iter().map(|s| s.len as usize).sum()
+pub(super) fn operations_run(fs: &FusedSpec) -> usize {
+    (fs.by_row.as_ref()).map_or(fs.n_elems() * fs.micro.len(), |b| {
+        (b.stretches.iter())
+            .map(|s| s.len as usize * b.lists[s.list as usize].micro.len())
+            .sum()
     })
 }

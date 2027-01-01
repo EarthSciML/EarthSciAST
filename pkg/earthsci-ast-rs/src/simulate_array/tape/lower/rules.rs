@@ -810,7 +810,7 @@ impl<'m> TapeBuilder<'m> {
         let mut prog = self.assemble(exports);
         let mut counts = PassCounts::default();
         let mut funcs = funcs.borrow_mut();
-        super::calls::lay_out_and_fuse(
+        let not_run = super::calls::lay_out_and_fuse(
             &mut prog,
             super::calls::Layout::Chosen(align_layout),
             passes,
@@ -822,6 +822,7 @@ impl<'m> TapeBuilder<'m> {
         super::calls::finish_program(
             &mut prog,
             passes,
+            &not_run,
             &funcs_fault,
             &mut counts,
             &mut funcs.payloads,
