@@ -360,7 +360,16 @@ function _bind_sub(
     end
     # A nested array's output index read at a contraction index, the `k` of
     # `Σ_q (u[k] for k)[q]`, runs over what that index does.
-    if cut !== nothing
+    if dimset === nothing
+        # An anonymous read can combine the output and contraction indices
+        # before either reaches a named state dimension.
+        for v in vars, axis in env[v].swept
+            isempty(axis) && continue
+            any(w -> env[w].axis == axis, vars) && throw(
+                _global_locality(rule, axis, "it contracts (or scans) over the index `$v` along it")
+            )
+        end
+    elseif cut !== nothing
         aligned = any(v -> env[v].axis == cut[1], vars)
         for v in vars
             b = env[v]
@@ -582,8 +591,14 @@ end
 # The binding of a contraction index over the `ranges` entry `r`.
 function _contraction_bind(ctx::_NeedCtx, r)
     cells = _range_cells_or_nothing(ctx, r)
-    axis = r isa IndexSetRef ? get(ctx.axes.cut, r.from, ("", false))[1] : ""
-    return _Bind(something(cells, _ISet()), "", 1, 0, true, cells === nothing, (axis,))
+    # Resolved ranges and explicit intervals have no set name. Keep every
+    # matching cut axis, since several axes can have the same extent.
+    swept = if r isa IndexSetRef
+        (get(ctx.axes.cut, r.from, ("", false))[1],)
+    else
+        Tuple(a for (a, n) in ctx.axes.N if cells == _ISet(1:n))
+    end
+    return _Bind(something(cells, _ISet()), "", 1, 0, true, cells === nothing, isempty(swept) ? ("",) : swept)
 end
 
 # The build-time integer value of subscript `e` under the loop bindings `env`

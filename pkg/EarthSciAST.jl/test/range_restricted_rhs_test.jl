@@ -1504,7 +1504,7 @@ _rrt_eq_ab(body) = Dict(
         ["s", "n"], Dict("s" => from("two"), "n" => from("y")),
         _rrt_ix("u", _rrt_op("+", "i", _rrt_op("-", _rrt_ix(step, "s"))), "n")
     )
-    function program(name, p)
+    function program(name, p; width = nx, body = bodies[name])
         params = Dict("total" => ["p", "row"], "difference" => ["p", "at", "row"], "stencil" => ["p", "row"])
         b = Dict("p" => p, "at" => "i", "row" => "j")
         call = Dict(
@@ -1516,12 +1516,12 @@ _rrt_eq_ab(body) = Dict(
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => name, "authors" => ["test"]),
             "index_sets" => Dict(
-                s => Dict("kind" => "interval", "size" => n) for (s, n) in ("x" => nx, "y" => ny, "two" => 2)
+                s => Dict("kind" => "interval", "size" => n) for (s, n) in ("x" => width, "y" => ny, "two" => 2)
             ),
             "models" => Dict(
                 "M" => Dict(
                     "variables" => Dict("u" => _rrt_st(["x", "y"])),
-                    "operators" => Dict(name => Dict("params" => params[name], "body" => bodies[name])),
+                    "operators" => Dict(name => Dict("params" => params[name], "body" => body)),
                     "equations" => [
                         Dict(
                             "lhs" => _rrt_faq(["i", "j"], _rrt_xy(), D),
@@ -1567,6 +1567,20 @@ _rrt_eq_ab(body) = Dict(
         @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
         @test code(() -> restrict(prog, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
             "range_global_locality"
+    end
+
+    explicit = _rrt_faq([], Dict("q" => [1, nx]), _rrt_ix("p", "q", "row"))
+    let (prog, _) = program("total", cyclic; body = explicit)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+    end
+
+    # Shift the read inside the operator. Its image exceeds the enumeration limit.
+    width = isqrt(RRT._IMAGE_LIMIT) + 1
+    offset = _rrt_op("-", _rrt_op("+", "at", "q"), 1)
+    wrapped = _rrt_op("ifelse", _rrt_op(">", offset, width), _rrt_op("-", offset, width), offset)
+    shifted = sum_over("x", _rrt_ix("p", wrapped, "row"))
+    let (prog, _) = program("difference", u2; width, body = shifted)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
     end
 
     # The derived set has no declared size and its producer starts at 2,
