@@ -106,9 +106,10 @@ const MAX_ELEMS: usize = 1024;
 /// The most runs of such a box.
 const MAX_RUNS: usize = 256;
 
-/// The most runs of a larger box. It bounds the pieces laid out for it, not
-/// the speed: the most seen is 463, in a box of 30,976 elements, which takes
-/// half the instructions here.
+/// The most runs of a larger box. Each run has a piece laid out, and the gain
+/// goes down as they no longer fit the nearest cache: the same group of eight
+/// operations over runs of 112 elements takes 8% fewer instructions here at 128
+/// runs, 5% fewer at 512 and 1% more at 1,024.
 const MAX_SHORT_RUNS: usize = 1024;
 
 /// Whether the group runs here. A run is a stretch of the box over which
