@@ -661,8 +661,9 @@ fn idx1_of(source: serde_json::Value, e: serde_json::Value) -> serde_json::Value
 }
 
 /// Other parameters run the CONST section again, and with it the calls in
-/// it: the same bits as in a fresh workspace, and no allocation once the
-/// workspace has run.
+/// it: the same bits as in a fresh workspace, and no allocation from the third
+/// run on. (The second run decodes the program's instructions into a stream,
+/// which a program run once does without.)
 #[test]
 fn a_call_with_other_parameters_allocates_nothing() {
     let mut doc = called_while_priming(16);
@@ -687,8 +688,10 @@ fn a_call_with_other_parameters_allocates_nothing() {
     assert_ne!(bits(&want[0]), bits(&want[1]));
     let mut du = vec![0.0; prog.n_states()];
     let mut ws = prog.new_workspace();
-    prog.eval_into(&u, &[], &ps[3], 0.0, &fs, &mut du, &mut ws)
-        .expect("eval");
+    for p in &ps[2..] {
+        prog.eval_into(&u, &[], p, 0.0, &fs, &mut du, &mut ws)
+            .expect("eval");
+    }
     let before = allocs();
     for _ in 0..5 {
         for (p, want) in ps.iter().zip(&want) {

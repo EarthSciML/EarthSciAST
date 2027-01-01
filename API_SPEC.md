@@ -1433,7 +1433,7 @@ here except where that section says otherwise.
 | forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | `forcing_set(prog, bufs) -> ForcingSet` |
 | default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | `default_forcing_set(prog) -> ForcingSet` |
 | from a provider sample | `forcing_from_sample(sample, slot::ForcingSlot) -> Vector{Float64}`, `forcing_from_sample(sample, name; shape = nothing) -> Array{Float64}` | `forcing_from_sample(&ArrayD<f64>, &ForcingSlot) -> Result<Arc<[f64]>, ProviderError>` | `forcing_from_sample(sample, slot) -> ndarray` |
-| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>` | `replace_forcing(fs, slot, buf) -> ForcingSet` |
+| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>`; several slots at once: `ForcingSet::replace_slots(&self, impl IntoIterator<Item = (usize, Arc<[f64]>)>)`, with the same result type | `replace_forcing(fs, slot, buf) -> ForcingSet` |
 | epoch | `forcing_epoch(fs) -> UInt64` | `ForcingSet::epoch(&self) -> u64` | `forcing_epoch(fs) -> int` |
 | evaluate | `rhs!(du, x, ws, u, aux, p, t, fs) -> du` | `eval_into(&self, u, aux, p, t, forcing: &ForcingSet, du, ws) -> Result<(), RhsError>` on `RhsProgram` and `TileProgram` | `prog(u, aux, p, t, fs) -> du`; a `TileProgram` also takes `origin=None` |
 | evaluate lanes | `rhs!(du, lanes, ws, u, aux, p, t, fs, cells, n)` | `LaneProgram::eval_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, n, du, ws) -> Result<(), RhsError>` | `lanes(u, aux, p, t, fs, cells, active=None) -> du` |
@@ -1501,7 +1501,7 @@ derivative slices. With `f32`, it returns `StatePrecision` if any written state
 slot requires binary64. Auxiliary state, parameters and time use the existing
 `f64` interface and are read at model precision. A call sets the program's
 precision on the calling thread for the duration of the evaluation.
-`ForcingSet::new` and `replace` round each stored buffer to its slot's precision.
+`ForcingSet::new`, `replace` and `replace_slots` round each stored buffer to its slot's precision.
 
 **Julia types.** `ForcingSet`, `ForcingSlot` (`name::String`,
 `shape::Vector{Int}`, `kind::Symbol`, `:forcing` or `:array_parameter`),
