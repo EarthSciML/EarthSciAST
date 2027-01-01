@@ -610,8 +610,9 @@ fn cases_2d(nx: i64, ny: i64) -> serde_json::Value {
 
 #[test]
 fn a_warm_call_allocates_nothing() {
-    let rows = problem(&cases_2d(64, 6), Compiler::Native, false).compiler_report();
-    assert!(rows.pass("decided_select").unwrap().fired > 0);
+    let rows = problem(&cases_2d(64, 6), Compiler::Native, false);
+    let lists = rows.compiler_report().pass("decided_select").unwrap();
+    assert!(lists.fired > 0);
     for doc in [forced_1d(64), forced_2d(8, 8), cases_2d(64, 6)] {
         let prog = program(&doc, Compiler::Native);
         let sets = three_sets(
