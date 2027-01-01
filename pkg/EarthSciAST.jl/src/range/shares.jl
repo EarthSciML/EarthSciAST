@@ -45,10 +45,13 @@ function _varying_reduction(T::_Totals, e)
     e isa OpExpr || return false
     if _is_faq_op(e.op) && e.ranges !== nothing && _anyof(in(T.varying), _referenced_var_names(e))
         outs = _output_idx_strings(e)
+        read = nothing
         for (i, r) in e.ranges
             i in outs && continue
             _lane_range_set(r) in T.sets && return true
             if r isa AbstractVector && length(r) == 2
+                read === nothing && (read = _share_loop_axes(T, e))
+                haskey(read, i) && any(in(T.sets), read[i]) && return true
                 lo, hi = _lane_int(r[1]), _lane_int(r[2])
                 lo !== nothing && hi !== nothing && any(s -> T.ext[s] == hi - lo + 1, T.sets) && return true
             end
@@ -143,10 +146,7 @@ function _share_loops(T::_Totals, F::OpExpr)
             lo == 1 && hi !== nothing && push!(free, name => hi)
         end
     end
-    read = Dict{String, Set{String}}()
-    for e in (F.expr_body, F.filter)
-        e === nothing || _share_subscripts!(read, T, e)
-    end
+    read = _share_loop_axes(T, F)
     for named in (true, false), s in T.sets
         haskey(of, s) && continue
         at = findfirst(free) do (name, n)
@@ -158,6 +158,14 @@ function _share_loops(T::_Totals, F::OpExpr)
         haskey(of, s) || throw(_NotATotal("a sum does not run over the whole lane set '$s'"))
         of[s]
     end
+end
+
+function _share_loop_axes(T::_Totals, F::OpExpr)
+    read = Dict{String, Set{String}}()
+    for e in (F.expr_body, F.filter)
+        e === nothing || _share_subscripts!(read, T, e)
+    end
+    return read
 end
 
 # Record, for each name that subscripts an array in `e` and is not bound there,

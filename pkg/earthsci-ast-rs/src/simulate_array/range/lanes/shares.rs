@@ -184,6 +184,7 @@ impl Totals<'_> {
     // A grid reduction retained in a factor would run once per lane.
     fn varying_reduction(&self, e: &Expr) -> bool {
         let Expr::Operator(n) = e else { return false };
+        let mut read = None;
         if crate::faq::is_faq_op(&n.op)
             && n.ranges.iter().flatten().any(|(i, r)| {
                 !n.output_idx.iter().flatten().any(|o| o == i)
@@ -191,6 +192,12 @@ impl Totals<'_> {
                         RangeSpec::IndexSetRef { from, .. } => self.sets.contains(from),
                         RangeSpec::Interval([lo, hi]) => {
                             self.sets.iter().any(|s| self.sizes[s] == hi - lo + 1)
+                                || read
+                                    .get_or_insert_with(|| self.loop_axes(n))
+                                    .get(i.as_str())
+                                    .is_some_and(|axes| {
+                                        self.sets.iter().any(|s| axes.contains(s.as_str()))
+                                    })
                         }
                         _ => false,
                     }
@@ -313,10 +320,7 @@ impl Totals<'_> {
                 _ => {}
             }
         }
-        let mut read: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-        for e in f.expr.as_deref().into_iter().chain(f.filter.as_deref()) {
-            self.subscript_sets(e, &mut read);
-        }
+        let read = self.loop_axes(f);
         let size = |set: &str| self.sizes.get(set).copied().unwrap_or(-1);
         for named in [true, false] {
             for set in self.sets {
@@ -341,6 +345,14 @@ impl Totals<'_> {
                     .ok_or_else(|| format!("a sum does not run over the whole lane set `{set}`"))
             })
             .collect()
+    }
+
+    fn loop_axes<'e>(&'e self, f: &'e ExpressionNode) -> HashMap<&'e str, BTreeSet<&'e str>> {
+        let mut read: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for e in f.expr.as_deref().into_iter().chain(f.filter.as_deref()) {
+            self.subscript_sets(e, &mut read);
+        }
+        read
     }
 
     /// Record, for each name that subscripts an array in `e` and is not bound
