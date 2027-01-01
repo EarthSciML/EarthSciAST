@@ -7,11 +7,11 @@
         "lowering": {
           "fusion": {},
           "passes": {
-            "const_dedup": 16,
-            "fuse": 34,
+            "const_dedup": 24,
+            "fuse": 46,
             "kept_reach": 14,
-            "shared_constants": 36,
-            "value_numbering": 90
+            "shared_constants": 46,
+            "value_numbering": 62
           },
           "rules": [
             "observed NestedOverlapRegrid.A_dense: const, taped",
@@ -33,11 +33,11 @@
         "lowering": {
           "fusion": {},
           "passes": {
-            "const_dedup": 16,
-            "fuse": 34,
+            "const_dedup": 24,
+            "fuse": 46,
             "kept_reach": 9,
-            "shared_constants": 34,
-            "value_numbering": 90
+            "shared_constants": 44,
+            "value_numbering": 62
           },
           "rules": [
             "observed GeometryPlanarOverlapTemplate.A_gated: const, taped",
@@ -58,14 +58,14 @@
         "lowering": {
           "fusion": {
             "groups": 1,
-            "instructions": 4
+            "instructions": 3
           },
           "passes": {
-            "fuse": 45,
+            "fuse": 71,
             "kept_reach": 12,
-            "shared_constants": 273,
+            "shared_constants": 567,
             "sparse_contraction": 1,
-            "value_numbering": 70
+            "value_numbering": 30
           },
           "rules": [
             "observed GeometrySphericalFanTemplate.A_j: const, taped",

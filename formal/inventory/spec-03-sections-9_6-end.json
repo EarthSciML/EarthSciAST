@@ -941,29 +941,29 @@
     {
       "id": "spec.9.8.4.overlap-planar-definition",
       "section": "9.8.4",
-      "quote": "`overlap_area_planar` MUST evaluate to 0 when the orientation fan sum of either ring is exactly 0, and otherwise to the sum, over every edge `p -> q` of each polygon, of `s · max(0, t1 - t0) · ((p - o) × (q - o)) / 2`, where `o` is the first vertex of A, `s` is the sign of the edge's polygon's fan sum (+1 when it is `>= 0`), `(u × w)` is `u_x w_y - u_y w_x`, and `[t0, t1]` is the part of the edge inside the other polygon: `t0` the `max` and `t1` the `min`, over that polygon's edges, of the bounds each one's closed half-plane imposes on the chord parameter. For two convex polygons this is the area of their intersection, in squared coordinate units.",
+      "quote": "`overlap_area_planar` MUST evaluate to 0 when the orientation fan sum of either ring is exactly 0, and otherwise to the sum, over every edge `p -> q` of each polygon, of `s · l · ((p - o) × (q - o)) / 2`, where `o` is the first vertex of A, `s` is the sign of the edge's polygon's fan sum (+1 when it is `>= 0`), `(u × w)` is `u_x w_y - u_y w_x`, and `l` is the length of the part of the edge's chord-parameter interval `[0, 1]` inside the other polygon: 1 when `q` is inside every edge of that polygon, else 0, plus the parameter `t` of each edge of that polygon through which the edge leaves it, minus the `t` of each through which it enters. A sum below 0, which only rounding can give, is 0. For two convex polygons this is the area of their intersection, in squared coordinate units.",
       "class": "semantic",
       "phase": 1,
       "area": "closed_functions",
-      "note": "overlap_area_planar: 0 on a zero fan sum, else the edge-clipping Green's-theorem sum about the first vertex of A. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
+      "note": "overlap_area_planar: 0 on a zero fan sum, else the Green's-theorem sum about the first vertex of A over the inner length of every edge. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
     },
     {
       "id": "spec.9.8.4.overlap-planar-tolerance",
       "section": "9.8.4",
-      "quote": "In the planar definition a vertex `p` MUST count as on the line of edge `a -> b` when `|(b - a) × (p - a)|` is at most `1e-12 · L1(b - a) · (L1(p) + L1(q) + L1(a))`, with `p -> q` the edge being clipped and `L1` the sum of absolute coordinates.",
+      "quote": "In the planar definition every test of a vertex against an edge MUST be decided with the vertices of B displaced by `h · (1, 0.7310585786300049)`, where `h` is `1e-13` times the largest `L1` norm (sum of absolute coordinates) of a vertex of either ring, while every parameter `t` is that of the undisplaced vertices.",
       "class": "semantic",
       "phase": 1,
       "area": "closed_functions",
-      "note": "Planar on-the-line test: |cross| <= 1e-12 L1(b - a)(L1(p) + L1(q) + L1(a)); collinear edges count once same way, not at all opposite. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
+      "note": "Planar tests: ring B displaced by 1e-13 of the largest vertex L1 norm, crossing parameters from the undisplaced vertices; collinear edges count once same way, not at all opposite; the derivative is that of the area. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
     },
     {
       "id": "spec.9.8.4.overlap-spherical-definition",
       "section": "9.8.4",
-      "quote": "`overlap_area_spherical` MUST evaluate the same construction on the unit sphere, with great-circle edges: 0 when either fan sum is exactly 0; the side of a point `p` against edge `a -> b` is `(a × b) · p`, on the great circle when its magnitude is at most `1e-14`; and an edge `a -> q` clipped to `[t0, t1]` contributes `s · (F(t1) - F(t0))` when `t1 > t0` and nothing otherwise, where `F(t)` is the signed solid angle, `2 · atan2(...)` in the Van Oosterom-Strackee form, of the spherical triangle with corners `o`, `a` and the chord point `a + t (q - a)`.",
+      "quote": "`overlap_area_spherical` MUST evaluate the same construction on the unit sphere, with great-circle edges: 0 when either fan sum is exactly 0; the side of a point `p` against edge `a -> b` is `(a × b) · p`, decided with the vertices of B displaced by `1e-13 · (0.5736, 0.6281, 0.5259)`; an edge with `L1(b - a) <= 1e-13` has every vertex inside; and an edge `a -> q` contributes `s · F(1)` when `q` is inside the other polygon, plus `s · F(t)` at each crossing where it leaves that polygon and minus `s · F(t)` at each where it enters, where `F(t)` is the signed solid angle, `2 · atan2(...)` in the Van Oosterom-Strackee form, of the spherical triangle with corners `o`, `a` and the chord point `a + t (q - a)`.",
       "class": "semantic",
       "phase": 1,
       "area": "closed_functions",
-      "note": "overlap_area_spherical: the same construction on the unit sphere with side (a x b).p, tolerance 1e-14, Van Oosterom-Strackee contributions. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
+      "note": "overlap_area_spherical: the same construction on the unit sphere with side (a x b).p, ring B displaced by 1e-13, Van Oosterom-Strackee contributions. Moved from phase 5 by the phase-5 audit (2026-12-19): the §9.8 standard-library contracts belong to the closed-function phase."
     },
     {
       "id": "spec.9.8.4.overlap-padding",

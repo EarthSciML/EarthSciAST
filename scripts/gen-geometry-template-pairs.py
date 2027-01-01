@@ -10,7 +10,9 @@ The pairs come from every `overlap_area_planar` / `overlap_area_spherical` call
 of a document under tests/ whose polygon operands are written in the document
 (`const` equations or array `default`s; a spherical call's unit-vector stacks
 are traced back to the lon-lat stacks their `lonlat_to_unit` equations read),
-and the canonical inputs of tests/conformance/geometry/manifest.json. Each
+the canonical inputs of tests/conformance/geometry/manifest.json, and the ties of
+`tie_groups` (vertices on, and within rounding of, the other cell's edges and
+vertices). Each
 group is one (document, ring stack, ring stack, manifold) the document clips. A group keeps
 every pair whose closed bounding boxes meet (planar) or every pair (spherical),
 plus up to two disjoint pairs, at most MAX_PAIRS in all.
@@ -191,6 +193,68 @@ def manifest_groups():
             }
         )
     return out
+
+
+def tie_groups():
+    """Cells whose vertices lie on, or a little off, the other cell's edges and
+    vertices, over the square (0, 0)-(4, 4) on the plane and the same pairs as
+    lon-lat cells at two sizes; and cells with an edge at a pole, whose two
+    vertices there are one point up to rounding."""
+
+    def box(x0, y0, x1, y1):
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+    square = [box(0.0, 0.0, 4.0, 4.0)]
+    ties = [
+        [[1.0, 4.0], [3.0, 2.5], [5.0, 4.5], [3.0, 6.0]],  # a vertex on an edge
+        [[1.0, 1.0], [3.0, 1.0], [2.5, 4.0], [1.5, 3.0]],  # the same, from inside
+        [[2.0, 4.0], [3.0, 5.0], [2.0, 6.0], [1.0, 5.0]],  # the same, touching
+        [[4.0, 4.0], [2.0, 3.0], [1.0, 1.0], [3.0, 2.0]],  # a vertex on a vertex
+        [[4.0, 4.0], [5.0, 4.5], [6.0, 6.0], [4.5, 5.0]],  # the same, touching
+        [[2.0, 6.0], [6.0, 2.0], [7.0, 3.0], [3.0, 7.0]],  # an edge through a vertex
+        box(1.0, 0.0, 3.0, 2.0),  # nested, sharing an edge
+        box(0.0, 0.0, 2.0, 2.0),  # nested, sharing a corner
+        box(2.0, 0.0, 6.0, 3.0),  # partly overlapping collinear edges
+        box(2.0, 4.0, 6.0, 7.0),  # the same, touching
+    ]
+    # A vertex off the edge by about the displacement that decides ties, and by
+    # less and more than it.
+    offsets = [s * 4.0 * d for d in (1e-15, 1e-14, 1e-13, 1e-12, 1e-10) for s in (1.0, -1.0)]
+    near = [[[1.0, 4.0 + d], [3.0, 2.5], [5.0, 4.5], [3.0, 6.0]] for d in offsets]
+    # The same point twice, a rounding error apart.
+    twice = [
+        [[1.0, 4.000000000000001], [1.0, 4.0], [3.0, 2.5], [3.0, 6.0]],
+        [[1.0, 1.0], [3.0, 1.0], [3.0000000000000004, 1.0], [2.0, 3.0]],
+        [[4.0, 4.0], [4.0, 4.000000000000001], [1.0, 3.0], [2.0, 1.0]],
+    ]
+    cases = [("on", ties), ("near", near), ("twice", twice)]
+
+    def lonlat(stack, size, lon, lat):
+        return [[[lon + size * x, lat + size * y] for x, y in ring] for ring in stack]
+
+    out = []
+    for name, a in cases:
+        out.append((f"{name}", "planar", a, square))
+        out.append((f"{name}_swapped", "planar", square, a))
+    for size, lon, lat in ((10.0, 40.0, 20.0), (1.0, 0.0, 0.0)):
+        a, b = lonlat(ties, size, lon, lat), lonlat(square, size, lon, lat)
+        out.append((f"on_{size:g}deg", "spherical", a, b))
+        out.append((f"on_{size:g}deg_swapped", "spherical", b, a))
+    polar = [box(60.0, 60.0, 100.0, 90.0), box(40.0, 60.0, 80.0, 90.0)]
+    below = [box(40.0, 20.0, 80.0, 60.0), box(60.0, 50.0, 80.0, 90.0)]
+    out.append(("pole", "spherical", polar, below))
+    out.append(("pole_swapped", "spherical", below, polar))
+    return [
+        {
+            "source": f"scripts/gen-geometry-template-pairs.py#{name}",
+            "operands": ["a", "b"],
+            "manifold": manifold,
+            "a": a,
+            "b": b,
+            "same_stack": False,
+        }
+        for name, manifold, a, b in out
+    ]
 
 
 # --------------------------------------------------------------------------- references
@@ -396,7 +460,7 @@ def padded(group):
 
 
 def build():
-    raw = scan_documents() + manifest_groups()
+    raw = scan_documents() + manifest_groups() + tie_groups()
     groups = []
     for g in raw:
         stem = (
@@ -407,6 +471,8 @@ def build():
         gid = f"{stem}:{g['operands'][0]}:{g['operands'][1]}:{g['manifold']}"
         if g["source"].startswith("tests/conformance/geometry/manifest.json"):
             gid = f"geometry_manifest:{g['source'].split('#')[1]}:{g['manifold']}"
+        if g["source"].startswith("scripts/"):
+            gid = f"ties:{g['source'].split('#')[1]}:{g['manifold']}"
         groups.append(build_group(g, gid))
     groups += [padded(g) for g in groups]
     return {

@@ -4,14 +4,14 @@
 
 # A join-gated array `faq` whose body is itself a reduction over a nested
 # `faq` (`A_ij[i,j] = overlap_area_planar(src, i, 4, tgt, j, 4)` expanded from
-# lib/geometry.esm: per candidate pair, a sum over edges of min/max folds over
-# the other ring's half-planes) is, over const inputs, a build-once setup
+# lib/geometry.esm: per candidate pair, a sum over edges of folds over
+# the other ring's edges) is, over const inputs, a build-once setup
 # array: it takes the compiled setup sweep (`_materialize_geom_array`) and its readers gather
 # a const array per cell instead of an `index(faq, …)` of a gated reduction the
 # right-hand-side tiers cannot fold. The body must speak only the setup
 # language (`_GEO_EVAL_OPS`). Without a join the same holds for a body whose
-# reductions nest two deep (the templates' sum over edges of min/max folds
-# over the other ring's half-planes): unrolled into a right-hand-side kernel
+# reductions nest two deep (the templates' sum over edges of folds
+# over the other ring's edges): unrolled into a right-hand-side kernel
 # that body is tens of thousands of nodes per cell, while the setup sweep
 # loops over it. A gated faq whose body has no nested reduction (a right-hand
 # side's `Σ_i W[i,j]·F[i]`), or an ungated one whose reductions nest only one

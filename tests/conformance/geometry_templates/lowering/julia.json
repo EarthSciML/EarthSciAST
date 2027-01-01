@@ -7,12 +7,13 @@
         "lowering": {
           "counts": {
             "array_contraction_codegen": 1,
-            "cg_call_fn": 68,
-            "cg_call_shared": 856,
+            "call_subscripts_in_range": 40,
+            "cg_call_fn": 100,
+            "cg_call_shared": 780,
             "cg_split_by_value": 1,
-            "gather_in_range": 480,
+            "gather_in_range": 896,
             "geo_kernel": 3,
-            "share_subtrees": 673
+            "share_subtrees": 485
           },
           "kernels": {},
           "parameters": {
@@ -22,7 +23,7 @@
           },
           "passes": {
             "interning": 3,
-            "taken_branch": 221
+            "taken_branch": 37
           },
           "rules": [
             "equation D(NestedOverlapRegrid.E)[_lp0=4]: array_contraction_codegen",
@@ -43,18 +44,19 @@
       {
         "lowering": {
           "counts": {
-            "cg_call_fn": 56,
-            "cg_call_shared": 1752,
-            "gather_in_range": 736,
+            "call_subscripts_in_range": 40,
+            "cg_call_fn": 88,
+            "cg_call_shared": 1372,
+            "gather_in_range": 1216,
             "geo_kernel": 3,
             "scalar_codegen": 1,
-            "share_subtrees": 1248
+            "share_subtrees": 964
           },
           "kernels": {},
           "parameters": {},
           "passes": {
             "interning": 3,
-            "taken_branch": 380
+            "taken_branch": 36
           },
           "rules": [
             "equation GeometryPlanarOverlapTemplate.s: scalar_codegen",
@@ -75,17 +77,18 @@
       {
         "lowering": {
           "counts": {
-            "cg_call_fn": 34,
-            "cg_call_shared": 486,
-            "gather_in_range": 380,
+            "call_subscripts_in_range": 20,
+            "cg_call_fn": 48,
+            "cg_call_shared": 484,
+            "gather_in_range": 596,
             "geo_kernel": 4,
             "scalar_codegen": 1,
-            "share_subtrees": 364
+            "share_subtrees": 398
           },
           "kernels": {},
           "parameters": {},
           "passes": {
-            "taken_branch": 122
+            "taken_branch": 26
           },
           "rules": [
             "equation GeometrySphericalFanTemplate.s: scalar_codegen",

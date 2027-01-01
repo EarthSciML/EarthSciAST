@@ -5473,21 +5473,27 @@ inside the other polygon, which for convex cells is one chord-parameter
 interval:
 
 ```jsonc
-// t0(e) = max over the other polygon's half-planes h of the entry parameter of edge e into h,
-// t1(e) = min over h of its exit parameter      (a max and a min faq; closed half-planes)
-// planar:    A = Σ_e s · ½ · max(0, t1 − t0) · ((P_e − O) × (Q_e − O))
-// spherical: A = Σ_e s · (F_e(t1) − F_e(t0)) over the edges with t1 > t0, F_e(t) the
+// in(v, f) = 1 if vertex v is on the inner side of edge f of the other polygon, else 0
+// e crosses f when e's ends are on different sides of f and f's ends on different sides of e,
+//   at the chord parameter t(e, f) = g0 / (g0 - g1), g0 and g1 the sides of e's start and end
+// planar:    A = Σ_e s · ½ · (min_f in(end of e, f) + Σ_f ± t(e, f)) · ((P_e − O) × (Q_e − O))
+// spherical: A = Σ_e s · (min_f in(end of e, f) · F_e(1) + Σ_f ± F_e(t(e, f))), F_e(t) the
 //            signed Van Oosterom–Strackee area of the spherical triangle (O, P_e, X_e(t))
+// ± is + where e leaves the other polygon through f, − where it enters, and 0 where they do not cross
 // s = the edge's polygon's orientation sign, O = the first vertex of ring_a
 ```
 
-A half-plane test counts a point as on the line when its signed value `g`
-satisfies `|g| ≤ 1e-12 · L1(b − a) · (L1(p) + L1(q) + L1(a))` on the plane (edge
-`p → q` tested against the line of edge `a → b`, `L1` the sum of absolute
-coordinates) and `|g| ≤ 1e-14` on the sphere (`g = (a × b) · p` over unit
-vectors). An edge shared by both cells counts once when the two run the same way
-and not at all when they run opposite ways, so cells of one grid (identical,
-adjacent, corner-touching) come out exact.
+Every `in` is decided with the vertices of polygon B moved by one common
+displacement, `1e-13` of the largest vertex on the plane and `1e-13` on the unit
+sphere, and every `t` with the vertices as given. No test is then a tie, and since
+all the tests are about one pair of polygons they agree with one another. The
+value is the overlap area of the cells as given, and its derivative with respect to
+any vertex is that of the area, also where a vertex of one cell lies on an edge or a
+vertex of the other. Where the area itself has a kink (edges of the two cells
+collinear over a length) the derivative is the one-sided one for polygon B moved in
+the displacement's direction. An edge shared by both cells counts once when the two
+run the same way and not at all when they run opposite ways, so for cells of one
+grid identical cells come out exact and touching cells `0`, to rounding.
 
 ### 8.7 Out of scope
 
@@ -7091,8 +7097,8 @@ may run either way round.
 
 Unlike §9.8.1 and §9.8.2, the overlap formulas below are **real-valued definitions**:
 they say what is computed, not the binary64 order of the operations. The bodies of
-`lib/geometry.esm` are one admissible binary64 realization (its on-the-line tolerance,
-for example, multiplies by `1e-12` last), and a binding or compiler rewrite that
+`lib/geometry.esm` are one admissible binary64 realization (its displacement of B,
+for example, multiplies by `1e-13` last), and a binding or compiler rewrite that
 evaluates the same formulas in another order still conforms. The overlap areas it
 produces are held to the geometry tolerance contract of CONFORMANCE_SPEC §5.8 (a
 relative plus absolute band with a sliver floor, §5.8.2), not to bit identity; the
@@ -7106,27 +7112,38 @@ area is claimed for it.
 
 **[spec.9.8.4.overlap-planar-definition]** `overlap_area_planar` MUST evaluate to 0 when
 the orientation fan sum of either ring is exactly 0, and otherwise to the sum, over every
-edge `p -> q` of each polygon, of `s · max(0, t1 - t0) · ((p - o) × (q - o)) / 2`, where
+edge `p -> q` of each polygon, of `s · l · ((p - o) × (q - o)) / 2`, where
 `o` is the first vertex of A, `s` is the sign of the edge's polygon's fan sum (+1 when
-it is `>= 0`), `(u × w)` is `u_x w_y - u_y w_x`, and `[t0, t1]` is the part of the edge
-inside the other polygon: `t0` the `max` and `t1` the `min`, over that polygon's
-edges, of the bounds each one's closed half-plane imposes on the chord parameter.
+it is `>= 0`), `(u × w)` is `u_x w_y - u_y w_x`, and `l` is the length of the part of
+the edge's chord-parameter interval `[0, 1]` inside the other polygon: 1 when `q` is
+inside every edge of that polygon, else 0, plus the parameter `t` of each edge of that
+polygon through which the edge leaves it, minus the `t` of each through which it enters.
+A sum below 0, which only rounding can give, is 0.
 For two convex polygons this is the area of their intersection, in squared coordinate
 units.
 
-**[spec.9.8.4.overlap-planar-tolerance]** In the planar definition a vertex `p` MUST
-count as on the line of edge `a -> b` when `|(b - a) × (p - a)|` is at most
-`1e-12 · L1(b - a) · (L1(p) + L1(q) + L1(a))`, with `p -> q` the edge being clipped and
-`L1` the sum of absolute coordinates. An edge both of whose ends are on the line is
-collinear with it; the definition counts such an edge once when the two edges run the
-same way and not at all when they run opposite ways, which is what makes shared edges
-and vertices of cells of one grid exact.
+**[spec.9.8.4.overlap-planar-tolerance]** In the planar definition every test of a vertex
+against an edge MUST be decided with the vertices of B displaced by
+`h · (1, 0.7310585786300049)`, where `h` is `1e-13` times the largest `L1` norm (sum of
+absolute coordinates) of a vertex of either ring, while every parameter `t` is that of
+the undisplaced vertices. An edge `p -> q` crosses an edge `a -> b` when `p` and `q` are on
+different sides of `a -> b` and `a` and `b` on different sides of `p -> q`; the parameter is
+then `g(p) / (g(p) - g(q))` with `g(v) = (b - a) × (v - a)`, and a vertex exactly on a
+displaced line is inside. An edge with `L1(b - a) <= h` has every vertex inside. The
+derivative of the definition with respect to a vertex coordinate is that of these
+parameters and cross products, the tests held fixed; it is the derivative of the
+intersection area wherever that area is differentiable, a vertex on the other polygon's
+edge or vertex included, and a one-sided derivative where edges of the two polygons are
+collinear over a length. Edges that run the same way along one line count once and
+edges that run opposite ways not at all.
 
 **[spec.9.8.4.overlap-spherical-definition]** `overlap_area_spherical` MUST evaluate the
 same construction on the unit sphere, with great-circle edges: 0 when either fan sum is
-exactly 0; the side of a point `p` against edge `a -> b` is `(a × b) · p`, on the great
-circle when its magnitude is at most `1e-14`; and an edge `a -> q` clipped to
-`[t0, t1]` contributes `s · (F(t1) - F(t0))` when `t1 > t0` and nothing otherwise, where
+exactly 0; the side of a point `p` against edge `a -> b` is `(a × b) · p`, decided with the
+vertices of B displaced by `1e-13 · (0.5736, 0.6281, 0.5259)`; an edge with
+`L1(b - a) <= 1e-13` has every vertex inside; and an edge `a -> q` contributes
+`s · F(1)` when `q` is inside the other polygon, plus `s · F(t)` at each crossing where it
+leaves that polygon and minus `s · F(t)` at each where it enters, where
 `F(t)` is the signed solid angle, `2 · atan2(...)` in the Van Oosterom-Strackee form, of
 the spherical triangle with corners `o`, `a` and the chord point `a + t (q - a)`. For two
 convex polygons each within a hemisphere this is the area of their intersection in
@@ -7137,8 +7154,9 @@ arc.
 duplicate, or the rectangular-storage padding of a cell with fewer vertices than its
 stack has slots) makes a zero-length edge, which contributes exactly zero and bounds
 nothing. For finite coordinates `overlap_area_planar` MUST therefore give the same
-binary64 value on a padded ring as on the unpadded one. Distinct vertices are never
-merged, however close.
+binary64 value on a padded ring as on the unpadded one. Vertices that differ by
+no more than the displacement (the same point computed twice) bound nothing either, and
+the area is then that of the ring without the repetition, to rounding.
 
 **[spec.9.8.4.lonlat-to-unit]** `lonlat_to_unit(ring, cell, vert, comp)` MUST evaluate,
 with `lon = ring[cell, vert, 1]` and `lat = ring[cell, vert, 2]` in degrees and `c` the

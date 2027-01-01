@@ -14,23 +14,42 @@ used as a `faq` `ranges` bound (esm-spec §9.6.1).
 
 By Green's theorem the overlap is the sum over every edge of each polygon of its
 boundary contribution restricted to the part inside the other polygon, which for
-convex cells is one chord-parameter interval [t0, t1]: t0 a `max` and t1 a `min`
-`faq` over the other polygon's closed half-planes. Each step is written once, as
-a helper template (prefix `geo_`), and called by reference
-(`apply_operator`, esm-spec §9.7.3):
+convex cells is one chord-parameter interval [t0, t1]. Its length is
+
+    [end vertex inside] + sum over the other polygon's edges of (+t | -t | 0),
+
++t where the edge leaves through the other edge at parameter t, -t where it
+enters, 0 where the two edges do not cross.
+
+Ties. Which vertices are inside and which edges cross (the combinatorial
+structure of the overlap) is decided for ring A and ring B moved by one small
+displacement common to all its vertices; the parameters t are those of the
+rings as given. The displacement is far above rounding and far below any cell
+size, so no test is a tie, and because all the tests are about one pair of
+polygons they agree with each other: the edge pieces close up into the boundary
+of one region. The sum is then, for that structure, an analytic function of the
+coordinates whose value is the overlap area and whose derivative is the
+derivative of the area wherever the area has one; where it has none (edges
+collinear over a length), it is the derivative for the displaced side. Snapping
+each test to zero on its own instead gives the same areas but loses the motion
+of a crossing at a vertex from the derivative.
+
+Each step is written once, as a helper template (prefix `geo_`), and called by
+reference (`apply_operator`, esm-spec §9.7.3):
 
     geo_next(v, n)                     the next vertex slot, cyclic
     geo_cross2 / geo_side2 / geo_l1    planar cross product, signed side, L1 norm
-    geo_tol2                           the planar on-the-line tolerance
     geo_dot3 / geo_triple / geo_side3  spherical dot, o . (a x b), (a x b) . p
+    geo_in2 / geo_in3                  1 inside, 0 outside one half-plane, displaced
+    geo_vside* / geo_vin*              the same, of a vertex slot and an edge slot
     geo_sign(x)                        +1 when x >= 0, else -1 (orientation)
-    geo_t0 / geo_t1                    the bounds one half-plane imposes on an edge
-    geo_contrib2                       a planar edge's half-shoelace contribution
+    geo_cross_t(io, across, g0, g1)    the crossing parameter of one pair of edges
     geo_vos(t, ...)                    the Van Oosterom-Strackee term of a spherical
                                        edge's prefix up to chord parameter t
-    geo_contrib3                       a spherical edge's contribution
+    geo_edge3(t, ...)                  geo_vos of a spherical edge about the vertex o
     <template>_fan_a / _fan_b          a ring's orientation fan sum (the faq keeps
                                        the public template's loop symbol)
+    overlap_area_planar_scale_a / _b   a ring's largest vertex L1 norm
 
 The loop symbols (`k_<template>_<n>`) and every `faq` stay in the public bodies,
 so expanding every reference gives exactly the tree a fully inlined body would.
@@ -51,8 +70,12 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent.parent / "lib" / "geometry.esm"
 
 DEG2RAD = 0.017453292519943295  # binary64 pi/180, the constant math.radians / deg2rad / S2 use
-TOL_PLANAR = 1e-12  # relative: |g| <= TOL_PLANAR * L1(edge) * (L1(p0) + L1(p1) + L1(edge start))
-TOL_SPHERICAL = 1e-14  # absolute, in unit-vector triple-product units
+# The displacement of ring B that decides ties (see above). Its direction is a
+# generic constant: no edge of a practical mesh is parallel to it (planar), and
+# no edge's great circle contains it (spherical).
+SHIFT = 1e-13  # planar: times the largest vertex L1 norm; spherical: absolute
+SHIFT_SLOPE = 0.7310585786300049  # planar direction (1, SHIFT_SLOPE)
+SHIFT_DIR3 = (0.5736, 0.6281, 0.5259)  # spherical direction
 
 INLINE = False  # set by --inline: helpers are expanded in place instead of referenced
 
@@ -164,17 +187,20 @@ def geo_l1(x, y):
 
 
 @helper(
-    "geo_tol2",
-    ["gt_px", "gt_py", "gt_qx", "gt_qy", "gt_ax", "gt_ay", "gt_bx", "gt_by"],
-    f"The planar on-the-line tolerance of edge p -> q against the half-plane of edge a -> b: "
-    f"L1(b - a) (L1(p) + L1(q) + L1(a)) {TOL_PLANAR:g}.",
+    "geo_in2",
+    ["gi_px", "gi_py", "gi_ax", "gi_ay", "gi_bx", "gi_by", "gi_s", "gi_h"],
+    "1 when p is on the inner side of the line a -> b of a polygon of orientation s, else 0, with "
+    f"p displaced by h (1, {SHIFT_SLOPE}): "
+    f"s ((b - a) x (p + h (1, {SHIFT_SLOPE}) - a)) >= 0. "
+    "An edge no longer than |h| (a repeated vertex, exactly or up to rounding) has every point "
+    "inside. `h` is negative for the vertices of ring A and positive for those of ring B, so every "
+    "test is about the same two polygons.",
 )
-def geo_tol2(px, py, qx, qy, ax, ay, bx, by):
-    return mul(
-        geo_l1(sub(bx, ax), sub(by, ay)),
-        add(geo_l1(px, py), geo_l1(qx, qy), geo_l1(ax, ay)),
-        TOL_PLANAR,
-    )
+def geo_in2(px, py, ax, ay, bx, by, s, h):
+    d = (sub(bx, ax), sub(by, ay))
+    g = add(geo_side2(px, py, ax, ay, bx, by), mul(h, geo_cross2(*d, 1, SHIFT_SLOPE)))
+    short = op("<=", geo_l1(*d), absn(h))
+    return ifelse(op("or", short, op(">=", mul(s, g), 0)), 1, 0)
 
 
 @helper(
@@ -206,10 +232,35 @@ def geo_triple(ox, oy, oz, ax, ay, az, bx, by, bz):
 @helper(
     "geo_side3",
     ["gh_px", "gh_py", "gh_pz", "gh_ax", "gh_ay", "gh_az", "gh_bx", "gh_by", "gh_bz"],
-    "(a x b) . p: positive when p is left of the great circle a -> b.",
+    "(a x b) . p = a . ((b - a) x (p - a)): positive when p is left of the great circle a -> b. "
+    "The differences keep the rounding error in proportion to the edge length.",
 )
 def geo_side3(px, py, pz, ax, ay, az, bx, by, bz):
-    return geo_dot3(*_cross3(ax, ay, az, bx, by, bz), px, py, pz)
+    return geo_triple(
+        ax, ay, az, sub(bx, ax), sub(by, ay), sub(bz, az), sub(px, ax), sub(py, ay), sub(pz, az)
+    )
+
+
+@helper(
+    "geo_in3",
+    ["gj_g", "gj_mx", "gj_my", "gj_mz", "gj_s", "gj_h", "gj_l"],
+    "1 when s (g + h w . m) >= 0, else 0: the side g of a point against a great-circle edge of a "
+    f"polygon of orientation s, with ring B displaced by w {SHIFT:g}, w = {SHIFT_DIR3}. For a vertex q of "
+    "ring B and an edge a -> b of ring A, m = a x b and h > 0; for a vertex p of ring A and an edge "
+    "a -> b of ring B, m = (b - a) x p and h > 0 as well (w . m is the change of (a x b) . p when a and b "
+    "move by w). An edge whose L1 length `gj_l` is at most h (a repeated vertex, exactly or up to "
+    "rounding) has every point inside.",
+)
+def geo_in3(g, mx, my, mz, s, h, length):
+    return ifelse(
+        op(
+            "or",
+            op("<=", length, h),
+            op(">=", mul(s, add(g, mul(h, geo_dot3(mx, my, mz, *SHIFT_DIR3)))), 0),
+        ),
+        1,
+        0,
+    )
 
 
 @helper("geo_sign", ["gg_x"], "The orientation sign of a fan sum: 1 when gg_x >= 0, else -1.")
@@ -217,57 +268,19 @@ def geo_sign(x):
     return ifelse(op(">=", x, 0), 1, -1)
 
 
-def _bounds_parts(g0, g1, s, tol):
-    collinear = op("and", op("<=", absn(g0), tol), op("<=", absn(g1), tol))
-    den = ifelse(op("==", g0, g1), 1, sub(g0, g1))
-    root = div(g0, den)
-    out0 = op("<", mul(s, g0), neg(tol))
-    out1 = op("<", mul(s, g1), neg(tol))
-    return collinear, root, out0, out1
-
-
 @helper(
-    "geo_t0",
-    ["gb_g0", "gb_g1", "gb_s", "gb_tol", "gb_cl"],
-    "The lower chord-parameter bound one closed half-plane imposes on an edge whose endpoints "
-    "lie at signed distances s g0, s g1 (>= 0 inside; s is the half-plane polygon's orientation, "
-    "which cancels from the root g0 / (g0 - g1)). A distance within `tol` of zero is on the line; "
-    "both endpoints on the line make a collinear edge, whose bound is `cl` (0: no constraint, "
-    "1: excluded). An endpoint on the line enters at exactly that endpoint.",
+    "geo_cross_t",
+    ["gx_io", "gx_across", "gx_g0", "gx_g1"],
+    "The chord parameter g0 / (g0 - g1) at which an edge e crosses an edge f of the other polygon, 0 "
+    "when they do not cross; g0, g1 are the signed distances of e's end points from f's line. `io` is "
+    "(start of e inside f's line) - (end of e inside it); `across` is the same difference for the "
+    "end points of f against e's line, so the same four tests decide the crossing for e and for f.",
 )
-def geo_t0(g0, g1, s, tol, cl):
-    collinear, root, out0, out1 = _bounds_parts(g0, g1, s, tol)
-    enter = ifelse(op("<=", absn(g1), tol), 1, root)
-    return ifelse(collinear, cl, ifelse(out0, ifelse(out1, 1, enter), 0))
-
-
-@helper(
-    "geo_t1",
-    ["gb_g0", "gb_g1", "gb_s", "gb_tol"],
-    "The upper chord-parameter bound one closed half-plane imposes on an edge (see geo_t0); a "
-    "collinear edge is not bounded above, and an endpoint on the line leaves at exactly that "
-    "endpoint.",
-)
-def geo_t1(g0, g1, s, tol):
-    collinear, root, out0, out1 = _bounds_parts(g0, g1, s, tol)
-    leave = ifelse(op("<=", absn(g0), tol), 0, root)
-    return ifelse(collinear, 1, ifelse(out0, 1, ifelse(out1, leave, 1)))
-
-
-@helper(
-    "geo_contrib2",
-    ["gp_s", "gp_t0", "gp_t1", "gp_px", "gp_py", "gp_qx", "gp_qy", "gp_ox", "gp_oy"],
-    "A planar edge p -> q's contribution over the chord interval [t0, t1], about the origin o: "
-    "s max(0, t1 - t0) ((p - o) x (q - o)) / 2, s the edge's polygon's orientation.",
-)
-def geo_contrib2(s, t0, t1, px, py, qx, qy, ox, oy):
-    # The float literal goes last: JSON3 (Julia) reads every integer in a container
-    # that follows a float in the same array as a float.
-    return mul(
-        s,
-        op("max", 0, sub(t1, t0)),
-        geo_cross2(sub(px, ox), sub(py, oy), sub(qx, ox), sub(qy, oy)),
-        0.5,
+def geo_cross_t(io, across, g0, g1):
+    return ifelse(
+        op("or", op("==", io, 0), op("==", across, 0)),
+        0,
+        div(g0, ifelse(op("==", g0, g1), 1, sub(g0, g1))),
     )
 
 
@@ -285,11 +298,9 @@ def geo_vos(t, tau, oa1, lin, dd):
 
 
 @helper(
-    "geo_contrib3",
+    "geo_edge3",
     [
-        "gq_s",
-        "gq_t0",
-        "gq_t1",
+        "gq_t",
         "gq_ax",
         "gq_ay",
         "gq_az",
@@ -300,11 +311,10 @@ def geo_vos(t, tau, oa1, lin, dd):
         "gq_oy",
         "gq_oz",
     ],
-    "A spherical edge a -> q's contribution over the chord interval [t0, t1], about the vertex o: "
-    "the signed area 2 s (vos(t1) - vos(t0)) of the spherical triangle the clipped edge spans with o "
-    "when t1 > t0, else 0; s is the edge's polygon's orientation.",
+    "Half the signed area of the spherical triangle the part [0, t] of the edge a -> q spans with "
+    "the vertex o (see geo_vos).",
 )
-def geo_contrib3(s, t0, t1, ax, ay, az, qx, qy, qz, ox, oy, oz):
+def geo_edge3(t, ax, ay, az, qx, qy, qz, ox, oy, oz):
     a = (ax, ay, az)
     q = (qx, qy, qz)
     o = (ox, oy, oz)
@@ -312,12 +322,7 @@ def geo_contrib3(s, t0, t1, ax, ay, az, qx, qy, qz, ox, oy, oz):
     tau = geo_triple(*o, *a, *q)
     oa1 = add(1, geo_dot3(*o, *a))
     lin = add(geo_dot3(*o, *d), geo_dot3(*a, *d))
-    dd = geo_dot3(*d, *d)
-    return ifelse(
-        op(">", t1, t0),
-        mul(2, s, sub(geo_vos(t1, tau, oa1, lin, dd), geo_vos(t0, tau, oa1, lin, dd))),
-        0,
-    )
+    return geo_vos(t, tau, oa1, lin, geo_dot3(*d, *d))
 
 
 # --------------------------------------------------------------------------- bodies
@@ -371,12 +376,83 @@ def fan_helper(tname, which, sym, ofan, arrays, dim):
     return call
 
 
+def scale_helper(tname, which, sym, arrays):
+    """`<tname>_scale_<which>(ring, cell, n, other)`: the largest L1 norm of a vertex of
+    `ring`, a `max` `faq` over the template's loop symbol `sym` (a repeated vertex
+    does not change it)."""
+
+    def body(ring, cell, n, other):
+        first = which == "a"
+        args = [ring, other] if first else [other, ring]
+        return faq(sym, n, geo_l1(*Ring(ring, cell, n, 2).pt(sym)), "max", args)
+
+    return helper(
+        f"{tname}_scale_{which}",
+        ["gf_ring", "gf_cell", "gf_n", "gf_other"],
+        f"The largest L1 norm |x| + |y| of a vertex of ring `gf_ring` (cell `gf_cell`, `gf_n` slots). Loop symbol `{sym}`.",
+    )(body)
+
+
+def _edge(ring, cell, k, n, dim):
+    r = Ring(ring, cell, n, dim)
+    return r.pt(k), r.pt(r.nxt(k))
+
+
+V_PARAMS = ["gv_ring", "gv_cell", "gv_i", "ge_ring", "ge_cell", "ge_k", "ge_n"]
+V_TEXT = (
+    "vertex `gv_i` of cell `gv_cell` of ring stack `gv_ring` against edge `ge_k` of cell `ge_cell` "
+    "of `ge_ring` (`ge_n` slots)"
+)
+
+
+@helper("geo_vside2", V_PARAMS, f"geo_side2 of {V_TEXT}.")
+def geo_vside2(ring, cell, i, ering, ecell, k, n):
+    a, b = _edge(ering, ecell, k, n, 2)
+    return geo_side2(*Ring(ring, cell, n, 2).pt(i), *a, *b)
+
+
+@helper("geo_vin2", [*V_PARAMS, "gv_s", "gv_h"], f"geo_in2 of {V_TEXT}.")
+def geo_vin2(ring, cell, i, ering, ecell, k, n, s, h):
+    a, b = _edge(ering, ecell, k, n, 2)
+    return geo_in2(*Ring(ring, cell, n, 2).pt(i), *a, *b, s, h)
+
+
+@helper("geo_vside3", V_PARAMS, f"geo_side3 of {V_TEXT}.")
+def geo_vside3(ring, cell, i, ering, ecell, k, n):
+    a, b = _edge(ering, ecell, k, n, 3)
+    return geo_side3(*Ring(ring, cell, n, 3).pt(i), *a, *b)
+
+
+@helper(
+    "geo_vin3_a",
+    [*V_PARAMS, "gv_s"],
+    f"geo_in3 of {V_TEXT}: a vertex of ring A, an edge of ring B.",
+)
+def geo_vin3_a(ring, cell, i, ering, ecell, k, n, s):
+    a, b = _edge(ering, ecell, k, n, 3)
+    p = Ring(ring, cell, n, 3).pt(i)
+    d = tuple(sub(b[c], a[c]) for c in range(3))
+    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*d, *p), s, SHIFT, add(*(absn(c) for c in d)))
+
+
+@helper(
+    "geo_vin3_b",
+    [*V_PARAMS, "gv_s"],
+    f"geo_in3 of {V_TEXT}: a vertex of ring B, an edge of ring A.",
+)
+def geo_vin3_b(ring, cell, i, ering, ecell, k, n, s):
+    a, b = _edge(ering, ecell, k, n, 3)
+    length = add(*(absn(sub(b[c], a[c])) for c in range(3)))
+    g = geo_side3(*Ring(ring, cell, n, 3).pt(i), *a, *b)
+    return geo_in3(g, *_cross3(*a, *b), s, SHIFT, length)
+
+
 def build(manifold, tname):
     dim = 2 if manifold == "planar" else 3
     A = Ring("ring_a", "cell_a", "nv_a", dim)
     B = Ring("ring_b", "cell_b", "nv_b", dim)
     arrays = ["ring_a", "ring_b"]
-    sym = [f"k_{tname}_{i}" for i in range(1, 9)]
+    sym = [f"k_{tname}_{i}" for i in range(1, 11 if dim == 2 else 9)]
     origin = A.pt(1)
 
     if dim == 2:
@@ -395,56 +471,63 @@ def build(manifold, tname):
     fanB = fan_helper(tname, "b", sym[1], ofan, arrays, dim)("ring_b", "cell_b", "nv_b", "ring_a")
     sA, sB = geo_sign(fanA), geo_sign(fanB)
 
-    def side(R, S, sR, sS, ks_outer, ks_lo, ks_hi, own):
-        """Sum over the edges of R of the part inside S. `own` is True for ring_a: a
-        same-direction shared edge is counted there and nowhere else."""
-        p0, p1 = R.pt(ks_outer), R.pt(R.nxt(ks_outer))
+    if dim == 2:
+        # Ring B is displaced by +h (1, SHIFT_SLOPE): a vertex of B moves by it, and a
+        # vertex of A moves by minus it relative to B.
+        h = mul(
+            op(
+                "max",
+                scale_helper(tname, "a", sym[8], arrays)("ring_a", "cell_a", "nv_a", "ring_b"),
+                scale_helper(tname, "b", sym[9], arrays)("ring_b", "cell_b", "nv_b", "ring_a"),
+            ),
+            SHIFT,
+        )
 
-        def halfplane(m):
-            b0, b1 = S.pt(m), S.pt(S.nxt(m))
-            if dim == 2:
-                g0 = geo_side2(*p0, *b0, *b1)
-                g1 = geo_side2(*p1, *b0, *b1)
-                tol = geo_tol2(*p0, *p1, *b0, *b1)
-                dotd = add(
-                    mul(sub(b1[0], b0[0]), sub(p1[0], p0[0])),
-                    mul(sub(b1[1], b0[1]), sub(p1[1], p0[1])),
-                )
-            else:
-                g0 = geo_side3(*p0, *b0, *b1)
-                g1 = geo_side3(*p1, *b0, *b1)
-                tol = TOL_SPHERICAL
-                dotd = geo_dot3(
-                    *(sub(b1[i], b0[i]) for i in range(3)), *(sub(p1[i], p0[i]) for i in range(3))
-                )
-            same = mul(sR, sS, dotd)
-            if own:
-                # An opposite-direction shared edge bounds no area: drop it.
-                cl = ifelse(op("<", same, 0), 1, 0)
-            else:
-                # A shared edge of ring_b was counted by ring_a; a zero-length edge
-                # on either side constrains nothing.
-                cl = ifelse(op("==", same, 0), 0, 1)
-            return g0, g1, tol, cl
+    def side(R, i, S, k):
+        """Vertex slot `i` of R against edge `k` of S."""
+        return (geo_vside2 if dim == 2 else geo_vside3)(R.arr, R.cell, i, S.arr, S.cell, k, S.n)
 
-        g0, g1, tol, cl = halfplane(ks_lo)
-        t0 = faq(ks_lo, S.n, geo_t0(g0, g1, sS, tol, cl), "max", arrays)
-        g0, g1, tol, _ = halfplane(ks_hi)
-        t1 = faq(ks_hi, S.n, geo_t1(g0, g1, sS, tol), "min", arrays)
+    def inside(R, i, S, k):
+        """1 when vertex slot `i` of R is inside the line of edge `k` of S, else 0."""
+        v = (R.arr, R.cell, i, S.arr, S.cell, k, S.n, sB if S is B else sA)
         if dim == 2:
-            body = geo_contrib2(sR, t0, t1, *p0, *p1, *origin)
+            return geo_vin2(*v, h if R is B else neg(h))
+        return (geo_vin3_b if R is B else geo_vin3_a)(*v)
+
+    def boundary(R, S, k, k_in, k_x):
+        """Sum over the edges of R of the part inside S."""
+        s = sA if R is A else sB
+        k1, m1 = R.nxt(k), S.nxt(k_x)
+        end_inside = faq(k_in, S.n, inside(R, k1, S, k_in), "min", arrays)
+        io = sub(inside(R, k, S, k_x), inside(R, k1, S, k_x))
+        across = sub(inside(S, k_x, R, k), inside(S, m1, R, k))
+        t = geo_cross_t(io, across, side(R, k, S, k_x), side(R, k1, S, k_x))
+        p, q, o = R.pt(k), R.pt(k1), origin
+        if dim == 2:
+            length = add(end_inside, faq(k_x, S.n, mul(io, t), "+", arrays))
+            fan = geo_cross2(sub(p[0], o[0]), sub(p[1], o[1]), sub(q[0], o[0]), sub(q[1], o[1]))
+            # The float literal goes last: JSON3 (Julia) reads every integer in a
+            # container that follows a float in the same array as a float.
+            body = mul(s, length, fan, 0.5)
         else:
-            body = geo_contrib3(sR, t0, t1, *p0, *p1, *origin)
-        return faq(ks_outer, R.n, body, "+", arrays)
+            whole = mul(end_inside, geo_edge3(1, *p, *q, *o))
+            part = mul(io, geo_edge3(t, *p, *q, *o))
+            body = mul(2, s, add(whole, faq(k_x, S.n, part, "+", arrays)))
+        return faq(k, R.n, body, "+", arrays)
 
     # A ring of no extent (every vertex on one line or point) overlaps nothing; its
     # zero-length or collinear edges would otherwise leave the other ring unclipped.
     return ifelse(
         op("or", op("==", fanA, 0), op("==", fanB, 0)),
         0,
-        add(
-            side(A, B, sA, sB, sym[2], sym[3], sym[4], True),
-            side(B, A, sB, sA, sym[5], sym[6], sym[7], False),
+        # An edge-touching pair can sum to minus a rounding error.
+        op(
+            "max",
+            0,
+            add(
+                boundary(A, B, sym[2], sym[3], sym[4]),
+                boundary(B, A, sym[5], sym[6], sym[7]),
+            ),
         ),
     )
 
@@ -473,10 +556,12 @@ def library():
                 "(vertex v = [x, y], e.g. [lon, lat]), in squared coordinate units (esm-spec §8.6.1). "
                 "Either ring orientation; repeated vertices contribute exactly zero. "
                 "Contributions are taken about the first vertex of `ring_a`, so translating both "
-                "polygons together changes the result only by rounding. A half-plane test within "
-                "`geo_tol2` of zero counts as on the line, which is what makes shared edges and "
-                "vertices exact. Disjoint or edge-touching polygons give 0, and so does a ring of no "
-                "extent. Non-convex input is outside the contract."
+                "polygons together changes the result only by rounding. Which vertices are inside and "
+                "which edges cross is decided with ring_b displaced by about "
+                f"{SHIFT:g} times the largest coordinate (`geo_in2`), the same displacement for every test, so "
+                "shared edges and vertices are exact and the derivative is the area's wherever the "
+                "area has one. Disjoint polygons and a ring of no extent give 0, and edge-touching "
+                "polygons give 0 to rounding, never less. Non-convex input is outside the contract."
             ),
             "body": build("planar", "overlap_area_planar"),
         },
@@ -490,8 +575,9 @@ def library():
                 "orientation (the interior is the side of less than a hemisphere); repeated vertices "
                 "contribute exactly zero. Half-space tests are linear in the chord parameter; each "
                 "clipped edge contributes the signed area of the spherical triangle it spans with the "
-                "first vertex of `ring_a` (Van Oosterom-Strackee, `atan2`). A half-space test within "
-                f"{TOL_SPHERICAL:g} of zero counts as on the great circle. Each polygon must lie "
+                "first vertex of `ring_a` (Van Oosterom-Strackee, `atan2`). Which vertices are inside and "
+                f"which edges cross is decided with ring_b displaced by about {SHIFT:g} (`geo_in3`), the "
+                "same displacement for every test, as in `overlap_area_planar`. Each polygon must lie "
                 "within a hemisphere; non-convex input is outside the contract."
             ),
             "body": build("spherical", "overlap_area_spherical"),
@@ -535,9 +621,10 @@ def library():
                 "constrains nothing. By Green's theorem the overlap area is the sum over every edge of "
                 "each polygon of its shoelace (planar) or signed spherical-triangle (spherical, Van "
                 "Oosterom-Strackee) contribution restricted to the part inside the other polygon; for "
-                "convex polygons that part is one chord-parameter interval, a `max`/`min` `faq` over "
-                "the other polygon's closed half-planes. An edge shared by both polygons is counted "
-                "once, by `ring_a`, when the two run the same way, and not at all when they run "
+                "convex polygons that part is one chord-parameter interval, found from the end vertex's "
+                "side and the crossings with the other polygon's edges. Ties are decided as if "
+                "`ring_b` were displaced by a small common amount, so an edge shared by both polygons is "
+                "counted once when the two run the same way, and cancels or is not counted when they run "
                 "opposite ways. Each step is a `geo_` helper template the public bodies call by "
                 "reference (esm-spec §9.7.3); the loop symbols and every `faq` stay in the public "
                 "bodies. Generated by scripts/gen-lib-geometry.py. Import with "

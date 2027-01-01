@@ -20,13 +20,12 @@ computes (`planar_template_eq`):
   evaluated template.
 
 Why it holds, operation by operation: a zero-length edge's shoelace term is
-`(a·b − b·a)·… = 0` exactly, and adding `+0` to a double changes nothing; as a
-half-plane it is "on the line" (its cross products and tolerance are exactly
-`0`), so its candidates are `1` for `t1` and `0` for `t0`, and every other
-candidate lies in `[0, 1]` in binary64 (`cand1_le_one`, `cand0_nonneg`: a
-crossing parameter `c0 / (c0 − c1)` with `c0`, `c1` of opposite signs), so the
-`min` and the `max` are unchanged; the orientation fans are unchanged for the
-same reason as the shoelace terms.
+`(a·b − b·a)·… = 0` exactly, and adding `+0` to a double changes nothing; its
+L1 length `0` is at most the size of ring B's displacement, so every point is
+inside its line (`ins_zero_edge`), which leaves the `min` over values in
+`{0, 1}` unchanged and makes its crossing term `(1 − 1)·… = 0`; the displacement is a `max`
+over the vertices, which a repeated vertex does not change (`scale_pad`); and the
+orientation fans are unchanged for the same reason as the shoelace terms.
 -/
 
 namespace Esm.Closed.GeometryAst
@@ -117,40 +116,25 @@ theorem isF_cross {q0 q1 p : V B} (h0 : VF q0) (h1 : VF q1) (hp : VF p) : IsF (c
   isF_sub (isF_mul (isF_sub h1.1 h0.1) (isF_sub hp.2 h0.2))
     (isF_mul (isF_sub h1.2 h0.2) (isF_sub hp.1 h0.1))
 
-theorem isF_dot {q0 q1 p0 p1 : V B} (h0 : VF q0) (h1 : VF q1) (h2 : VF p0) (h3 : VF p1) :
-    IsF (dotR q0 q1 p0 p1) :=
-  isF_add (isF_mul (isF_sub h1.1 h0.1) (isF_sub h3.1 h2.1))
-    (isF_mul (isF_sub h1.2 h0.2) (isF_sub h3.2 h2.2))
-
-theorem isF_tol {p0 p1 q0 q1 : V B} (h2 : VF p0) (h3 : VF p1) (h0 : VF q0) (h1 : VF q1) :
-    IsF (tolR p0 p1 q0 q1) :=
-  isF_mul (isF_mul (isF_add (isF_abs (isF_sub h1.1 h0.1)) (isF_abs (isF_sub h1.2 h0.2)))
-    (isF_add (isF_add (isF_add (isF_abs h2.1) (isF_abs h2.2)) (isF_add (isF_abs h3.1)
-      (isF_abs h3.2))) (isF_add (isF_abs h0.1) (isF_abs h0.2)))) (isF_lit _ _)
-
 theorem isF_ratio {a b : B} (ha : IsF a) (hb : IsF b) : IsF (ratioR a b) :=
   isF_div ha (isF_ite isF_one (isF_sub ha hb))
 
-theorem isF_cand1 {s a b t : B} (ha : IsF a) (hb : IsF b) : IsF (cand1R s a b t) := by
-  unfold cand1R
-  exact isF_ite isF_one (isF_ite isF_one (isF_ite (isF_ite isF_zero (isF_ratio ha hb)) isF_one))
+theorem isF_len {q0 q1 : V B} (h0 : VF q0) (h1 : VF q1) : IsF (lenR q0 q1) :=
+  isF_add (isF_abs (isF_sub h1.1 h0.1)) (isF_abs (isF_sub h1.2 h0.2))
 
-theorem isF_cand0 {s a b t w : B} (ha : IsF a) (hb : IsF b) (hw : IsF w) :
-    IsF (cand0R s a b t w) := by
-  unfold cand0R
-  exact isF_ite hw (isF_ite (isF_ite isF_one (isF_ite isF_one (isF_ratio ha hb))) isF_zero)
+theorem isF_ins (q0 q1 p : V B) (s h : B) : IsF (insR q0 q1 p s h) := by
+  unfold insR; exact isF_ite isF_one isF_zero
+
+theorem isF_pair {p0 p1 q0 q1 : V B} (h0 : VF p0) (h1 : VF p1) (h2 : VF q0) (h3 : VF q1)
+    (sP sQ hP hQ : B) : IsF (pairR p0 p1 q0 q1 sP sQ hP hQ) := by
+  unfold pairR crossTR
+  exact isF_mul (isF_sub (isF_ins _ _ _ _ _) (isF_ins _ _ _ _ _))
+    (isF_ite isF_zero (isF_ratio (isF_cross h2 h3 h0) (isF_cross h2 h3 h1)))
 
 theorem isF_sgn (f : B) : IsF (sgnR f) := by
   unfold sgnR; exact isF_ite isF_one (isF_lit _ _)
 
 /-! ## A zero-length edge -/
-
-theorem cross_zero_edge {q p : V B} (hq : VF q) (hp : VF p) : crossR q q p = Bin64.fin 0 := by
-  obtain ⟨⟨x, hx⟩, ⟨y, hy⟩⟩ := hq
-  obtain ⟨⟨u, hu⟩, ⟨w, hw⟩⟩ := hp
-  obtain ⟨q1, q2⟩ := q; obtain ⟨p1, p2⟩ := p
-  simp only at hx hy hu hw; subst hx hy hu hw
-  simp only [crossR, b_sub, b_mul, fsub_self, zero_fmul']
 
 theorem cross_end_twice {o u : V B} (ho : VF o) (hu : VF u) : crossR o u u = Bin64.fin 0 := by
   obtain ⟨⟨x, hx⟩, ⟨y, hy⟩⟩ := ho
@@ -160,178 +144,37 @@ theorem cross_end_twice {o u : V B} (ho : VF o) (hu : VF u) : crossR o u u = Bin
   simp only [crossR, b_sub, b_mul]
   rw [fmul_comm' (fsub a x) (fsub b y), fsub_self]
 
-theorem dot_zero_edge {q p0 p1 : V B} (hq : VF q) (h0 : VF p0) (h1 : VF p1) :
-    dotR q q p0 p1 = Bin64.fin 0 := by
+/-- Every point is inside the line of a zero-length edge. -/
+theorem ins_zero_edge {q : V B} (hq : VF q) (p : V B) (s : B) {h : B} (hh : IsF h) :
+    insR q q p s h = one := by
   obtain ⟨⟨x, hx⟩, ⟨y, hy⟩⟩ := hq
-  obtain ⟨⟨a, ha⟩, ⟨b, hb⟩⟩ := h0
-  obtain ⟨⟨c, hc⟩, ⟨d, hd⟩⟩ := h1
-  obtain ⟨q1, q2⟩ := q; obtain ⟨p01, p02⟩ := p0; obtain ⟨p11, p12⟩ := p1
-  simp only at hx hy ha hb hc hd; subst hx hy ha hb hc hd
-  simp only [dotR, b_sub, b_mul, b_add, fsub_self, zero_fmul', fadd, add_zero, rn_zero']
-
-theorem tol_zero_edge {p0 p1 q : V B} (h0 : VF p0) (h1 : VF p1) (hq : VF q) :
-    tolR p0 p1 q q = Bin64.fin 0 := by
-  obtain ⟨⟨x, hx⟩, ⟨y, hy⟩⟩ := hq
+  obtain ⟨r, rfl⟩ := hh
   obtain ⟨q1, q2⟩ := q
   simp only at hx hy; subst hx hy
-  have hX := isF_add (isF_add (isF_add (isF_abs h0.1) (isF_abs h0.2))
-    (isF_add (isF_abs h1.1) (isF_abs h1.2))) (isF_add (isF_abs (isF_fin x)) (isF_abs (isF_fin y)))
-  obtain ⟨X, hXe⟩ := hX
-  unfold tolR
-  simp only at hXe ⊢
-  rw [hXe]
-  simp only [b_sub, b_abs, fsub_self, abs_zero, b_add, b_mul, fadd, add_zero, rn_zero',
+  have hl : lenR ((Bin64.fin x, Bin64.fin y) : V B) (Bin64.fin x, Bin64.fin y) = Bin64.fin 0 := by
+    simp only [lenR, b_sub, b_abs, b_add, fsub_self, abs_zero, fadd, add_zero, rn_zero']
+  unfold insR
+  rw [hl, b_abs, b_le]
+  simp
+
+/-- The crossing term of a zero-length edge of the other ring is `0`. -/
+theorem pair_zero_edge {p0 p1 q : V B} (h0 : VF p0) (h1 : VF p1) (hq : VF q) (sP sQ : B)
+    {hP : B} (hhP : IsF hP) (hQ : B) : pairR p0 p1 q q sP sQ hP hQ = Bin64.fin 0 := by
+  have hx : IsF (crossTR (sub (insR q q p0 sQ hP) (insR q q p1 sQ hP))
+      (sub (insR p0 p1 q sP hQ) (insR p0 p1 q sP hQ)) (crossR q q p0) (crossR q q p1)) := by
+    unfold crossTR
+    exact isF_ite isF_zero (isF_ratio (isF_cross hq hq h0) (isF_cross hq hq h1))
+  obtain ⟨x, hx⟩ := hx
+  unfold pairR
+  rw [hx, ins_zero_edge hq p0 sQ hhP, ins_zero_edge hq p1 sQ hhP, b_one, b_sub, fsub_self, b_mul,
     zero_fmul']
-  rw [show (Lits.ofDec 1 12 : B) = Bin64.fin (rn ((1 : ℤ) / (10 : ℝ) ^ 12)) from rfl, b_mul,
-    zero_fmul']
 
-theorem onR_zero : onR (Bin64.fin 0 : B) (Bin64.fin 0) = true := by
-  simp [onR, b_abs, b_le]
-
-theorem cand1_zero_edge (s : B) : cand1R s (Bin64.fin 0) (Bin64.fin 0) (Bin64.fin 0) = one := by
-  simp [cand1R, onR_zero]
-
-theorem cand0_zero_edge (s w : B) :
-    cand0R s (Bin64.fin 0) (Bin64.fin 0) (Bin64.fin 0) w = w := by
-  simp [cand0R, onR_zero]
-
-/-! ## The candidates lie in `[0, 1]` -/
-
-/-- A finite value that is a double. -/
-def IsD (v : B) : Prop := ∃ r, v = Bin64.fin r ∧ Repr r
-
-theorem isD_sub (a b : ℝ) : IsD (sub (Bin64.fin a) (Bin64.fin b)) := ⟨_, rfl, repr_rn _⟩
-theorem isD_mul (a b : ℝ) : IsD (mul (Bin64.fin a) (Bin64.fin b)) := ⟨_, rfl, repr_rn _⟩
-
-theorem isD_cross {q0 q1 p : V B} (h0 : VF q0) (h1 : VF q1) (hp : VF p) : IsD (crossR q0 q1 p) := by
-  obtain ⟨x, hx⟩ := isF_mul (isF_sub h1.1 h0.1) (isF_sub hp.2 h0.2)
-  obtain ⟨y, hy⟩ := isF_mul (isF_sub h1.2 h0.2) (isF_sub hp.1 h0.1)
-  unfold crossR; rw [hx, hy]; exact isD_sub _ _
-
-/-- The tolerance is a nonnegative finite value. -/
-theorem tol_nonneg {p0 p1 q0 q1 : V B} (h2 : VF p0) (h3 : VF p1) (h0 : VF q0) (h1 : VF q1) :
-    ∃ t, tolR p0 p1 q0 q1 = Bin64.fin t ∧ 0 ≤ t := by
-  obtain ⟨a, ha⟩ := isF_sub h1.1 h0.1
-  obtain ⟨b, hb⟩ := isF_sub h1.2 h0.2
-  obtain ⟨⟨x0, hx0⟩, ⟨y0, hy0⟩⟩ := h2
-  obtain ⟨⟨x1, hx1⟩, ⟨y1, hy1⟩⟩ := h3
-  obtain ⟨⟨x2, hx2⟩, ⟨y2, hy2⟩⟩ := h0
-  unfold tolR
-  rw [ha, hb, hx0, hy0, hx1, hy1, hx2, hy2]
-  simp only [b_abs, b_add, b_mul]
-  have hc : (Lits.ofDec 1 12 : B) = Bin64.fin (rn ((1 : ℤ) / 10 ^ 12)) := rfl
-  rw [hc]
-  refine ⟨_, rfl, ?_⟩
-  have nn : ∀ u v : ℝ, 0 ≤ u → 0 ≤ v → 0 ≤ fadd u v := fun u v hu hv => by
-    unfold fadd; rw [← rn_zero']; exact rn_mono (by linarith)
-  have nm : ∀ u v : ℝ, 0 ≤ u → 0 ≤ v → 0 ≤ fmul u v := fun u v hu hv => by
-    unfold fmul; rw [← rn_zero']; exact rn_mono (mul_nonneg hu hv)
-  have hc0 : 0 ≤ rn ((1 : ℤ) / (10 : ℝ) ^ 12) := by
-    rw [← rn_zero']; exact rn_mono (by positivity)
-  exact nm _ _ (nm _ _ (nn _ _ (abs_nonneg _) (abs_nonneg _))
-    (nn _ _ (nn _ _ (nn _ _ (abs_nonneg _) (abs_nonneg _)) (nn _ _ (abs_nonneg _) (abs_nonneg _)))
-      (nn _ _ (abs_nonneg _) (abs_nonneg _)))) hc0
-
-/-- A sign is `1` or `-1`. -/
-theorem sgn_cases (f : B) : sgnR f = Bin64.fin 1 ∨ sgnR f = Bin64.fin (-1) := by
-  unfold sgnR; split
-  · exact Or.inl b_one
-  · exact Or.inr b_mone
-
-/-- `s · c` for a sign `s` and a double `c`. -/
-theorem sgn_mul {s : B} (hs : s = Bin64.fin 1 ∨ s = Bin64.fin (-1)) {c : ℝ} (hc : Repr c) :
-    (s = Bin64.fin 1 ∧ mul s (Bin64.fin c) = Bin64.fin c) ∨
-      (s = Bin64.fin (-1) ∧ mul s (Bin64.fin c) = Bin64.fin (-c)) := by
-  rcases hs with rfl | rfl
-  · exact Or.inl ⟨rfl, by rw [b_mul, fmul_one_of_repr hc]⟩
-  · exact Or.inr ⟨rfl, by rw [b_mul, fmul_mone_of_repr hc]⟩
-
-/-- The crossing parameter of two doubles of strictly opposite signs is in `[0, 1]`. -/
-theorem ratio_mem {a b : ℝ} (ha : Repr a) (hab : (0 < a ∧ b < 0) ∨ (a < 0 ∧ 0 < b)) :
-    ∃ v, ratioR (Bin64.fin a) (Bin64.fin b) = Bin64.fin v ∧ 0 ≤ v ∧ v ≤ 1 := by
-  have hne : eqR (Bin64.fin a : B) (Bin64.fin b) = false := by
-    simp only [eqR, b_le, Bool.and_eq_false_iff, decide_eq_false_iff_not, not_le]
-    rcases hab with ⟨h1, h2⟩ | ⟨h1, h2⟩
-    · left; linarith
-    · right; linarith
-  unfold ratioR
-  rw [hne]
-  simp only [Bool.false_eq_true, ↓reduceIte, b_sub, b_div]
-  refine ⟨_, rfl, ?_⟩
-  rcases hab with ⟨h1, h2⟩ | ⟨h1, h2⟩
-  · have hd : a ≤ fsub a b := by
-      have := rn_mono (show a ≤ a - b by linarith); rwa [rn_of_repr ha] at this
-    have hdpos : 0 < fsub a b := lt_of_lt_of_le h1 hd
-    constructor
-    · unfold fdiv; rw [← rn_zero']; exact rn_mono (div_nonneg h1.le hdpos.le)
-    · unfold fdiv; rw [← rn_one']; exact rn_mono ((div_le_one hdpos).mpr hd)
-  · have hd : fsub a b ≤ a := by
-      have := rn_mono (show a - b ≤ a by linarith); rwa [rn_of_repr ha] at this
-    have hdneg : fsub a b < 0 := lt_of_le_of_lt hd h1
-    constructor
-    · unfold fdiv; rw [← rn_zero']; exact rn_mono (div_nonneg_of_nonpos h1.le hdneg.le)
-    · unfold fdiv; rw [← rn_one']
-      exact rn_mono ((div_le_one_of_neg hdneg).mpr hd)
-
-/-- A sign times a double, as a real product. -/
-theorem sgn_mul' {sv : ℝ} (hsv : sv = 1 ∨ sv = -1) {c : ℝ} (hc : Repr c) :
-    mul (Bin64.fin sv : B) (Bin64.fin c) = Bin64.fin (sv * c) := by
-  rcases hsv with rfl | rfl
-  · rw [b_mul, fmul_one_of_repr hc, one_mul]
-  · rw [b_mul, fmul_mone_of_repr hc, neg_one_mul]
-
-theorem sgn_val {s : B} (hs : s = Bin64.fin 1 ∨ s = Bin64.fin (-1)) :
-    ∃ sv : ℝ, (sv = 1 ∨ sv = -1) ∧ s = Bin64.fin sv := by
-  rcases hs with h | h
-  · exact ⟨1, Or.inl rfl, h⟩
-  · exact ⟨-1, Or.inr rfl, h⟩
-
-/-- Every `t1` candidate is a finite value at most `1`. -/
-theorem cand1_le_one {s : B} (hs : s = Bin64.fin 1 ∨ s = Bin64.fin (-1)) {a b t : ℝ}
-    (ha : Repr a) (hb : Repr b) (ht : 0 ≤ t) :
-    ∃ v, cand1R s (Bin64.fin a) (Bin64.fin b) (Bin64.fin t) = Bin64.fin v ∧ v ≤ 1 := by
-  obtain ⟨sv, hsv, rfl⟩ := sgn_val hs
-  unfold cand1R
-  simp only [onR, ltNegR, b_abs, b_le, b_neg, sgn_mul' hsv ha, sgn_mul' hsv hb, b_lt,
-    Bool.and_eq_true, decide_eq_true_eq]
-  split_ifs with h1 h2 h3 h4
-  · exact ⟨1, b_one, le_rfl⟩
+/-- A side test is at most `1`. -/
+theorem ins_le_one (q0 q1 p : V B) (s h : B) :
+    ∃ r, insR q0 q1 p s h = Bin64.fin r ∧ r ≤ 1 := by
+  unfold insR; split
   · exact ⟨1, b_one, le_rfl⟩
   · exact ⟨0, b_zero, by norm_num⟩
-  · obtain ⟨v, hv, -, hv1⟩ := ratio_mem ha (by
-      rcases hsv with rfl | rfl
-      · refine Or.inl ⟨?_, by linarith⟩
-        rcases abs_cases a with ⟨h, -⟩ | ⟨h, -⟩ <;> [linarith; (simp at h2; linarith)]
-      · refine Or.inr ⟨?_, by linarith⟩
-        simp at h2
-        rcases abs_cases a with ⟨h, -⟩ | ⟨h, -⟩ <;> linarith)
-    exact ⟨v, hv, hv1⟩
-  · exact ⟨1, b_one, le_rfl⟩
-
-/-- Every `t0` candidate is a finite value at least `0`, given the on-the-line
-value is. -/
-theorem cand0_nonneg {s : B} (hs : s = Bin64.fin 1 ∨ s = Bin64.fin (-1)) {a b t w : ℝ}
-    (ha : Repr a) (hb : Repr b) (ht : 0 ≤ t) (hw : 0 ≤ w) :
-    ∃ v, cand0R s (Bin64.fin a) (Bin64.fin b) (Bin64.fin t) (Bin64.fin w) = Bin64.fin v ∧
-      0 ≤ v := by
-  obtain ⟨sv, hsv, rfl⟩ := sgn_val hs
-  unfold cand0R
-  simp only [onR, ltNegR, b_abs, b_le, b_neg, sgn_mul' hsv ha, sgn_mul' hsv hb, b_lt,
-    Bool.and_eq_true, decide_eq_true_eq]
-  split_ifs with h1 h2 h3 h4
-  · exact ⟨w, rfl, hw⟩
-  · exact ⟨1, b_one, by norm_num⟩
-  · exact ⟨1, b_one, by norm_num⟩
-  · obtain ⟨v, hv, hv0, -⟩ := ratio_mem ha (by
-      rcases hsv with rfl | rfl
-      · refine Or.inr ⟨by linarith, ?_⟩
-        simp at h3
-        rcases abs_cases b with ⟨h, -⟩ | ⟨h, -⟩ <;> linarith
-      · refine Or.inl ⟨by linarith, ?_⟩
-        simp at h2 h3
-        rcases abs_cases b with ⟨h, -⟩ | ⟨h, -⟩ <;> linarith)
-    exact ⟨v, hv, hv0⟩
-  · exact ⟨0, b_zero, le_rfl⟩
 
 /-! ## Folds with a neutral element inserted -/
 
@@ -403,76 +246,34 @@ theorem foldR_min_ins {g g' : ℕ → B} {p m : ℕ} (hp1 : 1 ≤ p) (hp2 : p �
     · exact hr1 j0 j01 j02
     · exact hmin (j1 - 1) (by omega) (by omega)
 
-/-- The `max` fold is unchanged by inserting `0` among finite values at least `0`. -/
-theorem foldR_max_ins {g g' : ℕ → B} {p m : ℕ} (hp1 : 1 ≤ p) (hp2 : p ≤ m + 2)
-    (hg : ∀ i, 1 ≤ i → i ≤ m + 1 → ∃ r, g i = Bin64.fin r ∧ 0 ≤ r)
-    (hI : Ins g g' p (m + 2) (Bin64.fin 0)) : foldR fmax g' (m + 1) = foldR fmax g m := by
+/-- The `max` fold is unchanged by inserting a value already among the others. -/
+theorem foldR_max_ins {g g' : ℕ → B} {p m j : ℕ} {w : B} (hp1 : 1 ≤ p) (hp2 : p ≤ m + 2)
+    (hg : ∀ i, 1 ≤ i → i ≤ m + 1 → IsF (g i)) (hj1 : 1 ≤ j) (hj2 : j ≤ m + 1) (hw : g j = w)
+    (hI : Ins g g' p (m + 2) w) : foldR fmax g' (m + 1) = foldR fmax g m := by
   obtain ⟨hlo, hmid, hhi⟩ := hI
-  choose! r hr hr1 using hg
+  choose! r hr using hg
   obtain ⟨j0, j01, j02, hj0, hmax⟩ := foldR_max (α := Bin64) g r m hr
-  let r' : ℕ → ℝ := fun i => if i < p then r i else if i = p then 0 else r (i - 1)
+  let r' : ℕ → ℝ := fun i => if i < p then r i else if i = p then r j else r (i - 1)
   have hr' : ∀ i, 1 ≤ i → i ≤ m + 1 + 1 → g' i = fin (r' i) := by
     intro i h1 h2
     simp only [r']
     split_ifs with h3 h4
     · rw [hlo i h1 h3]; exact hr i h1 (by omega)
-    · subst h4; exact hmid
+    · subst h4; rw [hmid, ← hw]; exact hr j hj1 hj2
     · rw [hhi i (by omega) (by omega)]; exact hr (i - 1) (by omega) (by omega)
-  obtain ⟨j1, j11, j12, hj1, hmax'⟩ := foldR_max (α := Bin64) g' r' (m + 1) hr'
-  rw [hj1, hj0]
+  obtain ⟨j1, j11, j12, hj1', hmax'⟩ := foldR_max (α := Bin64) g' r' (m + 1) hr'
+  rw [hj1', hj0]
   congr 1
   apply le_antisymm
   · simp only [r']
     split_ifs with h3 h4
     · exact hmax j1 j11 (by omega)
-    · exact hr1 j0 j01 j02
+    · exact hmax j hj1 hj2
     · exact hmax (j1 - 1) (by omega) (by omega)
   · by_cases h : j0 < p
     · have := hmax' j0 j01 (by omega); simpa [r', h] using this
     · have := hmax' (j0 + 1) (by omega) (by omega)
       simpa [r', show ¬ (j0 + 1 < p) by omega, show j0 + 1 ≠ p by omega] using this
-
-/-! ## `planarRef` by edges -/
-
-/-- An edge's `t1` against the half-planes of ring `Q`. -/
-noncomputable def t1R (Q : List (List (List B))) (cq nq : ℕ) (s : B) (p0 p1 : V B) : B :=
-  foldR fmin (fun j => cand1R s (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p0)
-    (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p1)
-    (tolR p0 p1 (vat Q cq j) (vat Q cq (nxt nq j)))) (nq - 1)
-
-/-- An A edge's `t0` against B's half-planes. -/
-noncomputable def t0AR (Q : List (List (List B))) (cq nq : ℕ) (sA sB : B) (p0 p1 : V B) : B :=
-  foldR fmax (fun j => cand0R sB (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p0)
-    (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p1)
-    (tolR p0 p1 (vat Q cq j) (vat Q cq (nxt nq j)))
-    (if lt (mul (mul sA sB) (dotR (vat Q cq j) (vat Q cq (nxt nq j)) p0 p1)) zero then one
-      else zero)) (nq - 1)
-
-/-- A B edge's `t0` against A's half-planes. -/
-noncomputable def t0BR (Q : List (List (List B))) (cq nq : ℕ) (sA sB : B) (p0 p1 : V B) : B :=
-  foldR fmax (fun j => cand0R sA (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p0)
-    (crossR (vat Q cq j) (vat Q cq (nxt nq j)) p1)
-    (tolR p0 p1 (vat Q cq j) (vat Q cq (nxt nq j)))
-    (if eqR (mul (mul sB sA) (dotR (vat Q cq j) (vat Q cq (nxt nq j)) p0 p1)) zero then zero
-      else one)) (nq - 1)
-
-/-- One edge's clipped shoelace term. -/
-noncomputable def termR (s t1 t0 : B) (O p0 p1 : V B) : B :=
-  mul (mul (mul s (fmax zero (sub t1 t0))) (crossR O p0 p1)) (Lits.ofDec 5 1)
-
-theorem planarRef_edges (MA MB : List (List (List B))) (ca na cb nb : ℕ) :
-    planarRef MA ca na MB cb nb =
-      if eqR (fanR MA ca na) zero || eqR (fanR MB cb nb) zero then zero else
-        add (sumR (fun i => termR (sgnR (fanR MA ca na))
-            (t1R MB cb nb (sgnR (fanR MB cb nb)) (vat MA ca i) (vat MA ca (nxt na i)))
-            (t0AR MB cb nb (sgnR (fanR MA ca na)) (sgnR (fanR MB cb nb)) (vat MA ca i)
-              (vat MA ca (nxt na i)))
-            (vat MA ca 1) (vat MA ca i) (vat MA ca (nxt na i))) na)
-          (sumR (fun i => termR (sgnR (fanR MB cb nb))
-            (t1R MA ca na (sgnR (fanR MA ca na)) (vat MB cb i) (vat MB cb (nxt nb i)))
-            (t0BR MA ca na (sgnR (fanR MA ca na)) (sgnR (fanR MB cb nb)) (vat MB cb i)
-              (vat MB cb (nxt nb i)))
-            (vat MA ca 1) (vat MB cb i) (vat MB cb (nxt nb i))) nb) := rfl
 
 /-! ## Padding a ring -/
 
@@ -531,136 +332,131 @@ theorem isF_vat_edge {M : List (List (List B))} {c n i : ℕ} (hF : AllF M c n) 
     (h2 : i ≤ n) : VF (vat M c i) ∧ VF (vat M c (nxt n i)) :=
   ⟨hF i h1 h2, hF _ (nxt_mem' h1 h2).1 (nxt_mem' h1 h2).2⟩
 
-theorem isF_t1 {Q : List (List (List B))} {cq nq : ℕ} (hn : 1 ≤ nq) (hF : AllF Q cq nq) (s : B)
-    {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) : IsF (t1R Q cq nq s p0 p1) := by
-  unfold t1R
-  refine isF_foldR' _ (fun a b => isF_fmin) _ _ (fun j j1 j2 => ?_)
-  obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 (by omega)
-  exact isF_cand1 (isF_cross e0 e1 h0) (isF_cross e0 e1 h1)
-
-theorem isF_t0A {Q : List (List (List B))} {cq nq : ℕ} (hn : 1 ≤ nq) (hF : AllF Q cq nq)
-    (sA sB : B) {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) : IsF (t0AR Q cq nq sA sB p0 p1) := by
-  unfold t0AR
+theorem isF_scale {M : List (List (List B))} {c n : ℕ} (hn : 1 ≤ n) (hF : AllF M c n) :
+    IsF (scaleR M c n) := by
+  unfold scaleR
   refine isF_foldR' _ (fun a b => isF_fmax) _ _ (fun j j1 j2 => ?_)
-  obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 (by omega)
-  exact isF_cand0 (isF_cross e0 e1 h0) (isF_cross e0 e1 h1) (isF_ite isF_one isF_zero)
+  have h := hF j j1 (by omega)
+  exact isF_add (isF_abs h.1) (isF_abs h.2)
 
-theorem isF_t0B {Q : List (List (List B))} {cq nq : ℕ} (hn : 1 ≤ nq) (hF : AllF Q cq nq)
-    (sA sB : B) {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) : IsF (t0BR Q cq nq sA sB p0 p1) := by
-  unfold t0BR
-  refine isF_foldR' _ (fun a b => isF_fmax) _ _ (fun j j1 j2 => ?_)
-  obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 (by omega)
-  exact isF_cand0 (isF_cross e0 e1 h0) (isF_cross e0 e1 h1) (isF_ite isF_zero isF_one)
+theorem isF_disp {MA MB : List (List (List B))} {ca na cb nb : ℕ} (ha : 1 ≤ na) (hb : 1 ≤ nb)
+    (hFA : AllF MA ca na) (hFB : AllF MB cb nb) : IsF (dispR MA ca na MB cb nb) :=
+  isF_mul (isF_fmax (isF_scale ha hFA) (isF_scale hb hFB)) (isF_lit _ _)
 
-theorem isF_term {s t1 t0 : B} (hs : IsF s) (h1 : IsF t1) (h0 : IsF t0) {O p0 p1 : V B}
-    (hO : VF O) (hp0 : VF p0) (hp1 : VF p1) : IsF (termR s t1 t0 O p0 p1) :=
-  isF_mul (isF_mul (isF_mul hs (isF_fmax isF_zero (isF_sub h1 h0))) (isF_cross hO hp0 hp1))
-    (isF_lit _ _)
+theorem isF_edge {Q : List (List (List B))} {cq nq : ℕ} (hF : AllF Q cq nq)
+    {sP : B} (hs : IsF sP) (sQ hP hQ : B) {O p0 p1 : V B} (hO : VF O) (h0 : VF p0) (h1 : VF p1) :
+    IsF (edgeR Q cq nq sP sQ hP hQ O p0 p1) := by
+  unfold edgeR
+  refine isF_mul (isF_mul (isF_mul hs (isF_add ?_ ?_)) (isF_cross hO h0 h1)) (isF_lit _ _)
+  · exact isF_foldR' _ (fun a b => isF_fmin) _ _ (fun j _ _ => isF_ins _ _ _ _ _)
+  · obtain ⟨r, hr, -⟩ := sumR_repr (fun j => pairR p0 p1 (vat Q cq j) (vat Q cq (nxt nq j))
+      sP sQ hP hQ) nq (fun j j1 j2 => by
+        obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
+        exact isF_pair h0 h1 e0 e1 _ _ _ _)
+    exact ⟨r, hr⟩
 
-/-- The clipped term of a zero-length edge is `0`. -/
-theorem term_zero_edge {s t1 t0 : B} (hs : IsF s) (h1 : IsF t1) (h0 : IsF t0) {O u : V B}
-    (hO : VF O) (hu : VF u) : termR s t1 t0 O u u = Bin64.fin 0 := by
-  obtain ⟨x, hx⟩ := isF_mul hs (isF_fmax isF_zero (isF_sub h1 h0))
-  unfold termR
+/-- The term of a zero-length edge is `0`. -/
+theorem edge_zero_edge {Q : List (List (List B))} {cq nq : ℕ} (hF : AllF Q cq nq)
+    {sP : B} (hs : IsF sP) (sQ hP hQ : B) {O u : V B} (hO : VF O) (hu : VF u) :
+    edgeR Q cq nq sP sQ hP hQ O u u = Bin64.fin 0 := by
+  have hx : IsF (mul sP (add (foldR fmin (fun j => insR (vat Q cq j) (vat Q cq (nxt nq j)) u sQ hP)
+      (nq - 1)) (sumR (fun j => pairR u u (vat Q cq j) (vat Q cq (nxt nq j)) sP sQ hP hQ) nq))) := by
+    refine isF_mul hs (isF_add ?_ ?_)
+    · exact isF_foldR' _ (fun a b => isF_fmin) _ _ (fun j _ _ => isF_ins _ _ _ _ _)
+    · obtain ⟨r, hr, -⟩ := sumR_repr (fun j => pairR u u (vat Q cq j) (vat Q cq (nxt nq j))
+        sP sQ hP hQ) nq (fun j j1 j2 => by
+          obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
+          exact isF_pair hu hu e0 e1 _ _ _ _)
+      exact ⟨r, hr⟩
+  obtain ⟨x, hx⟩ := hx
+  unfold edgeR
   rw [hx, cross_end_twice hO hu, b_mul, fmul_zero',
     show (Lits.ofDec 5 1 : B) = Bin64.fin (rn ((5 : ℤ) / (10 : ℝ) ^ 1)) from rfl, b_mul,
     zero_fmul']
 
-/-- A candidate built from a double cross product. -/
-theorem cross_dbl {q0 q1 p : V B} (h0 : VF q0) (h1 : VF q1) (hp : VF p) :
-    ∃ a, crossR q0 q1 p = Bin64.fin a ∧ Repr a := by
-  obtain ⟨a, ha, har⟩ := isD_cross h0 h1 hp; exact ⟨a, ha, har⟩
-
-/-- `t1` against a padded ring is `t1` against the ring. -/
-theorem t1_pad {M M' : List (List (List B))} {c n p : ℕ} (hn : 1 ≤ n) (hP : PadAt M M' c n p)
-    (hF : AllF M c n) (hF' : AllF M' c (n + 1)) {s : B} (hs : s = Bin64.fin 1 ∨ s = Bin64.fin (-1))
-    {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) : t1R M' c (n + 1) s p0 p1 = t1R M c n s p0 p1 := by
+/-- The largest L1 norm of a padded ring's vertex is the ring's. -/
+theorem scale_pad {M M' : List (List (List B))} {c n p : ℕ} (hn : 1 ≤ n) (hP : PadAt M M' c n p)
+    (hF : AllF M c n) : scaleR M' c (n + 1) = scaleR M c n := by
   obtain ⟨hp1, hp2, hO, hz, he⟩ := hP
   obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
-  unfold t1R
+  -- the next slot of `p` holds the same vertex, and is a slot of the ring
+  have hq := nxt_mem' hp1 hp2
+  have hqp : nxt (m + 1 + 1) p ≠ p := by unfold nxt; split <;> omega
+  have hr := pad_r_mem hp1 hp2 hq.1 hq.2 hqp
+  have hv := (he _ hq.1 hq.2 hqp).1
+  unfold scaleR
   simp only [Nat.add_sub_cancel]
-  refine foldR_min_ins hp1 (by omega) (fun j j1 j2 => ?_) ⟨fun i i1 i2 => ?_, ?_, fun i i1 i2 => ?_⟩
-  · obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
-    obtain ⟨a, ha, har⟩ := cross_dbl e0 e1 h0
-    obtain ⟨b, hb, hbr⟩ := cross_dbl e0 e1 h1
-    obtain ⟨t, htv, ht⟩ := tol_nonneg h0 h1 e0 e1
-    rw [ha, hb, htv]
-    exact cand1_le_one hs har hbr ht
-  · obtain ⟨e1, e2⟩ := he i i1 (by omega) (by omega)
-    simp only [i2, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
-  · dsimp only
-    rw [hz, cross_zero_edge (hF' p hp1 hp2) h0, cross_zero_edge (hF' p hp1 hp2) h1,
-      tol_zero_edge h0 h1 (hF' p hp1 hp2), cand1_zero_edge, b_one]
-  · obtain ⟨e1, e2⟩ := he i (by omega) (by omega) (by omega)
-    simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
+  refine foldR_max_ins hp1 (by omega) (fun i h1 h2 => ?_) hr.1 hr.2 rfl
+    ⟨fun i h1 h2 => ?_, ?_, fun i h h2 => ?_⟩
+  · have h := hF i h1 h2
+    exact isF_add (isF_abs h.1) (isF_abs h.2)
+  · have e1 := (he i h1 (by omega) (by omega)).1
+    simp only [h2, ↓reduceIte] at e1
+    dsimp only; rw [e1]
+  · dsimp only; rw [← hz, hv]
+  · have e1 := (he i (by omega) (by omega) (by omega)).1
+    simp only [show ¬ i < p by omega, ↓reduceIte] at e1
+    dsimp only; rw [e1]
 
-/-- An A edge's `t0` against a padded ring B is the same. -/
-theorem t0A_pad {M M' : List (List (List B))} {c n p : ℕ} (hn : 1 ≤ n) (hP : PadAt M M' c n p)
-    (hF : AllF M c n) (hF' : AllF M' c (n + 1)) {sA sB : B} (hsA : IsF sA)
-    (hs : sB = Bin64.fin 1 ∨ sB = Bin64.fin (-1)) {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) :
-    t0AR M' c (n + 1) sA sB p0 p1 = t0AR M c n sA sB p0 p1 := by
+/-- An edge's term against a padded ring is its term against the ring. -/
+theorem edge_pad {M M' : List (List (List B))} {c n p : ℕ} (hn : 1 ≤ n) (hP : PadAt M M' c n p)
+    (hF : AllF M c n) (hF' : AllF M' c (n + 1)) (sP sQ : B) {hp : B} (hhp : IsF hp) (hq : B)
+    (O : V B) {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) :
+    edgeR M' c (n + 1) sP sQ hp hq O p0 p1 = edgeR M c n sP sQ hp hq O p0 p1 := by
   obtain ⟨hp1, hp2, hO, hz, he⟩ := hP
-  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
-  unfold t0AR
-  simp only [Nat.add_sub_cancel]
-  refine foldR_max_ins hp1 (by omega) (fun j j1 j2 => ?_) ⟨fun i i1 i2 => ?_, ?_, fun i i1 i2 => ?_⟩
-  · obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
-    obtain ⟨a, ha, har⟩ := cross_dbl e0 e1 h0
-    obtain ⟨b, hb, hbr⟩ := cross_dbl e0 e1 h1
-    obtain ⟨t, htv, ht⟩ := tol_nonneg h0 h1 e0 e1
-    rw [ha, hb, htv]
-    split
-    · rw [b_one]; exact cand0_nonneg hs har hbr ht (by norm_num)
-    · rw [b_zero]; exact cand0_nonneg hs har hbr ht le_rfl
-  · obtain ⟨e1, e2⟩ := he i i1 (by omega) (by omega)
-    simp only [i2, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
-  · dsimp only
-    obtain ⟨x, hx⟩ := isF_mul hsA (show IsF sB by rcases hs with h | h <;> rw [h] <;> exact isF_fin _)
-    rw [hz, cross_zero_edge (hF' p hp1 hp2) h0, cross_zero_edge (hF' p hp1 hp2) h1,
-      tol_zero_edge h0 h1 (hF' p hp1 hp2), cand0_zero_edge, dot_zero_edge (hF' p hp1 hp2) h0 h1,
-      hx, b_mul, fmul_zero', b_zero, b_lt]
-    simp
-  · obtain ⟨e1, e2⟩ := he i (by omega) (by omega) (by omega)
-    simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
-
-/-- A B edge's `t0` against a padded ring A is the same. -/
-theorem t0B_pad {M M' : List (List (List B))} {c n p : ℕ} (hn : 1 ≤ n) (hP : PadAt M M' c n p)
-    (hF : AllF M c n) (hF' : AllF M' c (n + 1)) {sA sB : B} (hsB : IsF sB)
-    (hs : sA = Bin64.fin 1 ∨ sA = Bin64.fin (-1)) {p0 p1 : V B} (h0 : VF p0) (h1 : VF p1) :
-    t0BR M' c (n + 1) sA sB p0 p1 = t0BR M c n sA sB p0 p1 := by
-  obtain ⟨hp1, hp2, hO, hz, he⟩ := hP
-  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
-  unfold t0BR
-  simp only [Nat.add_sub_cancel]
-  refine foldR_max_ins hp1 (by omega) (fun j j1 j2 => ?_) ⟨fun i i1 i2 => ?_, ?_, fun i i1 i2 => ?_⟩
-  · obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
-    obtain ⟨a, ha, har⟩ := cross_dbl e0 e1 h0
-    obtain ⟨b, hb, hbr⟩ := cross_dbl e0 e1 h1
-    obtain ⟨t, htv, ht⟩ := tol_nonneg h0 h1 e0 e1
-    rw [ha, hb, htv]
-    split
-    · rw [b_zero]; exact cand0_nonneg hs har hbr ht le_rfl
-    · rw [b_one]; exact cand0_nonneg hs har hbr ht (by norm_num)
-  · obtain ⟨e1, e2⟩ := he i i1 (by omega) (by omega)
-    simp only [i2, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
-  · dsimp only
-    obtain ⟨x, hx⟩ := isF_mul hsB (show IsF sA by rcases hs with h | h <;> rw [h] <;> exact isF_fin _)
-    rw [hz, cross_zero_edge (hF' p hp1 hp2) h0, cross_zero_edge (hF' p hp1 hp2) h1,
-      tol_zero_edge h0 h1 (hF' p hp1 hp2), cand0_zero_edge, dot_zero_edge (hF' p hp1 hp2) h0 h1,
-      hx, b_mul, fmul_zero', b_zero]
-    simp [eqR, b_le]
-  · obtain ⟨e1, e2⟩ := he i (by omega) (by omega) (by omega)
-    simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
-    dsimp only; rw [e1, e2]
+  have hu := hF' p hp1 hp2
+  have hmin : foldR fmin (fun j => insR (vat M' c j) (vat M' c (nxt (n + 1) j)) p1 sQ hp)
+      (n + 1 - 1) = foldR fmin (fun j => insR (vat M c j) (vat M c (nxt n j)) p1 sQ hp) (n - 1) := by
+    obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
+    simp only [Nat.add_sub_cancel]
+    refine foldR_min_ins hp1 (by omega) (fun j _ _ => ins_le_one _ _ _ _ _)
+      ⟨fun i i1 i2 => ?_, ?_, fun i i1 i2 => ?_⟩
+    · obtain ⟨e1, e2⟩ := he i i1 (by omega) (by omega)
+      simp only [i2, ↓reduceIte] at e1 e2
+      dsimp only; rw [e1, e2]
+    · dsimp only; rw [hz, ins_zero_edge hu _ _ hhp, b_one]
+    · obtain ⟨e1, e2⟩ := he i (by omega) (by omega) (by omega)
+      simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
+      dsimp only; rw [e1, e2]
+  have hsum : sumR (fun j => pairR p0 p1 (vat M' c j) (vat M' c (nxt (n + 1) j)) sP sQ hp hq)
+      (n + 1) = sumR (fun j => pairR p0 p1 (vat M c j) (vat M c (nxt n j)) sP sQ hp hq) n := by
+    refine sumR_ins hp1 hp2 (fun j j1 j2 => ?_) ⟨fun i i1 i2 => ?_, ?_, fun i i1 i2 => ?_⟩
+    · obtain ⟨e0, e1⟩ := isF_vat_edge hF j1 j2
+      exact isF_pair h0 h1 e0 e1 _ _ _ _
+    · obtain ⟨e1, e2⟩ := he i i1 (by omega) (by omega)
+      simp only [i2, ↓reduceIte] at e1 e2
+      dsimp only; rw [e1, e2]
+    · dsimp only; rw [hz]; exact pair_zero_edge h0 h1 hu _ _ hhp _
+    · obtain ⟨e1, e2⟩ := he i (by omega) (by omega) (by omega)
+      simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
+      dsimp only; rw [e1, e2]
+  unfold edgeR
+  rw [hmin, hsum]
 
 /-! ## The two padding theorems -/
 
 theorem sgn_isF (f : B) : IsF (sgnR f) := isF_sgn f
+
+/-- The sum over a padded ring's edges is the sum over the ring's. -/
+theorem sum_edges_pad {M M' Q : List (List (List B))} {c n cq nq p : ℕ}
+    (hP : PadAt M M' c n p) (hF : AllF M c n) (hF' : AllF M' c (n + 1)) (hQ : AllF Q cq nq)
+    {sP : B} (hs : IsF sP) (sQ hp hq : B) {O : V B} (hO : VF O) :
+    sumR (fun i => edgeR Q cq nq sP sQ hp hq O (vat M' c i) (vat M' c (nxt (n + 1) i))) (n + 1) =
+      sumR (fun i => edgeR Q cq nq sP sQ hp hq O (vat M c i) (vat M c (nxt n i))) n := by
+  obtain ⟨hp1, hp2, -, hz, he⟩ := hP
+  refine sumR_ins hp1 hp2 (fun i h1 h2 => ?_) ⟨fun i h1 h2 => ?_, ?_, fun i h h2 => ?_⟩
+  · obtain ⟨e0, e1⟩ := isF_vat_edge hF h1 h2
+    exact isF_edge hQ hs _ _ _ hO e0 e1
+  · obtain ⟨e1, e2⟩ := he i h1 (by omega) (by omega)
+    simp only [h2, ↓reduceIte] at e1 e2
+    dsimp only; rw [e1, e2]
+  · dsimp only; rw [hz]; exact edge_zero_edge hQ hs _ _ _ hO (hF' p hp1 hp2)
+  · obtain ⟨e1, e2⟩ := he i (by omega) h2 (by omega)
+    simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
+    dsimp only; rw [e1, e2]
+
+theorem isF_neg {a : B} (ha : IsF a) : IsF (Elem.neg a) := by
+  obtain ⟨x, rfl⟩ := ha; exact ⟨_, rfl⟩
 
 /-- **Padding ring A does not change the planar overlap.** In binary64, for
 finite coordinates, a ring A' that is ring A with one zero-length edge
@@ -670,33 +466,16 @@ theorem planar_pad_A {MA MA' MB : List (List (List B))} {ca na cb nb p : ℕ} (h
     (hFA' : AllF MA' ca (na + 1)) (hFB : AllF MB cb nb) :
     planarRef MA' ca (na + 1) MB cb nb = planarRef MA ca na MB cb nb := by
   have hfan := fan_pad ha hP hFA hFA'
-  rw [planarRef_edges, planarRef_edges, hfan]
-  obtain ⟨hp1, hp2, hO, hz, he⟩ := hP
-  set sA := sgnR (fanR MA ca na)
-  set sB := sgnR (fanR MB cb nb)
+  have hd : dispR MA' ca (na + 1) MB cb nb = dispR MA ca na MB cb nb := by
+    unfold dispR; rw [scale_pad ha hP hFA]
+  have hdF := isF_disp ha hb hFA hFB
   have hO' := hFA 1 le_rfl ha
-  split_ifs
-  · rfl
-  congr 1
-  · -- A's edges: one more, the zero-length one, whose term is `0`
-    refine sumR_ins hp1 hp2 (fun i h1 h2 => ?_) ⟨fun i h1 h2 => ?_, ?_, fun i h h2 => ?_⟩
-    · obtain ⟨e0, e1⟩ := isF_vat_edge hFA h1 h2
-      exact isF_term (sgn_isF _) (isF_t1 hb hFB _ e0 e1) (isF_t0A hb hFB _ _ e0 e1) hO' e0 e1
-    · obtain ⟨e1, e2⟩ := he i h1 (by omega) (by omega)
-      simp only [h2, ↓reduceIte] at e1 e2
-      dsimp only; rw [hO, e1, e2]
-    · dsimp only
-      have hu := hFA' p hp1 hp2
-      rw [hz, hO]
-      exact term_zero_edge (sgn_isF _) (isF_t1 hb hFB _ hu hu) (isF_t0A hb hFB _ _ hu hu) hO' hu
-    · obtain ⟨e1, e2⟩ := he i (by omega) h2 (by omega)
-      simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
-      dsimp only; rw [hO, e1, e2]
-  · -- B's edges: each clipped by one more half-plane, a neutral one
-    refine sumR_congr (fun i h1 h2 => ?_)
-    obtain ⟨e0, e1⟩ := isF_vat_edge hFB h1 h2
-    rw [hO, t1_pad ha ⟨hp1, hp2, hO, hz, he⟩ hFA hFA' (sgn_cases _) e0 e1,
-      t0B_pad ha ⟨hp1, hp2, hO, hz, he⟩ hFA hFA' (sgn_isF _) (sgn_cases _) e0 e1]
+  have hO : vat MA' ca 1 = vat MA ca 1 := hP.2.2.1
+  unfold planarRef
+  simp only [hfan, hd, hO]
+  rw [sum_edges_pad hP hFA hFA' hFB (isF_sgn _) _ _ _ hO',
+    sumR_congr (fun i h1 h2 => edge_pad ha hP hFA hFA' _ _ hdF _ _ (isF_vat_edge hFB h1 h2).1
+      (isF_vat_edge hFB h1 h2).2)]
 
 /-- **Padding ring B does not change the planar overlap.** -/
 theorem planar_pad_B {MA MB MB' : List (List (List B))} {ca na cb nb p : ℕ} (ha : 1 ≤ na)
@@ -704,31 +483,15 @@ theorem planar_pad_B {MA MB MB' : List (List (List B))} {ca na cb nb p : ℕ} (h
     (hFB' : AllF MB' cb (nb + 1)) :
     planarRef MA ca na MB' cb (nb + 1) = planarRef MA ca na MB cb nb := by
   have hfan := fan_pad hb hP hFB hFB'
-  rw [planarRef_edges, planarRef_edges, hfan]
-  obtain ⟨hp1, hp2, hO, hz, he⟩ := hP
+  have hd : dispR MA ca na MB' cb (nb + 1) = dispR MA ca na MB cb nb := by
+    unfold dispR; rw [scale_pad hb hP hFB]
+  have hdF := isF_neg (isF_disp ha hb hFA hFB)
   have hO' := hFA 1 le_rfl ha
-  split_ifs
-  · rfl
-  congr 1
-  · -- A's edges: each clipped by one more half-plane, a neutral one
-    refine sumR_congr (fun i h1 h2 => ?_)
-    obtain ⟨e0, e1⟩ := isF_vat_edge hFA h1 h2
-    rw [t1_pad hb ⟨hp1, hp2, hO, hz, he⟩ hFB hFB' (sgn_cases _) e0 e1,
-      t0A_pad hb ⟨hp1, hp2, hO, hz, he⟩ hFB hFB' (sgn_isF _) (sgn_cases _) e0 e1]
-  · -- B's edges: one more, the zero-length one, whose term is `0`
-    refine sumR_ins hp1 hp2 (fun i h1 h2 => ?_) ⟨fun i h1 h2 => ?_, ?_, fun i h h2 => ?_⟩
-    · obtain ⟨e0, e1⟩ := isF_vat_edge hFB h1 h2
-      exact isF_term (sgn_isF _) (isF_t1 ha hFA _ e0 e1) (isF_t0B ha hFA _ _ e0 e1) hO' e0 e1
-    · obtain ⟨e1, e2⟩ := he i h1 (by omega) (by omega)
-      simp only [h2, ↓reduceIte] at e1 e2
-      dsimp only; rw [e1, e2]
-    · dsimp only
-      have hu := hFB' p hp1 hp2
-      rw [hz]
-      exact term_zero_edge (sgn_isF _) (isF_t1 ha hFA _ hu hu) (isF_t0B ha hFA _ _ hu hu) hO' hu
-    · obtain ⟨e1, e2⟩ := he i (by omega) h2 (by omega)
-      simp only [show ¬ i < p by omega, ↓reduceIte] at e1 e2
-      dsimp only; rw [e1, e2]
+  unfold planarRef
+  simp only [hfan, hd]
+  rw [sum_edges_pad hP hFB hFB' hFA (isF_sgn _) _ _ _ hO',
+    sumR_congr (fun i h1 h2 => edge_pad hb hP hFB hFB' _ _ hdF _ _ (isF_vat_edge hFA h1 h2).1
+      (isF_vat_edge hFA h1 h2).2)]
 
 /-! ## Repeated vertices are zero-length edges -/
 
