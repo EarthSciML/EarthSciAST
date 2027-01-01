@@ -240,11 +240,11 @@ fn each_backend_pass_off_keeps_the_oracle_bits() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// The passes that act on what another pass makes and so do not run without
-/// it, each with that pass; its summary in the registry says so.
-const NEEDS: [(&str, &str); 4] = [
+/// The passes that are a part of another one and so do not run without it, each
+/// with that pass; its summary in the registry says so. A later pass over what
+/// another one makes is none of them ([`AFTER_FUSION`]).
+const NEEDS: [(&str, &str); 3] = [
     ("taken_branch", "fuse"),
-    ("decided_select", "fuse"),
     ("sum_layout", "state_layout"),
     ("sweep_layout", "state_layout"),
 ];
@@ -275,6 +275,29 @@ fn a_pass_switched_off_leaves_every_other_pass_running() {
                 }
             }
         }
+    }
+}
+
+/// The passes that work on fused groups after `fuse` made them.
+const AFTER_FUSION: [&str; 1] = ["decided_select"];
+
+/// Without fusion such a pass still runs in every build, and finds nothing.
+#[test]
+fn a_pass_over_fused_groups_runs_without_fusion() {
+    for name in AFTER_FUSION {
+        let mut fired = 0;
+        for (label, doc, _, _) in fixtures() {
+            let mut compiled = compile(doc);
+            let of = |compiled: &ArrayCompiled| {
+                let r = records(compiled, true).into_iter().find(|r| r.name == name);
+                r.unwrap()
+            };
+            fired += of(&compiled).fired;
+            compiled.passes = PassSwitches::new().with("fuse", false).expect("a pass");
+            let off = of(&compiled);
+            assert_eq!((off.ran, off.fired), (true, 0), "{label}: {name}");
+        }
+        assert!(fired > 0, "{name}");
     }
 }
 

@@ -399,7 +399,7 @@ pub const PASSES: [PassInfo; 25] = [
         may_change: PassEffect::Nothing,
         summary: "inside a fused group over short rows, a select whose condition the build \
                   knows along a row is replaced there by the operand it takes, and what \
-                  nothing reads any more is left out (needs `fuse`)",
+                  nothing reads any more is left out (without `fuse` it finds nothing)",
     },
     PassInfo {
         name: "call_batching",
