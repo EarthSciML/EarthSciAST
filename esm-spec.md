@@ -2379,33 +2379,33 @@ After load this lowers to `{"op": "index", "args": ["r_c_table", 3, 3]}` — the
 
 ### 4.6 Scoped References
 
-Variables are referenced across systems using **hierarchical dot notation**. Systems can contain subsystems to arbitrary depth, and the dot-separated path walks the hierarchy from the top-level system down to the variable:
+An expression names a variable of another component by a dotted path: the keys of the components on the way down, then the variable. Components nest to any depth, and so do the paths.
 
-```
-"System.variable"              →  variable in a top-level system
-"System.Subsystem.variable"    →  variable in a subsystem of a top-level system
-"A.B.C.variable"               →  variable in A → B → C (nested subsystems)
-```
+**References inside a component.** A bare name is one of the component's own variables. A dotted name whose first segment is a key of the component's own `subsystems` is read from the component, and every other dotted name is read from the top level of the document.
 
-The **last** segment is always the variable (or species/parameter) name. All preceding segments are system names forming a path through the subsystem hierarchy. For example:
+Illustration, in a document whose top-level model `Atmosphere` has the subsystem `Chemistry`, which has the subsystem `FastChem`:
 
-| Reference | Meaning |
+| Written in `Atmosphere` | Names |
 |---|---|
-| `"SuperFast.O3"` | Variable `O3` in top-level model `SuperFast` |
-| `"SuperFast.GasPhase.O3"` | Variable `O3` in subsystem `GasPhase` of model `SuperFast` |
-| `"Atmosphere.Chemistry.FastChem.NO2"` | Variable `NO2` in `Atmosphere` → `Chemistry` → `FastChem` |
+| `T` | the variable `T` of `Atmosphere` |
+| `Chemistry.FastChem.NO2` | the variable `NO2` of `FastChem`, read from `Atmosphere` |
+| `Ocean.SST` | the variable `SST` of the top-level system `Ocean` |
 
-**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. The one exception is the instance scope of an operator model (§6.4, "Intermediate equations"), which only the flattened system has. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
+If a subsystem and a top-level system have the same key, the subsystem is the one read. To reach the top-level one from there, rename one of the two.
 
-**References inside a component.** A reference written in any expression a component carries is read by its **first segment**, and the rest of the document is never consulted to choose the reading. This covers its equations, its variables' `update` expressions (`when`, `expression`, `unit_conversion`) and bounds (`lb`, `ub`, §6.3.2), its events and its `guesses` (Q-150 ruling 2026-12-21): every one of them is read in the scope of the component that carries it, which for a variable's own fields is the component that declares the variable:
+**Normative definition (Lean).**
 
-- A **bare reference** (no dot) names a variable the component itself declares.
-- A dotted reference whose first segment is a key of the component's own `subsystems` map is **relative to the component**: the walk starts at that subsystem, and the reference names a variable of it or of its subsystems. When the rest of the path is not declared there, the reference does not resolve (`unresolved_scoped_ref`), even if the same dotted path read from the top level would.
-- Any other dotted reference walks from the top level, as above.
+- [`Esm.Flatten.resolveAt`](formal/Esm/Flatten/Namespacing.lean): what a reference written in a component names, in every expression the component carries.
+- [`Esm.Flatten.localHead`](formal/Esm/Flatten/Namespacing.lean): when a reference is read from its own component. There is no fallback to the top level.
+- [`Esm.Scoping.segments`](formal/Esm/Scoping/Paths.lean), [`Esm.Scoping.resolve`](formal/Esm/Scoping/Paths.lean): the walk along the path, one segment at a time.
+- [`Esm.Scoping.Document.system`](formal/Esm/Scoping/Paths.lean): what the top level holds.
+- [`Esm.Flatten.unresolvedCode`](formal/Esm/Flatten/Namespacing.lean): the error when a reference names nothing (`unresolved_scoped_ref` or `undefined_variable`).
 
-A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key. So in a model `A` with a subsystem `B` declaring `m`, next to a top-level model `B` declaring `k`, the reference `B.k` written in `A` is `A.B.k`, which is undeclared: it does not fall back to the top-level `B.k`. To reach the top-level `B` from inside `A`, rename one of the two. `tests/invalid/scoped_ref_local_head_no_fallback.esm` pins the rule (`unresolved_scoped_ref` at the equation side, `/models/A/equations/0/rhs`).
+**Also normative (not in Lean).**
 
-In coupling entries, all references must be fully qualified from the top-level system name.
+- The instance scope of an operator model (§6.4, "Intermediate equations") is an exception to the walk. Only the flattened system has one.
+- In coupling entries, all references must be fully qualified from the top-level system name. The coupling sections say where a bare name is also read (§10.2, §10.3, §10.4).
+- `tests/invalid/scoped_ref_local_head_no_fallback.esm` is reported at the equation side, `/models/A/equations/0/rhs`.
 
 ### 4.7 Subsystem Inclusion by Reference
 
@@ -3023,11 +3023,18 @@ with the same code. The schema enforces the rule as well, through
 
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 
-§4.6 defines a scoped reference as a dot path of unbounded length: `A.B.C.variable` walks `A` → `B` → `C`. A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map.
+A scoped reference (§4.6) may have any number of segments, and a resolver walks all of them. Splitting a reference into a system and a variable at its first dot is wrong for every reference with three or more segments.
 
-A resolver MUST NOT split on `"."` and treat segment `[0]` as the system and segment `[1]` as the variable. That two-segment shortcut turns every three-or-more-segment reference in the corpus into a spurious `unresolved_scoped_ref` (`"Meteorology.Temperature.surface_temp"` is reported as *variable `Temperature.surface_temp` not found in system `Meteorology`*), and it is the single defect behind the scoped-reference rejections in `tests/valid/scoped_refs_coupling.esm`, `tests/scoping/deep_nesting_scoped_references.esm`, `tests/scoping/hierarchical_scoped_references.esm` and `tests/scoping/scoped_reference_resolution.esm`.
+Illustration: `Meteorology.Temperature.surface_temp` is the variable `surface_temp` of the subsystem `Temperature` of `Meteorology`. It is not a variable called `Temperature.surface_temp`.
 
-The same walk applies to the **system** position of a coupling entry (`systems`, `from`, `to`): `"EarthSystem.Atmosphere.Chemistry"` names a subsystem three levels down, not a nonexistent top-level system (`undefined_system`).
+**Normative definition (Lean).**
+
+- [`Esm.Scoping.segments`](formal/Esm/Scoping/Paths.lean), [`Esm.Scoping.resolve`](formal/Esm/Scoping/Paths.lean): the walk.
+- [`Esm.Scoping.resolve_iff_mem_paths`](formal/Esm/Scoping/Paths.lean): the walk finds exactly the declared variables.
+
+**Also normative (not in Lean).**
+
+- The same walk applies to the **system** position of a coupling entry (`systems`, `from`, `to`): `"EarthSystem.Atmosphere.Chemistry"` names a subsystem three levels down, not a nonexistent top-level system (`undefined_system`). The Lean flattener does not do this yet (`formal/QUESTIONS.md`, Q-188).
 
 #### 4.9.3 Where a scoped reference may appear
 
@@ -7265,99 +7272,58 @@ Grid-level loss processes (dry deposition, below-cloud scavenging) that earlier 
 
 ### 10.2 The `translate` Field
 
-For `operator_compose`, `translate` specifies variable mappings when LHS variables don't have matching names. Keys and values use scoped references (`"System.var"`). Note that the `_var` placeholder (Section 6.4) is automatically expanded to all ODE states in the target system (§6.3.1), so `translate` is only needed when two non-placeholder systems have differently-named variables representing the same quantity:
+For `operator_compose`, `translate` pairs variables of the two systems that represent the same quantity under different names. For `"systems": [A, B]`, each key names a variable of `A` and each value a variable of `B`. Either may be written bare or scoped. The `_var` placeholder (§6.4) is expanded to all ODE states of the target system without an entry here, so `translate` is only needed when two non-placeholder systems name a variable differently.
+
+Illustration, with and without a conversion factor:
 
 ```json
+"systems": ["ChemModel", "PhotolysisModel"],
 "translate": {
-  "ChemModel.ozone": "PhotolysisModel.O3"
+  "ChemModel.ozone": "PhotolysisModel.O3",
+  "ChemModel.nitrate": { "var": "PhotolysisModel.NO3", "factor": 1e-9 }
 }
 ```
 
-Optionally with a conversion factor:
+**Normative definition (Lean).**
 
-```json
-"translate": {
-  "ChemModel.ozone": { "var": "PhotolysisModel.O3", "factor": 1e-9 }
-}
-```
+- [`Esm.Coupling.Compose.Entry`](formal/Esm/Coupling/Compose.lean): which system each side of an entry names.
+- [`Esm.Coupling.Compose.qualify`](formal/Esm/Coupling/Compose.lean): what a bare endpoint means.
+- [`Esm.Coupling.Compose.isPlaceholder`](formal/Esm/Coupling/Compose.lean): the two spellings of the placeholder.
+- [`Esm.Coupling.Compose.findMatch`](formal/Esm/Coupling/Compose.lean), [`Esm.Coupling.Compose.inverse`](formal/Esm/Coupling/Compose.lean): which equation of `A` an equation of `B` merges into, and how the map is consulted.
+- [`Esm.Coupling.Compose.compose_placeholder_redundant`](formal/Esm/Coupling/Compose.lean), [`Esm.Coupling.Compose.compose_bare_scoped_equivalent`](formal/Esm/Coupling/Compose.lean): an entry for the placeholder changes nothing, and the bare and scoped spellings give the same merge.
 
-**Direction.** For `"systems": [A, B]`, every KEY names a variable of `A` (`systems[0]`) and every
-VALUE names a variable of `B` (`systems[1]`), as both examples above show. `esm-libraries-spec.md`
-§4.7.1 step 2 makes this normative and explains why it matters: the matching loop walks `B`'s
-equations, so an implementation that looks up `B`'s dependent variable in a map keyed by `A`'s names
-consults it backwards, and a correctly spelled `translate` map then matches nothing at all.
+**Also normative (not in Lean).**
 
-**A `translate` value of `"_var"` or `"B._var"` is redundant, and must stay harmless.** Here `B` is
-`systems[1]`; these two are the only spellings of the placeholder in a `translate` map. Placeholder
-expansion (§6.4) is automatic, so naming `_var` explicitly asks for something that already happens.
-Writing it MUST produce the same flattened system as omitting it — see `esm-libraries-spec.md`
-§4.7.1 step 3, where expansion runs before matching and a direct match takes precedence over a
-translation. Any other name ending in `._var`, such as `A._var` or `Other._var`, is not the
-placeholder: it is an ordinary scoped reference, and since `_var` is reserved (§6.4) and declared
-by no component, it names no variable and is refused as below.
-
-**Either name form is admitted, and both mean the scoped name.** An endpoint may be written bare
-(`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); §10.10.2 lists both key and value as
-scoped-reference sites. A bare endpoint is resolved against the system it belongs to under the
-direction rule above — a key against `systems[0]`, a value against `systems[1]` — so the two
-spellings denote the same variable and MUST produce the same flattened system. An endpoint that
-already contains a `.` is taken as written. A bare `_var`, a global sentinel (§6.4), is never
-namespaced in either position; as a key it names no variable and is refused below.
-
-**Every endpoint names a variable.** Once qualified, each key and each value names a variable a
-component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
-An endpoint that names no variable — a misspelling, say, or `A._var` — MUST be refused with
-`unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
-entry that matches nothing indistinguishable from one that was never written.
-
-**"The same flattened system" means the same equations and declarations.** Both invariants above
-compare the flattened system's equations (with their contributions) and its variable declarations.
-`metadata.coupling_rules` records each coupling entry as authored, `translate` spelling included,
-so it is excluded from the comparison: two spellings of one map produce the same flattened system
-and may produce different `coupling_rules` text.
-
-**A translation match consumes the merged-away name.** Because a `translate` pair names one physical
-quantity under two spellings, only `A`'s spelling survives the composition: `B`'s declaration of the
-translated variable is removed from the flattened system and every remaining reference to it —
-anywhere in the document, not only inside `B` — is retargeted at `A`'s name. See
-`esm-libraries-spec.md` §4.7.1 step 4.
+- **Every endpoint names a variable.** Once qualified, each key and each value names a variable a component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`. An endpoint that names no variable — a misspelling, say, or `A._var`, or `_var` as a key — MUST be refused with `unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an entry that matches nothing indistinguishable from one that was never written.
+- **`metadata.coupling_rules` keeps the authored spelling.** It records each coupling entry as written, `translate` included. Two spellings of one map therefore give the same equations (with their contributions) and the same variable declarations, and may give different `coupling_rules` text.
+- **A translation match consumes the merged-away name.** Only `A`'s spelling survives the composition: `B`'s declaration of the translated variable is removed from the flattened system, and every remaining reference to it — anywhere in the document, not only inside `B` — is retargeted at `A`'s name. See `esm-libraries-spec.md` §4.7.1 step 4.
 
 ### 10.3 The `connector` Field
 
-For `couple`, `connector` defines the `ConnectorSystem` — the set of equations that link two systems. Each equation is explicitly provided by the user and specifies which variable is affected and how:
+For `couple`, `connector` defines the `ConnectorSystem`: the equations that link two systems. Each one names the variable it affects (`to`), an `expression`, and a `transform` that says how the expression acts:
 
-| Transform | Description |
+| Transform | Effect |
 |---|---|
-| `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
-| `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the algebraic value of `to`: its last defining equation, bare (`to ~ g`) or indexed (`to[i] ~ g`, §6.3.1), becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
+| `additive` | adds the expression to the tendency of `to`, as a source or sink |
+| `multiplicative` | multiplies the tendency of `to` by the expression |
+| `replacement` | makes the expression the algebraic value of `to` |
 
-`additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
-the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`
-equation — a parameter, an observed, an algebraic unknown, or an undefined name — there is no
-tendency to add to or to multiply, and a library MUST raise `couple_additive_no_tendency` or
-`couple_multiplicative_no_tendency` respectively, naming the target, rather than silently dropping
-the connector equation or creating a tendency for it (`esm-libraries-spec.md` §4.7.2).
+The first two need a `to` that already has a `D(to)` equation. The third needs an unknown that has none.
 
-`replacement` is defined against the **algebraic value** of `to`. When `to` has a `D(to)` equation
-(its value is the integrator's, not an expression's), is a parameter, names nothing, or occurs in an
-implicit equation, a library MUST raise `couple_replacement_not_algebraic` naming the target.
-An **implicit equation** is one whose left-hand side is not a bare name, `D(…)`, `ic(…)`, an
-`index(…)` element or a `faq` definition — `0 ~ f(to)` or `g(to) ~ h(to)`, say. `to` occurs in one when either side mentions `to` anywhere. Such an
-equation may be the one that determines `to`, and which unknown an implicit equation determines
-cannot be read from its syntax, so a new `to ~ expression` could determine `to` twice. An unknown
-with no defining equation, occurring in no implicit equation, takes `to ~ expression` as its
-definition.
+Illustration: with `D(A.x) ~ f` in the flattened system, an `additive` connector with `"to": "A.x"` and the expression `B.s` gives `D(A.x) ~ f + B.s`.
 
-**Names in a connector expression.** A connector equation's `expression` reads
-the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a
-`variable_map` Expression transform does (§10.4), with the same two exemptions
-that are never namespaced: a loop symbol the expression itself binds (§4.3
-"Shadowing") and the independent variable (`domain.independent_variable`), so
-`A.u * sin(t)` is a valid expression. Any other bare name, such as `k` meaning
-`A.k`, is `undefined_variable` at the expression's pointer
-(`/coupling/<i>/connector/equations/<j>/expression`); a scoped reference that
-does not resolve is `unresolved_scoped_ref` there.
+**Normative definition (Lean).**
+
+- [`Esm.Coupling.Couple.Transform`](formal/Esm/Coupling/Couple.lean), [`Esm.Coupling.Couple.apply`](formal/Esm/Coupling/Couple.lean): what each transform does to the equations, and when it is refused.
+- [`Esm.Coupling.Couple.lastHead`](formal/Esm/Coupling/Couple.lean): which equation is changed when several define `to`.
+- [`Esm.Coupling.Couple.explicitHeads`](formal/Esm/Coupling/Couple.lean): which equations are implicit. An unknown in one cannot be replaced.
+- [`Esm.Coupling.Couple.Failure`](formal/Esm/Coupling/Couple.lean): the refusals, `couple_additive_no_tendency`, `couple_multiplicative_no_tendency` and `couple_replacement_not_algebraic`.
+- [`Esm.Coupling.Couple.needs_tendency`](formal/Esm/Coupling/Couple.lean), [`Esm.Coupling.Couple.replacement_refused_iff_implicit`](formal/Esm/Coupling/Couple.lean): each is refused in exactly those cases.
+
+**Also normative (not in Lean).**
+
+- **`replacement` of an indexed definition.** When the last defining equation of `to` is indexed (`to[i] ~ g`, §6.3.1), it too becomes `to ~ expression`.
+- **Names in a connector expression.** A connector equation's `expression` reads the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a `variable_map` Expression transform does (§10.4), with the same two exemptions that are never namespaced: a loop symbol the expression itself binds (§4.3 "Shadowing") and the independent variable (`domain.independent_variable`), so `A.u * sin(t)` is a valid expression. Any other bare name, such as `k` meaning `A.k`, is `undefined_variable` at the expression's pointer (`/coupling/<i>/connector/equations/<j>/expression`); a scoped reference that does not resolve is `unresolved_scoped_ref` there.
 
 ### 10.4 The `variable_map` Transforms
 

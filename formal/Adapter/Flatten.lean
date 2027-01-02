@@ -198,8 +198,7 @@ private def NameMap.replacing (lookup : String → Option Json) : NameMap where
 model. `owner` is the path of the reading component. `_var` is left for operator_compose to expand. -/
 private def qualify (names : Esm.Flatten.Registry) (owner : List String) : NameMap :=
   let refuse (name : String) : Failure :=
-    ⟨if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable",
-      s!"{Esm.Scoping.dotted owner}: {name}"⟩
+    ⟨Esm.Flatten.unresolvedCode name, s!"{Esm.Scoping.dotted owner}: {name}"⟩
   let read (resolved : Option String) (name : String) : Except Failure Json :=
     match resolved with
     | some flat => .ok (.str flat)
@@ -786,8 +785,7 @@ private def qualifyScoped (names : Std.HashSet String) (time site : String) (ren
     if Esm.Flatten.isLoop bound name || name == time then return .str name
     -- A spelling an operator_compose merged away reads its survivor (§4.7.1 step 4).
     if names.contains name then return .str (rename name)
-    let code := if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
-    throw ⟨code, s!"{site}: {name}"⟩
+    throw ⟨Esm.Flatten.unresolvedCode name, s!"{site}: {name}"⟩
   key own name := do
     if Esm.Flatten.isLoop own name || !name.contains '.' then return .str name
     if names.contains name then return .str (rename name)
@@ -927,7 +925,7 @@ def coupleOps (decls : Std.HashMap String Variable) :
     let lhs := equation.head.2.2
     let implicit := match lhs with
       | .str _ => false
-      | lhs => !(["D", "ic", "index", "faq"].contains ((opName lhs).getD ""))
+      | lhs => !(Esm.Coupling.Couple.explicitHeads.contains ((opName lhs).getD ""))
     if implicit then referenceNames [] lhs ++ equation.terms.flatMap (referenceNames [] ∘ Prod.fst)
     else []
   definition_not_tendency head x defines := by
@@ -969,7 +967,7 @@ theorem coupleOps_implicitMention (decls : Std.HashMap String Variable)
       (Occurs x [] equation.head.2.2 ∨ ∃ t ∈ equation.terms, Occurs x [] t.1) := by
   obtain ⟨⟨owner, slot, lhs⟩, terms⟩ := equation
   simp only [Esm.Coupling.Couple.Ops.implicitMention, Esm.Coupling.Couple.Ops.implicitNames,
-    coupleOps]
+    coupleOps, Esm.Coupling.Couple.explicitHeads]
   cases lhs with
   | str name => simp [scalarTarget_str]
   | obj fields =>

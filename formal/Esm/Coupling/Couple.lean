@@ -31,14 +31,17 @@ structure Equation (H T : Type) where
   head : H
   terms : List T
 
-/-- The three connector transforms. -/
+/-- The three connector transforms: `additive` adds the expression to the tendency
+of the target, `multiplicative` multiplies the tendency by it, and `replacement`
+makes it the algebraic value of the target. -/
 inductive Transform where
   | additive
   | multiplicative
   | replacement
   deriving DecidableEq, Repr
 
-/-- Why a connector equation is refused. -/
+/-- Why a connector equation is refused. Each constructor is one error code, and
+the error names the target. -/
 inductive Failure where
   /-- `couple_additive_no_tendency`. -/
   | additiveNoTendency
@@ -52,6 +55,13 @@ inductive Failure where
 rest keep their order. -/
 def Inserts {H T : Type} (place : Equation H T → List (Equation H T) → List (Equation H T)) : Prop :=
   ∀ e eqs, ∃ before after, before ++ after = eqs ∧ place e eqs = before ++ e :: after
+
+/-- The operators whose left-hand side says what its equation determines: a
+tendency `D(…)`, an initial condition `ic(…)`, an element `index(…)` and a `faq`
+definition. An equation is **implicit** when its left-hand side is neither a bare
+name nor one of these, such as `0 ~ f(x)` or `g(x) ~ h(x)`. Which unknown an
+implicit equation determines cannot be read from its syntax. -/
+def explicitHeads : List String := ["D", "ic", "index", "faq"]
 
 /-- What the adapter supplies, with the laws its operations satisfy. -/
 structure Ops (H T : Type) where
@@ -67,7 +77,8 @@ structure Ops (H T : Type) where
   newDefinition : String → H
   /-- Where a new equation goes. -/
   place : Equation H T → List (Equation H T) → List (Equation H T)
-  /-- Names mentioned on either side of an implicit equation (§10.3, Q-148).
+  /-- Names mentioned anywhere on either side of an implicit equation
+  (`explicitHeads`, Q-148).
   Tendencies and bare definitions are filtered by `Ops.implicitNames`. -/
   implicitReads : Equation H T → List String
   /-- A definition head is never a tendency head. -/
@@ -101,8 +112,23 @@ def Transform.noTendency : Transform → Failure
   | .multiplicative => .multiplicativeNoTendency
   | .replacement => .replacementNotAlgebraic
 
-/-- Apply one connector equation with transform `transform`, target `target` and
-contribution `term` (its expression, with the coupling entry as author). -/
+/-- Apply one connector equation to the equations of the flattened system: its
+transform, its target `target` (the field `to`) and the contribution `term` (its
+expression, with the coupling entry as author).
+
+* `additive` and `multiplicative` act on the tendency of the target, the right-hand
+  side of its last `D(target)` equation. `additive` adds the expression as one more
+  term. `multiplicative` multiplies the whole right-hand side by it. A target with
+  no `D(target)` equation (a parameter, an algebraic unknown or a name that is not
+  declared) is refused with `couple_additive_no_tendency` or
+  `couple_multiplicative_no_tendency`. The equation is never dropped, and no
+  tendency is created.
+* `replacement` acts on the algebraic value of the target. Its last defining
+  equation takes the expression as its right-hand side, and an unknown without one
+  gets `target ~ expression`. The target is refused with
+  `couple_replacement_not_algebraic` when it has a `D(target)` equation, when it is
+  not a declared unknown, or when it occurs in an implicit equation
+  (`explicitHeads`), since that equation may already determine it. -/
 def apply (ops : Ops H T) (eqs : List (Equation H T)) (target : String) (transform : Transform)
     (term : T) : Except Failure (List (Equation H T)) :=
   match transform with

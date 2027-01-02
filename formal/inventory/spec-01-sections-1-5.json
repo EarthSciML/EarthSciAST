@@ -727,7 +727,11 @@
     {
       "id": "spec.4.6.scoped-ref-walk-every-segment",
       "section": "4.6",
-      "quote": "There is **no depth limit**, and a resolver MUST walk every segment",
+      "lean": [
+        "Esm.Scoping.segments",
+        "Esm.Scoping.resolve"
+      ],
+      "replaced_quote": "There is **no depth limit**, and a resolver MUST walk every segment",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
@@ -1416,7 +1420,11 @@
     {
       "id": "spec.4.9.2.scoped-ref-arbitrary-depth",
       "section": "4.9.2",
-      "quote": "A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map. A resolver MUST NOT split on `\".\"` and treat segment `[0]` as the system and segment `[1]` as the variable.",
+      "lean": [
+        "Esm.Scoping.segments",
+        "Esm.Scoping.resolve"
+      ],
+      "replaced_quote": "A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map. A resolver MUST NOT split on `\".\"` and treat segment `[0]` as the system and segment `[1]` as the variable.",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
@@ -1552,7 +1560,11 @@
     {
       "id": "spec.4.6.local-head-no-top-level-fallback",
       "section": "4.6",
-      "quote": "A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key",
+      "lean": [
+        "Esm.Flatten.localHead",
+        "Esm.Flatten.resolveAt"
+      ],
+      "replaced_quote": "A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",

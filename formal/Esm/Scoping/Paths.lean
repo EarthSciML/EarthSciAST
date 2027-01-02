@@ -8,9 +8,9 @@ any depth. The other way to resolve a reference is to list every variable
 once under its dotted path (`paths` joined by `dotted`) and look the whole
 reference up in that list; the flatten adapter (`Adapter/Flatten.lean`)
 resolves this way. The two agree when no declared key contains a `"."`; a key
-that does can be listed but never walked (Q-124). That the adapter's own name
-list, built by `Flatten.readComponent`, is exactly `(paths system).map dotted`
-for the tree read from the document is not proved here. -/
+that does can be listed but never walked (Q-124).
+`Esm.Flatten.qualifiedNames_eq_dotted_paths` proves that the flattener's name list
+is the one described here. -/
 
 namespace Esm.Scoping
 
@@ -22,7 +22,12 @@ inductive System where
 
 mutual
 
-/-- The §4.6 walk over the segments of a reference. -/
+/-- Whether the segments of a reference name a declared variable. The last
+segment is the name of a variable, species or parameter. Every segment before it
+is a key of the `subsystems` map of the component reached so far, starting at the
+given component. The walk visits every segment, at any depth: in
+`A.B.C.variable` it goes from `A` to `B` to `C`, and never reads `B.C.variable` as
+one name. A walk that does not arrive is the error `unresolved_scoped_ref`. -/
 def resolve : System → List String → Bool
   | .mk names _, [name] => names.contains name
   | .mk _ subsystems, key :: rest@(_ :: _) => resolveIn subsystems key rest
@@ -136,7 +141,7 @@ end
 /-- The written form of a path. -/
 def dotted (segments : List String) : String := String.intercalate (String.singleton '.') segments
 
-/-- §4.6: "split on `"."` to produce segments". -/
+/-- The segments of a written reference: its parts between the dots. -/
 def segments (reference : String) : List String := (reference.split '.').toList.map (·.copy)
 
 mutual
@@ -329,8 +334,9 @@ structure Document where
   models : List (String × System)
   reactionSystems : List (String × System)
 
-/-- The component tree the walk descends: the first segment is looked up among
-the models and reaction systems together (§4.6). -/
+/-- The component tree the walk descends from the top level: the first segment is
+a key of `models` or of `reaction_systems`, which share one namespace. An entry of
+`data_sources` is not a component, so no scoped reference names one. -/
 def Document.system (document : Document) : System :=
   .mk [] (document.models ++ document.reactionSystems)
 

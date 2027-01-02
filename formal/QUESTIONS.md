@@ -1347,3 +1347,12 @@ with a pending question among its own clauses.
 - What the bindings do: Rust and Go refuse it, as Lean does (`zero denominator in a rational exponent`). Python's `parse_unit` raises a bare `ZeroDivisionError` instead of a unit error. Julia and TypeScript were not run.
 - Readings: (a) refused with `unit_parse_error`; (b) the second integer is meant to be nonzero, which is the same thing.
 - Recommendation: (a), and then the sentence in §4.8.2 that points here goes.
+
+## Q-188 esm-spec.md §4.9.2: may `operator_compose` name a nested system?
+- Clauses: `spec.4.9.2.scoped-ref-arbitrary-depth`
+- Phase: 5
+- Found by: comparing §4.9.2 with the Lean flattener before naming Lean the definition
+- Problem: §4.9.2 says the walk along a dotted path also applies to the system position of a coupling entry (`systems`, `from`, `to`), so `"EarthSystem.Atmosphere.Chemistry"` names a subsystem. The Lean flattener's `operator_compose` accepts only top-level systems and refuses any other with `unresolved_scoped_ref`. That refusal is in `formal/Adapter/Flatten.lean` (`applyCompose`), not in a definition the spec names.
+- What the bindings do: not compared.
+- Readings: (a) as the prose says, and the Lean flattener is to be extended; (b) `operator_compose` takes top-level systems only, and the prose is to be narrowed.
+- Model: (b), without a ruling. The prose holds.
