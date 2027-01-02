@@ -1196,7 +1196,10 @@ impl Rewriter<'_> {
                 shape = value.clone();
                 literals.clear();
             }
-            let text = text_hash(&serde_json::to_string(&shape).unwrap_or_default());
+            // Equal shapes can serialize bindings and ranges in different HashMap orders.
+            let mut key = serde_json::to_value(&shape).unwrap_or_default();
+            key.sort_all_objects();
+            let text = text_hash(&key.to_string());
             let same = by_text.entry(text).or_default();
             match same.iter().find(|&&k| forms[k].shape == shape) {
                 Some(&k) => {
