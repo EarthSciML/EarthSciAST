@@ -7,24 +7,26 @@ import Mathlib.NumberTheory.Padics.PadicVal.Basic
 # Units: dimensions and exact scales (esm-spec §4.8.1)
 
 A **dimension** is a vector of rational exponents over exactly the eight axes
-`m kg s mol K A cd rad` (§4.8.1 "The eight canonical dimension axes").
+`m kg s mol K A cd rad`.
 
-A **scale** is exact. §4.8.1 recommends representing it as "a map from prime
-factor (and the symbol `π`) to a rational exponent"; this module does exactly
-that. A scale is written as a formal product `∏ bᵢ ^ eᵢ` (a list of base/exponent
+A **scale** is exact: a map from each prime factor, and the symbol `π`, to a
+rational exponent. A binding may represent it otherwise if it stays exact; this
+representation needs no big integers and keeps `sqrt(km)` exact. A scale is written as a formal product `∏ bᵢ ^ eᵢ` (a list of base/exponent
 pairs, `Scale`), and what it MEANS is its exponent map `Scale.exp : Base → ℚ`:
 two scales are the same scale iff their exponent maps are equal. Multiplying
 units appends the lists (adds exponent maps), a rational power multiplies every
-exponent, so a composite unit's scale stays exact (§4.8.1 "Scales are EXACT").
+exponent, so a composite unit's scale stays exact.
 
 `Scale.real` is the real number a scale denotes. It is a homomorphism, depends
 only on the exponent map, and is positive; these are the facts that make the
-formal representation a faithful exact model of the spec's real-valued scales.
+formal representation a faithful exact model of real-valued scales.
 -/
 
 namespace Esm.Units
 
-/-- The eight canonical dimension axes, and no others (§4.8.1). -/
+/-- The eight dimension axes, and no others (esm-spec §4.8.1): length, mass, time,
+amount of substance, temperature, electric current, luminous intensity and plane
+angle. No binding adds a ninth. -/
 inductive Axis
   | m | kg | s | mol | K | A | cd | rad
   deriving DecidableEq, Repr, Inhabited
@@ -230,8 +232,11 @@ def div (u v : U) : U := u.mul v.inv
 /-- What a unit means: its dimension and its scale's exponent map. -/
 def val (u : U) : Dim × (Base → ℚ) := (u.dim, Scale.exp u.scale)
 
-/-- Two units agree iff they have the same dimension and the same exact scale
-(§4.8.3 "agreement"; decided exactly, §4.8.1). -/
+/-- Two units agree iff they have the same dimension and the same exact scale. Every
+agreement check of esm-spec §4.8.3 is this one. It is decided exactly, never by
+comparing floating-point numbers within a tolerance, because rounding would make
+the verdict depend on the order of the factors. A binding may keep a floating-point
+scale to convert numbers, but that number decides no verdict. -/
 def Agree (u v : U) : Prop := u.val = v.val
 
 instance (u v : U) : Decidable (Agree u v) := by

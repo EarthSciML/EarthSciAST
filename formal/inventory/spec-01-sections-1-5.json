@@ -982,7 +982,11 @@
     {
       "id": "spec.4.8.1.eight-axes-fixed",
       "section": "4.8.1",
-      "quote": "A binding MUST NOT introduce a ninth axis, and MUST NOT map a registry symbol onto an axis the table below does not give it.",
+      "lean": [
+        "Esm.Units.Axis",
+        "Esm.Units.table"
+      ],
+      "replaced_quote": "A binding MUST NOT introduce a ninth axis, and MUST NOT map a registry symbol onto an axis the table below does not give it.",
       "class": "semantic",
       "phase": 1,
       "area": "units",
@@ -991,7 +995,11 @@
     {
       "id": "spec.4.8.1.units-library-constrained",
       "section": "4.8.1",
-      "quote": "A general-purpose units library MAY be used as the arithmetic engine, but it MUST be constrained to this table and these axes.",
+      "lean": [
+        "Esm.Units.table",
+        "Esm.Units.lookup"
+      ],
+      "replaced_quote": "A general-purpose units library MAY be used as the arithmetic engine, but it MUST be constrained to this table and these axes.",
       "class": "semantic",
       "phase": 1,
       "area": "units",
@@ -1000,7 +1008,11 @@
     {
       "id": "spec.4.8.1.no-si-prefix-mechanism",
       "section": "4.8.1",
-      "quote": "A binding whose underlying units library *does* have a prefix mechanism (pint, uom, Unitful) MUST disable it or gate lookups on this table.",
+      "lean": [
+        "Esm.Units.lookup",
+        "Esm.Units.lookup_isSome_iff"
+      ],
+      "replaced_quote": "A binding whose underlying units library *does* have a prefix mechanism (pint, uom, Unitful) MUST disable it or gate lookups on this table.",
       "class": "semantic",
       "phase": 1,
       "area": "units",
@@ -1009,7 +1021,10 @@
     {
       "id": "spec.4.8.1.customary-scales-pinned",
       "section": "4.8.1",
-      "quote": "A binding MUST use the values above.",
+      "lean": [
+        "Esm.Units.table"
+      ],
+      "replaced_quote": "A binding MUST use the values above.",
       "class": "semantic",
       "phase": 1,
       "area": "units",
@@ -1018,7 +1033,10 @@
     {
       "id": "spec.4.8.1.scale-agreement-exact",
       "section": "4.8.1",
-      "quote": "A conforming checker MUST decide every scale agreement (§4.8.3) **exactly**, never by comparing floating-point numbers within a tolerance",
+      "lean": [
+        "Esm.Units.U.Agree"
+      ],
+      "replaced_quote": "A conforming checker MUST decide every scale agreement (§4.8.3) **exactly**, never by comparing floating-point numbers within a tolerance",
       "class": "semantic",
       "phase": 2,
       "area": "units",
@@ -1027,7 +1045,10 @@
     {
       "id": "spec.4.8.1.float-scale-not-verdict",
       "section": "4.8.1",
-      "quote": "A binding MAY keep a floating-point scale for NUMERIC unit conversion (loaders, coupling transforms), but that float MUST NOT decide a dimensional verdict.",
+      "lean": [
+        "Esm.Units.U.Agree"
+      ],
+      "replaced_quote": "A binding MAY keep a floating-point scale for NUMERIC unit conversion (loaders, coupling transforms), but that float MUST NOT decide a dimensional verdict.",
       "class": "semantic",
       "phase": 2,
       "area": "units",
@@ -1036,7 +1057,11 @@
     {
       "id": "spec.4.8.1.short-ton-spelling",
       "section": "4.8.1",
-      "quote": "A document that means short tons MUST write `short_ton`",
+      "lean": [
+        "Esm.Units.table",
+        "Esm.Units.exclusions_do_not_resolve"
+      ],
+      "replaced_quote": "A document that means short tons MUST write `short_ton`",
       "class": "out_of_scope",
       "area": "units",
       "note": "States author intent; the checkable consequence (no `ton` or `t` symbol) is covered by the registry table."
@@ -1044,7 +1069,10 @@
     {
       "id": "spec.4.8.1.dobson-scale",
       "section": "4.8.1",
-      "quote": "A binding MUST use `2.6867e20`.",
+      "lean": [
+        "Esm.Units.table"
+      ],
+      "replaced_quote": "A binding MUST use `2.6867e20`.",
       "class": "semantic",
       "phase": 1,
       "area": "units",
@@ -1053,7 +1081,13 @@
     {
       "id": "spec.4.8.2.grammar-exact",
       "section": "4.8.2",
-      "quote": "A conforming parser MUST resolve exactly the strings this grammar and these token rules derive, and MUST NOT resolve any other string.",
+      "lean": [
+        "Esm.Units.resolve",
+        "Esm.Units.normalize",
+        "Esm.Units.lex",
+        "Esm.Units.parse"
+      ],
+      "replaced_quote": "A conforming parser MUST resolve exactly the strings this grammar and these token rules derive, and MUST NOT resolve any other string.",
       "class": "semantic",
       "phase": 2,
       "area": "units",
@@ -1062,7 +1096,11 @@
     {
       "id": "spec.4.8.2.scaling-factor-diagnostic-text",
       "section": "4.8.2",
-      "quote": "The diagnostic MUST say that a number other than 1 is a scaling factor and that a rational exponent is spelled `^(p/q)`.",
+      "lean": [
+        "Esm.Units.Err.message",
+        "Esm.Units.scaling_factor_message"
+      ],
+      "replaced_quote": "The diagnostic MUST say that a number other than 1 is a scaling factor and that a rational exponent is spelled `^(p/q)`.",
       "class": "semantic",
       "phase": 2,
       "area": "diagnostics",
@@ -1071,7 +1109,11 @@
     {
       "id": "spec.4.8.2.percent-symbol-token",
       "section": "4.8.2",
-      "quote": "so a lexer MUST admit `%` as a symbol token",
+      "lean": [
+        "Esm.Units.lex",
+        "Esm.Units.percent_resolves"
+      ],
+      "replaced_quote": "so a lexer MUST admit `%` as a symbol token",
       "class": "semantic",
       "phase": 2,
       "area": "units",
@@ -1081,7 +1123,10 @@
     {
       "id": "spec.4.8.2.canonical-unit-spelling",
       "section": "4.8.2",
-      "quote": "A binding's canonicalizer MUST write every `units` string of the canonical form in this spelling, byte for byte.",
+      "lean": [
+        "Esm.Units.canon"
+      ],
+      "replaced_quote": "A binding's canonicalizer MUST write every `units` string of the canonical form in this spelling, byte for byte.",
       "class": "semantic",
       "phase": 4,
       "area": "canonical",

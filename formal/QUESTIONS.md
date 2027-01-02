@@ -1338,3 +1338,12 @@ with a pending question among its own clauses.
 - Readings: (a) the range must be written; (b) every evaluator infers it, by rules the spec would have to add.
 - Recommendation: (a).
 - Ruling: Ruled 2027-01-01: reading (a). An `output_idx` symbol without a range is refused with `output_index_without_range`, except in a node with a `key` or `distinct`. Fixtures `tests/invalid/faq/output_index_without_range.esm` and `definition_output_without_range` in `tests/conformance/declared_shape_cover/`.
+
+## Q-187 esm-spec.md §4.8.2: is a unit exponent with a zero denominator refused?
+- Clauses: `spec.4.8.2.grammar-exact`
+- Phase: 2
+- Found by: comparing the prose grammar with the Lean grammar before naming Lean the definition
+- Problem: The prose grammar had `exponent := … | '(' '-'? integer '/' '-'? integer ')'` and said that a parser resolves exactly the strings the grammar derives. It derives `m^(1/0)`, which denotes no unit.
+- What the bindings do: Rust and Go refuse it, as Lean does (`zero denominator in a rational exponent`). Python's `parse_unit` raises a bare `ZeroDivisionError` instead of a unit error. Julia and TypeScript were not run.
+- Readings: (a) refused with `unit_parse_error`; (b) the second integer is meant to be nonzero, which is the same thing.
+- Recommendation: (a), and then the sentence in §4.8.2 that points here goes.

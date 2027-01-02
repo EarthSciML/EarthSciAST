@@ -2614,141 +2614,123 @@ Every `units` string in a document (unknowns, parameters, species) is resolved a
 
 #### 4.8.1 The unit registry
 
-**The eight canonical dimension axes.** A dimension is a vector of rational exponents over **exactly these eight axes and no others**:
+The registry is one closed table of unit symbols, the same for every binding. It
+gives each symbol a dimension, over the eight axes `m kg s mol K A cd rad`, and an
+exact scale relative to SI. Write a symbol exactly as the table spells it: `mm` is
+in the table, and there is no general rule for SI prefixes. Besides the SI units
+and the usual metric ones, the table has the US customary units that emission
+inventories are written in (`ft`, `mi`, `lb`, `short_ton`, `hp`, `gal`), mixing
+ratios, and dimensionless counts such as `molec`. To add a unit, add a row to the
+Lean table. The shared cases are in `tests/conformance/unit_registry`.
 
-```
-m    kg    s    mol    K    A    cd    rad
-```
+Illustration: `"J/(mol*K)"`, `"molec/cm^3"` and `"mi/h"` are built from symbols of
+the table. `"ton"` is not in it; write `"short_ton"` or `"tonne"`.
 
-A binding MUST NOT introduce a ninth axis, and MUST NOT map a registry symbol onto an axis the table below does not give it. This is pinned because it has been violated: one binding delegated the registry to a general-purpose units library, which typed the count noun `molec` as an *amount of substance* (`mol`) and the count noun `units` as **micro-nit — a luminance** — so a clinical concentration `units/L` resolved to `cd·m⁻⁵`. A general-purpose units library MAY be used as the arithmetic engine, but it MUST be constrained to this table and these axes.
+**Normative definition (Lean).**
 
-**The registry is a flat table**: a symbol is either in it, exactly as spelled, or the unit string does not resolve. There is deliberately **no SI-prefix mechanism** — `mm` is a table entry, not `m` composed with `milli-`. A prefix rule would silently accept nonsense (`kmolec`, `nppb`), make the set of legal unit strings unbounded and un-pinnable across five languages, and reintroduce the prefix collisions the flat table avoids (`T` = tesla or tera? `M` = molar or mega?). The cost is that a new prefixed unit must be added to the table; that is a one-line change and a deliberate one. A binding whose underlying units library *does* have a prefix mechanism (pint, uom, Unitful) MUST disable it or gate lookups on this table.
+- [`Esm.Units.Axis`](formal/Esm/Units/Core.lean): the eight dimension axes.
+- [`Esm.Units.table`](formal/Esm/Units/Registry.lean): every symbol, with its
+  dimension and exact scale, what was chosen where a name is ambiguous, and which
+  names are left out.
+- [`Esm.Units.lookup`](formal/Esm/Units/Registry.lean),
+  [`Esm.Units.lookup_isSome_iff`](formal/Esm/Units/Registry.lean): a symbol is a
+  unit only if it is a key of the table, exactly as spelled.
+- [`Esm.Units.exclusions_do_not_resolve`](formal/Esm/Units/GrammarLaws.lean): names
+  that are not units, such as `ton`, `t`, `in` and `mph`.
+- [`Esm.Units.U.Agree`](formal/Esm/Units/Core.lean): when two units agree, decided
+  on exact scales.
+- [`Esm.Units.hp_fold_left_to_right`](formal/Esm/Units/Identities.lean): the
+  binary64 value of `hp`.
 
-| Group | Symbols |
-|---|---|
-| SI base | `m` `kg` `s` `mol` `K` `A` `cd` `rad` |
-| Mass | `g` `mg` `ug` `ng` `lb` `short_ton` `tonne` |
-| Length | `dm` `cm` `mm` `um` `nm` `km` `ft` `mi` |
-| Time | `ms` `us` `ns` `min` `h` `hr` `day` `yr` `year` (`yr` = `year` = the **Julian** year, `31557600` s exactly = 365.25 × 86400 — pinned because one binding shipped a 365-day year, 0.0685% short, and a scale error is invisible to dimensional analysis) |
-| Volume | `L` `l` `mL` `gal` |
-| Amount | `kmol` `mmol` `umol` `nmol` `M` |
-| Derived | `Hz` `N` `mN` `dyn` `Pa` `J` `kJ` `MJ` `cal` `kcal` `W` `kW` `MW` `hp` |
-| Pressure | `atm` `uatm` `bar` `hPa` `kPa` `mbar` `Torr` `mmHg` `inHg` `psi` |
-| Energy | `erg` `BTU` `Wh` `kWh` |
-| Electromagnetic | `C` `V` `Ohm` `F` `T` |
-| Temperature / angle | `degC` `degF` `deg` |
-| Solid angle | `sr` (steradian — `rad²`) |
-| Mixing ratios (dimensionless) | `ppm` `ppb` `ppt` `ppmv` `ppbv` `pptv` (`ppt` is parts per **trillion**; scales below) |
-| Fractions (dimensionless) | `%` (scale 0.01) · `psu` (scale 1 — practical salinity is a pure number by definition) |
-| Counts (dimensionless) | `molec` `molecule` `individuals` `vehicles` `units` `count` |
-| Column amount | `Dobson` `DU` |
-| Long-form aliases | `meter` `meters` → `m` · `hour` → `h` · `Celsius` → `degC` · `percent` → `%` · `degree` `degrees` → `deg` |
-| Dimensionless spellings | `""` · `"1"` · `"dimensionless"` |
+**Also normative (not in Lean).**
 
-**The US customary entries are in the table because US emission inventories are written in them.** The EPA FF10 point-source format — the input every US air-quality model reads — stores stack height and stack diameter in **feet**, stack velocity in **feet per second**, and the annual emission total in **short tons per year**. EPA MOVES, the onroad and nonroad inventory model, stores link length in **miles** and link speed in **mi/h**, bins its nonroad model on engine ratings in **horsepower**, tabulates every emission rate in **g/(hp·h)** and brake-specific fuel consumption in **lb/(hp·h)**, and stores fuel density and its refuelling and dioxin rates per **US gallon**. A format for air-quality models that cannot spell the units its own input files use forces every such column to be declared in a unit it is not stored in, and that lie is invisible to a dimensional checker: `ft` declared as `m` is dimensionally perfect and numerically wrong by 3.28.
-
-Every one of these is **exact by definition** (`inHg`, by convention), and the **scale** — not only the dimension — is normative, because a scale error is invisible to dimensional analysis. The table also pins the calorie and the mixing ratios, whose names alone leave the scale open:
-
-| Symbol | Scale | Exact because |
-|---|---|---|
-| `ft` | `0.3048` m | the international foot, 1959 agreement |
-| `mi` | `1609.344` m | exactly `5280 × ft`, same agreement |
-| `lb` | `0.45359237` kg | the international avoirdupois pound, 1959 — and exactly `short_ton / 2000` |
-| `hp` | `745.6998715822702` W | 550 ft·lbf/s = `550 × ft × lb × 9.80665`, folded LEFT TO RIGHT — this product of rounded literals lands on different doubles under different fold orders, and its exact value is not a double, so the fold order is what makes every binding land on the same double (proven in `formal/Esm/Units/Identities.lean`); NIST SP 811 App. B gives 7.456 999 E+02 W |
-| `gal` | `0.003785411784` m³ | 231 in³, the US **liquid** gallon; NIST SP 811 App. B |
-| `inHg` | `3386.388640341` Pa | exactly `25.4 × mmHg`, the conventional value; NIST SP 811 |
-| `Torr` | `101325/760` Pa | exactly `atm / 760`, by definition — NOT the same as `mmHg` (133.322387415 Pa), and NOT a rounded decimal |
-| `psi` | `0.45359237 × 9.80665 / 0.0254²` Pa (≈ `6894.757293168361`) | lbf/in²: the international pound, standard gravity and the international inch, all exact |
-| `degF` | `5/9` K | the Fahrenheit degree; its affine offset is not modelled (below) |
-| `BTU` | `1055.05585262` J | the International Table BTU, exact by definition — NOT the rounded `1055.06` some units libraries carry |
-| `cal` | `4.184` J | the **thermochemical** calorie, exact by definition — NOT the International Table calorie (`4.1868` J) |
-| `kcal` | `4184` J | exactly `1000 × cal` |
-| `ppm` `ppmv` | `1e-6` | parts per million |
-| `ppb` `ppbv` | `1e-9` | parts per billion (10⁹) |
-| `ppt` `pptv` | `1e-12` | parts per **trillion** (10¹²) — never parts per thousand |
-
-`hp` and `gal` are why the scale is normative and not merely recommended: the **metric** horsepower (PS) is 735.49875 W and the **imperial** gallon is 4.54609 L. Each shares its dimension with the entry above — 1.4% and 20% away respectively — so a binding that picks the other convention passes every dimensional check and mis-scales every rate in the file. A binding MUST use the values above.
-
-**Scales are EXACT.** Every scale in this registry is an exact rational number — or, for `deg` (`π/180` rad), an exact rational times a power of π. `mi` is `201168/125` m, `hp` is `550 × 0.3048 × 0.45359237 × 9.80665` W, `Torr` is `20265/152` Pa. A conforming checker MUST decide every scale agreement (§4.8.3) **exactly**, never by comparing floating-point numbers within a tolerance: rounding would make a verdict depend on the order a binding multiplied its factors in, and the five tables would stop agreeing at the last bit. The recommended representation is a map from **prime factor** (and the symbol `π`) to a **rational exponent** — `mi` is `2⁴ · 3² · 5⁻³ · 11 · 127` m. Multiplying units adds exponents, dividing subtracts them, and a rational power multiplies them, so a composite unit's scale stays exact without big integers, and `sqrt(km)` is still exact. A binding MAY keep a floating-point scale for NUMERIC unit conversion (loaders, coupling transforms), but that float MUST NOT decide a dimensional verdict. Before this rule the five tables disagreed on four entries and nothing could see it: `degF` was 1 in one binding and 5/9 in the rest, `Torr` was a rounded decimal in one, `psi` was rounded to 13 significant figures in three, and `BTU` was a library's rounded `1055.06` J in one.
-
-**The imperial family is symbol-only, and the table grows only by demonstrated need.** `in` and `yd` are absent because no corpus column is stored in them. The long forms `foot`, `feet`, `mile`, `miles` are not aliases, and the fused spelling `mph` is not a name — `mi/h` composes from the table and is exactly `0.44704` m/s, the constant MOVES's own SQL writes. All five are pinned as REJECTS by `tests/conformance/unit_registry`, so the membership of this family is a stated fact rather than an accident of what happened to get filed. MOVES's own `g/hp-hr` spelling does not resolve either: `-` is not an operator (§4.8.2), so it reads as a dangling minus; the ESM spelling is `g/(hp*h)`.
-
-**There is deliberately no `ton` and no `t`.** A bare `ton` is three different masses — short (907.18474 kg, = 2000 international pounds), metric (1000 kg), long (1016.0469088 kg) — and a table whose entire purpose is to make a declared unit mean ONE thing cannot hold a name that means three. Both tons are therefore spelled in full: **`short_ton`** (exactly `2000 * lb`, i.e. `907.18474` kg — this is what a US emissions inventory means by "tons", and exactly InMAP's `907184740000` µg-per-short-ton emission-conversion constant) and **`tonne`** (the metric ton, 1000 kg). `t` is excluded for the same reason `d` is: a one-letter mass symbol reads as the tera- prefix to half its readers. A document that means short tons MUST write `short_ton`; there is no spelling under which it can be mistaken.
-
-**Unit strings carry DIMENSIONS ONLY — never species tags.** A trailing chemical species is NOT part of a unit. `"kg C/m^2"` for "kilograms of carbon per square metre" is ILLEGAL: whitespace is multiplication (§4.8.2), so it parses as kg·coulomb·m⁻², a *silently wrong dimension* rather than an error, and no checker can catch it. The same trap holds for `"kg N/ha"`, `"mg C/m^3/d"`, `"ug S/m^3"`. **The species belongs in the variable's name or `description`; the unit is `"kg/m^2"`.**
-
-```json
-{ "carbon_pool": { "type": "unknown", "units": "kg/m^2",
-                   "description": "Total soil carbon pool (kilograms of CARBON per m^2)" } }
-```
-
-**The steradian is `sr = rad²`** — the SI unit of SOLID ANGLE. `rad` is one of the eight axes, so a solid angle is `rad^2` and NOT a ninth axis, exactly as an area is `m^2` and not a new axis. This is what lets a spherical-mesh cell area declared `"units": "sr"` (a patch of the unit sphere, e.g. an MPAS Voronoi cell or a Girard triangle) parse and stay commensurate with itself; a binding whose underlying library types `sr` as dimensionless (Unitful models both `rad` and `sr` as `NoDims`) is admissible so long as `sr` resolves and matches `rad^2`.
-
-**Counts are DIMENSIONLESS.** `molec`, `molecule`, `count`, `individuals`, `vehicles`, `units` carry NO dimension — not `mol`, not `cd`. A count is a pure number; `molec/cm^3` is a number density with dimension `m^-3`, and `cm^3/(molec*s)` is the second-order rate constant that pairs with it.
-
-**`C` is the COULOMB**, per SI — never Celsius. Celsius has its own unambiguous spellings (`degC`, `°C`, `Celsius`); binding `C` to Celsius silently injects a temperature dimension into every electromagnetic expression, so that charge × field comes out as `kg*m*K/(s^3*A)` instead of a newton.
-
-**The Dobson unit is `2.6867e20 molec/m^2`** — with counts dimensionless, `DU` has **dimension `m^-2`** and **scale exactly `2.6867e20`**. It is a column thickness of 10 µm of pure ozone at STP, so its magnitude is the Loschmidt constant (2.6867811e25 m⁻³ at 273.15 K, 101325 Pa) times 10⁻⁵ m. `Dobson` is a spelling of the same entry. The value is pinned to five significant figures because two bindings shipped *different* roundings (2.6867e20 and 2.69e20) and one of them then compared conversions to a 1e-9 tolerance — so the same file produced a unit error in one binding and not in the other. A binding MUST use `2.6867e20`.
-
-**Affine offsets are not modelled, and NOT CHECKED.** `degC` and `degF` carry the Kelvin *dimension* and their *scale* (1 and 5/9); their zero offset is not represented. A checker therefore accepts `T_c [degC] = T_k [K] - 273.15` — `degC` and `K` agree in dimension and in scale — and nothing verifies the `273.15`: an equation with a wrong offset, or with none, is accepted just the same. A unit conversion that needs the offset is a `unit_conversion` expression (§8), not a dimensional judgement.
+- A unit string never carries a species tag. `"kg C/m^2"` for "kilograms of carbon
+  per square metre" is illegal, although no checker can catch it: it reads as
+  kilogram-coulomb per square metre. The unit is `"kg/m^2"`, and the species
+  belongs in the variable's name or `description`.
+- A binding whose underlying library types `sr` as dimensionless (Unitful models
+  both `rad` and `sr` as `NoDims`) is admissible so long as `sr` resolves and
+  matches `rad^2`.
 
 #### 4.8.2 Unit-string grammar
 
-**Unicode normalisation is MANDATORY and happens BEFORE parsing.** These spellings are ordinary in the literature and in real model metadata (`W/m²`, `J/(kg·K)`, `µg/m^3`, `°C`), and they currently fail in every binding. A conforming parser rewrites the string first, then applies the grammar:
+A unit string is a product of unit symbols with rational exponents. Write
+products with `*` or a space, quotients with `/`, and powers with `^` or `**`. The
+usual Unicode spellings (`W/m²`, `J/(kg·K)`, `µg/m^3`, `°C`) are accepted and
+rewritten to ASCII first. `*` and `/` are read from left to right, so a compound
+denominator needs parentheses, and the only number that can stand as a unit is
+`1`. A string that is not a unit is a `unit_parse_error` (§4.8.4).
 
-| From | To | Example |
+One unit has many spellings. The canonical form of a document writes each unit
+string in one of them: the symbols of the numerator in order, then at most one
+`/`, then the symbols of the denominator.
+
+Illustration:
+
+| Written | Read as | Canonical spelling |
 |---|---|---|
-| Superscript digits `⁰¹²³⁴⁵⁶⁷⁸⁹` | `^n` | `m²` → `m^2`, `cm³` → `cm^3` |
-| Superscript minus `⁻` | `^-` (with the following superscript digits) | `s⁻¹` → `s^-1` |
-| Middot `·` (U+00B7) and dot operator `⋅` (U+22C5) | `*` | `J/(kg·K)` → `J/(kg*K)`, `kg⋅m/s` → `kg*m/s` |
-| Micro sign `µ` (U+00B5) and Greek mu `μ` (U+03BC) | `u` | `µg/m^3` → `ug/m^3` |
-| `°C` | `degC` | `°C/min` → `degC/min` |
-| `°F` | `degF` | |
-| Ohm sign `Ω` (U+2126) and Greek omega `Ω` (U+03A9) | `Ohm` | `Ω*m` → `Ohm*m` |
+| `J/mol*K` | `(J/mol)*K` | `J*K/mol` |
+| `m·h/(mi·s)` | `m*h/(mi*s)` | `h*m/(mi*s)` |
+| `1/s^0.5` | `s^(-1/2)` | `1/s^(1/2)` |
+| `1000/s` | refused: `1000` is a scaling factor | unchanged |
 
-Superscripts normalise **positionally**: a run of `⁻`? followed by superscript digits becomes `^` + the ASCII transliteration of that run.
+**Normative definition (Lean).**
 
-The table is the whole rewrite. In particular a degree sign is rewritten only as part of `°C` or `°F`: a bare `°` (and `°K`) is not rewritten, so it stays an unexpected character and the string does not resolve. The angle is spelled `deg`.
+- [`Esm.Units.resolve`](formal/Esm/Units/Grammar.lean): which strings are units, and
+  which unit each one is. Its four steps are
+  [`Esm.Units.normalize`](formal/Esm/Units/Grammar.lean) (the Unicode rewrite),
+  [`Esm.Units.lex`](formal/Esm/Units/Grammar.lean) (the tokens),
+  [`Esm.Units.parse`](formal/Esm/Units/Grammar.lean) (the grammar and its precedence)
+  and [`Esm.Units.UExpr.eval`](formal/Esm/Units/Grammar.lean) (the lookup in the
+  registry).
+- [`Esm.Units.Err`](formal/Esm/Units/Grammar.lean),
+  [`Esm.Units.Err.message`](formal/Esm/Units/Grammar.lean),
+  [`Esm.Units.scaling_factor_message`](formal/Esm/Units/Strings.lean): why a string is
+  refused, and what the message for a scaling factor says.
+- [`Esm.Units.percent_resolves`](formal/Esm/Units/Strings.lean): `%` is a symbol.
+- [`Esm.Units.canon`](formal/Esm/Units/Canonical.lean): the canonical spelling.
+- [`Esm.Units.canon_idem`](formal/Esm/Units/Canonical.lean),
+  [`Esm.Units.resolve_canon`](formal/Esm/Units/Canonical.lean),
+  [`Esm.Units.resolve_of_canon`](formal/Esm/Units/Canonical.lean): the canonical
+  spelling is stable, and is a unit exactly when the original is, the same one.
 
-**The grammar**, applied to the normalised string:
+**Also normative (not in Lean).**
 
-```
-unit     := term (('*' | '/')? term)*
-term     := atom (('^' | '**') exponent)?
-exponent := '-'? (integer | decimal) | '(' '-'? integer '/' '-'? integer ')'
-atom     := '1' | symbol | '(' unit ')'
-integer  := digit+
-decimal  := digit+ '.' digit+
-```
-
-**Tokens.** The normalised string is read as a sequence of tokens: the operators `*`, `**` (one token, never two `*`), `/`, `^`, `-`, the parentheses `(` `)`, the one-character symbol `%`, and **runs**. A run is a maximal sequence of the identifier characters `A`–`Z`, `a`–`z`, `0`–`9` and `_`. A run of digits alone — optionally followed by `.` and a second run of digits alone — is a NUMBER; every other run is a SYMBOL. Whitespace (space, tab, carriage return, line feed) separates tokens and is otherwise ignored, except that whitespace between two terms is multiplication (below). Any other character — `+`, `,`, a `.` that is not inside a number, a bare `°`, a non-ASCII letter left after normalisation — makes the string unresolvable.
-
-A conforming parser MUST resolve exactly the strings this grammar and these token rules derive, and MUST NOT resolve any other string. The consequences that are easy to get wrong:
-
-- **Only `""` is the empty unit.** A whitespace-only string (`" "`, `"\t"`) has no tokens, so it derives no `unit` and does not resolve; it is not a spelling of dimensionless. The dimensionless spellings are the three §4.8.1 lists: `""`, `"1"`, `"dimensionless"`.
-- **An exponent has no `+` sign and no exponent notation.** `m^+2` does not resolve (`+` is not a token; a positive exponent is unsigned). `m^1e3` does not resolve: `1e3` is one run containing a letter, so it is a symbol, not a number, and a symbol is not an exponent.
-- **Whitespace may stand between any two tokens**, so `m ^ 2`, `kg * m / s ^ 2`, `m^- 1` and `(m/s)^( -1 / 3 )` resolve exactly as their unspaced spellings do. Only between two TERMS does whitespace carry meaning (multiplication).
-- **`%` is a token on its own, whatever is adjacent.** `%h` is `%`·`h` and `%/h` is `%`/`h`, exactly as `% h` is.
-
-- **A numeric atom is legal ONLY when it is spelled exactly `1`.** The leading `1` of `"1/s"` is the whole reason `atom` admits a number at all; any OTHER number is a **scaling factor**, and a unit string denotes a *unit*, not a *quantity*. `"1000/s"` and `"0.5 m"` are hard errors, and so are `"01/s"` and `"1.0/s"`: the atom is the literal `1`, not a number whose value is one, and those two get the same scaling-factor diagnostic as `"2/s"`. This is pinned because the alternative produced three different answers for one string: an author writing `"(m/s)^-1/3"` — reaching for a rational exponent — gets `((m/s)^-1)/3` under this grammar, and the bindings variously **dropped** the 1/3 (leaving `s/m`), **retained** it (leaving `s/m` scaled by 1/3), or **rejected** the whole string. None of the three is what the author meant. With the scaling factor illegal, `"(m/s)^(-1/3)"` is the only spelling of that unit and the mistake is a diagnostic instead of a silently wrong dimension. The diagnostic MUST say that a number other than 1 is a scaling factor and that a rational exponent is spelled `^(p/q)`.
-- **Exponents are RATIONAL, not integer.** `2`, `-1`, `0.5`, `1.5`, `(1/2)` are all admissible. An integer-only grammar cannot express `1/s^0.5` — the intensity of a Wiener noise term, which is the unit of every `wiener`-updated parameter in an SDE (`tests/fixtures/sde/*.esm`) — and under the §4.8.4 hard-error severity an integer-only parser would FALSELY REJECT every conforming SDE file in the corpus. A *symbolic* exponent in a unit string remains inadmissible; a symbolic exponent in an *expression* is a different case (§4.8.4).
-- **Whitespace between terms means MULTIPLICATION**, as in pint and UDUNITS — `"ppb^-1 s^-1"` is `ppb⁻¹·s⁻¹`. This is what makes a species tag (§4.8.1) illegal rather than merely discouraged.
-- **`*` and `/` are ONE precedence level, evaluated LEFT to RIGHT.** `"J/mol*K"` is `(J/mol)*K` = `J·mol⁻¹·K`, NOT `J/(mol·K)`. A parser that gives `*` a higher precedence than `/` silently negates the exponent of every symbol after the first `/` — it read `J/mol*K` as `J·mol⁻¹·K⁻¹` — and, because the result is a *plausible* dimension, nothing downstream can detect it. Likewise `"kg/m*s"` is `kg·m⁻¹·s`, and `"L/mol/s"` is `L·mol⁻¹·s⁻¹`.
-- **Parentheses are REQUIRED for a compound denominator**: `"J/(mol*K)"`, `"cm^3/(molec*s)"`. A parser that cannot handle parentheses reads `J/(mol*K)` as dimensionless and silently disables every check downstream of it.
-- A `symbol` is a whole run (the token rules above), and it resolves only when the WHOLE run is a §4.8.1 table key. A run is never split into a table-key prefix and a remainder: `s1`, `kgm`, `1s` and `mil` are each one symbol, none is a table key, and none resolves — `s1` is not `s`·`1`, `kgm` is not `kg`·`m`. Table keys are alphanumeric, plus `_` (as in `short_ton`), with two further exceptions — `%` and the empty string — so a lexer MUST admit `%` as a symbol token (`"%"`, `"%/h"`).
-- A digit run that is NOT separated from a symbol by `^`/`**` is part of the same run, so it makes a *different symbol*, not an implicit exponent: `"cm3"` and `"m/s2"` do not resolve (`cm3` is not a table key). Write `"cm^3"`, `"m/s^2"`.
-
-**Canonical spelling.** One unit has many spellings: `m*h/(mi*s)`, `m h/(mi s)` and `m·h/(mi·s)` are the same string to the grammar. The canonical form of a document writes EVERY units string in ONE of them, built from the parsed string: the `units` and `default_units` of every variable, species, parameter and coordinate, and the `units` of every `const` node (§4.8.5), wherever they sit — nested subsystems, definition bodies, tests, coupling entries. Free-form objects (`metadata`, `x_esd`, `attrs`, `config`, `reader_options`) are not part of it.
-
-1. Parse the normalised string with the grammar above and flatten it to factors (a symbol and a rational exponent): `*` and juxtaposition concatenate, `/` negates the exponents of its right operand, `^q` multiplies every exponent below it by `q`. The atom `1` and the symbol `dimensionless` contribute no factor.
-2. The **numerator** is the factors with a positive exponent and the **denominator** the factors with a negative one. Within each side, each symbol appears once with its exponents summed, a symbol whose sum is 0 is dropped, and the symbols are sorted in codepoint order (so uppercase before lowercase: `J/(K*mol)`).
-3. **Nothing cancels across the fraction bar.** A symbol on both sides stays on both: `mol/mol` stays `mol/mol`, `mol/mol/s` is `mol/(mol*s)`, `m m^-1` is `m/m`. Summing happens only within a side: `m*m/m` is `m^2/m`, `m^2/m^-1` is `m^3`.
-4. A factor is written as its symbol, then nothing when the exponent's absolute value is 1, `^n` when it is an integer, and `^(p/q)` in lowest terms otherwise (`1/s^0.5` is `1/s^(1/2)`, `m^(4/2)` is `m^2`). Factors are joined by `*` with no spaces; denominator factors are written with the absolute value of their exponent.
-5. The spelling is the numerator alone, or `numerator/factor` when the denominator has one factor, or `numerator/(factor*factor*…)` when it has more: there is at most one `/`. An empty numerator is `1` (`ppb^-1 s^-1` is `1/(ppb*s)`).
-
-So `""`, `"1"` and `"dimensionless"` all canonicalize to `"1"`. **A `const` node is the exception: when its `units` spell `1` the canonical form drops them** (ruling of 2026-11-14) — a scalar `const` becomes the bare literal, and an array `const` stays a `const` without `units`. Its dimension is then a bare literal's (§4.8.4, §4.8.6), so this changes meaning wherever the two differ, and validating the canonical form can give a different verdict than validating the document. While bare literals are undeterminable (the §4.8.6 warning stage) that holds for **every value**: `x [m] + const(5, units "1")` is a mismatch, but its canonical form `x [m] + 5` passes with only `units_dimensionless_literal_mismatch`, and `L [m] = const(2, units "1") * y [kg]` is a mismatch whose canonical form is skipped as undeterminable. Once nonzero literals are dimensionless (§4.8.6, "A future version"), only zero still differs: a zero is neutral in a sum, and the rest of the canonical form applies to the literal (`x + const(0, units "dimensionless")` canonicalizes to `x`). A variable, species or parameter keeps `units: "1"`. Symbols are kept as written: the spelling is syntactic, not a reduction to SI, so `km` stays `km`, `ppm` stays `ppm`, and an unknown symbol is spelled like any other (`foo/foo`). A string the spelling leaves **unchanged** is one that does not lex or parse (`"g/hp-hr"`, `"1000/s"`, `" "`), one whose spelling would have to write a symbol containing `.` (`"1.5m"`), and one that drops a zero-exponent symbol that is not a §4.8.1 table key (`"bogus^0*s"`), so a string that does not resolve keeps failing to resolve. Canonicalization never changes the unit a string denotes: the canonical spelling resolves exactly when the original does, to the same dimension and exact scale.
-
-A binding's canonicalizer MUST write every `units` string of the canonical form in this spelling, byte for byte. Two entry points apply it: `canonicalize_document` (API_SPEC.md §5.4) takes a decoded document and respells all of its units strings, and also rewrites the deprecated `neg` and `pow` (§4.2), drops the default fields of a `faq` node (`reduce: "+"` and `semiring: "sum_product"`, §4.3.1; both are kept when either is anything else, since a semiring other than `sum_product` decides the reduction itself) and writes every number, free-form objects included, in canonical form (CONFORMANCE_SPEC.md §5.5.3.1), changing nothing else; and the expression canonicalizer `canonicalize` (discretization RFC §5.4.10) respells the `units` of each `const` node it visits. The authority is the Lean definition `Esm.Units.canon` in `formal/Esm/Units/Canonical.lean`, with its theorems (idempotent, same unit, spellings with one normal form spell alike) there and its worked examples in `formal/Esm/Units/CanonicalExamples.lean`; where this prose and the Lean definition differ, the Lean definition holds. The cross-binding fixtures are `tests/conformance/canonical/unit_spelling.json` (expressions) and `tests/conformance/canonical_document/units.json` and `ops_and_numbers.json` (documents).
+- A *symbolic* exponent in an *expression* is a different case from one in a unit
+  string (§4.8.4).
+- An exponent with a zero denominator, `m^(1/0)`, is an open question
+  (`formal/QUESTIONS.md`, Q-187).
+- The canonical form of a document uses the canonical spelling for the `units` and
+  `default_units` of every variable, species, parameter and coordinate, and the
+  `units` of every `const` node (§4.8.5), wherever they sit: nested subsystems,
+  definition bodies, tests, coupling entries. Free-form objects (`metadata`,
+  `x_esd`, `attrs`, `config`, `reader_options`) are not part of it.
+- **A `const` node whose `units` spell `1` loses them in the canonical form**
+  (ruling of 2026-11-14): a scalar `const` becomes the bare literal, and an array
+  `const` stays a `const` without `units`. A variable, species or parameter keeps
+  `units: "1"`. The dimension of the `const` is then a bare literal's (§4.8.4,
+  §4.8.6), so this changes meaning wherever the two differ, and validating the
+  canonical form can give a different verdict than validating the document. While
+  bare literals are undeterminable (the §4.8.6 warning stage) that holds for
+  **every value**: `x [m] + const(5, units "1")` is a mismatch, but its canonical
+  form `x [m] + 5` passes with only `units_dimensionless_literal_mismatch`, and
+  `L [m] = const(2, units "1") * y [kg]` is a mismatch whose canonical form is
+  skipped as undeterminable. Once nonzero literals are dimensionless (§4.8.6, "A
+  future version"), only zero still differs: a zero is neutral in a sum, and the
+  rest of the canonical form applies to the literal (`x + const(0, units
+  "dimensionless")` canonicalizes to `x`).
+- Two entry points apply the canonical spelling. `canonicalize_document`
+  (API_SPEC.md §5.4) takes a decoded document and respells all of its units
+  strings. It also rewrites the deprecated `neg` and `pow` (§4.2), drops the default
+  fields of a `faq` node (`reduce: "+"` and `semiring: "sum_product"`, §4.3.1; both
+  are kept when either is anything else, since a semiring other than `sum_product`
+  decides the reduction itself), and writes every number, free-form objects
+  included, in canonical form (CONFORMANCE_SPEC.md §5.5.3.1). It changes nothing
+  else. The expression canonicalizer `canonicalize` (discretization RFC §5.4.10)
+  respells the `units` of each `const` node it visits. The cross-binding fixtures
+  are `tests/conformance/canonical/unit_spelling.json` (expressions) and
+  `tests/conformance/canonical_document/units.json` and `ops_and_numbers.json`
+  (documents).
 
 #### 4.8.3 Dimensional rules for operators
 

@@ -3,7 +3,7 @@ import Esm.Float64
 import Mathlib.Tactic.NormNum.Prime
 
 /-!
-# The identities §4.8.1 states, checked against the table
+# The identities the registry entries satisfy
 
 Every entry of `table` is built from the scale the spec states for it, so each
 identity below is a genuine check that the stated scales are consistent with
@@ -278,7 +278,7 @@ theorem dobson :
   rw [Scale.real_ofRat _ (by norm_num)]
   norm_num
 
-/-- The pinned customary scales (§4.8.1 "A binding MUST use the values above"):
+/-- The customary scales the table fixes:
 each entry's real scale is the stated exact value. -/
 theorem customary_scales :
     Scale.real (sym "ft").scale = 0.3048 ∧ Scale.real (sym "mi").scale = 1609.344 ∧
@@ -317,7 +317,7 @@ theorem gal_eq_231_in3 :
       padicValRat.one]
     push_cast; ring
 
-/-! ### `hp` in binary64 (§4.8.1: "folded LEFT TO RIGHT") -/
+/-! ### `hp` in binary64, folded from left to right -/
 
 open Esm.F64 in
 /-- The left-to-right binary64 fold `((550 × ft) × lb) × 9.80665`, from the

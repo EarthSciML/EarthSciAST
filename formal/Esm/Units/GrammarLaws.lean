@@ -434,7 +434,7 @@ theorem resolve_minus_rejected :
 
 /-! ## The listed exclusions -/
 
-/-- The exclusions §4.8.1 states (no `ton`, no `t`, no `d`; the imperial family is
+/-- The names the registry leaves out on purpose (no `ton`, no `t`, no `d`; the imperial family is
 symbol-only: no `in`, `yd`, `foot`, `feet`, `mile`, `miles`, fused `mph`; full
 spellings only), plus prefixed spellings the flat table does not hold
 (`kmolec`, `nppb`, `Tm`, `dam`, `cm3`). None of them resolves. -/

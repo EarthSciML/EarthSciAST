@@ -3,33 +3,30 @@ import Esm.Units.Registry
 /-!
 # The unit-string grammar (esm-spec §4.8.2)
 
-A unit string is resolved in four steps, each a function here:
+This module defines which strings are units, and which unit each one is. A
+string is a unit iff `resolve` accepts it. Resolving takes four steps, each a
+function here:
 
-1. `normalize` — the mandatory Unicode rewrite, applied BEFORE parsing.
-2. `lex` — tokens. A symbol is a maximal run of identifier characters
-   (`[A-Za-z0-9_]`); a run of digits alone (optionally `digits.digits`) is a
-   number; `%` is a one-character symbol; whitespace separates tokens and is
-   otherwise dropped.
-3. `parse` — the grammar, to a syntax tree `UExpr`:
+1. `normalize`: the Unicode rewrite, always applied before parsing.
+2. `lex`: tokens.
+3. `parse`: the grammar, to a syntax tree `UExpr`.
    ```
    unit     := term (('*' | '/')? term)*
    term     := atom (('^' | '**') exponent)?
-   exponent := integer | decimal | '(' integer '/' integer ')'
+   exponent := '-'? (integer | decimal) | '(' '-'? integer '/' '-'? integer ')'
    atom     := '1' | symbol | '(' unit ')'
+   integer  := digit+
+   decimal  := digit+ '.' digit+
    ```
-   `*`, `/` and juxtaposition are one precedence level, folded left to right.
-   A numeric atom whose value is not 1 is a scaling factor and an error.
-4. `UExpr.eval` — look each symbol up in the flat table and compose.
-
-Readings chosen where §4.8.2 admits more than one are listed in the phase-1
-report (the lexing of a run such as `s1`, a lone `%` inside a run, numeric atoms
-spelled `1.0`, whitespace-only strings, whitespace inside a term).
+4. `UExpr.eval`: each symbol looked up in the registry, and the units combined.
 -/
 
 namespace Esm.Units
 
 /-! ## Errors -/
 
+/-- Why a unit string does not resolve. Every one of these is the diagnostic
+`unit_parse_error` (esm-spec §4.8.4), with the text of `Err.message`. -/
 inductive Err
   | unknownSymbol (s : String)
   | scalingFactor (lit : String)
@@ -38,10 +35,14 @@ inductive Err
   | fuel
   deriving DecidableEq, Repr
 
-/-- The two phrases §4.8.2 requires in the scaling-factor diagnostic. -/
+/-- What the scaling-factor message calls the number. -/
 def scalingFactorText : String := "scaling factor"
+/-- How the scaling-factor message spells a rational exponent. -/
 def rationalExponentText : String := "^(p/q)"
 
+/-- The text of each refusal. A binding may word it differently, except that the
+message for a number other than `1` says that the number is a scaling factor and
+that a rational exponent is spelled `^(p/q)` (`scaling_factor_message`). -/
 def Err.message : Err → String
   | .unknownSymbol s => s!"unknown unit symbol '{s}': not a key of the §4.8.1 registry"
   | .scalingFactor n =>
@@ -69,7 +70,7 @@ def supRun (cs : List Char) : List Char × List Char :=
   let (run, rest) := cs.span isSup
   (run.filterMap supDigit, rest)
 
-/-- The §4.8.2 rewrite table, applied left to right. -/
+/-- The rewrite of `normalize`, with a step bound. -/
 def normalizeAux : Nat → List Char → List Char
   | 0, cs => cs
   | _ + 1, [] => []
@@ -87,10 +88,23 @@ def normalizeAux : Nat → List Char → List Char
       '^' :: ds ++ normalizeAux n rest
     else c :: normalizeAux n cs
 
+/-- Rewrite the Unicode spellings found in the literature to ASCII, in one pass
+from left to right, before parsing:
+
+* `°C` becomes `degC` and `°F` becomes `degF`;
+* the middot `·` (U+00B7) and the dot operator `⋅` (U+22C5) become `*`;
+* the micro sign `µ` (U+00B5) and the Greek mu `μ` (U+03BC) become `u`;
+* the ohm sign (U+2126) and the Greek omega `Ω` (U+03A9) become `Ohm`;
+* a run of superscript digits, with or without a superscript minus before it,
+  becomes `^` and the same digits (`m²` is `m^2`, `s⁻¹` is `s^-1`).
+
+Nothing else is rewritten. A bare `°`, and `°K`, stay as they are and make the
+string unresolvable; the angle is spelled `deg`. -/
 def normalize (cs : List Char) : List Char := normalizeAux cs.length cs
 
 /-! ## Tokens -/
 
+/-- A token of a unit string. `**` is one token, never two `*`. -/
 inductive Tok
   | sym (s : String)
   /-- A numeric literal: its spelling, its exact value, whether it is an integer. -/
@@ -106,6 +120,7 @@ def isSpace (c : Char) : Bool := c = ' ' || c = '\t' || c = '\n' || c = '\r'
 
 def digitsVal (ds : List Char) : ℕ := ds.foldl (fun a d => 10 * a + (d.toNat - '0'.toNat)) 0
 
+/-- The tokens of a string, with a step bound: see `lex`. -/
 def lexAux : Nat → List Char → Except Err (List Tok)
   | 0, _ => .error .fuel
   | _ + 1, [] => .ok []
@@ -138,10 +153,19 @@ def lexAux : Nat → List Char → Except Err (List Tok)
       else (Tok.sym (String.ofList run) :: ·) <$> lexAux n rest
     else .error (.badChar c)
 
+/-- Split a normalized string into tokens: the operators `*`, `**`, `/`, `^`, `-`,
+the parentheses, the one-character symbol `%` (whatever stands next to it, so `%h`
+is `%` times `h`), and runs of the characters `A-Z a-z 0-9 _`. A run is as long as
+it can be and is never split. A run of digits alone, optionally followed by `.`
+and more digits alone, is a number. Every other run is one symbol, so `cm3`, `s1`
+and `1e3` are symbols, and none of them is a unit. Space, tab, carriage return and
+line feed separate tokens and are otherwise dropped. Any other character, such as
+`+` or `,`, is refused. -/
 def lex (cs : List Char) : Except Err (List Tok) := lexAux (cs.length + 1) cs
 
 /-! ## Syntax trees and the parser -/
 
+/-- The syntax tree of a unit string. `one` is the atom `1`. -/
 inductive UExpr
   | one
   | sym (s : String)
@@ -226,7 +250,20 @@ def pUnit : Nat → List Tok → Except Err (UExpr × List Tok)
     | .error err => .error err
 end
 
-/-- Parse a whole token list. -/
+/-- Parse a whole token list by the grammar at the top of this module.
+
+* `*`, `/` and juxtaposition (two terms with nothing between them) are one
+  precedence level, read from left to right: `J/mol*K` is `(J/mol)*K`. A compound
+  denominator needs parentheses, `J/(mol*K)`.
+* Two terms with only space between them are multiplied, so a species name is
+  not a comment: `kg C/m^2` is kilogram times coulomb per square metre.
+* An exponent is a rational number, written `2`, `-1`, `0.5` or `(1/2)`. It has no
+  `+` sign and no exponent notation, and it is never a symbol.
+* The only number that can stand as a unit is spelled exactly `1`, as in `1/s`.
+  Any other number, `1.0` and `01` included, is a scaling factor and is refused
+  (`Err.scalingFactor`). So `(m/s)^-1/3` is an error, and the author writes
+  `(m/s)^(-1/3)`.
+* An empty token list is not a unit, so a string of spaces does not resolve. -/
 def parse (ts : List Tok) : Except Err UExpr :=
   match pUnit (4 * ts.length + 8) ts with
   | .ok (e, []) => .ok e
@@ -237,6 +274,8 @@ def parse (ts : List Tok) : Except Err UExpr :=
 
 /-! ## Evaluation and resolution -/
 
+/-- The unit a syntax tree denotes: each symbol is looked up in the registry, and
+products, quotients and powers act on dimension and scale together. -/
 def UExpr.eval : UExpr → Except Err U
   | .one => .ok U.one
   | .sym s =>
@@ -256,7 +295,10 @@ def resolveChars (cs : List Char) : Except Err U :=
     let e ← parse ts
     e.eval
 
-/-- Resolve a unit string (§4.8.1 table + §4.8.2 grammar). -/
+/-- The unit a unit string denotes, or why it does not resolve (`unit_parse_error`).
+The string resolves iff it is empty (the dimensionless unit) or it passes
+`normalize`, `lex`, `parse` and `UExpr.eval`. No binding resolves any other
+string. -/
 def resolve (s : String) : Except Err U := resolveChars s.toList
 
 /-- Does the string resolve? -/
