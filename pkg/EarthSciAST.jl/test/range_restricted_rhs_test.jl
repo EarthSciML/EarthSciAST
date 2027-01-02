@@ -3558,3 +3558,57 @@ end
         @test prob.u0[prob.var_map["M.v[$i]"]] == 3.0
     end
 end
+
+# A call, and adding what its lanes contribute, as a function so that
+# `@allocated` sees no global.
+function _rrt_shares_allocated(du, lp, ws, u, aux, p, fs, cells, n, name, out, block, at)
+    return @allocated begin
+        rhs!(du, lp, ws, u, aux, p, 0.0, fs, cells, n)
+        add_shares!(out, lp, name, du, cells, n)
+        share_elements!(at, lp, block, cells, n)
+    end
+end
+
+@testset "a lane's contributions to an array total" begin
+    prob = esm_problem(
+        joinpath(
+            @__DIR__, "..", "..", "..", "tests", "conformance", "range_restricted_rhs",
+            "fixtures", "lanes_array_shares.esm"
+        ), (0.0, 1.0)
+    )
+    op = rhs_program(prob)
+    lp = lanes(op, :cells, ["lon", "lat"]; chunk = 4, shares = true)
+    LL = lane_layout(lp)
+    blocks = lane_blocks(LL, "Shares.twice")
+    @test length(blocks) == 2 && allunique(b.positions for b in blocks)
+    @test isempty(lane_blocks(LL, "Shares.none"))
+    cells = Int32[c == 1 ? i : j for c in 1:2, (i, j) in vec([(i, j) for i in 1:4, j in 1:3])]
+    L = size(cells, 2)
+    u, aux, du = fill(1.25, LL.n_u * L), fill(1.0, LL.n_aux * L), fill(NaN, LL.n_u * L)
+    ws, fs = rhs_workspace(lp), default_forcing_set(lp)
+    for name in unique(b.name for b in LL.u if b.share)
+        out = zeros(only(prod(length, b.storage; init = 1) for b in tile_layout(op).u if b.name == name))
+        for block in lane_blocks(LL, name)
+            at = zeros(Int, prod(block.extents; init = 1) * L)
+            args = (du, lp, ws, u, aux, prob.p, fs, cells, L, name, out, block, at)
+            _rrt_shares_allocated(args...)
+            @test _rrt_shares_allocated(args...) == 0
+            @test all(in(eachindex(out)), at)
+        end
+    end
+    @test lp.share_blocks["Shares.twice"] == findall(b -> b.name == "Shares.twice", LL.u)
+    b = only(lane_blocks(LL, "Shares.bins"))
+    larger = RRT.LaneBlock(b.name, b.sets, [4], b.offset, b.share, b.positions)
+    @test_throws ArgumentError share_elements!(zeros(Int, 4 * L), lp, larger, cells, L)
+    # No share of the state, a cell outside its index set, and a wrong length.
+    out = zeros(4)
+    @test_throws "no share of a state 'Shares.u'" add_shares!(out, lp, "Shares.u", du, cells, L)
+    for (d, bad) in ((1, 5), (2, 0))
+        outside = copy(cells)
+        outside[d, 2] = bad
+        @test_throws ArgumentError add_shares!(out, lp, "Shares.along_lon", du, outside, L)
+        # The lanes past `n` are not looked at.
+        @test add_shares!(out, lp, "Shares.along_lon", du, outside, 1) === out
+    end
+    @test_throws DimensionMismatch add_shares!(out, lp, "Shares.twice", du, cells, L)
+end

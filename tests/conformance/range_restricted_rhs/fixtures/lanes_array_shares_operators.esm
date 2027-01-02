@@ -1,0 +1,606 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "lanes_array_shares_operators",
+    "description": "Operators with an array state whose rule is no total over the cells with each position fixed, free or the lane's own.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2027-01-01T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lon": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lat": {
+      "kind": "interval",
+      "size": 3
+    },
+    "rec": {
+      "kind": "interval",
+      "size": 2
+    },
+    "lon2": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "Grid": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "slot": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lat"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "constant_added": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              },
+              1.0
+            ]
+          }
+        }
+      ]
+    },
+    "maximum": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "Grid.u",
+                "i",
+                "j"
+              ]
+            },
+            "reduce": "max"
+          }
+        }
+      ]
+    },
+    "position_from_data": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rec"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "r"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              },
+              "r": {
+                "from": "rec"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    "r",
+                    {
+                      "op": "index",
+                      "args": [
+                        "Grid.slot",
+                        "j"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "partly_replaced": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  4
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              },
+              0.0
+            ]
+          }
+        }
+      ]
+    },
+    "same_everywhere": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "a"
+            ],
+            "ranges": {
+              "a": {
+                "from": "lon"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "i": {
+                  "from": "lon"
+                },
+                "j": {
+                  "from": "lat"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "Grid.u",
+                  "i",
+                  "j"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "diagonal": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lon2"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "a",
+              "b"
+            ],
+            "ranges": {
+              "a": {
+                "from": "lon"
+              },
+              "b": {
+                "from": "lon2"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    "a",
+                    "b"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "j": {
+                      "from": "lat"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "Grid.u",
+                      "a",
+                      "j"
+                    ]
+                  }
+                },
+                0.0
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "own_decay": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              },
+              "total"
+            ]
+          }
+        }
+      ]
+    },
+    "product_of_totals": {
+      "variables": {
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon"
+          ],
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "total"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "Grid.u",
+                    "i",
+                    "j"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

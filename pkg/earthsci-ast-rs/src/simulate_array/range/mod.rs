@@ -256,9 +256,12 @@ impl TileLayout {
 /// units of lanes. Element `e` (1-based, column-major over `sets`) of lane `l`
 /// is at slot `(offset + e - 1)·L + l` (`l` 0-based in Rust).
 ///
-/// With `share`, the variable is a 0-d state whose rule is a total over the
-/// cells, and its `du` at a lane is that cell's term of the total: a caller
-/// adds the lanes' ([`RhsProgram::lanes_with_shares`]).
+/// With `share`, the variable is a state whose rule is a total over the cells,
+/// and its `du` at a lane is what that cell adds to it: a caller adds the lanes'
+/// ([`RhsProgram::lanes_with_shares`], [`LaneProgram::add_shares`]). `positions`
+/// says which elements of the state the block's are, one entry per axis of the
+/// state. It is empty for a 0-d state, and for a block without `share`. A state
+/// can have several such blocks, each with its own positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneBlock {
     pub name: String,
@@ -266,6 +269,22 @@ pub struct LaneBlock {
     pub extents: Vec<usize>,
     pub offset: usize,
     pub share: bool,
+    pub positions: Vec<SharePosition>,
+}
+
+/// Where a lane's contribution to a state lies along one axis of the state
+/// (API_SPEC §5.8, "Shares of a total"). Indices along an axis are those of the
+/// model, from 1, as the entries of `cells` are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharePosition {
+    /// The same index for every cell.
+    Fixed(i64),
+    /// The lane's own index along the lane set `LaneLayout::sets[set]`, plus
+    /// `offset`.
+    Cell { set: usize, offset: i64 },
+    /// `offset` plus each of `1..=n`, with `n` the block's next extent: the
+    /// block holds an element for each.
+    Free { offset: i64 },
 }
 
 /// A lane program's `u` and `aux` layout, with the lane sets a column of
@@ -281,9 +300,35 @@ pub struct LaneLayout {
 }
 
 impl LaneLayout {
-    /// The block of `name`, in `u` or `aux`.
+    /// The one block of `name`, in `u` or `aux`.
+    ///
+    /// # Panics
+    ///
+    /// If `name` is a state with several blocks (an array total whose terms have
+    /// different positions, see [`LaneBlock`]), as one of them is only a part of
+    /// it: use [`Self::blocks`].
     pub fn block(&self, name: &str) -> Option<&LaneBlock> {
-        self.u.iter().chain(&self.aux).find(|b| b.name == name)
+        let mut found = self.blocks(name);
+        let first = found.next();
+        let more = found.count();
+        assert!(
+            more == 0,
+            "the state `{name}` has {} blocks in this lane layout, and one of them is only a part \
+             of it: read them all with `LaneLayout::blocks`",
+            more + 1
+        );
+        first
+    }
+
+    /// Every block of `name`, in `u` and `aux`, in layout order.
+    pub fn blocks<'a, 'n>(
+        &'a self,
+        name: &'n str,
+    ) -> impl Iterator<Item = &'a LaneBlock> + use<'a, 'n> {
+        self.u
+            .iter()
+            .chain(&self.aux)
+            .filter(move |b| b.name == name)
     }
 }
 
@@ -327,21 +372,28 @@ impl Blocks {
 
     /// The public record of a lane layout: each block's first axis is the
     /// lane axis of `capacity` lanes.
-    pub(crate) fn lane_public(
+    fn lane_public(
         &self,
         sets: &[String],
         capacity: usize,
         shares: &HashSet<String>,
+        placed: &lanes::PlacedStates,
     ) -> LaneLayout {
+        let contributions: HashMap<&str, (&str, &[SharePosition])> = (placed.iter())
+            .flat_map(|(state, of)| of.iter().map(move |(name, p)| (state, name, p)))
+            .map(|(state, name, p)| (name.as_str(), (state.as_str(), &*p.positions)))
+            .collect();
+        let of = |v: &Block| contributions.get(v.name.as_str()).copied();
         let block = |v: &Block| LaneBlock {
-            name: v.name.clone(),
+            name: of(v).map_or(&*v.name, |c| c.0).to_string(),
             sets: v.index_sets[1..].to_vec(),
             extents: v.storage[1..]
                 .iter()
                 .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
                 .collect(),
             offset: v.base / capacity.max(1),
-            share: shares.contains(&v.name),
+            share: shares.contains(&v.name) || of(v).is_some(),
+            positions: of(v).map(|c| c.1.to_vec()).unwrap_or_default(),
         };
         LaneLayout {
             u: self
@@ -1607,8 +1659,9 @@ impl RhsProgram {
         lanes::build(self, &kind, capacity, false, &[], inputs, scalars, false)
     }
 
-    /// [`Self::lanes`] of an operator that also has 0-d states (API_SPEC
-    /// §5.8, "Shares of a total"). Each such state is one value per lane:
+    /// [`Self::lanes`] of an operator that also has states which are totals
+    /// over the cells (API_SPEC §5.8, "Shares of a total"). Each 0-d state is one
+    /// value per lane:
     ///
     /// * One whose rule is a total over the lane sets has a block of
     ///   [`LaneProgram::layout`] with [`LaneBlock::share`] set. Its `du` at a
@@ -1621,6 +1674,12 @@ impl RhsProgram {
     ///
     /// Any other 0-d state is `range_box_invalid`, naming the state and why its
     /// rule is not a total.
+    ///
+    /// An array state that does not fit the lanes and whose rule is a total over
+    /// the lane sets, each of its positions fixed, free or the lane's own cell
+    /// plus a constant, has a block with `share` for each list of positions
+    /// ([`LaneBlock::positions`]). [`LaneProgram::add_shares`] adds a call's to
+    /// the state.
     pub fn lanes_with_shares(
         &self,
         kind: LaneKind,

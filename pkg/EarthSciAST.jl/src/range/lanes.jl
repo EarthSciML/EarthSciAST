@@ -3,6 +3,27 @@
 # columns.
 
 """
+    SharePosition
+
+Where a lane's contribution to a state lies along one axis of the state (API_SPEC
+§5.8, "Shares of a total"). Indices along an axis are those of the model, from 1,
+as the entries of `cells` are. By `kind`:
+
+- `:fixed`: the index `offset`, the same for every cell;
+- `:cell`: the lane's own index along lane set number `set` of the layout's
+  `sets`, plus `offset`;
+- `:free`: `offset` plus each of `1:n`, with `n` the block's next extent. The
+  block holds an element for each.
+
+`set` is 0 but for `:cell`.
+"""
+struct SharePosition
+    kind::Symbol
+    set::Int
+    offset::Int
+end
+
+"""
     LaneBlock
 
 One variable's block in a lane buffer (API_SPEC §5.8, "Lanes"): `name`, its
@@ -10,9 +31,12 @@ non-lane index `sets` and their `extents`, and its `offset` in units of lanes:
 element `e` (1-based, column-major over the non-lane sets) of lane `l` is at
 slot `(offset + e - 1)·L + l`.
 
-With `share`, the variable is a 0-d state whose rule is a total over the cells,
-and its `du` at a lane is that cell's term of the total: a caller adds the lanes'
-(`shares` of [`lanes`](@ref)).
+With `share`, the variable is a state whose rule is a total over the cells, and
+its `du` at a lane is what that cell adds to it: a caller adds the lanes'
+([`add_shares!`](@ref), `shares` of [`lanes`](@ref)). `positions` says which
+elements of the state the block's are, one [`SharePosition`](@ref) per axis of the
+state. It is empty for a 0-d state, and for a block without `share`. A state can
+have several such blocks, each with its own positions ([`lane_blocks`](@ref)).
 """
 struct LaneBlock
     name::String
@@ -20,8 +44,10 @@ struct LaneBlock
     extents::Vector{Int}
     offset::Int
     share::Bool
+    positions::Vector{SharePosition}
 end
-LaneBlock(name, sets, extents, offset) = LaneBlock(name, sets, extents, offset, false)
+LaneBlock(name, sets, extents, offset, share = false) =
+    LaneBlock(name, sets, extents, offset, share, SharePosition[])
 
 """
     LaneLayout
@@ -37,6 +63,16 @@ struct LaneLayout
     n_aux::Int
 end
 
+"""
+    lane_blocks(layout::LaneLayout, name) -> Vector{LaneBlock}
+
+Every block of the variable `name`, in `u` and then `aux`, in layout order. A state
+whose rule is an array total can have several, each only a part of it
+([`LaneBlock`](@ref)).
+"""
+lane_blocks(layout::LaneLayout, name::AbstractString) =
+    LaneBlock[b for bs in (layout.u, layout.aux) for b in bs if b.name == name]
+
 #
 # A lane program is the operator rebuilt with each lane set's loop collapsed
 # onto one lane index. Every state, and every state-dependent observed, keeps
@@ -51,6 +87,15 @@ end
 # `C`-lane program chunk by chunk.
 
 const _LANE_CHUNK = 64
+
+# A term of the rule of an array state held as contributions, with what each loop
+# of the rule is in it (placed.jl).
+struct _SharePiece
+    positions::Vector{SharePosition}
+    free::Vector{Tuple{String, Int}}    # the index set and extent of each free position
+    body::ASTExpr
+    roots::Vector{ASTExpr}
+end
 
 # One pre-gathered lane input: `buf[l] = src[subs…]` at lane `l`'s cell.
 struct _LaneGather
@@ -171,6 +216,9 @@ struct LaneProgram{F}
     inputs::Vector{String}
     islots::Vector{Int}
     ishared::Vector{Vector{String}}
+    share_blocks::Dict{String, Vector{Int}}
+    # The extents of the axes of every state the lanes hold shares of.
+    share_dims::Dict{String, Vector{Int}}
 
     # Share inference and native code across kernel types. The constructed
     # program still carries the concrete lane kernel type for evaluation.
@@ -178,12 +226,16 @@ struct LaneProgram{F}
             @nospecialize(op::RhsProgram), sets, C, @nospecialize(f!), internal, layout,
             index_bufs, gathers, gather_slots, gplans, ggroups, gflat, exts, ucopy, uread, acopy,
             params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes,
-            inputs, islots, ishared
+            inputs, islots, ishared, share_dims = Dict{String, Vector{Int}}()
         )
+        share_blocks = Dict(name => Int[] for name in keys(share_dims))
+        for (i, block) in enumerate(layout.u)
+            block.share && push!(share_blocks[block.name], i)
+        end
         return new{typeof(f!)}(
             op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
             ggroups, gflat, exts, ucopy, uread, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
-            geo, pad_lanes, inputs, islots, ishared
+            geo, pad_lanes, inputs, islots, ishared, share_blocks, share_dims
         )
     end
 end
@@ -293,6 +345,10 @@ mutable struct _LaneSpec <: _RangeSpec
     # observeds the build renames (`_lane_named_axes`).
     axes::Dict{String, Vector{String}}
     named::Dict{String, Vector{String}}
+    # The array states held as contributions (placed.jl), and the index sets every
+    # array is declared over.
+    placed::Dict{String, Vector{_SharePiece}}
+    declared::Dict{String, Vector{String}}
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
@@ -301,7 +357,8 @@ _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
     Set{String}(), Set{String}(), false, false, String[],
     String[], Vector{Float64}[], Vector{String}[],
-    Set{String}(), Set{String}(), Dict{String, Vector{String}}(), Dict{String, Vector{String}}()
+    Set{String}(), Set{String}(), Dict{String, Vector{String}}(), Dict{String, Vector{String}}(),
+    Dict{String, Vector{_SharePiece}}(), Dict{String, Vector{String}}()
 )
 
 # The lane build retries with these observeds computed over the whole domain.
@@ -2401,7 +2458,10 @@ cell's term of the total, so the sum over every cell is the whole program's
 `du`. One that other rules read and whose own rows are zero has a block too: a
 call is given its value for each lane. One of zero rows that no rule reads is
 left out. Any other is `range_box_invalid`, naming the state and why its rule is
-not a total.
+not a total. An array state that does not fit the lanes and whose rule is a total
+over the lane sets, each of its positions fixed, free or the lane's own cell plus a
+constant, has a block with `share` for each list of positions
+([`LaneBlock`](@ref)); [`add_shares!`](@ref) adds a call's to the state.
 
 A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
@@ -2431,19 +2491,33 @@ Base.@nospecializeinfer function _lanes(
     islots = _lane_input_slots(op, S, inputs)
     shapes = _array_shapes(op)
     named, axes = _lane_named_axes(op, kind, S, shapes)
-    shares, scalars = scalar_states && !isempty(S) ? _lane_scalar_states(op, S, axes, inputs) :
-        (Set{String}(), Set{String}())
+    declared = _program_axes(op)
+    shares, scalars, placed, partial = scalar_states && !isempty(S) ?
+        _lane_scalar_states(op, kind, S, axes, inputs, shapes, declared) :
+        (Set{String}(), Set{String}(), Dict{String, Vector{_SharePiece}}(), Set{String}())
     # A share is an array over the lane sets, a 0-d state that is only read one
     # over the first (shares.jl).
     foreach(n -> shapes[n] = S[1:1], scalars)
     foreach(n -> shapes[n] = S, shares)
-    held = union(shares, scalars)
+    held = union(shares, scalars, partial, keys(placed))
     carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux, held)
     writes = String[n for n in op.writes if !(n in carried)]
+    # A state held as contributions is the states that hold them.
+    contribution = Dict{String, Tuple{String, _SharePiece}}(
+        _placed_name(n, k) => (n, p) for (n, ps) in placed for (k, p) in enumerate(ps)
+    )
+    writes = reduce(
+        vcat, (haskey(placed, n) ? _placed_name.(n, eachindex(placed[n])) : [n] for n in writes);
+        init = String[]
+    )
+    for (name, (_, p)) in contribution
+        shapes[name] = _placed_shape(p, S)
+    end
+    foreach(n -> delete!(shapes, n), keys(placed))
     aux_names = String[n for n in op.aux_names if !(n in carried)]
     isempty(S) && return _scalar_lanes(op, chunk, writes, aux_names)
     for n in vcat(writes, aux_names)
-        (n in shared_aux || n in held) && continue
+        (n in shared_aux || n in held || haskey(contribution, n)) && continue
         sh = get(shapes, n, nothing)
         sh === nothing && throw(
             _box_invalid(
@@ -2468,7 +2542,11 @@ Base.@nospecializeinfer function _lanes(
             )
         )
     end
-    inst = _lane_instance(op, kind, S, chunk; form, dropped, inputs, shapes, shares, scalars, named, axes)
+    inst = _naming_states() do
+        _lane_instance(
+            op, kind, S, chunk; form, dropped, inputs, shapes, shares, scalars, named, axes, placed, declared
+        )
+    end
     internal = inst.internal
     whole = op.internal
     # ---- the lane layout and its copy plans ----
@@ -2486,8 +2564,13 @@ Base.@nospecializeinfer function _lanes(
             sh = shapes[n]
             ib = _layout_block(internal, n)
             nl = [d for d in eachindex(sh) if !(sh[d] in S)]
-            extents = isempty(nl) ? Int[] : Int[_layout_block(whole, n).hi[d] for d in nl]
-            push!(out, LaneBlock(n, sh[nl], extents, off, n in shares))
+            state, p = get(contribution, n, (n, nothing))
+            extents = p !== nothing ? Int[m for (_, m) in p.free] :
+                isempty(nl) ? Int[] : Int[_layout_block(whole, n).hi[d] for d in nl]
+            push!(
+                out, p === nothing ? LaneBlock(n, sh[nl], extents, off, n in shares) :
+                    LaneBlock(state, first.(p.free), extents, off, true, p.positions)
+            )
             fd = findfirst(s -> s in S, sh)
             slot1 = Int[]
             g = ones(Int, length(sh))
@@ -2535,7 +2618,10 @@ Base.@nospecializeinfer function _lanes(
             inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
         ), inst.tbuf, inst.tshared, inst.treaders, false, inst.passes,
         Vector{NTuple{3, Int}}[e for (_, e) in inst.geos], inst.pad_lanes,
-        inputs, islots, inst.ishared
+        inputs, islots, inst.ishared,
+        Dict{String, Vector{Int}}(
+            [n => Int[] for n in shares]..., [n => Int[ext[s] for s in declared[n]] for n in keys(placed)]...
+        )
     )
 end
 
@@ -2626,13 +2712,14 @@ end
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
         dropped = Set{String}(), inputs::Vector{String} = String[], shapes = _array_shapes(op),
-        shares = Set{String}(), scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes
+        shares = Set{String}(), scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes,
+        placed = Dict{String, Vector{_SharePiece}}(), declared = Dict{String, Vector{String}}()
     )
     whole = Set{String}()
     front = _lane_front(op.front, dropped)
     shapes = filter(kv -> !(first(kv) in dropped), shapes)
     while true
-        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form, inputs, shares, scalars, named, axes)
+        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form, inputs, shares, scalars, named, axes, placed, declared)
         r isa _LaneWholeFallback || return r
         issubset(r.names, whole) && error("internal error: lanes: retry found no new whole-domain observeds")
         union!(whole, r.names)
@@ -2643,7 +2730,8 @@ end
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
         front, shapes; form = :inplace, inputs::Vector{String} = String[], shares = Set{String}(),
-        scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes
+        scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes,
+        placed = Dict{String, Vector{_SharePiece}}(), declared = Dict{String, Vector{String}}()
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
@@ -2660,7 +2748,11 @@ Base.@nospecializeinfer function _lane_instance(
     spec.inputs = inputs
     spec.shares, spec.scalars = shares, scalars
     spec.named = named
-    isempty(shares) || (spec.axes = axes)
+    isempty(shares) && isempty(placed) || (spec.axes = axes)
+    spec.placed, spec.declared = placed, declared
+    for ps in values(placed), p in ps, (_, m) in p.free
+        spec.ext[_placed_set(m)] = m
+    end
     spec.ibufs = Vector{Float64}[zeros(chunk) for _ in inputs]
     spec.ishared = Vector{String}[String[] for _ in inputs]
     # The lane-index buffers are live forcing buffers of the build.
@@ -3513,15 +3605,13 @@ end
 #
 # Returns those axes and every array's, those of the other observeds of no state
 # named alike: they keep their own in the build, as no lane computes them.
+# `_program_axes(op)`: the index sets every array of `op` is declared over.
 Base.@nospecializeinfer function _lane_named_axes(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes
     )
     named = Dict{String, Vector{String}}()
     isempty(S) && return named, op.shapes
-    declared = copy(op.shapes)
-    for part in (op.flat.state_variables, op.flat.observed_variables, op.flat.parameters), (n, v) in part
-        _is_array_shape(v.shape) && get!(() -> String[string(s) for s in v.shape], declared, n)
-    end
+    declared = _program_axes(op)
     per_lane = union!(Set{String}(keys(shapes)), vcat(op.writes, op.aux_names))
     of_time = Set{String}(["t"])
     known = kind === :cells ? merge(declared, shapes) : copy(shapes)
@@ -3563,6 +3653,14 @@ Base.@nospecializeinfer function _lane_named_axes(
     end
     foreach(visit, sort!(collect(keys(defs))))
     return named, merge(declared, known)
+end
+
+Base.@nospecializeinfer function _program_axes(@nospecialize(op::RhsProgram))
+    declared = copy(op.shapes)
+    for part in (op.flat.state_variables, op.flat.observed_variables, op.flat.parameters), (n, v) in part
+        _is_array_shape(v.shape) && get!(() -> String[string(s) for s in v.shape], declared, n)
+    end
+    return declared
 end
 
 # The axis of a definition's right-hand side that is axis `d` of the array its
@@ -3669,7 +3767,7 @@ evaluated once per call at one time; they are recorded in `spec.tshared`
 """
 function _range_promote_model(spec::_LaneSpec, model, index_sets)
     index_sets = copy(index_sets)
-    model = _share_model(spec, _lane_named_model(spec, model))
+    model = _share_model(spec, _lane_named_model(spec, model), index_sets)
     model = _range_name_faq_axes(spec, model, index_sets)
     spec.tbuf === nothing && return model, index_sets
     defs = Dict{String, ASTExpr}()

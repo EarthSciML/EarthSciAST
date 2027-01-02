@@ -239,6 +239,27 @@ its value per lane) and, where lanes differ in time, `times`.
 **`lanes_shares_error`** (in `share_cases`) — the same call raises `expect_error.code`, naming
 `expect_error.variable`; without shares, `lanes` raises `range_box_invalid`.
 
+**`lanes_array_shares`** (in `share_cases`) — array states held as contributions
+(API_SPEC §5.8, "Shares of an array total"). `selection`, `lane_kind`, `lane_sets`,
+`cells` (every cell once), `capacities`, `shares` (each state whose rule is a total →
+its blocks in layout order, each with `positions` and `extents`), `own_cell`
+(states that lack a lane set and that rules read) and `one_cell` (a variable and
+the cells at which alone it is not zero). A position is `{"kind": "fixed", "offset":
+index}`, `{"kind": "cell", "lane_set", "offset"}` or `{"kind": "free", "offset"}`.
+
+1. Build with shares at each of `capacities`. Every state of `shares` has exactly
+   the listed blocks, with `share` true; every other block has `share` false and no
+   positions; each state of `own_cell` has one block without sets.
+2. At the global state, call over `cells` in order, `capacity` at a time, and add
+   each call's contributions with `add_shares` to an array of zeros per state. Beside
+   it, add each slot to the element `share_elements` gives for it, lane by lane, then
+   by block and by element: the two are equal bitwise after every call.
+3. Each element equals `G` of it within `sum_tolerance.rel` times the sum of the
+   sizes added to it.
+4. Repeat 2 and 3 with the variable of `one_cell` zero but at the one cell, for each
+   cell listed. Some element of every state is then not 0.
+5. The sums of step 2 are the same at every capacity, bitwise.
+
 ## The fixtures
 
 | Fixture | Cases | RFC test item |
@@ -258,6 +279,9 @@ its value per lane) and, where lanes differ in time, `times`.
 | `lanes_shares_columns.esm` | `lanes_shares_columns` | totals over columns, two axes of one length told apart by the axes their loops subscript |
 | `lanes_shares_own_axes.esm` | `lanes_shares_own_axes` | observeds of the state declared over index sets of their own as long as both lane sets: assembled from regions, one from another, elementwise, transposed, over a loop `from` the other set, and from a 0-d state and arrays of no state; read by array rules and by totals |
 | `lanes_shares_operators.esm` | `lanes_shares_selected`, the `lanes_shares_refuse_*` cases | an operator that reads and does not write a 0-d state; operators whose rule is no total over the cells, and one whose term reads another cell |
+| `lanes_array_shares.esm` | `lanes_array_shares` | array totals over the cells: at the lane's own index, along axes in another order, at a fixed index (by region and by equation), at a free one, in a region shifted from its loops, filtered, through an observed, scaled by an array parameter, two contributions that reach one element; a state that lacks a lane set and is read |
+| `lanes_array_shares_columns.esm` | `lanes_array_shares_columns` | array totals over columns: a free index along the column, whole and shifted by one, beside the column's own, and a sum down the column |
+| `lanes_array_shares_operators.esm` | the `lanes_array_shares_refuse_*` cases | array states whose rule is no total with each position fixed, free or the lane's own |
 | `lanes_select.esm` | `lanes_select` | 4: column lanes over one level each of a select between zero and an observed of the state, chosen by an array parameter at the lane's cell |
 | `lanes_makearray_overwrite.esm` | `lanes_makearray_overwrite` | 4: a `makearray` whose later region overwrites part of the first with an array `faq` reading a shape-less observed of the state, read at the lane's level |
 | `lanes_makearray_many_regions.esm` | `lanes_makearray_many_regions` | 4: `makearray`s of 8 and 11 overlapping regions along the lane sets, one whose regions differ only in their numbers, with a cell in no region, and one whose regions hold several expressions; the last region that holds a lane's cell gives its value (esm-spec §4.3.2) |

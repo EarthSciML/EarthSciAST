@@ -47,8 +47,12 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod contributions;
 mod regions;
 mod shares;
+
+/// The states held as contributions, each with the lane states that hold them.
+pub(super) type PlacedStates = std::collections::BTreeMap<String, Vec<(String, shares::Placed)>>;
 
 /// The starting name for the loop symbol every rewritten rule runs over.
 const LANE: &str = "__lane";
@@ -119,6 +123,10 @@ struct LaneInner {
     timing: LaneTime,
     blocks: Blocks,
     layout: LaneLayout,
+    share_blocks: HashMap<String, Vec<usize>>,
+    /// The extents and first index of each axis of every state the lanes hold
+    /// shares of.
+    share_extents: HashMap<String, (Vec<usize>, Vec<i64>)>,
     /// The `(offset, length)` ranges of a call's `u` and `aux` (laid out in
     /// the lane state, `aux` after `u`) that `prog` may read, ascending and
     /// merged: the blocks of the variables its tape reads (the tape's
@@ -423,18 +431,9 @@ impl LaneProgram {
         }
     }
 
-    /// Copy `cells` (`[D, L]`, column-major, 1-based global indices) into the
-    /// lane rows of `state` starting at `at`, as `f64`. Only lanes `1..=n` are
-    /// read from `cells` (and range-checked if `CHECK_RANGE`). Every lane past
-    /// `n` repeats lane 1 (or cell 1 when `n = 0`), so the padding lanes read
-    /// in-range indices whatever the tail of `cells` holds.
-    fn write_cells<const CHECK_RANGE: bool>(
-        &self,
-        state: &mut [f64],
-        at: usize,
-        cells: &[i32],
-        n: usize,
-    ) -> Result<(), RhsError> {
+    /// Refuses a list `cells` that does not hold `n` lanes, or holds more than
+    /// the capacity.
+    fn check_cells(&self, cells: &[i32], n: usize) -> Result<(), RhsError> {
         let inner = &*self.inner;
         let d = inner.sets.len();
         if n > inner.capacity {
@@ -455,6 +454,24 @@ impl LaneProgram {
                 cells.len(),
             ));
         }
+        Ok(())
+    }
+
+    /// Copy `cells` (`[D, L]`, column-major, 1-based global indices) into the
+    /// lane rows of `state` starting at `at`, as `f64`. Only lanes `1..=n` are
+    /// read from `cells` (and range-checked if `CHECK_RANGE`). Every lane past
+    /// `n` repeats lane 1 (or cell 1 when `n = 0`), so the padding lanes read
+    /// in-range indices whatever the tail of `cells` holds.
+    fn write_cells<const CHECK_RANGE: bool>(
+        &self,
+        state: &mut [f64],
+        at: usize,
+        cells: &[i32],
+        n: usize,
+    ) -> Result<(), RhsError> {
+        let inner = &*self.inner;
+        let d = inner.sets.len();
+        self.check_cells(cells, n)?;
         for (a, &ext) in inner.extents.iter().enumerate() {
             let rows = &mut state[at + a * inner.capacity..at + (a + 1) * inner.capacity];
             for (l, row) in rows.iter_mut().enumerate() {
@@ -4147,6 +4164,7 @@ fn rewrite(
     sets: &[String],
     sizes: &HashMap<String, i64>,
     cells: bool,
+    contributions: &HashSet<String>,
     capacity: i64,
     off_cell: &mut dyn FnMut(&str, usize),
 ) -> RResult<Rewritten> {
@@ -4212,7 +4230,7 @@ fn rewrite(
                     sc.lane_syms.push((s.clone(), set.to_string()));
                 }
                 None => {
-                    if cells {
+                    if cells && !contributions.contains(var) {
                         return rw.refuse(format_args!(
                             "writes `{var}` along `{}`, which is not one of the lane's sets",
                             var_axes[d].as_deref().unwrap_or("an unnamed axis")
@@ -4401,7 +4419,7 @@ fn rewrite(
                 "lane: a scalar or per-cell rule has no lane form".to_string(),
             ));
         };
-        rw.rule = format!("D({var_name})");
+        rw.rule = format!("D({})", shares::state_of(var_name));
         if !overlap.is_empty() {
             return rw.refuse("uses an overlap join");
         }
@@ -4801,23 +4819,50 @@ pub(super) fn build(
     // that other rules read.
     let with_shares;
     let mut shares = HashSet::new();
+    let mut placed = PlacedStates::new();
+    // The array states read at the lane's cell that lack a lane set.
+    let mut partial = HashSet::new();
     let compiled: &ProgramModel = if scalar_states && !scalar_lanes {
-        let found = shares::scalar_states(prog, compiled, &named_axes, &sets, &sizes)?;
-        broadcast.extend(found.shares.iter().chain(&found.read).cloned());
+        let fits = |name: &str| fits_lanes(&axes[name], &sets, cells_mode);
+        let found = shares::scalar_states(
+            prog,
+            compiled,
+            &named_axes,
+            &sets,
+            &sizes,
+            &fits,
+            cells_mode,
+        )?;
+        let (read, arrays) = (found.read.into_iter())
+            .partition::<HashSet<_>, _>(|n| compiled.var_shapes[n].shape.is_empty());
+        partial = arrays;
+        broadcast.extend(found.shares.iter().chain(&read).cloned());
         shares = found.shares;
         for var in found.observed_shares {
             let dims: Vec<_> = sets.iter().cloned().map(Some).collect();
             axes.insert(var.clone(), dims.clone());
             form_axes.insert(var, dims);
         }
+        for (name, p) in found.placed.values().flatten() {
+            let dims: Vec<_> = (sets.iter().cloned().map(Some))
+                .chain(p.free.iter().map(|f| f.0.clone()))
+                .collect();
+            axes.insert(name.clone(), dims.clone());
+            form_axes.insert(name.clone(), dims);
+        }
+        placed = found.placed;
         with_shares = found.model;
         &with_shares
     } else {
         compiled
     };
-    let carried = carried_states(
-        prog, compiled, &axes, &sets, cells_mode, &broadcast, automatic,
-    )?;
+    let held = |n: &str| {
+        broadcast.contains(n)
+            || placed.contains_key(n)
+            || partial.contains(n)
+            || fits_lanes(&axes[n], &sets, cells_mode)
+    };
+    let carried = carried_states(prog, compiled, &axes, &sets, &held, automatic)?;
     let pruned;
     let compiled: &ProgramModel = if carried.is_empty() {
         compiled
@@ -4832,12 +4877,16 @@ pub(super) fn build(
         );
         &pruned
     };
-    let writes: Vec<String> = prog
-        .inner
-        .writes
-        .iter()
+    // A state held as contributions is the states that hold them.
+    let writes: Vec<String> = (prog.inner.writes.iter())
         .filter(|n| !carried.contains(*n))
-        .cloned()
+        .flat_map(|n| match placed.get(n) {
+            Some(blocks) => blocks.iter().map(|(name, _)| name.clone()).collect(),
+            None => vec![n.clone()],
+        })
+        .collect();
+    let contributions: HashSet<String> = (placed.values().flatten())
+        .map(|(name, _)| name.clone())
         .collect();
     let aux: Vec<String> = prog
         .inner
@@ -4850,7 +4899,7 @@ pub(super) fn build(
     // Every state in `u` and `aux` carries every lane set; for `cells` the
     // lane sets are exactly the written variables' index sets.
     for name in writes.iter().chain(&aux) {
-        if broadcast.contains(name) {
+        if broadcast.contains(name) || partial.contains(name) {
             continue;
         }
         let var_sets: Vec<String> = axes[name].iter().flatten().cloned().collect();
@@ -4860,6 +4909,7 @@ pub(super) fn build(
             )));
         }
         if cells_mode
+            && !contributions.contains(name)
             && writes.contains(name)
             && let Some(s) = var_sets.iter().find(|s| !sets.contains(s))
         {
@@ -4912,6 +4962,7 @@ pub(super) fn build(
             &sets,
             &sizes,
             cells_mode,
+            &contributions,
             cap,
             &mut |var, axis| {
                 if timed
@@ -4960,6 +5011,7 @@ pub(super) fn build(
             let vs = &compiled.var_shapes[name];
             let var_axes = &axes[name];
             if cells_mode
+                && !contributions.contains(name)
                 && var_axes
                     .iter()
                     .any(|a| a.as_deref().is_none_or(|s| !sets.iter().any(|x| x == s)))
@@ -5240,6 +5292,11 @@ pub(super) fn build(
     counts.absorb(&gather_tape.pass_counts);
     let pass_records = counts.program_records(prog.passes(), "tape");
     let gather = Arc::new(gather_tape);
+    let public = layout.lane_public(&sets, capacity, &shares, &placed);
+    let mut share_blocks = HashMap::<String, Vec<usize>>::new();
+    for (i, block) in public.u.iter().enumerate().filter(|(_, b)| b.share) {
+        share_blocks.entry(block.name.clone()).or_default().push(i);
+    }
     Ok(LaneProgram {
         inner: Arc::new(LaneInner {
             id: next_program_id(),
@@ -5248,7 +5305,15 @@ pub(super) fn build(
             shared: Shared::new(&gather),
             slot_of,
             timing,
-            layout: layout.lane_public(&sets, capacity, &shares),
+            layout: public,
+            share_blocks,
+            share_extents: (shares.iter())
+                .map(|n| (n.clone(), (Vec::new(), Vec::new())))
+                .chain(placed.keys().map(|n| {
+                    let v = &prog.inner.model.var_shapes[n];
+                    (n.clone(), (v.shape.clone(), v.origin.clone()))
+                }))
+                .collect(),
             blocks: layout,
             forcing_signature,
             capacity,
@@ -5338,42 +5403,36 @@ fn writes_zero(rule: &RhsRule) -> bool {
     }
 }
 
+/// Whether an array over `axes` is one element per lane, or, for columns, one
+/// run of elements: it has every lane set, and for `cells` no other axis.
+fn fits_lanes(axes: &[Option<String>], sets: &[String], cells: bool) -> bool {
+    let has = |s: &String| axes.iter().any(|a| a.as_ref() == Some(s));
+    let lane = |a: &Option<String>| a.as_ref().is_some_and(|s| sets.contains(s));
+    sets.iter().all(has) && (!cells || axes.iter().all(lane))
+}
+
 /// The states of `prog` a lane program over `sets` carries (API_SPEC §5.8,
 /// "Lanes"): each one that does not fit the lanes (it lacks a lane set, or,
 /// for `cells`, has an axis outside them) and that no rule reads, directly
 /// or through an observed, and whose own rows are zero. Such a state has no
 /// lane block and no per-lane storage. A state that does not fit and that a
 /// rule reads, or that a rule writes rows other than zero, is
-/// `range_box_invalid`, naming the state and the rule.
+/// `range_box_invalid`, naming the state and the rule. `held` tells the states
+/// that the lanes do hold: those that fit, and with shares those held beside them.
 fn carried_states(
     prog: &RhsProgram,
     compiled: &ProgramModel,
     axes: &HashMap<String, Vec<Option<String>>>,
     sets: &[String],
-    cells: bool,
-    broadcast: &HashSet<String>,
+    held: &dyn Fn(&str) -> bool,
     automatic: bool,
 ) -> Result<HashSet<String>, SimulateError> {
-    let fits = |name: &str| {
-        if broadcast.contains(name) {
-            return true;
-        }
-        let var_axes = &axes[name];
-        let has_all = sets
-            .iter()
-            .all(|s| var_axes.iter().any(|a| a.as_deref() == Some(s.as_str())));
-        let only_lane = !cells
-            || var_axes
-                .iter()
-                .all(|a| a.as_deref().is_some_and(|s| sets.iter().any(|x| x == s)));
-        has_all && only_lane
-    };
     let carried: HashSet<String> = prog
         .inner
         .writes
         .iter()
         .chain(&prog.inner.aux)
-        .filter(|n| !fits(n))
+        .filter(|n| !held(n))
         .cloned()
         .collect();
     if carried.is_empty() {
@@ -5409,7 +5468,7 @@ fn carried_states(
     let mut seen_carried = HashSet::new();
     for rule in &compiled.rhs_rules {
         let target = rule.state(&compiled.var_shapes).unwrap_or("?");
-        let name = format!("D({target})");
+        let name = format!("D({})", shares::state_of(target));
         if carried.contains(target) {
             let elidable = if automatic {
                 seen_carried.insert(target) && rhs_rule_writes_plus_zero(rule, &compiled.var_shapes)

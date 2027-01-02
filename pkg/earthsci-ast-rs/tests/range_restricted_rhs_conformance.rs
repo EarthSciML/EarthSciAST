@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use earthsci_ast::{
     AxisCut, AxisRead, Compiler, Decomposition, ElementReads, ForcingSet, LaneKind, ProblemOptions,
-    ReadAt, ReadKind, RhsProgram, RhsSelection, SimulateError, TermOrigin, TileBlock, TileBox,
-    TileLayout, esm_problem, rhs_program,
+    ReadAt, ReadKind, RhsProgram, RhsSelection, SharePosition, SimulateError, TermOrigin,
+    TileBlock, TileBox, TileLayout, esm_problem, rhs_program,
 };
 use serde_json::Value;
 
@@ -1260,6 +1260,185 @@ fn lanes_shares(c: &Value, rel: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// A state, what the cells add to each of its elements, and the sum of the sizes
+/// added.
+type Added = (String, Vec<f64>, Vec<f64>);
+
+/// Array states held as contributions: their blocks, and every cell's
+/// contributions added against the whole-domain program, at a state that is not
+/// zero anywhere and at states that are zero but at one cell.
+fn lanes_array_shares(c: &Value, rel: f64) -> Result<(), String> {
+    let op = program(c).map_err(|e| format!("build: {e}"))?;
+    let lane_sets = names(&c["lane_sets"]);
+    let want = c["shares"].as_object().unwrap();
+    let whole = op.layout().clone();
+    let (gu, gaux) = global_state(&op);
+    let p = op.parameter_vector(&Default::default()).expect("defaults");
+    let fs = op.default_forcing();
+    let cells: Vec<Vec<i64>> = serde_json::from_value(c["cells"].clone()).unwrap();
+    let evaluate = |u: &[f64]| {
+        let mut du = vec![f64::NAN; whole.u_len];
+        op.eval_into(u, &gaux, &p, 0.0, &fs, &mut du, &mut op.new_workspace())
+            .expect("whole-domain evaluation");
+        du
+    };
+    let g = evaluate(&gu);
+    // The state with one variable zero but at one cell.
+    let var = whole
+        .block(c["one_cell"]["variable"].as_str().unwrap())
+        .unwrap();
+    let at_one_cell: Vec<(Vec<f64>, Vec<f64>)> = (c["one_cell"]["cells"].as_array().unwrap())
+        .iter()
+        .map(|cell| {
+            let cell: Vec<i64> = serde_json::from_value(cell.clone()).unwrap();
+            let mut u = gu.clone();
+            u[var.base..][..var.len()].fill(0.0);
+            let per_lane = var.len() / cells.len();
+            for e in 0..per_lane {
+                let at = lane_global(&whole, &var.name, &lane_sets, &cell, e);
+                let slot = var.slot(&at).unwrap();
+                u[slot] = gu[slot];
+            }
+            let du = evaluate(&u);
+            (u, du)
+        })
+        .collect();
+    let mut bits: Option<Vec<u64>> = None;
+    for cap in c["capacities"].as_array().unwrap() {
+        let cap = cap.as_u64().unwrap() as usize;
+        let lanes = op
+            .lanes_with_shares(lane_kind(c), cap)
+            .map_err(|e| format!("lanes_with_shares: {e}"))?;
+        let lay = lanes.layout().clone();
+        for (name, blocks) in want {
+            let got: Vec<Value> = (lay.blocks(name))
+                .map(|b| {
+                    let positions: Vec<Value> = (b.positions.iter())
+                        .map(|at| match *at {
+                            SharePosition::Fixed(k) => {
+                                serde_json::json!({"kind": "fixed", "offset": k})
+                            }
+                            SharePosition::Cell { set, offset } => serde_json::json!(
+                                {"kind": "cell", "lane_set": lane_sets[set], "offset": offset}
+                            ),
+                            SharePosition::Free { offset } => {
+                                serde_json::json!({"kind": "free", "offset": offset})
+                            }
+                        })
+                        .collect();
+                    serde_json::json!({"positions": positions, "extents": b.extents})
+                })
+                .collect();
+            if Value::Array(got.clone()) != *blocks {
+                return Err(format!("{name}: its blocks are {got:?}, not {blocks}"));
+            }
+        }
+        for b in lay.u.iter().chain(&lay.aux) {
+            if b.share != want.contains_key(&b.name) || (!b.share && !b.positions.is_empty()) {
+                return Err(format!("{}: share is {}", b.name, b.share));
+            }
+        }
+        for name in names(&c["own_cell"]) {
+            let b = lay.block(&name).ok_or(format!("no block of {name}"))?;
+            if b.share || !b.sets.is_empty() {
+                return Err(format!("{name}: not the value at the lane's own cell"));
+            }
+        }
+        // What every cell contributes to each state, and the sum of its sizes.
+        let mut ws = lanes.new_workspace();
+        let mut add = |u: &[f64]| -> Result<Vec<Added>, String> {
+            let zero = |name: &String| vec![0.0; whole.block(name).unwrap().len()];
+            let mut out: Vec<_> = (want.keys())
+                .map(|name| (name.clone(), zero(name), zero(name)))
+                .collect();
+            for call in cells.chunks(cap) {
+                let n = call.len();
+                let mut flat: Vec<i32> = call.iter().flatten().map(|&x| x as i32).collect();
+                flat.resize(cap * lane_sets.len(), 1);
+                let gather = |blocks: &[earthsci_ast::LaneBlock], len: usize, of: &[f64]| {
+                    let mut x = vec![f64::NAN; len];
+                    for b in blocks.iter().filter(|b| !b.share) {
+                        for l in 0..n {
+                            for e in 0..b.extents.iter().product::<usize>() {
+                                let at = lane_global(&whole, &b.name, &lane_sets, &call[l], e);
+                                x[(b.offset + e) * cap + l] =
+                                    of[whole.block(&b.name).unwrap().slot(&at).unwrap()];
+                            }
+                        }
+                    }
+                    x
+                };
+                let u = gather(&lay.u, lay.u_len, u);
+                let aux = gather(&lay.aux, lay.aux_len, &gaux);
+                let mut du = vec![f64::NAN; lay.u_len];
+                lanes
+                    .eval_into(&u, &aux, &p, 0.0, &fs, &flat, n, &mut du, &mut ws)
+                    .map_err(|e| e.to_string())?;
+                let sizes: Vec<f64> = du.iter().map(|x| x.abs()).collect();
+                for (name, sum, size) in &mut out {
+                    // By hand, from the element of each slot.
+                    let mut by_hand = sum.clone();
+                    let elements: Vec<Vec<usize>> = (lay.blocks(name))
+                        .map(|b| {
+                            let m = b.extents.iter().product::<usize>();
+                            let mut at = vec![usize::MAX; m * cap];
+                            lanes.share_elements(b, &flat, n, &mut at).unwrap();
+                            at
+                        })
+                        .collect();
+                    for l in 0..n {
+                        for (b, at) in lay.blocks(name).zip(&elements) {
+                            for e in 0..b.extents.iter().product::<usize>() {
+                                by_hand[at[e * cap + l]] += du[(b.offset + e) * cap + l];
+                            }
+                        }
+                    }
+                    lanes
+                        .add_shares(name, &du, &flat, n, sum)
+                        .map_err(|e| e.to_string())?;
+                    lanes.add_shares(name, &sizes, &flat, n, size).unwrap();
+                    if (by_hand.iter().zip(sum.iter())).any(|(a, b)| a.to_bits() != b.to_bits()) {
+                        return Err(format!("{name}: share_elements and add_shares disagree"));
+                    }
+                }
+            }
+            Ok(out)
+        };
+        let close = |out: &[Added], g: &[f64], how: &str| {
+            for (name, sum, size) in out {
+                let of = &g[whole.block(name).unwrap().base..][..sum.len()];
+                for (e, ((&got, &want), &size)) in sum.iter().zip(of).zip(size).enumerate() {
+                    if !want.is_finite() || (got - want).abs() > rel * size {
+                        return Err(format!(
+                            "capacity {cap}{how}: element {e} of {name}: {got}, not {want}"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        };
+        let out = add(&gu)?;
+        close(&out, &g, "")?;
+        for (u, g) in &at_one_cell {
+            let out = add(u)?;
+            close(&out, g, " (one cell)")?;
+            for (name, sum, _) in &out {
+                if sum.iter().all(|&x| x == 0.0) {
+                    return Err(format!("{name}: one cell contributes nothing"));
+                }
+            }
+        }
+        // The same cells in the same order: the same bits at every capacity.
+        let now: Vec<u64> = (out.iter())
+            .flat_map(|(_, sum, _)| sum.iter().map(|x| x.to_bits()))
+            .collect();
+        if *bits.get_or_insert_with(|| now.clone()) != now {
+            return Err(format!("capacity {cap}: other bits"));
+        }
+    }
+    Ok(())
+}
+
 fn lanes_shares_error(c: &Value) -> Result<(), String> {
     let op = program(c).map_err(|e| format!("build: {e}"))?;
     let cap = c["capacity"].as_u64().unwrap() as usize;
@@ -1284,6 +1463,7 @@ fn shares_of_a_total() {
             let res = match c["kind"].as_str().unwrap() {
                 "lanes_shares" => lanes_shares(c, rel),
                 "lanes_shares_error" => lanes_shares_error(c),
+                "lanes_array_shares" => lanes_array_shares(c, rel),
                 other => Err(format!("unknown case kind `{other}`")),
             };
             res.err().map(|e| format!("{}: {e}", c["id"]))

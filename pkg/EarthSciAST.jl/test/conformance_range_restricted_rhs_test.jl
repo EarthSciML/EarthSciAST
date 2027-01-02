@@ -12,6 +12,36 @@ using EarthSciAST
 
 const RRC = EarthSciAST
 
+@testset "Single-cell writers take two linear passes" begin
+    for side in (8, 64, 256)
+        boxes = [[(i, i), (j, j)] for i in 1:side for j in 1:side]
+        visits = Ref(0)
+        order = ((visits[] += 1; k) for k in eachindex(boxes))
+        stop = length(boxes) + 1
+        @test RRC._cell_hits(boxes, order) == (fill((stop, stop), length(boxes)), Int[])
+        @test visits[] == 2 * length(boxes)
+        push!(boxes, copy(first(boxes)))
+        hits, _ = RRC._cell_hits(boxes, eachindex(boxes))
+        @test findall(!=((stop + 1, stop + 1)), hits) == [1]
+    end
+end
+
+@testset "Grid regions skip zero background" begin
+    T = RRC._Totals(String[], Dict(), Dict(), Dict(), Set(), Set(), Dict(), Dict(), Dict())
+    w = RRC._Walk([], Dict(), [], 0)
+    for n in (64, 4096, 65536), width in (1, 2)
+        regions = [[[1, n]]]
+        values = RRC.ASTExpr[RRC.NumExpr(0.0)]
+        for i in 1:width:n
+            push!(regions, [[i, i + width - 1]])
+            push!(values, RRC.NumExpr(1.0))
+        end
+        m = RRC.OpExpr("makearray", RRC.ASTExpr[]; regions, values)
+        pieces = RRC._regions(T, m, [RRC._At(0, 1)], w, (_, _) -> error("indexed grid"))
+        @test length(pieces) == 1
+    end
+end
+
 const _RRC_DIR = joinpath(
     @__DIR__, "..", "..", "..", "tests", "conformance",
     "range_restricted_rhs"
@@ -439,6 +469,120 @@ function _rrc_lanes_shares(c, prob, full_selections, rel)
     return
 end
 
+# Array states held as contributions: their blocks, and every cell's contributions
+# added against the whole-domain program, at a state that is not zero anywhere and
+# at states that are zero but at one cell.
+function _rrc_lanes_array_shares(c, prob, full_selections, rel)
+    op = _rrc_op(c, prob, full_selections)
+    sets = String[String(s) for s in c.lane_sets]
+    want = Dict(
+        String(name) => [
+            (
+                [(Symbol(x.kind), x.kind == "cell" ? findfirst(==(x.lane_set), sets) : 0, Int(x.offset)) for x in b.positions],
+                Int.(b.extents),
+            )
+                for b in blocks
+        ]
+            for (name, blocks) in pairs(c.shares)
+    )
+    TL = RRC.tile_layout(op)
+    ext = _rrc_extents(op)
+    whole = Dict(b.name => b for b in vcat(TL.u, TL.aux))
+    gu, gaux = (_rrc_fill(b, n, ext, (b, g) -> g) for (b, n) in ((TL.u, TL.n_u), (TL.aux, TL.n_aux)))
+    fs = RRC.default_forcing_set(op)
+    wws = RRC.rhs_workspace(op)
+    evaluate(u) = RRC.rhs!(fill(NaN, TL.n_u), op, wws, u, gaux, prob.p, 0.0, fs)
+    size_of(b) = prod(ext[b.name]; init = 1)
+    elements(name) = whole[name].base .+ (0:(size_of(whole[name]) - 1))
+    cells = Int32[Int32(x[d]) for d in eachindex(sets), x in c.cells]
+    N = size(cells, 2)
+    # The state with one variable zero but at one cell.
+    var = whole[String(c.one_cell.variable)]
+    one_cell = map(c.one_cell.cells) do cell
+        u = copy(gu)
+        u[elements(var.name)] .= 0.0
+        for g in CartesianIndices(Tuple(1:e for e in ext[var.name]))
+            all(d -> g[findfirst(==(sets[d]), var.sets)] == cell[d], eachindex(sets)) || continue
+            slot = RRC._tile_slot(var, Tuple(g))
+            u[slot] = gu[slot]
+        end
+        u
+    end
+    bits = nothing
+    for L in Int.(c.capacities)
+        lp = RRC.lanes(op, _rrc_lane_kind(c), sets; chunk = min(L, 8), shares = true)
+        LL = RRC.lane_layout(lp)
+        for (name, blocks) in want
+            @test [([(x.kind, x.set, x.offset) for x in b.positions], b.extents) for b in RRC.lane_blocks(LL, name)] == blocks
+        end
+        @test all(b -> b.share == haskey(want, b.name) && (b.share || isempty(b.positions)), vcat(LL.u, LL.aux))
+        for name in c.own_cell
+            b = only(RRC.lane_blocks(LL, String(name)))
+            @test !b.share && isempty(b.sets)
+        end
+        ws = RRC.rhs_workspace(lp)
+        lfs = RRC.default_forcing_set(lp)
+        # What every cell contributes to each state, and the sum of its sizes.
+        function add(G)
+            out = Dict(name => zeros(length(elements(name))) for name in keys(want))
+            sizes = Dict(name => zeros(length(elements(name))) for name in keys(want))
+            for from in 1:L:N
+                n = min(L, N - from + 1)
+                here = ones(Int32, length(sets), L)
+                here[:, 1:n] = cells[:, from:(from + n - 1)]
+                function gather(blocks, nper, G)
+                    buf = fill(NaN, nper * L)
+                    for b in blocks, l in 1:n
+                        b.share && continue
+                        wb = whole[b.name]
+                        for (e, rest) in enumerate(CartesianIndices(Tuple(1:x for x in b.extents)))
+                            at = isempty(wb.sets) ? wb.base : RRC._tile_slot(
+                                    wb, Tuple(_rrc_lane_cell(wb.sets, sets, here[:, l], b.sets, Tuple(rest)))
+                                )
+                            buf[(b.offset + e - 1) * L + l] = G[at]
+                        end
+                    end
+                    return buf
+                end
+                du = fill(NaN, LL.n_u * L)
+                RRC.rhs!(du, lp, ws, gather(LL.u, LL.n_u, G), gather(LL.aux, LL.n_aux, gaux), prob.p, 0.0, lfs, here, n)
+                for name in keys(want)
+                    # By hand, from the element of each slot.
+                    by_hand = copy(out[name])
+                    bs = RRC.lane_blocks(LL, name)
+                    at = [RRC.share_elements!(zeros(Int, prod(b.extents; init = 1) * L), lp, b, here, n) for b in bs]
+                    for l in 1:n, (b, els) in zip(bs, at), e in 1:prod(b.extents; init = 1)
+                        by_hand[els[(e - 1) * L + l]] += du[(b.offset + e - 1) * L + l]
+                    end
+                    RRC.add_shares!(out[name], lp, name, du, here, n)
+                    RRC.add_shares!(sizes[name], lp, name, abs.(du), here, n)
+                    @test _rrc_bits.(by_hand) == _rrc_bits.(out[name])
+                end
+            end
+            return out, sizes
+        end
+        function close(out, sizes, G)
+            for name in keys(want)
+                of = G[elements(name)]
+                @test all(isfinite, of) && all(abs.(out[name] .- of) .<= rel .* sizes[name])
+            end
+            return
+        end
+        out, sizes = add(gu)
+        close(out, sizes, evaluate(gu))
+        for u in one_cell
+            o, s = add(u)
+            close(o, s, evaluate(u))
+            @test all(x -> any(!iszero, x), values(o))
+        end
+        # The same cells in the same order: the same bits at every capacity.
+        now = Dict(name => _rrc_bits.(x) for (name, x) in out)
+        bits === nothing && (bits = now)
+        @test bits == now
+    end
+    return
+end
+
 function _rrc_lanes_shares_error(c, prob, full_selections)
     op = _rrc_op(c, prob, full_selections)
     kind, sets = _rrc_lane_kind(c), String[String(s) for s in c.lane_sets]
@@ -820,6 +964,8 @@ end
                 prob = _rrc_problem(c, problems)
                 if c.kind == "lanes_shares"
                     _rrc_lanes_shares(c, prob, full_selections, rel)
+                elseif c.kind == "lanes_array_shares"
+                    _rrc_lanes_array_shares(c, prob, full_selections, rel)
                 else
                     @test c.kind == "lanes_shares_error"
                     _rrc_lanes_shares_error(c, prob, full_selections)

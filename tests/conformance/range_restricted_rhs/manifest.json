@@ -14631,6 +14631,704 @@
      "lanes",
      "shares_of_a_total"
     ]
+   },
+   {
+    "id": "lanes_array_shares",
+    "kind": "lanes_array_shares",
+    "document": "fixtures/lanes_array_shares.esm",
+    "selection": {
+     "writes": "all",
+     "terms": "all"
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "cells": [
+     [
+      1,
+      1
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      3,
+      1
+     ],
+     [
+      4,
+      1
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      2,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      2,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      4,
+      3
+     ]
+    ],
+    "capacities": [
+     1,
+     3,
+     8,
+     67
+    ],
+    "one_cell": {
+     "variable": "Shares.u",
+     "cells": [
+      [
+       2,
+       3
+      ],
+      [
+       4,
+       1
+      ],
+      [
+       1,
+       2
+      ]
+     ]
+    },
+    "own_cell": [
+     "Shares.scale"
+    ],
+    "shares": {
+     "Shares.total": [
+      {
+       "positions": [],
+       "extents": []
+      }
+     ],
+     "Shares.along_lon": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.other_order": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        2
+       ]
+      }
+     ],
+     "Shares.own_scale": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.scaled": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.written_at_loops": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.local_filter": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        2
+       ]
+      }
+     ],
+     "Shares.bins": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        2
+       ]
+      }
+     ],
+     "Shares.records": [
+      {
+       "positions": [
+        {
+         "kind": "fixed",
+         "offset": 1
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      },
+      {
+       "positions": [
+        {
+         "kind": "fixed",
+         "offset": 2
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.shifted": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 2
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.twice": [
+      {
+       "positions": [
+        {
+         "kind": "fixed",
+         "offset": 2
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      },
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        2
+       ]
+      }
+     ],
+     "Shares.through_observed": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.filtered": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ],
+     "Shares.by_record": [
+      {
+       "positions": [
+        {
+         "kind": "fixed",
+         "offset": 2
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      },
+      {
+       "positions": [
+        {
+         "kind": "fixed",
+         "offset": 1
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ]
+    },
+    "covers": [
+     "lanes",
+     "shares_of_a_total",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_columns",
+    "kind": "lanes_array_shares",
+    "document": "fixtures/lanes_array_shares_columns.esm",
+    "selection": {
+     "writes": "all",
+     "terms": "all"
+    },
+    "lane_kind": "columns",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "cells": [
+     [
+      1,
+      1
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      3,
+      1
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      2,
+      2
+     ],
+     [
+      3,
+      2
+     ]
+    ],
+    "capacities": [
+     1,
+     3,
+     8,
+     67
+    ],
+    "one_cell": {
+     "variable": "Columns.u",
+     "cells": [
+      [
+       2,
+       2
+      ],
+      [
+       3,
+       1
+      ]
+     ]
+    },
+    "own_cell": [],
+    "shares": {
+     "Columns.profile": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        4
+       ]
+      }
+     ],
+     "Columns.section": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        },
+        {
+         "kind": "cell",
+         "lane_set": "lat",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        4
+       ]
+      }
+     ],
+     "Columns.below": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 1
+        }
+       ],
+       "extents": [
+        4
+       ]
+      }
+     ],
+     "Columns.burden": [
+      {
+       "positions": [
+        {
+         "kind": "cell",
+         "lane_set": "lon",
+         "offset": 0
+        }
+       ],
+       "extents": []
+      }
+     ]
+    },
+    "covers": [
+     "lanes",
+     "shares_of_a_total",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_constant_added",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "constant_added.total"
+     ],
+     "terms": [
+      {
+       "component": "constant_added"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "constant_added.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_maximum",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "maximum.total"
+     ],
+     "terms": [
+      {
+       "component": "maximum"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "maximum.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_position_from_data",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "position_from_data.total"
+     ],
+     "terms": [
+      {
+       "component": "position_from_data"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "position_from_data.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_partly_replaced",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "partly_replaced.total"
+     ],
+     "terms": [
+      {
+       "component": "partly_replaced"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "partly_replaced.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_diagonal",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "diagonal.total"
+     ],
+     "terms": [
+      {
+       "component": "diagonal"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "diagonal.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_own_decay",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "own_decay.total"
+     ],
+     "terms": [
+      {
+       "component": "own_decay"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "own_decay.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_product_of_totals",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "product_of_totals.total"
+     ],
+     "terms": [
+      {
+       "component": "product_of_totals"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "range_box_invalid",
+     "variable": "product_of_totals.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
+   },
+   {
+    "id": "lanes_array_shares_refuse_same_everywhere",
+    "kind": "lanes_shares_error",
+    "document": "fixtures/lanes_array_shares_operators.esm",
+    "selection": {
+     "writes": [
+      "same_everywhere.total"
+     ],
+     "terms": [
+      {
+       "component": "same_everywhere"
+      }
+     ]
+    },
+    "lane_kind": "cells",
+    "lane_sets": [
+     "lon",
+     "lat"
+    ],
+    "capacity": 4,
+    "expect_error": {
+     "code": "compiler_refused_rule",
+     "variable": "same_everywhere.total"
+    },
+    "covers": [
+     "lanes",
+     "shares_of_an_array_total"
+    ]
    }
   ]
  }

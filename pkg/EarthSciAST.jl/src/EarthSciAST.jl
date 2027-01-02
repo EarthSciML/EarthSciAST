@@ -224,6 +224,8 @@ include("range/need_analysis.jl")
 include("range/tile.jl")
 include("range/lanes.jl")
 include("range/shares.jl")
+include("range/placed.jl")
+include("range/contributions.jl")
 include("range/cells.jl")
 include("range/element_reads.jl")
 include("strip_expose.jl")
@@ -293,6 +295,7 @@ export
     # Range-restricted and public right-hand sides, strip and expose (API_SPEC §5.8)
     element_reads, reads_at_cells, ElementReads, ElementRead, AxisRead, ReadRun, CellElements,
     rhs_program, select, halo, restrict, lanes, cell_program, tile_layout, lane_layout,
+    lane_blocks, share_elements!, add_shares!, SharePosition, LaneBlock,
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
     default_forcing_set, replace_forcing, forcing_epoch, parameter_vector, n_states,
