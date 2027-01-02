@@ -1839,7 +1839,7 @@ operation and not in `^` alone. For example, `x - floor(x)` at an `x` of
 
 **Governing principle.** The `(⊕, ⊗)` operators and **both** identity elements
 (`0̄`, the value of an empty `⊕`-reduction; `1̄`, the value of an empty
-`⊗`-product) are fixed by the registry table below and **MUST NOT be written
+`⊗`-product) are fixed by the registry (§5.6.1) and **MUST NOT be written
 into the file**. Two bindings that disagree on an identity disagree on the value
 of an empty or degenerate contraction — a different model, not different
 formatting — so the §5.2 tolerances do **not** apply to the identity contract
@@ -1847,70 +1847,92 @@ formatting — so the §5.2 tolerances do **not** apply to the identity contract
 
 #### 5.6.1 The registry
 
-`semiring` is a **closed enum** (adding a row is a spec change, never a
-per-file extension). The five rows, with their normative identities:
+The `semiring` field of a `faq` names how the terms are reduced (⊕), how the factors
+of a term combine (⊗), and what an empty reduction gives. There are five, and a
+document cannot add one:
 
-| `semiring` | ⊕ (reduce) | `0̄` (empty ⊕) | ⊗ | `1̄` (empty ⊗) | Domain | Role |
-|---|---|---|---|---|---|---|
-| `sum_product` *(default)* | `+` | `0` | `×` | `1` | ℝ | einsum / FVM-diffusion & ESD discretization |
-| `max_product` | `max` | `−∞` | `×` | `1` | ℝ≥0 with an adjoined bottom | best-path / saturation |
-| `min_sum` *(tropical)* | `min` | `+∞` | `+` | `0` | ℝ∪{+∞} | shortest-path / least-cost |
-| `max_sum` | `max` | `−∞` | `+` | `0` | ℝ∪{−∞} | longest-path |
-| `bool_and_or` *(relational)* | `∨` (or) | `false` (`0`) | `∧` (and) | `true` (`1`) | 𝔹 | existence / `distinct` / join |
+| `semiring` | Use |
+|---|---|
+| `sum_product` *(default)* | sums of products: einsum, finite-volume and ESD discretizations |
+| `max_product` | best path, saturation |
+| `min_sum` *(tropical)* | shortest path, least cost |
+| `max_sum` | longest path |
+| `bool_and_or` *(relational)* | existence, `distinct`, join |
 
-For `max_product`, the domain describes the exact algebra. Multiplication
-of finite factors agrees with ordinary multiplication on nonnegative reals,
-and the adjoined bottom absorbs multiplication in that algebra. In a
-document, `semiring: "max_product"` selects `max` with empty result `−∞`.
-The factors and terms follow the ordinary expression rules, including
-negative numeric values. The semiring laws about multiplication apply
-only on the stated exact domain. A `*` expression that uses the empty
-result follows ordinary numeric multiplication. For example, in binary64,
-`0 × (−∞)` yields NaN.
+Illustration: `{"op": "faq", "semiring": "min_sum", …}` takes the minimum of its
+terms, and gives `+∞` when there are none.
 
-The enum spelling is normative: `"sum_product"`, `"max_product"`, `"min_sum"`,
-`"max_sum"`, `"bool_and_or"`. The schema (`esm-schema.json`, the `semiring`
-property on `ExpressionNode`) restates the identities inline and pins the
-`default` to `sum_product`. `bool_and_or` is the only index-set-producing
-semiring (it drives `distinct`, §5.5); the M1 numeric evaluators
-reject it for array-valued reductions — a `faq` with an output index that
-contracts another, other than a value-invention node (`distinct`, a `key`) or
-an addressable producer (`id`).
+**Normative definition (Lean).**
 
-A SCALAR `bool_and_or` reduction — a `faq` with no output index — is a number,
-and every numeric evaluator runs it under every compiler: `acc = 0` (`false`),
-then for each admitted combination in turn `acc = (acc ≠ 0 ∨ term ≠ 0) ? 1 : 0`.
-The result is exactly `0` or `1`; a `NaN` term is not `0` and so reads as
-true; a combination the `filter` excludes contributes nothing, and an empty
-reduction is `0`. Because every step is crisp, the result does not depend on
-the order the combinations are visited in. Tier:
-`tests/conformance/bool_and_or_reductions/`.
+- [`Esm.Semiring.Name`](formal/Esm/Semiring/Registry.lean),
+  [`Esm.Semiring.Name.spelling`](formal/Esm/Semiring/Registry.lean): the closed list
+  and its spellings.
+- [`Esm.Semiring.Name.reduction`](formal/Esm/Semiring/Registry.lean): the reduction
+  of each.
+- [`Esm.Semiring.operations`](formal/Esm/Semiring/Laws.lean),
+  [`Esm.Semiring.Carrier`](formal/Esm/Semiring/Laws.lean): ⊕, 0̄, ⊗ and 1̄ of each, and
+  the numbers they are defined on.
+- [`Esm.Semiring.operations_valid`](formal/Esm/Semiring/Laws.lean): the semiring laws
+  hold there.
+- [`Esm.Semiring.foldBoolM`](formal/Esm/Semiring/Registry.lean),
+  [`Esm.Semiring.foldBoolM_except_perm`](formal/Esm/Semiring/Laws.lean),
+  [`Esm.Expr.nonzeroTerm`](formal/Esm/Expr/Core.lean): a scalar `bool_and_or`
+  reduction, its independence of the order, and which terms count as true.
+
+**Also normative (not in Lean).**
+
+- The schema (`esm-schema.json`, the `semiring` property on `ExpressionNode`)
+  restates the identities inline and pins the `default` to `sum_product`.
+- `bool_and_or` is the only index-set-producing semiring (it drives `distinct`,
+  §5.5); the M1 numeric evaluators reject it for array-valued reductions — a `faq`
+  with an output index that contracts another, other than a value-invention node
+  (`distinct`, a `key`) or an addressable producer (`id`).
+- Every numeric evaluator runs a scalar `bool_and_or` reduction, one with no output
+  index, under every compiler. Tier: `tests/conformance/bool_and_or_reductions/`.
 
 #### 5.6.2 Identity resolution and back-compat
 
-1. **`semiring` is authoritative** and supersedes a legacy `reduce` field when
-   both are present (`semiring: "min_sum"` reduces with `min` even if
-   `reduce: "+"` is also written).
-2. **Legacy `reduce`-only shorthand** maps to the same `⊕` / `0̄`: `"+"`→`0`,
-   `"max"`→`−∞`, `"min"`→`+∞`, `"*"`→`1`. A pre-semiring `reduce: "+"` file is
-   therefore identical to `semiring: "sum_product"` — back-compatible by
-   construction. Absent both, the default is `sum_product`.
-3. **An unregistered `semiring` is a hard error** in every binding (the enum is
-   closed); it is also a schema violation (enum constraint), so non-evaluating
-   bindings reject it at validation time
-   (`tests/invalid/faq/unregistered_semiring.esm`).
+Older files write only `reduce` (`"+"`, `"max"`, `"min"` or `"*"`), and newer ones
+`semiring`. A file may have either, both or neither. An older file with
+`reduce: "+"` means the same as one with `semiring: "sum_product"`.
+
+**Normative definition (Lean).**
+
+- [`Esm.Semiring.resolveReduction`](formal/Esm/Semiring/Registry.lean): which
+  reduction a node has, from its two fields.
+- [`Esm.Semiring.Name.parse`](formal/Esm/Semiring/Registry.lean): an unregistered
+  `semiring` is an error.
+- [`Esm.Expr.faqIdentity`](formal/Esm/Expr/Core.lean): the value of an empty reduction,
+  for a `reduce` as for a `semiring`.
+
+**Also normative (not in Lean).**
+
+- An unregistered `semiring` is a schema violation (enum constraint), so
+  non-evaluating bindings reject it at validation time
+  (`tests/invalid/faq/unregistered_semiring.esm`).
 
 #### 5.6.3 Empty / degenerate reductions
 
-Every binding MUST return the registry `0̄` for an empty `⊕`-reduction, sourced
-from the table and **never** hardcoded from the file. This holds for a fixed
-empty range (`{"j": [1, 0]}`), an empty categorical set, and a per-cell dynamic
-bound that resolves to zero (e.g. an isolated mesh cell with no neighbours). An
-unmatched value-equality `join` row and a `filter`-false combination likewise
-contribute `0̄` (they add nothing under any `⊕`). Concretely: an empty
-`sum_product` is `0`, an empty `min_sum` is `+∞`, an empty `max_product` /
-`max_sum` is `−∞`. (The non-finite identities are not integrable as ODE rates,
-so they are asserted at the per-binding unit level rather than through a solve.)
+A reduction can have no terms: an empty range (`{"j": [1, 0]}`), an empty categorical
+set, a mesh cell with no neighbours, or a `filter` or `join` that admits nothing. Its
+value is then the identity of its semiring, which the registry fixes and the file
+never states.
+
+Illustration: an empty `sum_product` is `0`, and an empty `min_sum` is `+∞`.
+
+**Normative definition (Lean).**
+
+- [`Esm.Expr.faqIdentity`](formal/Esm/Expr/Core.lean): the identity of each reduction.
+- [`Esm.Expr.evalFaq`](formal/Esm/Expr/Core.lean): each cell starts from it, and a
+  tuple that a `filter` or `join` leaves out adds nothing.
+- [`Esm.Expr.faqFold_empty_range`](formal/Esm/Expr/Core.lean),
+  [`Esm.Expr.faqFold_unmatched_right`](formal/Esm/Expr/Core.lean): an empty range, and a
+  row without a partner, give the identity.
+
+**Also normative (not in Lean).**
+
+- The non-finite identities are not integrable as ODE rates, so they are asserted at
+  the per-binding unit level rather than through a solve.
 
 #### 5.6.4 Index-set registry and the `faq` tag
 
