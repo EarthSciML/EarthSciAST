@@ -1,0 +1,437 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "RegionApplicationInitialAndDerivativeWrittenOut",
+    "description": "The model of `region_application_initial_and_derivative` with each cell written out.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "RegionApplicationInitialAndDerivativeWrittenOut": {
+      "variables": {
+        "p": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.9,
+            1.2,
+            1.7
+          ]
+        },
+        "w": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": [
+            [
+              0.1,
+              0.2,
+              0.25
+            ],
+            [
+              0.3,
+              0.4,
+              0.45
+            ],
+            [
+              0.5,
+              0.6,
+              0.65
+            ]
+          ]
+        },
+        "start": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "field": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "rate": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "start"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "a"
+            ],
+            "ranges": {
+              "a": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    "a",
+                    2
+                  ]
+                },
+                9.0,
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "m": {
+                      "from": "x"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "p",
+                          "m"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "p",
+                          "a"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "start"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "field"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "a",
+              "b"
+            ],
+            "ranges": {
+              "a": {
+                "from": "x"
+              },
+              "b": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "m": {
+                  "from": "x"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "p",
+                      "m"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "w",
+                          "a",
+                          "b"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "p",
+                          "a"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "field"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "rate"
+            ]
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "a"
+            ],
+            "ranges": {
+              "a": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "m": {
+                  "from": "x"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "p",
+                      "m"
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "p",
+                      "a"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.5
+          },
+          "tolerance": {
+            "rel": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3.42
+            },
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 9.0
+            },
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 6.46
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              },
+              "expected": 0.342
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              },
+              "expected": 0.684
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 3
+              },
+              "expected": 0.855
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 1
+              },
+              "expected": 1.3679999999999999
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 2
+              },
+              "expected": 1.8239999999999998
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 3
+              },
+              "expected": 2.052
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 1
+              },
+              "expected": 3.23
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 2
+              },
+              "expected": 3.876
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 3
+              },
+              "expected": 4.199
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 1
+              },
+              "expected": 1.71
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 2
+              },
+              "expected": 2.28
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 3
+              },
+              "expected": 3.23
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

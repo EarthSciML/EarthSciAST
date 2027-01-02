@@ -71,12 +71,13 @@ form the simulator sees.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any
 
 from . import op_registry
 from .esm_types import ExprNode
+from .expr_walk import loop_symbols, map_changed_children
 
 if TYPE_CHECKING:
     from .flatten import FlattenedSystem
@@ -525,58 +526,116 @@ def align_expression(
     """Rewrite ``expr`` so every named element-wise operand sits in
     ``target_axes``.
 
-    If no frame is given, use the named union of the elementwise operands.
+    If no frame is given, use the named union of the elementwise operands. An
+    operator that takes an operand whole (an ``index`` its base, a ``makearray``
+    its region values, a shape operator its arrays) gives it no frame, so each
+    such operand is aligned in its own, wherever in ``expr`` it is.
     Operands that cannot be aligned are left alone here; ``validate()`` owns that diagnostic
     (:func:`unalignable_axes`), and leaving them untouched keeps this rewrite
     total.
     """
     if not var_axes:
         return expr
+    return _Aligner(sizes).rewrite(expr, target_axes or None, _Scope(var_axes))
 
-    def rewrite(node: Any, frame: tuple[str, ...] | None) -> Any:
+
+@dataclass(frozen=True, eq=False)
+class _Scope:
+    """The axes of the names that mean a variable somewhere in an expression,
+    and the scopes inside it that bind some of them as loop symbols."""
+
+    axes: dict[str, tuple[str, ...]]
+    inner: dict[frozenset[str], _Scope] = field(default_factory=dict)
+
+    def without(self, symbols: list[str]) -> _Scope:
+        hidden = frozenset(symbols).intersection(self.axes)
+        if not hidden:
+            return self
+        if hidden not in self.inner:
+            axes = {name: a for name, a in self.axes.items() if name not in hidden}
+            self.inner[hidden] = _Scope(axes)
+        return self.inner[hidden]
+
+
+class _Aligner:
+    """:func:`align_expression`. A node object that occurs again in the same
+    frame is rewritten once, and shared by the result too."""
+
+    def __init__(self, sizes: dict[str, int]) -> None:
+        self.sizes = sizes
+        self.done: dict[tuple[int, tuple[str, ...] | None, int], Any] = {}
+        self.unions: dict[tuple[int, int], tuple[str, ...]] = {}
+
+    def _union(self, node: Any, scope: _Scope) -> tuple[str, ...]:
+        """:func:`_expression_axes`, found once per node object of a scope."""
         if isinstance(node, str):
-            axes = var_axes.get(node)
-            if not frame or not axes or axes == frame:
-                return node
-            if unalignable_axes(axes, frame) or any(a not in sizes for a in frame):
-                return node
-            return _align_leaf(node, axes, frame, sizes)
-        produced = _producer_axes(node, "", False)
-        if produced:
-            # A producer consumes its own operands whole (they get no frame);
-            # its value is placed in the enclosing frame by the sets it names.
-            inner = rewrite_node(node, None)
-            if (
-                not frame
-                or produced == frame
-                or unalignable_axes(produced, frame)
-                or any(a not in sizes for a in frame)
-            ):
-                return inner
-            return _align_leaf(inner, produced, frame, sizes)
-        return rewrite_node(node, frame)
+            return scope.axes.get(node) or ()
+        op, args = _op_and_args(node)
+        if op is None:
+            return ()
+        key = (id(node), id(scope))
+        if key not in self.unions:
+            axes = _producer_axes(node, "", False)
+            if not axes and op in ELEMENTWISE_OPS:
+                axes = tuple(dict.fromkeys(a for arg in args for a in self._union(arg, scope)))
+            self.unions[key] = axes
+        return self.unions[key]
 
-    def rewrite_node(node: Any, frame: tuple[str, ...] | None) -> Any:
+    def rewrite(self, node: Any, frame: tuple[str, ...] | None, scope: _Scope) -> Any:
+        if isinstance(node, str):
+            return self._placed(node, scope.axes.get(node), frame)
+        if not isinstance(node, (ExprNode, dict)):
+            return node
+        key = (id(node), frame, id(scope))
+        if key not in self.done:
+            produced = _producer_axes(node, "", False)
+            if produced:
+                # A producer consumes its own operands whole (they get no frame);
+                # its value is placed in the enclosing frame by the sets it names.
+                inner = self._operands(node, scope)
+                self.done[key] = self._placed(inner, produced, frame)
+            elif _op_and_args(node)[0] in ELEMENTWISE_OPS:
+                self.done[key] = self._elementwise(node, frame, scope)
+            else:
+                self.done[key] = self._operands(node, scope)
+        return self.done[key]
+
+    def _placed(
+        self, operand: Any, axes: tuple[str, ...] | None, frame: tuple[str, ...] | None
+    ) -> Any:
+        if not frame or not axes or axes == frame:
+            return operand
+        if unalignable_axes(axes, frame) or any(a not in self.sizes for a in frame):
+            return operand
+        return _align_leaf(operand, axes, frame, self.sizes)
+
+    def _operands(self, node: Any, scope: _Scope) -> Any:
+        """``node``, which combines no cells, with each operand in its own frame."""
+        if isinstance(node, dict):
+            return self._with_args(
+                node, [self.rewrite(a, None, scope) for a in _op_and_args(node)[1]]
+            )
+        inner = scope.without(loop_symbols(node))
+        return map_changed_children(node, lambda child: self.rewrite(child, None, inner))
+
+    def _elementwise(self, node: Any, frame: tuple[str, ...] | None, scope: _Scope) -> Any:
         op, args = _op_and_args(node)
         if not args:
             return node
-        if op in ELEMENTWISE_OPS:
-            # An enclosing elementwise result supplies the frame. A whole-array
-            # consumer gives its operands each their own frame instead.
-            frame = frame or _expression_axes(node, var_axes)
-        else:
-            frame = None
-        new_args = [rewrite(a, frame) for a in args]
+        # An enclosing elementwise result supplies the frame, empty for a scalar.
+        if frame is None:
+            frame = self._union(node, scope)
+        new_args = [self.rewrite(a, frame, scope) for a in args]
         if (
             frame
-            and all(axis in sizes for axis in frame)
+            and all(axis in self.sizes for axis in frame)
             and op in _BROADCAST_FNS
             and len(args) > 1
         ):
             # Named operands already have the frame's rank. An anonymous array
             # alongside them must left-align too. The explicit broadcast node
             # applies that positional rule and the same scalar operator.
-            operand_axes = [_expression_axes(arg, var_axes) for arg in args]
+            operand_axes = [self._union(arg, scope) for arg in args]
             if any(operand_axes) and any(
                 not axes and isinstance(arg, (str, ExprNode, dict))
                 for arg, axes in zip(args, operand_axes)
@@ -584,10 +643,10 @@ def align_expression(
                 if isinstance(node, ExprNode):
                     return replace(node, op="broadcast", fn=op, args=new_args)
                 return {**node, "op": "broadcast", "fn": op, "args": new_args}
-        if all(new is old for new, old in zip(new_args, args)):
-            return node
-        if isinstance(node, ExprNode):
-            return replace(node, args=new_args)
-        return {**node, "args": new_args}
+        return self._with_args(node, new_args)
 
-    return rewrite(expr, target_axes)
+    @staticmethod
+    def _with_args(node: Any, args: list) -> Any:
+        if all(new is old for new, old in zip(args, _op_and_args(node)[1])):
+            return node
+        return replace(node, args=args) if isinstance(node, ExprNode) else {**node, "args": args}

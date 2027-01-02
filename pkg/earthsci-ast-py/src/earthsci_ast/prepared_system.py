@@ -379,12 +379,8 @@ def prepare_system(
     field_ic_eqs: list[tuple[str, Expr]] = []
     scalar_ic_eqs: list[tuple[str, Expr]] = []
     for _target, _rhs in flat.field_ics:
-        if shapes.get(_target):
-            field_ic_eqs.append(
-                (_target, _aligned_ic_rhs(_target, _rhs, var_axes, flat.index_sets))
-            )
-        else:
-            scalar_ic_eqs.append((_target, _rhs))
+        _ics = field_ic_eqs if shapes.get(_target) else scalar_ic_eqs
+        _ics.append((_target, _aligned_ic_rhs(_target, _rhs, var_axes, flat.index_sets)))
     for eq in flat.equations:
         # Value-invention state assignments (distinct candidate-set
         # membership) are materialized at setup, not integrated.

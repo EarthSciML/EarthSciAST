@@ -71,7 +71,7 @@ from .compiler import (
 from .elementwise_lift import lift_elementwise_applications
 from .error_handling import CALLBACK_UNREGISTERED, JOIN_KEY_KIND
 from .errors import MissingDataError
-from .esm_types import CouplingType, EsmFile, ExprNode, is_aggregate_op
+from .esm_types import CouplingType, EsmFile, Expr, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, walk_once
 from .expression import DataSourceUnboundError, UnsupportedConstructError, free_variables
 from .faq_body_arrays import read_body_arrays
@@ -1891,7 +1891,10 @@ def _refuse_faq_bare_array_operands(flat: FlattenedSystem) -> None:
     reports it on the authored document from declared shapes; this is the same
     check on the flattened one, after template expansion, at the one front door,
     over declared AND inferred shapes (:func:`index_alignment.promoted_axes`), as Julia's build
-    reads the shapes ``promote_downstream_shapes`` settled."""
+    reads the shapes ``promote_downstream_shapes`` settled. An initial condition
+    and an equation of the initialization system, where ``ic(w)`` is ``w``'s
+    starting value, are checked as the other equations are."""
+    from .classification import ic_as_values
     from .error_handling import FAQ_BARE_ARRAY_OPERAND
     from .index_alignment import (
         faq_bare_array_operand_message,
@@ -1903,21 +1906,26 @@ def _refuse_faq_bare_array_operands(flat: FlattenedSystem) -> None:
     var_axes = promoted_axes(flat, include_anonymous=True)
     if not var_axes:
         return
+
+    def check(lhs: Expr, rhs: Expr, read: Expr, axes_of: dict[str, tuple[str, ...]]) -> None:
+        found = faq_bare_array_operands(read, axes_of)
+        if found:
+            raise SimulationError(
+                f"{FAQ_BARE_ARRAY_OPERAND}: the equation `{show_equation(lhs, rhs)}`: "
+                + faq_bare_array_operand_message(*found[0])
+            )
+
     for eq in flat.equations:
         # A bare read of the variable an observed or recurrence definition
         # defines is a self-reference the recurrence / cycle rules own; one
         # defect, one report. A derivative's state is not exempt.
         defined = faq_bare_exempt_names(eq.lhs, free_variables(eq.lhs))
-        found = faq_bare_array_operands(
-            eq.rhs, {n: a for n, a in var_axes.items() if n not in defined}
-        )
-        if found:
-            field_name, name, axes = found[0]
-            raise SimulationError(
-                f"{FAQ_BARE_ARRAY_OPERAND}: the equation "
-                f"`{show_equation(eq.lhs, eq.rhs)}`: "
-                + faq_bare_array_operand_message(field_name, name, axes)
-            )
+        check(eq.lhs, eq.rhs, eq.rhs, {n: a for n, a in var_axes.items() if n not in defined})
+    for name, rhs in flat.field_ics:
+        check(ExprNode(op="ic", args=[name]), rhs, rhs, var_axes)
+    for eq in flat.initialization_equations:
+        for side in (eq.lhs, eq.rhs):
+            check(eq.lhs, eq.rhs, ic_as_values(side), var_axes)
 
 
 def _assert_no_doubly_defined_state(flat: FlattenedSystem) -> None:

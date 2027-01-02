@@ -37,6 +37,7 @@ __all__ = [
     "lift_loops",
     "lift_stencils",
     "loop_symbols",
+    "map_changed_children",
     "map_children",
     "walk",
     "walk_once",
@@ -206,6 +207,14 @@ def map_children(node: ExprNode, fn: Callable[[Expr], Expr]) -> ExprNode:
         elif kind == "expr_list":
             updates[name] = [fn(v) for v in child]
     return replace(node, **updates)
+
+
+def map_changed_children(node: ExprNode, fn: Callable[[Expr], Expr]) -> ExprNode:
+    """:func:`map_children`, or ``node`` itself when ``fn`` changes no child, so
+    that an expression that shares subtrees still does."""
+    new = map_children(node, fn)
+    same = all(a is b for a, b in zip(iter_children(new), iter_children(node), strict=True))
+    return node if same else new
 
 
 def walk(expr: Any, *, all_occurrences: bool = False) -> Iterator[Any]:

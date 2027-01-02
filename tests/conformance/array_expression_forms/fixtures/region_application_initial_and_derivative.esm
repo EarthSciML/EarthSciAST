@@ -1,0 +1,447 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "RegionApplicationInitialAndDerivative",
+    "description": "Region values that apply a definition with a sum in its body, in an initial condition (esm-spec §11.4.1) and under a time derivative. The `*_written_out` document is the same model with no definition.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "RegionApplicationInitialAndDerivative": {
+      "operators": {
+        "wsum": {
+          "params": [
+            "tab",
+            "c"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "tab",
+                    "i"
+                  ]
+                },
+                "c"
+              ]
+            }
+          }
+        },
+        "ratio": {
+          "params": [
+            "f"
+          ],
+          "body": {
+            "op": "/",
+            "args": [
+              "f",
+              {
+                "op": "+",
+                "args": [
+                  1.0,
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "ranges": {
+                      "i": {
+                        "from": "x"
+                      }
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "f",
+                            "i"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "f",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "p": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.9,
+            1.2,
+            1.7
+          ]
+        },
+        "w": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": [
+            [
+              0.1,
+              0.2,
+              0.25
+            ],
+            [
+              0.3,
+              0.4,
+              0.45
+            ],
+            [
+              0.5,
+              0.6,
+              0.65
+            ]
+          ]
+        },
+        "start": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        },
+        "field": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "rate": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "start"
+            ]
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  3
+                ]
+              ],
+              [
+                [
+                  2,
+                  2
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "wsum",
+                "bindings": {
+                  "tab": "p",
+                  "c": "p"
+                }
+              },
+              9.0
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "start"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "field"
+            ]
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  3
+                ],
+                [
+                  1,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "wsum",
+                "bindings": {
+                  "tab": "p",
+                  "c": {
+                    "op": "*",
+                    "args": [
+                      "w",
+                      "p"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "field"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "rate"
+            ]
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "wsum",
+                "bindings": {
+                  "tab": "p",
+                  "c": "p"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.5
+          },
+          "tolerance": {
+            "rel": 1e-09
+          },
+          "assertions": [
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 3.42
+            },
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 2
+              },
+              "expected": 9.0
+            },
+            {
+              "variable": "start",
+              "time": 0.0,
+              "coords": {
+                "x": 3
+              },
+              "expected": 6.46
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              },
+              "expected": 0.342
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              },
+              "expected": 0.684
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 1,
+                "y": 3
+              },
+              "expected": 0.855
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 1
+              },
+              "expected": 1.3679999999999999
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 2
+              },
+              "expected": 1.8239999999999998
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 3
+              },
+              "expected": 2.052
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 1
+              },
+              "expected": 3.23
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 2
+              },
+              "expected": 3.876
+            },
+            {
+              "variable": "field",
+              "time": 0.0,
+              "coords": {
+                "x": 3,
+                "y": 3
+              },
+              "expected": 4.199
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 1
+              },
+              "expected": 1.71
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 2
+              },
+              "expected": 2.28
+            },
+            {
+              "variable": "rate",
+              "time": 0.5,
+              "coords": {
+                "x": 3
+              },
+              "expected": 3.23
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

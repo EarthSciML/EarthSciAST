@@ -505,7 +505,7 @@ def _explicit_ic_values(flat: Any, name: str, rhs: Any, params: dict, t0: float)
     var = flat.state_variables.get(name)
     decl = getattr(var, "shape", None)
     shape = _resolve_index_set_shape(decl, flat.index_sets) if decl else None
-    body = _aligned_ic_rhs(name, rhs, promoted_axes(flat), flat.index_sets) if shape else rhs
+    body = _aligned_ic_rhs(name, rhs, promoted_axes(flat), flat.index_sets)
     v = np.asarray(
         _eval_buildtime_field(
             body,

@@ -201,11 +201,13 @@ def _aligned_ic_rhs(
     lower-rank operand repeats along the axes it does not carry, aligned by
     NAME, so ``ic(aw) ~ aw0`` with ``aw`` over ``[lev, bin]`` and ``aw0`` over
     ``[lev]`` gives ``aw[k, b] = aw0[k]``. A ``faq`` with output indices states
-    its own frame and is left alone."""
+    its own frame, and a scalar target has none: only what their operators take
+    whole is aligned."""
     axes = var_axes.get(target)
-    if not axes or (isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op) and rhs.output_idx):
-        return rhs
-    _refuse_unalignable_operand(target, rhs, var_axes)
+    if isinstance(rhs, ExprNode) and is_aggregate_op(rhs.op) and rhs.output_idx:
+        axes = None
+    if axes:
+        _refuse_unalignable_operand(target, rhs, var_axes)
     return align_expression(rhs, axes, var_axes, axis_sizes(index_sets or {}))
 
 
@@ -1601,8 +1603,9 @@ def _align_named_operands(
     * an observed assignment ``obs = body``, whose frame is declared on
       ``obs`` or inferred as the union of its named operands.
 
-    An ``faq``-LHS equation is deliberately NOT rewritten: it already
-    states its own index frame explicitly via ``output_idx``/``ranges``.
+    An ``faq``-LHS equation states its own index frame via
+    ``output_idx``/``ranges``, so its right-hand side is placed in none; only
+    what an operator in it takes whole is aligned.
     ``operands`` is :func:`~.shape_cover.operand_shapes`.
     """
     if not var_axes:
@@ -1633,9 +1636,8 @@ def _align_named_operands(
             _refuse_unalignable_operand(lhs.args[0], eq.rhs, var_axes)
         new_rhs = eq.rhs
         if target:
-            new_rhs = align_expression(
-                _repeat_singletons(eq.rhs, target, sizes, operands), target, var_axes, sizes
-            )
+            new_rhs = _repeat_singletons(eq.rhs, target, sizes, operands)
+        new_rhs = align_expression(new_rhs, target, var_axes, sizes)
         aligned_equations.append(eq if new_rhs is eq.rhs else replace(eq, rhs=new_rhs))
     return aligned_equations, aligned_observed
 

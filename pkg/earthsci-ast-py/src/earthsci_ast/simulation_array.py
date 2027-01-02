@@ -291,9 +291,7 @@ def _apply_initialization_system(
                 arrays[name] = y0[sl].reshape(shape).copy()
             else:
                 params[name] = float(y0[sl.start])
-        body = ic_as_values(expr)
-        if frame:
-            body = align_expression(body, frame, var_axes, axis_sizes(index_sets))
+        body = align_expression(ic_as_values(expr), frame, var_axes, axis_sizes(index_sets))
         return np.asarray(
             _eval_buildtime_field(
                 body,

@@ -22,7 +22,7 @@ from typing import Any
 from .error_handling import FAQ_ARRAY_BODY
 from .errors import SimulationError
 from .esm_types import Expr, ExprNode
-from .expr_walk import iter_children, map_children
+from .expr_walk import iter_children, map_changed_children, map_children
 from .flatten import FlattenedSystem
 from .index_alignment import ELEMENTWISE_OPS, axis_sizes, promoted_axes
 from .index_ranges import index_values
@@ -124,9 +124,7 @@ class _BodyReader:
         return self.done[id(expr)][1]
 
     def _rebuilt(self, node: ExprNode) -> ExprNode:
-        new = map_children(node, self.at)
-        if all(a is b for a, b in zip(iter_children(new), iter_children(node), strict=True)):
-            new = node
+        new = map_changed_children(node, self.at)
         if new.op != "faq" or not (arrays := _body_arrays(new)):
             return new
         if not new.output_idx:

@@ -116,8 +116,7 @@ def lower_kernel(
     lowering = _KernelLowering(prepared, inputs, evaluate)
     sizes = axis_sizes(prepared.flat.index_sets or {})
     expressions = [
-        align_expression(o.value, o.axes, prepared.var_axes, sizes) if o.axes else o.value
-        for o in outputs
+        align_expression(o.value, o.axes or None, prepared.var_axes, sizes) for o in outputs
     ]
     live = begin_observeds(lowering, expressions)
     values = []
