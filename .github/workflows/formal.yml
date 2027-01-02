@@ -578,3 +578,31 @@ jobs:
       with:
         name: shaped-difftest-reproducer-${{ github.run_attempt }}
         path: conformance-results/shaped-difftest.esm
+
+  # Nobody is told when a nightly run fails, and the next one draws other models
+  # and may pass.
+  report-nightly-failure:
+    needs: lean
+    if: always() && github.event_name == 'schedule' && needs.lean.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: scripts/report-nightly-failure.sh
+        sparse-checkout-cone-mode: false
+
+    - uses: actions/download-artifact@v8
+      continue-on-error: true   # a step without a reproducer may have failed
+      with:
+        pattern: '*-difftest-reproducer-${{ github.run_attempt }}'
+        path: reproducers
+
+    - name: Open or update the issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: scripts/report-nightly-failure.sh reproducers
