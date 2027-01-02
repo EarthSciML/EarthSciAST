@@ -43,6 +43,7 @@ binding does not recognize is a test failure, not a skip.
 | `whole_domain_time_fill` | Per binding, whether a lane program computes an observed of `t` that has no lane form over the whole domain, once per call (below, `lanes`). |
 | `state` | How the global state is generated (below). |
 | `fills` | `dead_halo`: the value written into storage cells outside `1..N` on a non-periodic axis (`NaN`). `du_prefill`: the value every `du` buffer holds before a call (`NaN`). |
+| `share_cases` | The cases of lanes of an operator with 0-d states (below, `lanes_shares`): the bindings that run them (`bindings_required`), why another does not (`scope_excluded`), the tolerance of a sum of shares (`sum_tolerance`), and `cases`, as the next field. |
 | `cases` | The cases, each with an `id`, a `kind`, a `document` path relative to this directory, optional `metaparameters` (bound at `esm_problem`), and `covers` (the RFC test items it pins, informational). |
 
 ### The state
@@ -213,6 +214,31 @@ cell inside `n`.
 
 **`lanes_error`** — `lanes` raises `expect_error.code`.
 
+**`lanes_shares`** (in `share_cases`) — `selection`, `lane_kind`, `lane_sets`,
+`shares` (each 0-d state whose rule is a total → the array state whose rule is
+the total's term at a cell), `left_out` and `batches`. A batch has its own
+`capacity`, `cells` and `n` as above, `given` (each 0-d state that rules read →
+its value per lane) and, where lanes differ in time, `times`.
+
+1. `op = select(prog; selection)`. Julia `lanes(op, kind, lane_sets; shares =
+   true)`; Rust `op.lanes_with_shares(kind, capacity)`.
+2. The layout has a block without sets for each state of `shares`, with `share`
+   true, and for each state of `given`; every block but those of `shares` has
+   `share` false; no state of `left_out` has a block.
+3. Fill `u_L` and `aux_L` from the global state at the lanes' cells, each state of
+   `given` with its value per lane. Lanes past `n`, and a block with `share`
+   whose state is not in `given`, hold NaN. Call at the batch's times, plain and pre-gathered.
+4. Let `G_l` be the whole-domain evaluation at lane `l`'s time and at the global
+   state with the states of `given` set to lane `l`'s values. For every lane `l <=
+   n` the share of a state equals `G_l` of its array state at `cells[:, l]`, and
+   every other element `G_l` as in `lanes`, bitwise.
+5. In a batch with `every_cell`, whose lanes are every cell once in column-major
+   order with one value of `given`, the shares of a state added in lane order
+   equal `G_1` of it within `sum_tolerance.rel * Σ |share|`.
+
+**`lanes_shares_error`** (in `share_cases`) — the same call raises `expect_error.code`, naming
+`expect_error.variable`; without shares, `lanes` raises `range_box_invalid`.
+
 ## The fixtures
 
 | Fixture | Cases | RFC test item |
@@ -228,6 +254,10 @@ cell inside `n`.
 | `lanes_args_operand_list.esm` | `lanes_args_operand_list` | 4, U19: an observed of `t` defined by an array `faq` whose `args` list only its operands, in a batch at a time per lane |
 | `lanes_elementwise_by_name.esm` | `lanes_elementwise_by_name` | 4, U19: observeds declared with no shape over operands whose axes come in another order (`[lat, lon]` against `[lon, lat]`), over a shape-less observed, and with a subset operand on the trailing axis, aligned by index-set name (esm-spec §4.3.4) in the whole-domain and the lane program, at one time and at a time per lane |
 | `lanes_scalar_model.esm` | `lanes_scalar_model` | 4: a model of 0-d states, `cells` lanes over no index set, each lane the whole model, at one time and at a time per lane |
+| `lanes_shares.esm` | `lanes_shares` | totals over the cells: plain, over literal ranges, filtered, with a further loop, scaled, added, chosen, through an observed, a mean, one that reads its own state; a 0-d state that rules read |
+| `lanes_shares_columns.esm` | `lanes_shares_columns` | totals over columns, two axes of one length told apart by the axes their loops subscript |
+| `lanes_shares_own_axes.esm` | `lanes_shares_own_axes` | observeds of the state declared over index sets of their own as long as both lane sets: assembled from regions, one from another, elementwise, transposed, over a loop `from` the other set, and from a 0-d state and arrays of no state; read by array rules and by totals |
+| `lanes_shares_operators.esm` | `lanes_shares_selected`, the `lanes_shares_refuse_*` cases | an operator that reads and does not write a 0-d state; operators whose rule is no total over the cells, and one whose term reads another cell |
 | `lanes_select.esm` | `lanes_select` | 4: column lanes over one level each of a select between zero and an observed of the state, chosen by an array parameter at the lane's cell |
 | `lanes_makearray_overwrite.esm` | `lanes_makearray_overwrite` | 4: a `makearray` whose later region overwrites part of the first with an array `faq` reading a shape-less observed of the state, read at the lane's level |
 | `lanes_makearray_many_regions.esm` | `lanes_makearray_many_regions` | 4: `makearray`s of 8 and 11 overlapping regions along the lane sets, one whose regions differ only in their numbers, with a cell in no region, and one whose regions hold several expressions; the last region that holds a lane's cell gives its value (esm-spec §4.3.2) |

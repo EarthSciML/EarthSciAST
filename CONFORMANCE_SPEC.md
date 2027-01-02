@@ -7958,6 +7958,15 @@ by case kind, and names each binding's test file.
    `whole_domain_time_fill` says which a binding does. Negative
    control: swapping two lanes' state inputs without swapping their cells MUST
    make the comparison fail.
+   **Shares of a total (Julia and Rust, bitwise).** `share_cases` lists
+   operators with 0-d states beside their lane sets. Beside each state whose
+   rule is a total stands an array state whose rule is the total's term at a
+   cell. A lane's share equals that array state's `G_k` at the lane's cell
+   bitwise, at every capacity, with lanes permuted, repeated and padded, and with
+   the 0-d state that rules read, and the time, different in each lane (`G_k` is
+   then evaluated at the lane's own). The shares of every cell, added in
+   column-major order, equal `G_k` of the total within `1e-14 · Σ |share|`. Each
+   rule that is not a total is refused with the code and the state named.
 5. **Element reads.** `element_reads` gives, at every cell of every output of
    `element_reads.esm`, exactly the elements the manifest lists, through an
    observed, a recurrence, an operator reference, the regions of a `makearray`,

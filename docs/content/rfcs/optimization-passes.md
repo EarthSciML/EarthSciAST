@@ -86,10 +86,11 @@ registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`, `static_select`, `sparse_contraction`,
 `covered_regions`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`sum_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`, `prune`, `fuse`, `taken_branch`,
+`sum_layout`, `sweep_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`,
+`table_sum`, `prune`, `fuse`, `taken_branch`,
 `call_batching`. This is the order the build already used; making them passes
 did not reorder anything. `shared_constants` (§4.6), `read_axes` and `sum_layout`
-were added later, as was `covered_regions` (§4.7).
+were added later, as were `covered_regions` (§4.7), `sweep_layout` and `table_sum`.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -120,6 +121,9 @@ nothing. Rust also accepts two numeric settings in the text form:
   length (the number of lanes in a lane program). If all such sums run
   outside calls, the minimum does not apply. With `sum_layout=off`, any such
   sum anywhere in the program prevents reversal.
+
+With `sweep_layout=off`, a recurrence anywhere in the program prevents reversal
+too. Reversal changes where a recurrence stores its cells, not their order.
 
 Switches reach every program built from the Problem, however long after it:
 in Rust they are stored on the Problem and on every program (`RhsProgram`
@@ -170,6 +174,7 @@ when it ran in any of them, with the firings summed.
 | `scan_reads` | tape | always on |
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
 | `sum_layout` | tape | new (EarthSciIntegrator#521); before it, `state_layout` alone decided, for both backends |
+| `sweep_layout` | tape | new (EarthSciIntegrator#264); before it, a program with a recurrence was never reversed |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
 | `read_axes` | tape | new (EarthSciIntegrator#321); before it, arithmetic was computed over the whole box of its readers |
@@ -183,6 +188,7 @@ when it ran in any of them, with the firings summed.
 | `sparse_contraction` | tape | new (§4.4) |
 | `covered_regions` | tape, xla | new (EarthSciIntegrator#533, §4.7); before it, every region of a `makearray` was lowered and written |
 | `shared_constants` | tape | new (§4.6); before it, every execution context copied each constant table into its own storage |
+| `table_sum` | tape | new (EarthSciIntegrator#264); before it, the table's reads were written over the whole box of the sum |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 

@@ -211,6 +211,10 @@ native compilers of Python, Julia and Rust and, for scalar cases, with the
 TypeScript and Go evaluators. They fail on disagreement and upload the shrunk
 reproducer.
 
+When a nightly run fails, for this or another reason,
+`scripts/report-nightly-failure.sh` opens an issue with the failed steps and the
+reproducer, or comments on the one that is still open.
+
 The 1,200-case sweep with seed 20261026 shrank one disagreement to
 `min(+0, -0)`. The model returned positive zero and Python returned negative
 zero. The Lean model now returns negative zero for both operand orders.

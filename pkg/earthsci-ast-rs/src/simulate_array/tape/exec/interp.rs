@@ -138,7 +138,7 @@ pub(super) fn run_range(
                     .copied()
                     .unwrap_or_else(crate::precision::active);
                 let out = slab.slot(sw.out);
-                unsafe { *out.add(sw.flat(cell)) = prec.round(v) };
+                unsafe { *out.add(sw.flat(cell, prog.col_major)) = prec.round(v) };
                 let step = cell[sw.axis as usize];
                 if sw.advance(cell) {
                     if rows_resume && cell[sw.axis as usize] != step {
@@ -407,11 +407,17 @@ pub(super) fn run_range(
                     .map(|o| subscript_of(resolve_scalar(o, env, slab)))
                     .collect();
                 let cur = sweep.as_ref().map_or(&[][..], |(_, c)| &c[..]);
-                let v = match sp.resolve(&raw, sv.shape, &prog.tables.sweeps, cur) {
+                let (shape, strides) = if prog.col_major {
+                    let (shape, strides) = &env.prep.reversed_reads[*spec as usize];
+                    (&shape[..], &strides[..])
+                } else {
+                    (sv.shape, sv.strides)
+                };
+                let v = match sp.resolve(&raw, shape, &prog.tables.sweeps, cur) {
                     ScalarReadAt::Elem(ix) => {
                         let off: i64 = ix
                             .iter()
-                            .zip(sv.strides.iter())
+                            .zip(strides.iter())
                             .map(|(&i, &st)| i as i64 * st)
                             .sum();
                         let x = unsafe { *sv.ptr.offset(off as isize) };
@@ -2275,6 +2281,22 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let iv = resolve_rv(idx, &spec.shape, env, slab);
             let dst = slab.slot(*out);
             unsafe { index_gather(dst, spec, &sv, &iv) };
+        }
+        Instr::TableSum {
+            x,
+            src,
+            idx,
+            spec,
+            out,
+        } => {
+            let sum = &prog.tables.table_sums[*spec as usize];
+            let gather = &prog.tables.index_gathers[sum.gather as usize];
+            let plan = &prog.tables.plans[sum.plan as usize];
+            let xv = resolve_src(x, env, slab);
+            let sv = resolve_src(src, env, slab);
+            let iv = resolve_rv(idx, &gather.shape, env, slab);
+            let dst = slab.slot(*out);
+            unsafe { super::table_sum::table_sum(dst, sum, plan, gather, &xv, &sv, &iv) };
         }
         Instr::DataGather {
             src,

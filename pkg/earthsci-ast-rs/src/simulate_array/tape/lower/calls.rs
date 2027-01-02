@@ -124,6 +124,44 @@ struct CallArguments {
     cadence: Cadence,
 }
 
+/// A reference to be lowered as a call, its arguments lowered.
+struct CallSite<'n> {
+    inst: Arc<CallInstance>,
+    r: Reference<'n>,
+    args: CallArguments,
+    /// Inside a condition that differs per cell: the caller as it was before
+    /// the arguments, to go back to where the function can fault.
+    guarded: Option<SubTxn>,
+}
+
+/// What [`TapeBuilder::call_site`] makes of a reference.
+enum Prepared<'n> {
+    Value(Box<LV>),
+    Call(Box<CallSite<'n>>),
+}
+
+/// What [`TapeBuilder::keep_function`] makes of a lowered body.
+enum Kept {
+    Function(Box<(u32, FuncResult)>),
+    Value(Box<LV>),
+}
+
+/// What a function's builder borrows while the body is lowered.
+struct Callee<'m> {
+    var_shapes: IndexMap<String, VarShape>,
+    param_names: Vec<String>,
+    /// The body, with what the instance is compiled with in place.
+    body: Expr,
+    known: Vec<(String, DimU, DimI, Arc<Vec<f64>>)>,
+    sorted_names: Vec<String>,
+    argument_ranges: FxHashMap<u32, (f64, f64)>,
+    forcing: ForcingInputs<'m>,
+    /// Where an argument is a literal array: the caller's constant arrays
+    /// with the arguments' names.
+    const_scope: Option<ConstArrayScope>,
+    tile: Option<TileLowering>,
+}
+
 /// What a finished function returns, in the caller's terms.
 #[derive(Clone, Debug)]
 pub(super) struct FuncResult {
@@ -187,13 +225,14 @@ fn fingerprint(prog: &TapeProgram, payloads: &mut PayloadHashes) -> u128 {
     let t = &prog.tables;
     let _ = write!(
         h,
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         prog.instrs,
         t.slots,
         t.plans,
         t.regions,
         t.assemblies,
         t.index_gathers,
+        t.table_sums,
         t.gather_tables,
         t.seg_tables,
         t.faults,
@@ -263,8 +302,10 @@ impl FuncTable {
 
     /// Whether every function compiled so far can be laid out axis-reversed,
     /// which a column-major caller needs of each of them.
-    pub(super) fn all_reversible(&self) -> bool {
-        self.progs.iter().all(super::super::layout::reversible)
+    pub(super) fn all_reversible(&self, passes: PassSwitches) -> bool {
+        let sweeps = passes.on(Pass::SweepLayout);
+        let free = |p| super::super::layout::reversible(p, sweeps);
+        self.progs.iter().all(free)
     }
 
     /// Every function program, finished in the layout of the program that
@@ -307,7 +348,8 @@ pub(super) enum Layout {
 
 /// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
-/// state layout (of a program with sums in order only with `sum_layout`),
+/// state layout (of a program with sums in order only with `sum_layout`, of one
+/// with a recurrence only with `sweep_layout`),
 /// rerolling, narrowing, pruning, fusion (with the sinking of build-time
 /// broadcasts it folds, and the spans of `taken_branch` inside each group, and
 /// the marking of the whole reads the executor keeps across calls), and call
@@ -335,15 +377,25 @@ pub(super) fn finish_program(
         Layout::Chosen(true) => {
             let sums = passes.on(Pass::SumLayout);
             let min_row = sums.then(|| passes.state_layout_min_row() as usize);
-            let with_sums = super::super::layout::align_state_layout(prog, min_row, payloads);
+            let sweeps = passes.on(Pass::SweepLayout);
+            let with_sums =
+                super::super::layout::align_state_layout(prog, min_row, sweeps, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
             if sums {
                 counts.note(Pass::SumLayout, usize::from(with_sums));
             }
+            if sweeps {
+                let n = if prog.col_major {
+                    prog.tables.sweeps.len()
+                } else {
+                    0
+                };
+                counts.note(Pass::SweepLayout, n);
+            }
         }
         Layout::Chosen(false) | Layout::Forced(false) => {}
         Layout::Forced(true) => {
-            if !super::super::layout::reverse_forced(prog, payloads) {
+            if !super::super::layout::reverse_forced(prog, passes.on(Pass::SweepLayout), payloads) {
                 return Err(
                     "an operator definition's body cannot be laid out as its caller's \
                      column-major program"
@@ -378,6 +430,12 @@ pub(super) fn finish_program(
     if passes.on(Pass::SharedConstants) {
         let n = super::super::shared_consts::share_constants(prog);
         counts.note(Pass::SharedConstants, n);
+    }
+    if passes.on(Pass::TableSum) {
+        counts.note(
+            Pass::TableSum,
+            super::super::table_sum::sum_table_reads(prog),
+        );
     }
     let cont = prog.section_range(Cadence::Continuous).len() as u32;
     if passes.on(Pass::Prune) {
@@ -443,33 +501,73 @@ impl<'m> TapeBuilder<'m> {
     /// Lower the reference `node` over `bx` as a call of its instance's
     /// function.
     pub(super) fn lower_call(&mut self, node: &Arc<ExpressionNode>, bx: &LBox) -> LResult<LV> {
-        self.lower_call_in(node, Some(bx))
+        self.lower_call_in(node, bx, false)
     }
 
     /// Lower the reference `node` in a whole-array body
     /// ([`Self::lower_wholesale`]) as a call of its instance's function,
     /// whose body is lowered whole-array too.
     pub(super) fn lower_call_wholesale(&mut self, node: &Arc<ExpressionNode>) -> LResult<LV> {
-        self.lower_call_in(node, None)
+        let syms: [String; 0] = [];
+        let plain = LBox::new(&syms, DimI::new(), DimU::new());
+        self.lower_call_in(node, &plain, true)
     }
 
-    fn lower_call_in(&mut self, node: &Arc<ExpressionNode>, bx: Option<&LBox>) -> LResult<LV> {
+    /// A body that refers to another is lowered from inside this function and
+    /// [`Self::build_function`], once per level. So both only hold pointers
+    /// while the next level is lowered: what comes before and after it is done
+    /// in functions of their own, whose stack is given back by then, and what
+    /// has to be kept lies on the heap. `depth_64_chain_lowers_on_a_two_mib_stack`
+    /// fails when a level takes more stack than it may.
+    fn lower_call_in(
+        &mut self,
+        node: &Arc<ExpressionNode>,
+        bx: &LBox,
+        wholesale: bool,
+    ) -> LResult<LV> {
+        let site = match self.call_site(node, bx, wholesale)? {
+            Prepared::Value(lv) => return Ok(*lv),
+            Prepared::Call(site) => site,
+        };
+        let f = match self.function_built(&site)? {
+            Some(f) => f,
+            None => {
+                let built = self.build_function(&site.inst, &site.args.key, bx);
+                match self.keep_function(&site, built)? {
+                    Kept::Function(f) => f,
+                    Kept::Value(lv) => return Ok(*lv),
+                }
+            }
+        };
+        if site.guarded.is_some() && self.funcs.borrow().call_can_fault(f.0) {
+            return self.lower_in_caller(site, bx, wholesale);
+        }
+        self.emit_call(site, *f, bx)
+    }
+
+    /// The reference `node` with its arguments lowered, or its value where it
+    /// is a literal array.
+    #[inline(never)]
+    fn call_site<'n>(
+        &mut self,
+        node: &'n Arc<ExpressionNode>,
+        bx: &LBox,
+        wholesale: bool,
+    ) -> LResult<Prepared<'n>> {
         if let Some(literal) = self.referenced_literal(node)
             && let Some(array) = literal.value.as_ref().and_then(crate::ConstValue::array)
         {
-            return self.const_literal_array(&literal, &array, bx);
+            let bx = (!wholesale).then_some(bx);
+            let lv = self.const_literal_array(&literal, &array, bx)?;
+            return Ok(Prepared::Value(Box::new(lv)));
         }
-        let empty_syms: [String; 0] = [];
-        let plain = LBox::new(&empty_syms, DimI::new(), DimU::new());
-        let wholesale = bx.is_none();
-        let bx = bx.unwrap_or(&plain);
         let guarded = self.fault.lazy_depth > 0
             && self
                 .fault
                 .reach
                 .iter()
                 .any(|(cond, _)| self.lv_box(cond).is_some());
-        let guarded_txn = guarded.then(|| self.sub_txn());
+        let guarded = guarded.then(|| self.sub_txn());
         let name = node.name.as_deref().unwrap_or("");
         let Some(ops) = self.ops else {
             bail_tape!("operator reference `{name}`: this build has no operator registry");
@@ -480,76 +578,115 @@ impl<'m> TapeBuilder<'m> {
         let Some(r) = crate::operator_refs::reference_node(node) else {
             bail_tape!("operator reference without a name");
         };
-        let CallArguments {
-            key,
-            arrays,
-            scalars,
-            arr_lvs,
-            sc_lvs,
-            cadence,
-        } = self.lower_call_arguments(&inst, &r, ops, bx, wholesale)?;
-        let funcs = Rc::clone(&self.funcs);
-        let known = funcs.borrow().by_key.get(&key).cloned();
-        let (func, res) = match known {
-            Some(Some(f)) => f,
+        let args = self.lower_call_arguments(&inst, &r, ops, bx, wholesale)?;
+        Ok(Prepared::Call(Box::new(CallSite {
+            inst,
+            r,
+            args,
+            guarded,
+        })))
+    }
+
+    /// The function of `site` if it is built already; if not, it is marked as
+    /// being built.
+    #[inline(never)]
+    fn function_built(&self, site: &CallSite) -> LResult<Option<Box<(u32, FuncResult)>>> {
+        let mut t = self.funcs.borrow_mut();
+        match t.by_key.get(&site.args.key) {
+            Some(Some(f)) => Ok(Some(Box::new(f.clone()))),
             Some(None) => bail_tape!(
-                "operator reference `{name}`: its definition reaches itself (esm-spec §9.7.3)"
+                "operator reference `{}`: its definition reaches itself (esm-spec §9.7.3)",
+                site.r.name
             ),
             None => {
-                funcs.borrow_mut().by_key.insert(key.clone(), None);
-                let built = self.build_function(&inst, &key, bx);
-                let mut t = funcs.borrow_mut();
-                match built {
-                    Ok(Built::Function(prog, res)) => {
-                        let text = (fingerprint(&prog, &mut t.payloads), key.precision);
-                        t.held.push(Arc::clone(&inst));
-                        if let Some(same) = t.by_program.get(&text).cloned() {
-                            t.by_key.insert(key, Some(same.clone()));
-                            same
-                        } else {
-                            let id = tape_index(t.progs.len(), "functions")?;
-                            let can_fault = prog.can_fault_with(&t.faults);
-                            t.faults.push(can_fault);
-                            t.progs.push(*prog);
-                            t.by_program.insert(text, (id, res.clone()));
-                            t.by_key.insert(key, Some((id, res.clone())));
-                            (id, res)
-                        }
-                    }
-                    Ok(Built::Value(v)) => {
-                        // No instruction: the body is a literal, the time, or
-                        // one of its arguments returned whole.
-                        t.by_key.remove(&key);
-                        drop(t);
-                        return Ok(match v {
-                            Passthrough::Lit(x) => LV::Lit(x),
-                            Passthrough::Time => LV::Time,
-                            Passthrough::Array(k) => arr_lvs[k].clone(),
-                            Passthrough::Scalar(k) => sc_lvs[k].clone(),
-                        });
-                    }
-                    Err(b) => {
-                        t.by_key.remove(&key);
-                        return Err(b);
-                    }
-                }
+                t.by_key.insert(site.args.key.clone(), None);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Enter what [`Self::build_function`] gave for `site` in the table.
+    #[inline(never)]
+    fn keep_function(&self, site: &CallSite, built: LResult<Built>) -> LResult<Kept> {
+        let CallArguments {
+            key,
+            arr_lvs,
+            sc_lvs,
+            ..
+        } = &site.args;
+        let mut guard = self.funcs.borrow_mut();
+        let t = &mut *guard;
+        let (prog, res) = match built {
+            Ok(Built::Function(prog, res)) => (prog, res),
+            Ok(Built::Value(v)) => {
+                // No instruction: the body is a literal, the time, or one of
+                // its arguments returned whole.
+                t.by_key.remove(key);
+                return Ok(Kept::Value(Box::new(match v {
+                    Passthrough::Lit(x) => LV::Lit(x),
+                    Passthrough::Time => LV::Time,
+                    Passthrough::Array(k) => arr_lvs[k].clone(),
+                    Passthrough::Scalar(k) => sc_lvs[k].clone(),
+                })));
+            }
+            Err(b) => {
+                t.by_key.remove(key);
+                return Err(b);
             }
         };
-        if let Some(txn) = guarded_txn
-            && funcs.borrow().call_can_fault(func)
-        {
-            // The function's fault scan sees its whole box without the
-            // caller's condition. Lower its bound body in the caller so
-            // that only reached cells can fault, in the caller's order.
+        let text = (fingerprint(&prog, &mut t.payloads), key.precision);
+        t.held.push(Arc::clone(&site.inst));
+        let f = if let Some(same) = t.by_program.get(&text) {
+            same.clone()
+        } else {
+            let id = tape_index(t.progs.len(), "functions")?;
+            let can_fault = prog.can_fault_with(&t.faults);
+            t.faults.push(can_fault);
+            t.progs.push(*prog);
+            t.by_program.insert(text, (id, res.clone()));
+            (id, res)
+        };
+        *t.by_key
+            .get_mut(key)
+            .expect("function marked as being built") = Some(f.clone());
+        Ok(Kept::Function(Box::new(f)))
+    }
+
+    /// The function's fault scan sees its whole box without the caller's
+    /// condition. Lower its bound body in the caller so that only reached
+    /// cells can fault, in the caller's order.
+    fn lower_in_caller(
+        &mut self,
+        mut site: Box<CallSite>,
+        bx: &LBox,
+        wholesale: bool,
+    ) -> LResult<LV> {
+        if let Some(txn) = site.guarded.take() {
             self.sub_rollback(txn);
-            let body = specialize_reference(&inst, r);
-            self.held_exprs.push(body.clone());
-            return if wholesale {
-                self.lower_wholesale(&body)
-            } else {
-                self.lower_expr(&body, bx)
-            };
         }
+        let body = specialize_reference(&site.inst, site.r);
+        self.held_exprs.push(body.clone());
+        if wholesale {
+            self.lower_wholesale(&body)
+        } else {
+            self.lower_expr(&body, bx)
+        }
+    }
+
+    /// Emit the call of the function `func` at `site`.
+    #[inline(never)]
+    fn emit_call(
+        &mut self,
+        site: Box<CallSite>,
+        (func, res): (u32, FuncResult),
+        bx: &LBox,
+    ) -> LResult<LV> {
+        let CallArguments {
+            arrays,
+            scalars,
+            cadence,
+            ..
+        } = site.args;
         // The same function over the same arguments (by identity: the same
         // source slots and views, the same scalar operands) at the same
         // precision computes the same values: a call computed
@@ -1067,6 +1204,19 @@ impl<'m> TapeBuilder<'m> {
     /// Lower `inst`'s body once, for the arguments `key` describes, into a
     /// function program.
     fn build_function(&self, inst: &Arc<CallInstance>, key: &FuncKey, bx: &LBox) -> LResult<Built> {
+        let mut callee = self.callee(inst, key)?;
+        let (mut f, body) = self.callee_builder(&mut callee, &inst.definition.name)?;
+        let lv = if key.wholesale {
+            f.lower_wholesale_rule(|f| f.lower_wholesale(body))?
+        } else {
+            self.lower_callee_body(&mut f, body, key, bx)?
+        };
+        f.finish_function(lv, &inst.definition.name)
+    }
+
+    /// What the function of `inst` at `key` is lowered from.
+    #[inline(never)]
+    fn callee(&self, inst: &CallInstance, key: &FuncKey) -> LResult<Box<Callee<'m>>> {
         let name = &inst.definition.name;
         let mut var_shapes: IndexMap<String, VarShape> = IndexMap::new();
         let mut param_names: Vec<String> = Vec::new();
@@ -1159,22 +1309,14 @@ impl<'m> TapeBuilder<'m> {
                 }
             }
         }
-        let no_forcing = ForcingInputs {
+        let forcing = ForcingInputs {
             shapes: FxHashMap::default(),
             unsized_: HashSet::new(),
             discrete: self.discrete_forcing,
         };
-        let scope;
-        let const_scope: &ConstArrayScope = if const_aliases.is_empty() {
-            self.const_arrays
-        } else {
-            let mut sc = self.const_arrays.clone();
-            for p in &const_aliases {
-                sc = sc.with_alias(p);
-            }
-            scope = sc;
-            &scope
-        };
+        let const_scope = (!const_aliases.is_empty()).then(|| {
+            (const_aliases.iter()).fold(self.const_arrays.clone(), |sc, p| sc.with_alias(p))
+        });
         // A tile source argument is read as the tile reads it: the function
         // is built as a tile build over its state variables' domains.
         let tile = (!tile_states.is_empty()).then(|| {
@@ -1202,26 +1344,6 @@ impl<'m> TapeBuilder<'m> {
                 lane: self.lane.clone(),
             }
         });
-        let mut f = TapeBuilder::new(
-            &var_shapes,
-            &param_names,
-            FxHashMap::default(),
-            const_scope,
-            &no_forcing,
-        );
-        f.tile = tile.as_ref();
-        f.argument_ranges = argument_ranges;
-        f.faq_subscripts_are_global = self.faq_subscripts_are_global;
-        f.lane = self.lane.clone();
-        f.ops = self.ops;
-        for n in &sorted_names {
-            if let Some(&ix) = f.state_ix.get(n.as_str()) {
-                f.sorted_states.insert(ix as u32);
-            }
-        }
-        f.funcs = Rc::clone(&self.funcs);
-        f.passes = self.passes;
-        f.is_function = true;
         // Rebuilt under the interner, so a subtree the body repeats is one
         // node and value numbering shares its lowering, as it shares the
         // repeated subtrees of a loaded expression.
@@ -1247,8 +1369,51 @@ impl<'m> TapeBuilder<'m> {
             let _intern = crate::intern::InternScope::new();
             specialize(&inst.body, &fixed)
         };
+        Ok(Box::new(Callee {
+            var_shapes,
+            param_names,
+            body,
+            known,
+            sorted_names,
+            argument_ranges,
+            forcing,
+            const_scope,
+            tile,
+        }))
+    }
+
+    /// The builder of the function, ready to lower the body.
+    #[inline(never)]
+    fn callee_builder<'b>(
+        &self,
+        c: &'b mut Callee<'m>,
+        name: &str,
+    ) -> LResult<(Box<TapeBuilder<'b>>, &'b Expr)>
+    where
+        'm: 'b,
+    {
+        let mut f: Box<TapeBuilder<'b>> = Box::new(TapeBuilder::new(
+            &c.var_shapes,
+            &c.param_names,
+            FxHashMap::default(),
+            c.const_scope.as_ref().unwrap_or(self.const_arrays),
+            &c.forcing,
+        ));
+        f.tile = c.tile.as_ref();
+        f.argument_ranges = std::mem::take(&mut c.argument_ranges);
+        f.faq_subscripts_are_global = self.faq_subscripts_are_global;
+        f.lane = self.lane.clone();
+        f.ops = self.ops;
+        for n in &c.sorted_names {
+            if let Some(&ix) = f.state_ix.get(n.as_str()) {
+                f.sorted_states.insert(ix as u32);
+            }
+        }
+        f.funcs = Rc::clone(&self.funcs);
+        f.passes = self.passes;
+        f.is_function = true;
         // Held so the address value numbering keys its nodes by stays its.
-        f.held_exprs.push(body.clone());
+        f.held_exprs.push(c.body.clone());
         f.begin_rule(RuleInfo {
             name: format!("operator {name}"),
             kind: RuleKind::Observed(0),
@@ -1259,41 +1424,53 @@ impl<'m> TapeBuilder<'m> {
         // never materialized, and one it reads whole is defined once at the
         // head of the CONST section ([`TapeBuilder::materialize_deferred`]).
         let defer = std::mem::replace(&mut f.defer_inputs, true);
-        for (p, shape, origin, vals) in known {
+        for (p, shape, origin, vals) in std::mem::take(&mut c.known) {
             let slot = f.emit_const_data(&shape, &origin, vals, false)?;
             f.obs_defined.insert(p, ObsVal::Taped(LV::Arr(slot)));
         }
         f.defer_inputs = defer;
+        Ok((f, &c.body))
+    }
 
-        let lv = if key.wholesale {
-            f.lower_wholesale_rule(|f| f.lower_wholesale(&body))?
-        } else {
-            let mut fbox = LBox::new(&key.syms, bx.lo.clone(), bx.shape.clone());
-            if let Some(cols) = &key.tuple {
-                // Inside a tuple list: a list of the function's own with the
-                // columns of the caller's that the instance reads, one tuple
-                // per tuple of the caller's.
-                let len = bx.shape[0];
-                let (names, vals): (Vec<String>, Vec<Arc<Vec<f64>>>) = {
-                    let t = self.funcs.borrow();
-                    cols.iter()
-                        .map(|(n, id)| (n.clone(), Arc::clone(&t.known_vals[id])))
-                        .unzip()
-                };
-                fbox.tuple = f.open_tuple_frame(names, vals, len);
-            }
-            f.push_scope();
-            let lv = f.lower_expr(&body, &fbox);
-            f.pop_scope();
-            lv?
-        };
+    /// Lower `body` over the call's box in the function's builder `f`.
+    fn lower_callee_body(
+        &self,
+        f: &mut TapeBuilder,
+        body: &Expr,
+        key: &FuncKey,
+        bx: &LBox,
+    ) -> LResult<LV> {
+        let mut fbox = LBox::new(&key.syms, bx.lo.clone(), bx.shape.clone());
+        if let Some(cols) = &key.tuple {
+            // Inside a tuple list: a list of the function's own with the
+            // columns of the caller's that the instance reads, one tuple
+            // per tuple of the caller's.
+            let len = bx.shape[0];
+            let (names, vals): (Vec<String>, Vec<Arc<Vec<f64>>>) = {
+                let t = self.funcs.borrow();
+                cols.iter()
+                    .map(|(n, id)| (n.clone(), Arc::clone(&t.known_vals[id])))
+                    .unzip()
+            };
+            fbox.tuple = f.open_tuple_frame(names, vals, len);
+        }
+        f.push_scope();
+        let lv = f.lower_expr(body, &fbox);
+        f.pop_scope();
+        lv
+    }
+
+    /// The function of this builder, whose body is lowered to `lv`.
+    #[inline(never)]
+    fn finish_function(self: Box<Self>, lv: LV, name: &str) -> LResult<Built> {
+        let mut f = self;
         // A fail-closed fault the body can latch is emitted in the function
         // (its `Fault` / `FaultScan`), and latches when a call runs it.
         f.flush_rule_fault()?;
         f.take_tile_violation()?;
         f.end_rule();
         f.note_lowering_passes();
-        let state_count = var_shapes.len();
+        let state_count = f.var_shapes.len();
         let passthrough = match lv {
             LV::Lit(x) => Some(Passthrough::Lit(x)),
             LV::Time => Some(Passthrough::Time),
@@ -1417,6 +1594,43 @@ enum Passthrough {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callee_builder_takes_argument_metadata() {
+        let discrete = HashSet::new();
+        let inputs = || ForcingInputs {
+            shapes: Default::default(),
+            unsized_: Default::default(),
+            discrete: &discrete,
+        };
+        let vars = IndexMap::new();
+        let consts = ConstArrayScope::default();
+        let forcing = inputs();
+        let caller = TapeBuilder::new(&vars, &[], Default::default(), &consts, &forcing);
+        let mut c = Callee {
+            var_shapes: IndexMap::new(),
+            param_names: vec![],
+            body: Expr::Variable("x".into()),
+            known: vec![(
+                "x".into(),
+                vec![1].into(),
+                vec![1].into(),
+                Arc::new(vec![2.0]),
+            )],
+            sorted_names: vec![],
+            argument_ranges: Default::default(),
+            forcing: inputs(),
+            const_scope: None,
+            tile: None,
+        };
+        c.argument_ranges.insert(0, (1.0, 3.0));
+        let (builder, _) = caller.callee_builder(&mut c, "test").unwrap();
+        assert_eq!(builder.argument_ranges[&0], (1.0, 3.0));
+        assert!(builder.obs_defined.contains_key("x"));
+        drop(builder);
+        assert!(c.argument_ranges.is_empty());
+        assert!(c.known.is_empty());
+    }
 
     /// Each read of the document hashes its bindings with other keys.
     #[test]

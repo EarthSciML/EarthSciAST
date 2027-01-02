@@ -98,6 +98,13 @@ end
         a = [project(x, y) for (x, y) in box(0, 0, 2, 2)]
         b = [.-project(x, y) for (x, y) in box(1, 1, 3, 3)]
         @test area(a, b) == area(a, reverse(b)) == 0.0
+        # A vertex exactly opposite the vertex contributions are taken about.
+        opposite = [.-p for p in a]
+        for d in 1:3
+            moved(t) = [p .+ t .* (1:3 .== d) for p in a]
+            @test dual_derivative(t -> area(moved(t), opposite), 0.0) === 0.0
+            @test dual_derivative(t -> area(opposite, moved(t)), 0.0) === 0.0
+        end
     end
     sample = dim == 2 ? cases : cases[1:nregular]
     @testset "$label, swap=$swap" for (label, (ring, smooth)) in sample, swap in (false, true)

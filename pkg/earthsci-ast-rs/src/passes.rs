@@ -112,10 +112,12 @@ pub(crate) enum Pass {
     ScanReads,
     StateLayout,
     SumLayout,
+    SweepLayout,
     Reroll,
     Narrow,
     ReadAxes,
     SharedConstants,
+    TableSum,
     Prune,
     Fuse,
     TakenBranch,
@@ -126,7 +128,7 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 22] = [
+    pub(crate) const ALL: [Pass; 24] = [
         Pass::ProjectionPushdown,
         Pass::PowerLowering,
         Pass::Simplification,
@@ -139,10 +141,12 @@ impl Pass {
         Pass::ScanReads,
         Pass::StateLayout,
         Pass::SumLayout,
+        Pass::SweepLayout,
         Pass::Reroll,
         Pass::Narrow,
         Pass::ReadAxes,
         Pass::SharedConstants,
+        Pass::TableSum,
         Pass::Prune,
         Pass::Fuse,
         Pass::TakenBranch,
@@ -173,7 +177,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 22] = [
+pub const PASSES: [PassInfo; 24] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -293,6 +297,16 @@ pub const PASSES: [PassInfo; 22] = [
                   count toward the minimum row length",
     },
     PassInfo {
+        name: "sweep_layout",
+        level: PassLevel::Backend,
+        // The emitter's loop keeps its array in the frame's own axis order.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "extend axis reversal to programs with a recurrence, whose cells stay in \
+                  the order of their document (needs `state_layout`)",
+    },
+    PassInfo {
         name: "reroll",
         level: PassLevel::Backend,
         backends: TAPE,
@@ -327,6 +341,17 @@ pub const PASSES: [PassInfo; 22] = [
         may_change: PassEffect::Nothing,
         summary: "a constant table is read where the program holds it, shared by every \
                   execution context, instead of copied into each context's storage",
+    },
+    PassInfo {
+        name: "table_sum",
+        level: PassLevel::Backend,
+        // How a processor's loops walk the box; an accelerator reads the table
+        // as its compiler arranges.
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "a sum of products with one factor read at a position of the innermost axis \
+                  reads it inside the sum instead of writing the reads over the whole box",
     },
     PassInfo {
         name: "prune",
