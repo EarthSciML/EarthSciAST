@@ -225,13 +225,14 @@ fn fingerprint(prog: &TapeProgram, payloads: &mut PayloadHashes) -> u128 {
     let t = &prog.tables;
     let _ = write!(
         h,
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         prog.instrs,
         t.slots,
         t.plans,
         t.regions,
         t.assemblies,
         t.index_gathers,
+        t.table_sums,
         t.gather_tables,
         t.seg_tables,
         t.faults,
@@ -301,8 +302,10 @@ impl FuncTable {
 
     /// Whether every function compiled so far can be laid out axis-reversed,
     /// which a column-major caller needs of each of them.
-    pub(super) fn all_reversible(&self) -> bool {
-        self.progs.iter().all(super::super::layout::reversible)
+    pub(super) fn all_reversible(&self, passes: PassSwitches) -> bool {
+        let sweeps = passes.on(Pass::SweepLayout);
+        let free = |p| super::super::layout::reversible(p, sweeps);
+        self.progs.iter().all(free)
     }
 
     /// Every function program, finished in the layout of the program that
@@ -345,7 +348,8 @@ pub(super) enum Layout {
 
 /// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
-/// state layout (of a program with sums in order only with `sum_layout`),
+/// state layout (of a program with sums in order only with `sum_layout`, of one
+/// with a recurrence only with `sweep_layout`),
 /// rerolling, narrowing, pruning, fusion (with the sinking of build-time
 /// broadcasts it folds, and the spans of `taken_branch` inside each group, and
 /// the marking of the whole reads the executor keeps across calls), and call
@@ -373,15 +377,25 @@ pub(super) fn finish_program(
         Layout::Chosen(true) => {
             let sums = passes.on(Pass::SumLayout);
             let min_row = sums.then(|| passes.state_layout_min_row() as usize);
-            let with_sums = super::super::layout::align_state_layout(prog, min_row, payloads);
+            let sweeps = passes.on(Pass::SweepLayout);
+            let with_sums =
+                super::super::layout::align_state_layout(prog, min_row, sweeps, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
             if sums {
                 counts.note(Pass::SumLayout, usize::from(with_sums));
             }
+            if sweeps {
+                let n = if prog.col_major {
+                    prog.tables.sweeps.len()
+                } else {
+                    0
+                };
+                counts.note(Pass::SweepLayout, n);
+            }
         }
         Layout::Chosen(false) | Layout::Forced(false) => {}
         Layout::Forced(true) => {
-            if !super::super::layout::reverse_forced(prog, payloads) {
+            if !super::super::layout::reverse_forced(prog, passes.on(Pass::SweepLayout), payloads) {
                 return Err(
                     "an operator definition's body cannot be laid out as its caller's \
                      column-major program"
@@ -416,6 +430,12 @@ pub(super) fn finish_program(
     if passes.on(Pass::SharedConstants) {
         let n = super::super::shared_consts::share_constants(prog);
         counts.note(Pass::SharedConstants, n);
+    }
+    if passes.on(Pass::TableSum) {
+        counts.note(
+            Pass::TableSum,
+            super::super::table_sum::sum_table_reads(prog),
+        );
     }
     let cont = prog.section_range(Cadence::Continuous).len() as u32;
     if passes.on(Pass::Prune) {

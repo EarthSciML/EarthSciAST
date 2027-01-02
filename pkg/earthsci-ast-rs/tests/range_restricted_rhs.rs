@@ -172,6 +172,167 @@ fn a_steady_tile_call_allocates_nothing() {
 }
 
 #[test]
+fn share_build_rejects_per_lane_grid_divisors_at_any_grid_size() {
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares_operators.esm"
+    ))
+    .unwrap();
+    doc["models"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|n, _| n == "Grid" || n == "varying_divisor");
+    for (n, partial, shifted) in [
+        (4, false, false),
+        (4096, false, false),
+        (5, true, false),
+        (4096, true, false),
+        (5, true, true),
+    ] {
+        doc["index_sets"]["lon"]["size"] = json!(n);
+        if partial {
+            // Neither literal range has the length of either lane axis.
+            doc["models"]["varying_divisor"]["equations"][0]["rhs"]["args"][1]["ranges"] =
+                json!({"i":[1,n-1], "j":[1,2]});
+        }
+        if shifted {
+            let divisor = &mut doc["models"]["varying_divisor"]["equations"][0]["rhs"]["args"][1];
+            divisor["ranges"] = json!({"i":[1,n-1]});
+            divisor["expr"]["args"][0]["args"][1]["args"] =
+                json!(["p", {"op":"+","args":["i",1]}, 1]);
+        }
+        let prog = program(&doc, Compiler::Native);
+        let kind = LaneKind::Cells {
+            sets: vec!["lon".into(), "lat".into()],
+        };
+        let Err(SimulateError::RangeRestriction { code, message }) =
+            prog.lanes_with_shares(kind, 4)
+        else {
+            panic!("accepted per-lane grid work at size {n}")
+        };
+        assert_eq!(code, "range_box_invalid");
+        assert!(message.contains("divisor"), "{message}");
+    }
+}
+
+#[test]
+fn share_build_keeps_reused_totals_linear() {
+    fn cost(depth: usize) -> usize {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares.esm"
+        ))
+        .unwrap();
+        let m = &mut doc["models"]["Shares"];
+        let mut last = "double8".to_string();
+        for k in 9..=depth {
+            let name = format!("double{k}");
+            m["variables"][&name] = json!({"type":"unknown","units":"1"});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":name,"rhs":{"op":"+","args":[last,last]}
+            }));
+            last = name;
+        }
+        for eq in m["equations"].as_array_mut().unwrap() {
+            if eq["lhs"]["args"][0] == "through_observed" {
+                eq["rhs"]["args"][1] = json!(last);
+            }
+        }
+        let prog = program(&doc, Compiler::Native);
+        let kind = LaneKind::Cells {
+            sets: vec!["lon".into(), "lat".into()],
+        };
+        let before = allocs();
+        prog.lanes_with_shares(kind, 4).unwrap();
+        allocs() - before
+    }
+    assert!(cost(14) < 3 * cost(8));
+}
+
+#[test]
+fn repeated_scalar_reads_walk_the_observed_chain_once() {
+    fn cost(n: usize) -> usize {
+        let mut doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name":"readers", "authors":["test"]},
+            "index_sets":{"x":{"kind":"interval","size":4}},
+            "models":{"M":{
+                "variables":{"w":{"type":"unknown","units":"1","default":1.0}},
+                "equations":[{"lhs":{"op":"D","args":["w"],"wrt":"t"},"rhs":0}]
+            }}
+        });
+        let m = &mut doc["models"]["M"];
+        let mut prev = "w".to_string();
+        for k in 0..n {
+            let name = format!("a{k}");
+            m["variables"][&name] = json!({"type":"unknown","units":"1"});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":name,"rhs":{"op":"+","args":[prev,1]}
+            }));
+            prev = name;
+        }
+        for k in 0..n {
+            let name = format!("u{k}");
+            m["variables"][&name] =
+                json!({"type":"unknown","units":"1","shape":["x"],"default":1.0});
+            m["equations"].as_array_mut().unwrap().push(json!({
+                "lhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":{"from":"x"}},
+                       "expr":{"op":"D","wrt":"t","args":[{"op":"index","args":[name,"i"]}]}},
+                "rhs":{"op":"faq","args":[],"output_idx":["i"],"ranges":{"i":{"from":"x"}},"expr":prev}
+            }));
+        }
+        let prog = program(&doc, Compiler::Native);
+        let before = allocs();
+        let lanes = prog
+            .lanes_with_shares(
+                LaneKind::Cells {
+                    sets: vec!["x".into()],
+                },
+                4,
+            )
+            .unwrap();
+        assert!(lanes.layout().u.iter().any(|b| b.name == "M.w"));
+        allocs() - before
+    }
+    let small = cost(32);
+    let large = cost(128);
+    assert!(
+        large < 7 * small,
+        "allocations grew from {small} to {large}"
+    );
+}
+
+#[test]
+fn a_steady_call_of_lanes_with_shares_allocates_nothing() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/conformance/range_restricted_rhs/fixtures/lanes_shares_own_axes.esm");
+    let doc = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let prog = program(&doc, Compiler::Native);
+    let kind = LaneKind::Cells {
+        sets: vec!["lon".into(), "lat".into()],
+    };
+    let lanes = prog.lanes_with_shares(kind, 9).expect("lanes");
+    let lay = lanes.layout();
+    let (u, aux) = (vec![1.25; lay.u_len], vec![1.0; lay.aux_len]);
+    let cells: Vec<i32> = (0..9).flat_map(|c| [c % 3 + 1, c / 3 + 1]).collect();
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut du = vec![f64::NAN; lay.u_len];
+    let mut ws = lanes.new_workspace();
+    let mut before = 0;
+    for call in 0..13 {
+        if call == 3 {
+            before = allocs();
+        }
+        lanes
+            .eval_into(&u, &aux, &p, 0.0, &fs, &cells, 9, &mut du, &mut ws)
+            .expect("eval");
+    }
+    assert_eq!(allocs() - before, 0, "a warm call of share lanes allocated");
+    assert!(du.iter().all(|x| x.is_finite()));
+}
+
+#[test]
 fn the_interpreter_does_not_allocate_a_dense_makearray_mask_per_cell() {
     let mut doc = stencil(MASK_SIZE as i64);
     doc["models"]["S"]["equations"][0]["rhs"]["expr"] = json!({"op": "index", "args": [
@@ -2571,7 +2732,7 @@ fn an_interval_faq_observed_is_named_only_from_a_plain_read() {
     assert!(computed_whole(&lanes, &prog, "M.g"));
 }
 
-/// An observed with no lane set is computed over the whole domain, where a
+/// An observed that reads other cells is computed over the whole domain, where a
 /// lane array holds only the batch's lanes: one reading an observed computed
 /// per lane takes it over the whole domain too, and one reading a state is
 /// refused.
@@ -2589,7 +2750,7 @@ fn an_observed_computed_over_the_whole_domain_reads_no_lane_array() {
                 {"lhs": "s", "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
                     json!({"op": "cos", "args": [{"op": "+", "args": ["t", "i"]}]}))},
                 {"lhs": "q", "rhs": faq_node(&["j"], json!({"j": {"from": "k"}}),
-                    ix(read, vec![json!("j")]))},
+                    ix(read, vec![json!({"op": "-", "args": [6, "j"]})]))},
                 {"lhs": d_of(json!("u")),
                  "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
                      json!({"op": "*", "args": [ix("q", vec![json!("i")]), ix("u", vec![json!("i")])]}))}

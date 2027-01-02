@@ -260,6 +260,11 @@ pub(super) fn instr_work(prog: &TapeProgram, ins: &Instr) -> usize {
         | Instr::DataGather { out, .. }
         | Instr::Scan { out, .. } => prog.tables.slots[*out as usize].elems(),
         Instr::Reduce { src_shape, .. } => src_shape.iter().product(),
+        Instr::TableSum { spec, .. } => {
+            let gather = prog.tables.table_sums[*spec as usize].gather;
+            let terms = &prog.tables.index_gathers[gather as usize].shape;
+            terms.iter().product()
+        }
         // Per element, a bisection of the window or a pass over it.
         Instr::Count { n, sorted, out, .. } => {
             let per = if *sorted && *n as usize > super::kernels::COUNT_SCAN_MAX {

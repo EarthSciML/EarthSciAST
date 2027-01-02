@@ -70,6 +70,7 @@
 //! `ESS_TAPE_SWEEP_ROWS=0` turns the row walk off (A/B measurement), and
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
+use super::super::layout::logical_view;
 use super::interp::{
     BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one,
     keeps_frames, run_frames, scalar_src,
@@ -357,7 +358,7 @@ struct RowRead {
     /// The instruction's precision: a self-read rounds to it.
     prec: Precision,
     self_read: bool,
-    /// The source's box and row-major strides, as `resolve_src` gives them.
+    /// The source's logical box and its strides in storage ([`logical_view`]).
     shape: DimU,
     strides: DimI,
     /// Per subscript: the frame axes its value depends on (bit `d`), or
@@ -410,7 +411,7 @@ pub(super) struct RowSweep {
     call_bytes: CallBytes,
     /// The scratch budget's limit on shares, at the current row width.
     max_ways: usize,
-    /// The frame's extents, recurrence axis and row-major strides.
+    /// The frame's extents, recurrence axis and strides in storage.
     shape: DimU,
     axis: usize,
     strides: SmallVec<[usize; 4]>,
@@ -789,14 +790,11 @@ impl Decoder<'_> {
                     let o = self.fresh()?;
                     self.bind.insert(self.slot_off[*out as usize], Bind::Reg(o));
                     let k = u32::try_from(self.reads.len()).map_err(|_| "too many reads")?;
-                    let shape: DimU = match src {
-                        SrcRef::Slot(s) => prog.tables.slots[*s as usize].shape.clone(),
-                        SrcRef::State(ix) => prog.state_vars[*ix as usize].shape.clone(),
-                        SrcRef::Const(d) => prog.tables.const_data[*d as usize].shape.clone(),
-                    };
+                    let (shape, strides) =
+                        logical_view(super::super::layout::src_shape(prog, src), prog.col_major);
                     self.reads.push(RowRead {
-                        strides: super::resolve::rm_strides(&shape),
                         shape,
+                        strides,
                         src: *src,
                         spec: *spec,
                         subs,
@@ -981,10 +979,9 @@ fn decode(
     }
     let axis = sw.axis as usize;
     let nd = sw.shape.len();
-    let mut strides: SmallVec<[usize; 4]> = SmallVec::from_elem(1, nd);
-    for k in (0..nd.saturating_sub(1)).rev() {
-        strides[k] = strides[k + 1] * sw.shape[k + 1];
-    }
+    let out = &prog.tables.slots[sw.out as usize].shape;
+    let strides = logical_view(out, prog.col_major).1;
+    let strides = strides.iter().map(|&s| s as usize).collect();
     let nonrec: SmallVec<[usize; 4]> = (0..nd).filter(|&k| k != axis).collect();
     let max_subs = d.reads.iter().map(|r| r.subs.len()).max().unwrap_or(0);
     let mut rs = RowSweep {
