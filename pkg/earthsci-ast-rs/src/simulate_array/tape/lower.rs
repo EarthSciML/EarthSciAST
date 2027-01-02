@@ -2761,6 +2761,11 @@ impl<'m> TapeBuilder<'m> {
             prefix: self.fault.prefix.iter().copied().collect(),
             parents,
             cells,
+            positions: if cells {
+                what.positions(shape.len())
+            } else {
+                Vec::new()
+            },
             shape,
             lo,
             visit,

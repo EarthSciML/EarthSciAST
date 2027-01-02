@@ -2748,6 +2748,8 @@ pub(crate) struct FaultCand {
     /// What leads the oracle to the read, outermost first.
     pub path: Vec<PathCond>,
     pub what: FaultWhat,
+    /// Faulting positions by logical axis, empty when every cell needs checking.
+    pub positions: Vec<Vec<bool>>,
     /// The slot an [`Instr::DataGather`] over the candidate's box wrote,
     /// `NaN` wherever a subscript fell outside its source: a cell where it
     /// holds a number does not fault, whatever its conditions.
@@ -2833,6 +2835,48 @@ impl OobDim {
     }
 }
 
+impl FaultWhat {
+    /// Combine source dimensions once, before visiting the box. Fixed faults
+    /// and runtime subscripts require checking every cell.
+    pub(super) fn positions(&self, rank: usize) -> Vec<Vec<bool>> {
+        let Self::ConstOob { dims, .. } = self else {
+            return Vec::new();
+        };
+        if dims.iter().any(|od| match &od.sub {
+            OobSub::Fixed(r) => od.faults(*r),
+            OobSub::Axis { .. } => false,
+            OobSub::Data { .. } => od.error,
+        }) {
+            return Vec::new();
+        }
+        let mut positions = vec![Vec::new(); rank];
+        for od in dims {
+            if let OobSub::Axis { axis, raw } = &od.sub {
+                let flags = &mut positions[*axis as usize];
+                flags.resize(raw.len(), false);
+                for (flag, &r) in flags.iter_mut().zip(raw) {
+                    *flag |= od.faults(r);
+                }
+            }
+        }
+        positions
+    }
+}
+
+#[test]
+fn fault_positions_combine_dimensions_on_the_inner_axis() {
+    let dim = |raw| OobDim {
+        n: 3,
+        error: true,
+        sub: OobSub::Axis { axis: 1, raw },
+    };
+    let what = FaultWhat::ConstOob {
+        name: "table".into(),
+        dims: vec![dim(vec![0, 1, 2]), dim(vec![2, 3, 4])],
+    };
+    assert_eq!(what.positions(2), [vec![], vec![true, false, true]]);
+}
+
 impl FaultCand {
     /// The conditions and computed subscripts this candidate reads.
     pub(crate) fn operands(&self) -> impl Iterator<Item = &Operand> {
@@ -2868,31 +2912,6 @@ impl FaultCand {
                     .then(|| crate::simulate_array::eval::const_oob_message(name, raw, od.n, d))
             }),
         }
-    }
-
-    /// Whether any cell may fault whatever its position, so that the search
-    /// has to ask at every one: no out-of-range read, a fixed subscript out of
-    /// range, or a subscript known only at run time.
-    fn any_cell_may_fault(&self) -> bool {
-        let FaultWhat::ConstOob { dims, .. } = &self.what else {
-            return true;
-        };
-        dims.iter().any(|od| match &od.sub {
-            OobSub::Fixed(r) => od.faults(*r),
-            OobSub::Axis { .. } => false,
-            OobSub::Data { .. } => od.error,
-        })
-    }
-
-    /// Whether some source dim read along box axis `axis` faults at `p`.
-    fn faults_at(&self, axis: usize, p: usize) -> bool {
-        let FaultWhat::ConstOob { dims, .. } = &self.what else {
-            return false;
-        };
-        dims.iter().any(|od| match &od.sub {
-            OobSub::Axis { axis: a, raw } => *a as usize == axis && od.faults(raw[p]),
-            _ => false,
-        })
     }
 
     /// The key of the fault at `cell`.
@@ -2961,7 +2980,6 @@ impl FaultCand {
         if self.shape.contains(&0) {
             return None;
         }
-        let all = self.any_cell_may_fault();
         let rank = self.shape.len();
         let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, rank);
         // Depth-first over the visiting order. Below a level whose position
@@ -2972,7 +2990,7 @@ impl FaultCand {
             (&self.shape, &self.visit),
             0,
             false,
-            &|axis, p| all || self.faults_at(axis, p),
+            &|axis, p| self.positions.is_empty() || self.positions[axis].get(p) == Some(&true),
             &mut cell,
             &mut |c| {
                 if !self

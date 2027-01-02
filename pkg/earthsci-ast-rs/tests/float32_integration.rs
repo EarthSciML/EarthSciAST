@@ -555,6 +555,11 @@ fn tile_and_lane_programs_round_their_inputs_as_the_whole_domain_does() {
         .eval_gathered_into(&u, &[], &inputs, &p, 0.0, &cells, 2, &mut du, &mut ws)
         .unwrap();
     assert_eq!(du, whole, "gathered lanes");
+    // A lane state is read where the caller wrote it, so nothing rounds it.
+    match lanes.lane_state() {
+        Err(earthsci_ast::RhsError::StatePrecision { declared, .. }) => assert!(declared.is_f32()),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]

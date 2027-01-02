@@ -40,6 +40,9 @@ pub enum RhsError {
     /// Lane inputs that hold no successful gather: never gathered, or the
     /// last gather failed.
     NotGathered,
+    /// A lane state whose block `variable`, which the program may read, was
+    /// never written.
+    UnwrittenState { variable: String },
     /// A lane-program call whose lanes are at different times, where an
     /// observed that depends on `t` has no lane form; `detail` says which
     /// and why. The lane program evaluates a batch whose lanes' times are
@@ -91,6 +94,10 @@ impl std::fmt::Display for RhsError {
             RhsError::NotGathered => write!(
                 f,
                 "the lane inputs hold no successful gather; call `gather_lane_inputs` first"
+            ),
+            RhsError::UnwrittenState { variable } => write!(
+                f,
+                "the lane state's block `{variable}` was never written and the program reads it"
             ),
             RhsError::MixedTimes { detail } => write!(
                 f,

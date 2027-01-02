@@ -43,7 +43,7 @@ pub use forcing::{
 pub use kernels::{
     Kernel, KernelBlock, KernelOutput, KernelSet, KernelSpec, KernelWorkspace, compile_kernels,
 };
-pub use lanes::{LaneInputs, LaneProgram};
+pub use lanes::{LaneInputs, LaneProgram, LaneState};
 use model::ProgramModel;
 pub use reads::{AxisRead, CellElements, ElementRead, ElementReads, ReadAt, ReadKind, ReadRun};
 pub use tile::TileProgram;

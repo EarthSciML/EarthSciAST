@@ -2005,6 +2005,7 @@ magnitude of the variable".
 | layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` |
 | workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | see "The public right-hand side" above |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |
+| lane state read in place | — | `LaneProgram::lane_state(&self) -> Result<LaneState, RhsError>`, then `eval_state_into` or `eval_gathered_state_into` | — |
 | decomposition | `Decomposition(; axes, faces)` | `Decomposition { axes: Vec<AxisCut>, faces: Vec<(String, String)> }`, `AxisCut { index_set: String, period: Option<i64> }` | `Decomposition(axes, faces={})` |
 | element reads | `element_reads(op)`, `reads_at_cells(reads, sets, cells)` | `RhsProgram::element_reads(&self)`, `ElementReads::at_cells` | `element_reads(op) -> ElementReads`, `reads_at_cells(reads, sets, cells) -> dict[str, CellElements]` |
 
@@ -2526,6 +2527,26 @@ keep their global 1-based values.
   suits columns whose inputs are new at every call. `lanes_with_inputs` suits
   columns that keep theirs over many calls, because it computes what depends on
   the inputs alone once for each column, ahead of the calls.
+- **A lane state read in place (Rust).** `LaneProgram::lane_state(&self) ->
+  Result<LaneState, RhsError>` gives a caller the memory a call's `u` and `aux`
+  are read from, and `eval_state_into(&self, &mut LaneState, p, ts, forcing:
+  &ForcingSet, cells, n, du, ws)` and `eval_gathered_state_into(&self, &mut
+  LaneState, &LaneInputs, p, ts, cells, n, du, ws)` evaluate without copying
+  them. The results are bitwise those of `eval_times_into` and
+  `eval_gathered_times_into` at the same values. `LaneState::block_mut(k)` lends
+  block `k` of the layout, those of `aux` after those of `u`, for writing. What a
+  caller does not write again stays as it was, whatever calls are made on that
+  workspace or on another, so a caller whose lanes change in a few elements
+  writes only these; writing all of them again gives the same results. A program
+  can have several states, and they can share a workspace. Each lane up to the
+  capacity is evaluated, so the lanes past `n` MUST hold values too. A call on a
+  state with a block that the program may read and that was never lent for
+  writing is `RhsError::UnwrittenState` with the block's name, and
+  `LaneState::values_mut`, all blocks at once, is `None` until then. An element
+  that was never written is NaN. A state serves only the program that made it
+  and that program's clones (`RhsError::ForeignProgram`). A program that
+  evaluates in `Float32` reads rounded values and has no state:
+  `RhsError::StatePrecision`.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
   and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
