@@ -1804,7 +1804,7 @@ struct Classified {
     param_defaults: Vec<Option<f64>>,
     /// Shaped parameters that reached the scalar table with no value.
     unvalued_shaped_params: Vec<String>,
-    forcing_defaults: HashMap<String, Option<(Vec<usize>, Vec<f64>)>>,
+    forcing_defaults: HashMap<String, Option<ForcingDefault>>,
     data_fed: Vec<(String, String)>,
 }
 
@@ -5447,10 +5447,10 @@ fn stripped_producer_op(name: &str, bodies: &HashMap<String, Expr>) -> Option<St
 }
 
 /// The declared `default` of every parameter the forcing buffer serves that
-/// declares one, as the dense field it denotes over the parameter's resolved
-/// shape: a scalar broadcast over the whole grid (esm-spec §6.3), or its inline
-/// array data. `None` for a parameter whose shape does not resolve yet (an
-/// unmaterialized derived set), which has no field to fill.
+/// declares one, as the field it denotes over the parameter's resolved shape: a
+/// scalar broadcast over the whole grid (esm-spec §6.3), which stays one number,
+/// or its inline array data. `None` for a parameter whose shape does not
+/// resolve yet (an unmaterialized derived set), which has no field to fill.
 ///
 /// This is the parameter's value when the caller supplies no data for it:
 /// construction writes it into the buffer ([`crate::problem::esm_problem`]).
@@ -5459,11 +5459,10 @@ fn stripped_producer_op(name: &str, bodies: &HashMap<String, Expr>) -> Option<St
 ///
 /// [`CompileError::InterpreterBuildError`] when inline array data does not
 /// match the declared shape (esm-spec §6.6.2).
-#[allow(clippy::type_complexity)]
 fn forcing_default_values(
     observed_vars: &[(&String, &ModelVariable)],
     forcing_decls: &IndexMap<String, Option<Vec<usize>>>,
-) -> Result<HashMap<String, Option<(Vec<usize>, Vec<f64>)>>, CompileError> {
+) -> Result<HashMap<String, Option<ForcingDefault>>, CompileError> {
     let mut out = HashMap::new();
     for (name, var) in observed_vars {
         let (Some(default), Some(decl)) = (var.default.as_ref(), forcing_decls.get(name.as_str()))
@@ -5475,7 +5474,7 @@ fn forcing_default_values(
             continue;
         };
         let values = if let Some(scalar) = default.as_scalar() {
-            vec![scalar; want.iter().product::<usize>()]
+            DefaultValues::Repeated(scalar)
         } else {
             let (shape, values) = default
                 .to_dense()
@@ -5487,9 +5486,10 @@ fn forcing_default_values(
                     want,
                 ));
             }
-            values
+            DefaultValues::Dense(values)
         };
-        out.insert((*name).clone(), Some((want.clone(), values)));
+        let shape = want.clone();
+        out.insert((*name).clone(), Some(ForcingDefault { shape, values }));
     }
     Ok(out)
 }

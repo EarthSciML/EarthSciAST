@@ -162,6 +162,33 @@ pub(crate) fn eval_buildtime_values(
     }
 }
 
+/// A forcing parameter's declared `default` over its resolved shape.
+#[derive(Debug, Clone, PartialEq)]
+struct ForcingDefault {
+    shape: Vec<usize>,
+    values: DefaultValues,
+}
+
+/// The values of a [`ForcingDefault`].
+#[derive(Debug, Clone, PartialEq)]
+enum DefaultValues {
+    /// One number at every element: a scalar default (esm-spec §6.3).
+    Repeated(f64),
+    /// Inline array data, row-major.
+    Dense(Vec<f64>),
+}
+
+impl ForcingDefault {
+    /// The dense field it denotes.
+    fn to_array(&self) -> Option<ArrayD<f64>> {
+        let shape = ndarray::IxDyn(&self.shape);
+        match &self.values {
+            DefaultValues::Repeated(value) => Some(ArrayD::from_elem(shape, *value)),
+            DefaultValues::Dense(values) => ArrayD::from_shape_vec(shape, values.clone()).ok(),
+        }
+    }
+}
+
 /// Row-major `values` over `shape`, reordered column-major.
 pub(crate) fn row_major_to_column_major(shape: &[usize], values: &[f64]) -> Vec<f64> {
     match ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(shape), values.to_vec()) {
@@ -951,12 +978,11 @@ pub struct ArrayCompiled {
     /// against these, never against an inferred size.
     declared_forcing_shapes: IndexMap<String, Option<Vec<usize>>>,
     /// The declared `default` of each [`Self::forcing_decls`] entry that has
-    /// one, as the dense row-major field it denotes over the resolved shape
+    /// one, as the field it denotes over the resolved shape
     /// (`None` while that shape does not resolve). Construction serves it from
     /// the forcing buffer when no provider or caller array supplies the name:
     /// the default is the value until data arrives (esm-spec §6.3).
-    #[allow(clippy::type_complexity)]
-    forcing_defaults: HashMap<String, Option<(Vec<usize>, Vec<f64>)>>,
+    forcing_defaults: HashMap<String, Option<ForcingDefault>>,
     /// Every SHAPED parameter the build left with no value at all: no
     /// `default`, no inline data, no `distribution`, and no refresh from
     /// outside the model. It holds a scalar-table slot with no value, which a

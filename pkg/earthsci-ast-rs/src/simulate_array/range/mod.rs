@@ -36,10 +36,10 @@ mod walk;
 mod xla;
 
 pub use cells::{CellProgram, CellWorkspace, LaneSlots};
-use forcing::column_major;
 pub use forcing::{
     ForcingSet, ForcingSlot, ParamSlot, RhsError, SlotKind, StateBlock, forcing_from_sample,
 };
+use forcing::{default_buffer, repeated_buffer};
 pub use kernels::{
     Kernel, KernelBlock, KernelOutput, KernelSet, KernelSpec, KernelWorkspace, compile_kernels,
 };
@@ -49,7 +49,9 @@ pub use reads::{AxisRead, CellElements, ElementRead, ElementReads, ReadAt, ReadK
 pub use tile::TileProgram;
 
 use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
-use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
+use super::{
+    ArrayCompiled, DefaultValues, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch,
+};
 use crate::flatten::{FlattenedSystem, TermOrigin};
 use crate::passes::{PassLevel, PassRecord, PassSwitches};
 use crate::precision::{Precision, PrecisionSource, StateScalar, precision_source};
@@ -919,18 +921,18 @@ fn forcing_slots(
             continue;
         };
         let len = shape.iter().product::<usize>();
-        let default = match problem.get(name) {
-            Some(a) => Some(column_major(a)),
-            None => model
-                .forcing_defaults
-                .get(name)
-                .cloned()
-                .flatten()
-                .and_then(|(s, v)| ArrayD::from_shape_vec(IxDyn(&s), v).ok())
-                .map(|a| column_major(&a)),
+        let precision = model.precision.variable(name);
+        let declared = model.forcing_defaults.get(name).and_then(Option::as_ref);
+        let dense = |a: &ArrayD<f64>| (a.len() == len).then(|| default_buffer(a, precision));
+        let default = match (problem.get(name), declared.map(|d| (d, &d.values))) {
+            (Some(a), _) => dense(a),
+            (None, Some((_, DefaultValues::Repeated(value)))) => {
+                Some(repeated_buffer(len, *value, precision))
+            }
+            (None, Some((d, DefaultValues::Dense(_)))) => d.to_array().and_then(|a| dense(&a)),
+            (None, None) => None,
         }
-        .filter(|b| b.len() == len)
-        .unwrap_or_else(|| vec![f64::NAN; len].into());
+        .unwrap_or_else(|| repeated_buffer(len, f64::NAN, precision));
         slots.push(ForcingSlot {
             name: name.clone(),
             shape,
@@ -2610,6 +2612,92 @@ mod tests {
                 assert_eq!(du[0].to_bits(), 7.0_f64.to_bits());
             }
         }
+    }
+
+    /// Array parameters with a default of one number: `a` and `b` the same
+    /// one, `c` another, `d` a list.
+    fn defaults_program(value: f64, element_type: &str) -> RhsProgram {
+        let doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "repeated defaults"},
+            "domain": {"element_type": element_type},
+            "index_sets": {"cell": {"kind": "interval", "size": 3}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["cell"], "default": 0.0},
+                    "a": {"type": "parameter", "shape": ["cell"], "default": value},
+                    "b": {"type": "parameter", "shape": ["cell"], "default": value},
+                    "c": {"type": "parameter", "shape": ["cell"], "default": 2.0 * value},
+                    "d": {"type": "parameter", "shape": ["cell"], "default": [1.0, 2.0, 3.0]}
+                },
+                "equations": [{
+                    "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                    "rhs": {"op": "+", "args": ["a", "b", "c", "d"]}
+                }]
+            }}
+        });
+        let prob = crate::esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                runtime_array_parameters: true.into(),
+                ..Default::default()
+            },
+        )
+        .expect("problem");
+        rhs_program(&prob).expect("program")
+    }
+
+    fn default_of(prog: &RhsProgram, name: &str) -> Arc<[f64]> {
+        let set = prog.default_forcing();
+        let k = set.slots().iter().position(|s| s.name.ends_with(name));
+        Arc::clone(&set.bufs()[k.expect("slot")])
+    }
+
+    #[test]
+    fn defaults_of_one_number_share_a_buffer_across_programs() {
+        let (one, two) = (
+            defaults_program(0.1, "Float64"),
+            defaults_program(0.1, "Float64"),
+        );
+        let a = default_of(&one, ".a");
+        assert_eq!(a[..], [0.1; 3]);
+        assert!(Arc::ptr_eq(&a, &default_of(&one, ".b")));
+        assert!(Arc::ptr_eq(&a, &default_of(&two, ".a")));
+        assert_eq!(default_of(&one, ".c")[..], [0.2; 3]);
+        assert_eq!(default_of(&one, ".d")[..], [1.0, 2.0, 3.0]);
+        // The program keeps the number, not its field.
+        let kept = one.inner.model.forcing_defaults["M.a"].as_ref().unwrap();
+        assert_eq!(kept.values, DefaultValues::Repeated(0.1));
+    }
+
+    #[test]
+    fn rounding_a_slot_leaves_a_shared_default_as_it_was() {
+        let double = defaults_program(0.3, "Float64");
+        let single = defaults_program(0.3, "Float32");
+        let (a, rounded) = (default_of(&double, ".a"), f64::from(0.3_f32));
+        assert_eq!(default_of(&single, ".a")[..], [rounded; 3]);
+        // The binary64 buffer given to a binary32 slot.
+        let set = single.default_forcing();
+        let k = set.slots().iter().position(|s| s.name.ends_with(".a"));
+        let set = set.replace(k.unwrap(), Arc::clone(&a)).unwrap();
+        assert_eq!(set.buffer(k.unwrap()), [rounded; 3]);
+        assert_eq!(a[..], [0.3; 3]);
+        assert!(Arc::ptr_eq(&a, &default_of(&double, ".b")));
+    }
+
+    #[test]
+    fn a_shared_default_goes_with_its_last_holder() {
+        let value = 0.123_456_789;
+        let buf = forcing::repeated_buffer(5, value, Precision::Float64);
+        let gone = Arc::downgrade(&buf);
+        drop(buf);
+        assert!(gone.upgrade().is_none());
+        assert_eq!(
+            forcing::repeated_buffer(5, value, Precision::Float64)[..],
+            [value; 5]
+        );
     }
 
     #[test]
