@@ -828,6 +828,118 @@ fn replace_slots_equals_a_chain_of_replace() {
     );
 }
 
+/// Steps after the first that refill one set with shared buffers allocate
+/// nothing, and every call has the bits of a set made with `replace_slots`.
+#[test]
+fn a_step_that_refills_its_set_allocates_nothing() {
+    let prog = program(&called_while_priming(16), Compiler::Native);
+    let (f, s) = (slot(&prog, "F"), slot(&prog, "s"));
+    let p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    let u = vec![1.25; prog.n_states()];
+    let given: Vec<[(usize, Arc<[f64]>); 2]> = (0..4)
+        .map(|k| {
+            let k = f64::from(k);
+            let a = (0..16).map(|i| k + 0.5 * f64::from(i)).collect();
+            [(f, a), (s, Arc::from([k + 1.0]))]
+        })
+        .collect();
+    let new_set = |bufs: &[(usize, Arc<[f64]>); 2]| {
+        (prog.default_forcing())
+            .replace_slots(bufs.iter().cloned())
+            .expect("new")
+    };
+    let want: Vec<Vec<f64>> = (given.iter())
+        .map(|g| eval(&prog, &u, &p, 0.0, &new_set(g)))
+        .collect();
+    assert_ne!(bits(&want[0]), bits(&want[1]), "the arrays are read");
+    let mut set = new_set(&given[0]);
+    let mut du = vec![0.0; prog.n_states()];
+    let mut ws = prog.new_workspace();
+    for step in 0..4 {
+        let before = allocs();
+        for (bufs, want) in given.iter().zip(&want) {
+            let epoch = set.epoch();
+            set.refill(bufs).expect("one owner");
+            assert_ne!(set.epoch(), epoch);
+            prog.eval_into(&u, &[], &p, 0.0, &set, &mut du, &mut ws)
+                .expect("eval");
+            assert!(du.iter().zip(want).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+        let n = allocs() - before;
+        assert!(step == 0 || n == 0, "step {step} made {n} allocations");
+    }
+}
+
+#[test]
+fn refill_installs_updates_from_a_stateful_producer() {
+    let prog = program(&forced_1d(4), Compiler::Native);
+    let s = slot(&prog, "s");
+    let mut set = prog.default_forcing().replace(s, Arc::from([1.0])).unwrap();
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from([(s, Arc::from([3.0]))]));
+    let updates: Vec<_> = std::iter::from_fn(|| queue.borrow_mut().pop_front()).collect();
+    let before = allocs();
+    set.refill(&updates).unwrap();
+    assert_eq!(allocs(), before);
+    assert_eq!(set.buffer(s), [3.0]);
+}
+
+#[test]
+fn binary32_refresh_shares_only_already_rounded_buffers() {
+    let mut doc = forced_1d(4);
+    doc["domain"] = json!({"element_type": "Float32"});
+    let prog = program(&doc, Compiler::Native);
+    let f = slot(&prog, "F");
+    let mut set = prog
+        .default_forcing()
+        .replace(f, Arc::from([0.0; 4]))
+        .unwrap();
+    for value in [0.5, 0.1] {
+        let buf: Arc<[f64]> = Arc::from([value; 4]);
+        let rounded = f64::from(value as f32);
+        let other = set.replace_slots([(f, buf.clone())]).unwrap();
+        set.refill(&[(f, buf.clone())]).unwrap();
+        for holder in [&set, &other] {
+            assert_eq!(holder.buffer(f), [rounded; 4]);
+            assert_eq!(std::ptr::eq(holder.buffer(f), &buf[..]), value == rounded);
+        }
+        assert_eq!(&buf[..], &[value; 4]);
+    }
+}
+
+/// A set with a clone and buffers that do not fit are refused, and the set is
+/// as it was. A buffer that other sets hold is taken, not copied.
+#[test]
+fn a_refused_refill_changes_nothing() {
+    let prog = program(&forced_1d(4), Compiler::Native);
+    let (f, s) = (slot(&prog, "F"), slot(&prog, "s"));
+    let buf = |v: &[f64]| -> Arc<[f64]> { Arc::from(v) };
+    let mut set = prog
+        .default_forcing()
+        .replace_slots([(f, buf(&[1.0, 2.0, 3.0, 4.0])), (s, buf(&[5.0]))])
+        .unwrap();
+    let (epoch, new) = (set.epoch(), buf(&[9.0; 4]));
+    let refused = |set: &mut ForcingSet, bufs: &[(usize, Arc<[f64]>)], why: Option<RhsError>| {
+        let got = set.refill(bufs).unwrap_err();
+        assert!(why.is_none_or(|w| w == got), "{got}");
+        assert_eq!(set.epoch(), epoch);
+        assert_eq!(set.buffer(f), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(set.buffer(s), [5.0]);
+    };
+    let slots = prog.forcing_slots().len();
+    let out = RhsError::SlotIndex { slot: 99, slots };
+    refused(&mut set, &[(f, new.clone()), (99, new.clone())], Some(out));
+    refused(&mut set, &[(f, new.clone()), (s, new.clone())], None);
+    let clone = set.clone();
+    refused(&mut set, &[(f, new.clone())], Some(RhsError::ForcingShared));
+    drop(clone);
+    let other = prog.default_forcing().replace(f, new.clone()).unwrap();
+    set.refill(&[(f, new.clone())]).expect("one owner again");
+    for holder in [&set, &other] {
+        assert!(std::ptr::eq(holder.buffer(f), &new[..]), "not a copy");
+    }
+    assert_eq!(set.buffer(s), [5.0]);
+}
+
 /// A threaded workspace (API_SPEC §5.8, "No internal threads", the
 /// exception) is as allocation-free on the calling thread once warm.
 #[test]

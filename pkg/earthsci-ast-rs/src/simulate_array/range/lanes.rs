@@ -201,9 +201,8 @@ struct Shared {
 
 struct SharedState {
     ctx: Box<TapeCtx>,
-    /// The sets the context holds SEGMENT values for, by epoch, with what
-    /// tells whether some clone of each is alive.
-    sets: Vec<(u64, std::sync::Weak<[Arc<[f64]>]>)>,
+    /// The sets the context holds SEGMENT values for.
+    sets: Vec<super::forcing::Liveness>,
 }
 
 impl Shared {
@@ -234,21 +233,21 @@ impl Shared {
         };
         g.forget_dropped();
         let epoch = forcing.epoch();
-        if !g.sets.iter().any(|s| s.0 == epoch) {
-            g.sets.push((epoch, forcing.liveness()));
+        if !g.sets.iter().any(|s| s.epoch() == epoch) {
+            g.sets.push(forcing.liveness());
         }
         g
     }
 }
 
 impl SharedState {
-    /// Drop the kept values of every set no clone of which is left, and
+    /// Drop the kept values of every set that is gone or was refilled, and
     /// forget every set the context no longer holds values for.
     fn forget_dropped(&mut self) {
         let SharedState { ctx, sets } = self;
-        sets.retain(|s| s.1.strong_count() > 0);
-        ctx.retain_segments(|e| sets.iter().any(|s| s.0 == e));
-        sets.retain(|s| ctx.holds_segment(s.0));
+        sets.retain(|s| s.alive());
+        ctx.retain_segments(|e| sets.iter().any(|s| s.epoch() == e));
+        sets.retain(|s| ctx.holds_segment(s.epoch()));
     }
 }
 
@@ -6266,12 +6265,59 @@ mod tests {
             .lanes_with_arrays(LaneKind::Columns { sets: vec![] }, 3, &["M.F".to_owned()])
             .unwrap();
         drop(prog);
-        assert!(defaults.upgrade().is_none());
+        assert!(!defaults.alive());
         assert_eq!(lanes.forcing_slots()[0].shape, [5, 3]);
         assert_eq!(owned.forcing_slots()[0].shape, [3, 5, 3]);
         assert!(owned.forcing_set(vec![vec![1.0; 15].into()]).is_err());
         let set = owned.forcing_set(vec![vec![2.0; 45].into()]).unwrap();
         assert_eq!(set.buffer(0), &[2.0; 45]);
+    }
+
+    /// A refilled set's earlier values are released: the gather keeps values
+    /// for the one epoch the set has, however often it was refilled, and they
+    /// are those of its present buffers.
+    #[test]
+    fn a_refill_releases_what_the_gather_kept() {
+        let prog = forced_observed_program(5);
+        let k = (prog.forcing_slots().iter())
+            .position(|s| s.name.ends_with("F"))
+            .expect("a slot for F");
+        let n = prog.forcing_slots()[k].len();
+        let p = prog
+            .parameter_vector(&std::collections::HashMap::new())
+            .expect("p");
+        let kind = LaneKind::Cells {
+            sets: vec!["lon".into(), "lat".into()],
+        };
+        let lanes = prog.lanes(kind, 2).expect("lanes");
+        let values = |s: f64| -> Vec<f64> { (0..n).map(|i| s + 0.125 * i as f64).collect() };
+        let mut set = prog
+            .default_forcing()
+            .replace(k, values(1.0).into())
+            .expect("replace");
+        let lay = lanes.layout().clone();
+        let (u, aux) = (vec![0.5; lay.u_len], vec![0.0; lay.aux_len]);
+        let cells = [1, 1, 2, 2];
+        let mut ws = lanes.new_workspace();
+        for call in 0..6 {
+            let v: Arc<[f64]> = values(2.0 + f64::from(call)).into();
+            set.refill(&[(k, v.clone())]).expect("one owner");
+            let fresh = prog.default_forcing().replace(k, v).unwrap();
+            let mut got = [vec![0.0; lay.u_len], vec![0.0; lay.u_len]];
+            lanes
+                .eval_into(&u, &aux, &p, 0.25, &set, &cells, 2, &mut got[0], &mut ws)
+                .expect("refilled");
+            {
+                let shared = lanes.inner.shared.state.lock().unwrap();
+                assert_eq!(shared.ctx.primed_segments(), [set.epoch()], "call {call}");
+                assert_eq!(shared.sets.len(), 1);
+            }
+            lanes
+                .eval_into(&u, &aux, &p, 0.25, &fresh, &cells, 2, &mut got[1], &mut ws)
+                .expect("a new set");
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got[0]), bits(&got[1]), "call {call}");
+        }
     }
 
     /// Calls that alternate between forcing sets (a lane pool straddling a
