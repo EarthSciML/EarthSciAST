@@ -17,6 +17,7 @@ name = "Esm"
 
 [[lean_lib]]
 name = "Adapter"
+globs = ["Adapter.+"]
 
 [[lean_exe]]
 name = "esm-lean"

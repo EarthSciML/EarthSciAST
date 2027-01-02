@@ -292,7 +292,7 @@ jobs:
 
     - name: Build model
       working-directory: formal
-      run: lake build
+      run: lake build Esm Adapter esm-lean
 
     - name: Audit registry against the build
       run: python3 scripts/formal-audit.py registry --lean
