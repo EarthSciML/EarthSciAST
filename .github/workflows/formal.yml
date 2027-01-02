@@ -32,6 +32,8 @@ on:
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
@@ -103,6 +105,8 @@ on:
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
@@ -197,6 +201,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
     - uses: actions/checkout@v7
+
+    - name: Test nightly failure reporting
+      run: bash scripts/test-report-nightly-failure.sh
 
     # The inventory and token checks need no Lean, so they run first and
     # report even when the Lean build fails.

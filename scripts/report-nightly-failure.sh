@@ -18,8 +18,12 @@ trap 'rm -f "$body"' EXIT
 {
   echo "[Run $GITHUB_RUN_ID]($run) failed on $GITHUB_SHA. Failed steps:"
   echo
-  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-    --jq '.jobs[].steps[]? | select(.conclusion == "failure" or .conclusion == "cancelled") | "- " + .name'
+  if steps="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+    --jq '.jobs[].steps[]? | select(.conclusion == "failure" or .conclusion == "cancelled") | "- " + .name')"; then
+    echo "$steps"
+  else
+    echo "Could not retrieve failed steps. See the [run logs]($run)."
+  fi
   if [ -d "$reproducers" ]; then
     find "$reproducers" -type f -name '*.esm' | sort | while read -r file; do
       echo
@@ -36,7 +40,7 @@ trap 'rm -f "$body"' EXIT
     done
   fi
   echo
-  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save the model under \`tests/differential/\` with the fix, and every run replays it (\`scripts/difftest/README.md\`)."
+  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save scalar models under \`tests/differential/scalar/\` and shaped models under \`tests/differential/shaped/\` with the fix, and every run replays it (\`scripts/difftest/README.md\`)."
 } > "$body"
 
 open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author 'app/github-actions' --limit 100 \
