@@ -102,7 +102,7 @@
 #![allow(dead_code)]
 
 use super::super::{BinCode, UnCode};
-use super::super::{DimI, DimU};
+use super::super::{CallDims, DimI, DimU};
 use smallvec::SmallVec;
 
 /// Index of a value slot (SSA-style: each instruction defines a fresh slot;
@@ -2966,7 +2966,7 @@ impl FaultCand {
         // its parent. Place its faults at the first cell that admits it.
         let mut prefix = self.prefix.clone();
         for parent in &self.parents {
-            let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, parent.shape.len());
+            let mut cell = CallDims::from_elem(0, parent.shape.len());
             if !walk_fault_box(
                 (&parent.shape, &parent.visit),
                 0,
@@ -2995,7 +2995,7 @@ impl FaultCand {
         }
         let all = self.any_cell_may_fault();
         let rank = self.shape.len();
-        let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, rank);
+        let mut cell = CallDims::from_elem(0, rank);
         // Depth-first over the visiting order. Below a level whose position
         // faults on its own, every cell is a candidate; otherwise the last
         // level visits only its faulting positions.

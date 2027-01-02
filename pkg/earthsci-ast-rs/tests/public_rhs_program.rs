@@ -831,7 +831,13 @@ fn a_read_over_many_axes_allocates_nothing() {
             read("u", &at)
         };
         let next = |a: &str| json!({"op": "+", "args": [a, 1]});
+        // The last f would read past the table, so search the whole box
+        // for a cell whose guard admits the read.
+        let table = json!({"op": "const", "args": [], "value": [1, 2, 3]});
         let terms = json!([
+            {"op": "ifelse", "args": [
+                {"op": "<", "args": [read("u", &here), 100.0]}, 0.5,
+                idx1_of(table, json!("f"))]},
             {"op": "*", "args": [read("v", &[json!("b"), json!("e")]), read("u", &here)]},
             {"op": "*", "args": [read("v", &[json!("d"), json!("e")]), 0.5]},
             moved(n_axes - 1, next("f")),
