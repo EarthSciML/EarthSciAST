@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Lean on state-free array assertions and constant-gather faults."""
+"""Check Lean on state-free array assertions and expected faults."""
 
 import importlib.util
 import json
@@ -78,48 +78,6 @@ class StaticArrayAssertions(unittest.TestCase):
         doc = {"models": {"M": model}, "index_sets": {"cells": {"kind": "interval", "size": 3}}}
         (result,) = self.request_static("M", [doc])
         self.assertEqual(ADAPTER.decode_float_bits(result["values"][0]), 42)
-
-    def test_constant_gather_bounds(self):
-        manifest_path = CONFORMANCE / "const_array_gather_bounds" / "manifest.json"
-        fixtures = json.loads(manifest_path.read_text())["fixtures"]
-        for model in sorted({fixture["model"] for fixture in fixtures}):
-            group = [fixture for fixture in fixtures if fixture["model"] == model]
-            lines = []
-            for fixture in group:
-                path = ADAPTER.INLINE.fixture_path(manifest_path, fixture)
-                authored = ADAPTER.INLINE.authored_assertions(manifest_path, fixture)
-                self.assertEqual(len(authored), 1, fixture["id"])
-                assertion = authored[0]
-                lines.append(
-                    json.dumps(
-                        {
-                            "document": json.loads(path.read_text()),
-                            "requests": [
-                                {
-                                    "test_id": assertion["test_id"],
-                                    "assertion_idx": assertion["assertion_idx"],
-                                }
-                            ],
-                        }
-                    )
-                )
-            proc = subprocess.run(
-                [ADAPTER.BINARY, "static-assertions-jsonl", model],
-                input="\n".join(lines) + "\n",
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            results = [json.loads(line) for line in proc.stdout.splitlines()]
-            self.assertEqual(len(results), len(group), proc.stdout)
-            for fixture, result in zip(group, results, strict=True):
-                with self.subTest(fixture=fixture["id"]):
-                    if fixture["outcome"] == "pass":
-                        self.assertEqual(len(result.get("values", [])), 1, result)
-                        actual = ADAPTER.decode_float_bits(result["values"][0])
-                        self.assertEqual(actual, fixture["expected"])
-                    else:
-                        self.assertEqual(result.get("error"), fixture["error_code"], result)
 
     def test_shaped_observations(self):
         for tier in ("shaped_observed_scalar_broadcast", "pde_inline_observed_indexed_lhs"):

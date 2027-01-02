@@ -2,8 +2,8 @@ name: Formal model (Lean)
 
 # Builds the Lean model of the spec in `formal/` and runs its audit gate
 # (`scripts/formal-audit.py`), which recomputes the expected outputs the model
-# owns, then scores the model's adapter on the other tiers it covers: static
-# scalar and array assertions, and recurrences. A mismatch fails the job.
+# owns, and scores the model's adapter on the other fixtures of the tiers it
+# shares with another reference. A mismatch fails the job.
 # Every .esm under tests/ is printed as Markdown and Typst and read back.
 # The Typst compiles with the repository's `esm` package, and KaTeX renders
 # the Markdown math.
@@ -39,29 +39,12 @@ on:
       - 'pkg/earthsci-ast-rs/**'
       - 'pkg/earthsci-ast-ts/**'
       - 'pkg/earthsci-ast-go/**'
-      - 'tests/conformance/scalar_operator_semantics/**'
-      - 'tests/conformance/bool_and_or_reductions/**'
-      - 'tests/conformance/faq_pointwise_filter/**'
-      - 'tests/conformance/faq_stepped_ranges/**'
-      - 'tests/conformance/array_expression_forms/**'
-      - 'tests/conformance/broadcast_alignment/**'
-      - 'tests/conformance/static_array_semantics/**'
-      - 'tests/conformance/recurrence/**'
+      - 'tests/conformance/**'
       - 'tests/fixtures/recurrence/**'
       - 'tests/valid/recurrence_*.esm'
-      - 'tests/conformance/native_model_shapes/**'
-      - 'tests/conformance/shaped_observed_scalar_broadcast/**'
-      - 'tests/conformance/const_array_gather_bounds/**'
-      - 'tests/conformance/pde_inline_observed_indexed_lhs/**'
       - 'scripts/conformance_lib.py'
       - 'tests/closed_functions/**'
-      - 'tests/conformance/interp_templates/**'
-      - 'tests/conformance/datetime_templates/**'
-      - 'tests/conformance/relational_templates/**'
-      - 'tests/conformance/determinism/**'
       - 'scripts/run-determinism-conformance.py'
-      - 'tests/conformance/geometry_templates/**'
-      - 'tests/conformance/document_format/**'
       - 'tests/property_corpus/**'
       - 'scripts/run-property-corpus-conformance.py'
       - 'scripts/gen-document-format-fixtures.py'
@@ -71,19 +54,10 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
-      - 'tests/conformance/flatten/cases.json'
-      - 'tests/conformance/flatten_wire/**'
-      - 'tests/conformance/expression_templates/**'
-      - 'tests/conformance/reactions/**'
-      - 'tests/conformance/mount_element_type/**'
-      - 'tests/conformance/toplevel_reaction_system_ref/**'
-      - 'tests/conformance/operator_compose_merge/**'
       - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
-      - 'tests/conformance/canonical/**'
-      - 'tests/conformance/canonical_document/**'
       - 'scripts/gen-canonical-unit-spelling.py'
       - '.github/actions/rust-compiler-cache/**'
       - '.github/julia-ci/**'
@@ -112,29 +86,12 @@ on:
       - 'pkg/earthsci-ast-rs/**'
       - 'pkg/earthsci-ast-ts/**'
       - 'pkg/earthsci-ast-go/**'
-      - 'tests/conformance/scalar_operator_semantics/**'
-      - 'tests/conformance/bool_and_or_reductions/**'
-      - 'tests/conformance/faq_pointwise_filter/**'
-      - 'tests/conformance/faq_stepped_ranges/**'
-      - 'tests/conformance/array_expression_forms/**'
-      - 'tests/conformance/broadcast_alignment/**'
-      - 'tests/conformance/static_array_semantics/**'
-      - 'tests/conformance/recurrence/**'
+      - 'tests/conformance/**'
       - 'tests/fixtures/recurrence/**'
       - 'tests/valid/recurrence_*.esm'
-      - 'tests/conformance/native_model_shapes/**'
-      - 'tests/conformance/shaped_observed_scalar_broadcast/**'
-      - 'tests/conformance/const_array_gather_bounds/**'
-      - 'tests/conformance/pde_inline_observed_indexed_lhs/**'
       - 'scripts/conformance_lib.py'
       - 'tests/closed_functions/**'
-      - 'tests/conformance/interp_templates/**'
-      - 'tests/conformance/datetime_templates/**'
-      - 'tests/conformance/relational_templates/**'
-      - 'tests/conformance/determinism/**'
       - 'scripts/run-determinism-conformance.py'
-      - 'tests/conformance/geometry_templates/**'
-      - 'tests/conformance/document_format/**'
       - 'tests/property_corpus/**'
       - 'scripts/run-property-corpus-conformance.py'
       - 'scripts/gen-document-format-fixtures.py'
@@ -144,19 +101,10 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
-      - 'tests/conformance/flatten/cases.json'
-      - 'tests/conformance/flatten_wire/**'
-      - 'tests/conformance/expression_templates/**'
-      - 'tests/conformance/reactions/**'
-      - 'tests/conformance/mount_element_type/**'
-      - 'tests/conformance/toplevel_reaction_system_ref/**'
-      - 'tests/conformance/operator_compose_merge/**'
       - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
-      - 'tests/conformance/canonical/**'
-      - 'tests/conformance/canonical_document/**'
       - 'scripts/gen-canonical-unit-spelling.py'
       - '.github/actions/rust-compiler-cache/**'
       - '.github/julia-ci/**'
@@ -342,49 +290,36 @@ jobs:
       if: steps.conservation-corpus.outputs.run == 'true'
       run: python3 formal/scripts/certify_conservation_corpus.py EarthSciModels
 
-    - name: Score Lean on static scalar assertions and Boolean reductions
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
+    - name: Test Lean on static assertions, ragged arrays and recurrences
       run: |
         python3 formal/scripts/test_static_assertions.py
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/scalar_operator_semantics/manifest.json \
-          --bindings lean --compiler interpreter
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/bool_and_or_reductions/manifest.json \
-          --bindings lean --compiler interpreter
-
-    - name: Score Lean on static array assertions
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
-      run: |
         python3 formal/scripts/test_static_array_assertions.py
         python3 formal/scripts/test_ragged_faq.py
         (cd formal && lake env lean scripts/RaggedJoin.lean)
-        for tier in faq_pointwise_filter faq_stepped_ranges array_expression_forms broadcast_alignment static_array_semantics; do
+        python3 formal/scripts/test_recurrences.py
+
+    # The check of the owned outputs below covers the fixtures Lean is the
+    # reference of. These tiers also have documents that Lean scores in part or
+    # within a tolerance, or refuses by a named exclusion.
+    - name: Score Lean on the tiers it shares with another reference
+      env:
+        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
+      run: |
+        for tier in scalar_operator_semantics bool_and_or_reductions faq_pointwise_filter \
+            faq_stepped_ranges array_expression_forms broadcast_alignment \
+            relational_templates geometry_templates; do
           python3 scripts/run-inline-tests-conformance.py \
             --manifest "tests/conformance/$tier/manifest.json" \
             --bindings lean --compiler interpreter
         done
-
-    # The manifest run scores every value at zero tolerance. The two fixtures
-    # that must fault are checked by the test, with the rejections.
-    - name: Score Lean on recurrences and their rejections
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
-      run: |
-        python3 formal/scripts/test_recurrences.py
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/recurrence/manifest.json \
-          --bindings lean --compiler interpreter
 
     - uses: actions/setup-python@v7
       with:
         python-version: '3.12'
 
     # The expected outputs the model owns: the document formats, the canonical
-    # form and number spelling, determinism, and the closed functions with their
-    # template tiers. A model change that moves one fails here until the tier is
+    # form and number spelling, determinism, the closed functions, and every
+    # conformance fixture whose manifest names `lean` as the reference. A model change that moves one fails here until the tier is
     # regenerated (formal/README.md, "Expected outputs Lean owns").
     - name: Check the expected outputs the model owns
       run: python3 scripts/formal-audit.py fixtures
