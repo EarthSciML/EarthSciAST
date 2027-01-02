@@ -672,10 +672,10 @@ fn a_branch_first_taken_later_allocates_nothing() {
             let (w, u) = (0.5 + 0.125 * (i + 1) as f64, u[i]);
             if t > 0.5 { u * (w + u) } else { w - u }
         };
-        let mut check = |kind: &str,
-                         rows: &[(usize, usize)],
-                         len: usize,
-                         eval: &mut dyn FnMut(f64, &mut [f64])| {
+        let check = |kind: &str,
+                     rows: &[(usize, usize)],
+                     len: usize,
+                     eval: &mut dyn FnMut(f64, &mut [f64])| {
             let mut du = vec![f64::NAN; len];
             for (k, t) in [0.0, 1.0, 0.0].into_iter().enumerate() {
                 let before = allocs();
