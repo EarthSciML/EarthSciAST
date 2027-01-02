@@ -30,5 +30,5 @@
             "variable": "scaled"
         }
     ],
-    "reference_binding": "julia"
+    "reference_binding": "lean"
 }

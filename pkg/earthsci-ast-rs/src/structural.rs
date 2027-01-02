@@ -4615,14 +4615,12 @@ fn check_aggregates_in_expr(
     };
     if node.op == "faq" {
         let path = field_path();
-        if let Some(outputs) = &node.output_idx
-            && let Some(symbol) = crate::shape_cover::first_repeated(outputs)
-        {
+        for fault in crate::shape_cover::OutputIndices::of(node).faults(&[]) {
             errors.push(StructuralError {
                 path: path.clone(),
-                code: StructuralErrorCode::RepeatedOutputIndex,
-                message: crate::shape_cover::repeated_message(outputs, symbol),
-                details: serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
+                code: fault.code,
+                message: fault.message,
+                details: fault.details,
             });
         }
         check_aggregate_node(node, &path, esm_file, is_state, var_shapes, named, errors);

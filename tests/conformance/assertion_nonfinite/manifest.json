@@ -3,7 +3,7 @@
     "runner": "inline_tests",
     "version": "2.0",
     "description": "Cross-binding conformance for esm-spec \u00a76.6.3's comparison rule when the ACTUAL value of an assertion is not finite (CONFORMANCE_SPEC \u00a75.20). An assertion passes only when `actual == expected` or both values are finite and within the resolved tolerance; a \u00b1Inf or NaN actual therefore FAILS against every finite `expected`, and no tolerance can rescue it. Without the finiteness guard the tolerance arithmetic is vacuously satisfied for an infinite actual -- `|Inf - e| = Inf <= max(atol, rtol*max(Inf, |e|)) = Inf` -- so an assertion passes whatever it expected, and an overflow, a division by a zero denominator or a log(0) reports green. NaN fails on its own (every comparison with NaN is false), which is why the hole was specific to an infinity and why NaN is carried here as a control. The fixture's `cases` (\u00a75.45.7) declare the value and the verdict of every assertion that must fail.",
-    "reference_binding": "julia",
+    "reference_binding": "lean",
     "reference_compiler": "interpreter",
     "bindings_required": [
         "julia",

@@ -1,5 +1,5 @@
 //! A cross-binding conformance tier run through the inline-test runner and
-//! gated against its Julia-minted goldens.
+//! gated against its goldens.
 //!
 //! [`Tier::open`] reads `tests/conformance/<category>/manifest.json`, checks
 //! its header and takes its assertion tolerances and pinned solver options.
@@ -118,7 +118,10 @@ impl Tier {
     ) -> (Vec<AssertionResult>, Value) {
         let esm_path = self.dir.join(fx["path"].as_str().expect("path"));
         let golden = super::read_json(self.dir.join(fx["golden"].as_str().expect("golden")));
-        assert_eq!(golden["reference_binding"].as_str(), Some("julia"));
+        let reference = fx
+            .get("reference_binding")
+            .unwrap_or(&self.manifest["reference_binding"]);
+        assert_eq!(&golden["reference_binding"], reference);
         let text =
             std::fs::read_to_string(&esm_path).unwrap_or_else(|e| panic!("read {esm_path:?}: {e}"));
         let file = load_string(&text)

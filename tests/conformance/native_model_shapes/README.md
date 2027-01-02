@@ -4,8 +4,9 @@ The document shapes the downstream models need and the native compilers
 refused or mis-evaluated when every downstream document (EqWeFiC, eqice,
 moves.esm, isrm.esm) was run through them on 2026-10-15. Each fixture is a
 small document built from the minimal reproduction of one gap, with every value
-computed by hand in its own `tests` block. The interpreter is the oracle; the
-goldens are the Julia interpreter's actuals (CONFORMANCE_SPEC §5.45). `native`
+computed by hand in its own `tests` block. The goldens of
+the `_static` documents the Lean model covers are its actuals, the others the
+Julia interpreter's (CONFORMANCE_SPEC §5.45). `native`
 is required for every fixture in Julia and Rust, as everywhere.
 
 ## The shapes

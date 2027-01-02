@@ -3,7 +3,7 @@
   "runner": "inline_tests",
   "version": "1.0",
   "description": "What a `faq` range written [start, step, stop] (esm-spec 4.3.1) iterates: the symbol takes start, start + step, ... and never passes stop; an output axis over it has one element per value, numbered 1..n; a join key naming the symbol compares its values. Reading the three integers as [start, stop, step] fails every fixture.",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "bindings_required": [
     "julia",
@@ -129,6 +129,7 @@
       "path": "fixtures/stepped_derivative_lhs.esm",
       "model": "SteppedDerivativeLhs",
       "golden": "golden/stepped_derivative_lhs.json",
+      "reference_binding": "julia",
       "tags": [
         "faq",
         "stepped-range",

@@ -2,8 +2,8 @@ name: Formal model (Lean)
 
 # Builds the Lean model of the spec in `formal/` and runs its audit gate
 # (`scripts/formal-audit.py`), which recomputes the expected outputs the model
-# owns, then scores the model's adapter on the other tiers it covers: static
-# scalar and array assertions, and recurrences. A mismatch fails the job.
+# owns, and scores the model's adapter on the other fixtures of the tiers it
+# shares with another reference. A mismatch fails the job.
 # Every .esm under tests/ is printed as Markdown and Typst and read back.
 # The Typst compiles with the repository's `esm` package, and KaTeX renders
 # the Markdown math.
@@ -32,34 +32,19 @@ on:
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
       - 'pkg/earthsci-ast-ts/**'
       - 'pkg/earthsci-ast-go/**'
-      - 'tests/conformance/scalar_operator_semantics/**'
-      - 'tests/conformance/bool_and_or_reductions/**'
-      - 'tests/conformance/faq_pointwise_filter/**'
-      - 'tests/conformance/faq_stepped_ranges/**'
-      - 'tests/conformance/array_expression_forms/**'
-      - 'tests/conformance/broadcast_alignment/**'
-      - 'tests/conformance/static_array_semantics/**'
-      - 'tests/conformance/recurrence/**'
+      - 'tests/conformance/**'
       - 'tests/fixtures/recurrence/**'
       - 'tests/valid/recurrence_*.esm'
-      - 'tests/conformance/native_model_shapes/**'
-      - 'tests/conformance/shaped_observed_scalar_broadcast/**'
-      - 'tests/conformance/const_array_gather_bounds/**'
-      - 'tests/conformance/pde_inline_observed_indexed_lhs/**'
       - 'scripts/conformance_lib.py'
       - 'tests/closed_functions/**'
-      - 'tests/conformance/interp_templates/**'
-      - 'tests/conformance/datetime_templates/**'
-      - 'tests/conformance/relational_templates/**'
-      - 'tests/conformance/determinism/**'
       - 'scripts/run-determinism-conformance.py'
-      - 'tests/conformance/geometry_templates/**'
-      - 'tests/conformance/document_format/**'
       - 'tests/property_corpus/**'
       - 'scripts/run-property-corpus-conformance.py'
       - 'scripts/gen-document-format-fixtures.py'
@@ -69,19 +54,10 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
-      - 'tests/conformance/flatten/cases.json'
-      - 'tests/conformance/flatten_wire/**'
-      - 'tests/conformance/expression_templates/**'
-      - 'tests/conformance/reactions/**'
-      - 'tests/conformance/mount_element_type/**'
-      - 'tests/conformance/toplevel_reaction_system_ref/**'
-      - 'tests/conformance/operator_compose_merge/**'
       - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
-      - 'tests/conformance/canonical/**'
-      - 'tests/conformance/canonical_document/**'
       - 'scripts/gen-canonical-unit-spelling.py'
       - '.github/actions/rust-compiler-cache/**'
       - '.github/julia-ci/**'
@@ -103,34 +79,19 @@ on:
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
       - 'pkg/earthsci-ast-ts/**'
       - 'pkg/earthsci-ast-go/**'
-      - 'tests/conformance/scalar_operator_semantics/**'
-      - 'tests/conformance/bool_and_or_reductions/**'
-      - 'tests/conformance/faq_pointwise_filter/**'
-      - 'tests/conformance/faq_stepped_ranges/**'
-      - 'tests/conformance/array_expression_forms/**'
-      - 'tests/conformance/broadcast_alignment/**'
-      - 'tests/conformance/static_array_semantics/**'
-      - 'tests/conformance/recurrence/**'
+      - 'tests/conformance/**'
       - 'tests/fixtures/recurrence/**'
       - 'tests/valid/recurrence_*.esm'
-      - 'tests/conformance/native_model_shapes/**'
-      - 'tests/conformance/shaped_observed_scalar_broadcast/**'
-      - 'tests/conformance/const_array_gather_bounds/**'
-      - 'tests/conformance/pde_inline_observed_indexed_lhs/**'
       - 'scripts/conformance_lib.py'
       - 'tests/closed_functions/**'
-      - 'tests/conformance/interp_templates/**'
-      - 'tests/conformance/datetime_templates/**'
-      - 'tests/conformance/relational_templates/**'
-      - 'tests/conformance/determinism/**'
       - 'scripts/run-determinism-conformance.py'
-      - 'tests/conformance/geometry_templates/**'
-      - 'tests/conformance/document_format/**'
       - 'tests/property_corpus/**'
       - 'scripts/run-property-corpus-conformance.py'
       - 'scripts/gen-document-format-fixtures.py'
@@ -140,19 +101,10 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'scripts/run-lean-flatten-conformance.py'
-      - 'tests/conformance/flatten/cases.json'
-      - 'tests/conformance/flatten_wire/**'
-      - 'tests/conformance/expression_templates/**'
-      - 'tests/conformance/reactions/**'
-      - 'tests/conformance/mount_element_type/**'
-      - 'tests/conformance/toplevel_reaction_system_ref/**'
-      - 'tests/conformance/operator_compose_merge/**'
       - 'tests/coupling_libraries/expected_errors.json'
       - 'tests/future/reactions/stoichiometric_matrix.json'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
-      - 'tests/conformance/canonical/**'
-      - 'tests/conformance/canonical_document/**'
       - 'scripts/gen-canonical-unit-spelling.py'
       - '.github/actions/rust-compiler-cache/**'
       - '.github/julia-ci/**'
@@ -197,6 +149,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
     - uses: actions/checkout@v7
+
+    - name: Test nightly failure reporting
+      run: bash scripts/test-report-nightly-failure.sh
 
     # The inventory and token checks need no Lean, so they run first and
     # report even when the Lean build fails.
@@ -335,50 +290,38 @@ jobs:
       if: steps.conservation-corpus.outputs.run == 'true'
       run: python3 formal/scripts/certify_conservation_corpus.py EarthSciModels
 
-    - name: Score Lean on static scalar assertions and Boolean reductions
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
+    - name: Test Lean on static assertions, ragged arrays and recurrences
       run: |
         python3 formal/scripts/test_static_assertions.py
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/scalar_operator_semantics/manifest.json \
-          --bindings lean --compiler interpreter
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/bool_and_or_reductions/manifest.json \
-          --bindings lean --compiler interpreter
-
-    - name: Score Lean on static array assertions
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
-      run: |
         python3 formal/scripts/test_static_array_assertions.py
         python3 formal/scripts/test_ragged_faq.py
         (cd formal && lake env lean scripts/RaggedJoin.lean)
-        for tier in faq_pointwise_filter faq_stepped_ranges array_expression_forms broadcast_alignment static_array_semantics; do
+        python3 formal/scripts/test_recurrences.py
+
+    # The check of the owned outputs below covers the fixtures Lean is the
+    # reference of. These tiers also have documents that Lean scores in part or
+    # within a tolerance, or refuses by a named exclusion.
+    - name: Score Lean on the tiers it shares with another reference
+      env:
+        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
+      run: |
+        for tier in scalar_operator_semantics bool_and_or_reductions faq_pointwise_filter \
+            faq_stepped_ranges array_expression_forms broadcast_alignment \
+            relational_templates geometry_templates; do
           python3 scripts/run-inline-tests-conformance.py \
             --manifest "tests/conformance/$tier/manifest.json" \
             --bindings lean --compiler interpreter
         done
-
-    # The manifest run scores every value at zero tolerance. The two fixtures
-    # that must fault are checked by the test, with the rejections.
-    - name: Score Lean on recurrences and their rejections
-      env:
-        EARTHSCI_INLINE_TESTS_ADAPTER_LEAN: python3 scripts/run-lean-inline-tests.py
-      run: |
-        python3 formal/scripts/test_recurrences.py
-        python3 scripts/run-inline-tests-conformance.py \
-          --manifest tests/conformance/recurrence/manifest.json \
-          --bindings lean --compiler interpreter
 
     - uses: actions/setup-python@v7
       with:
         python-version: '3.12'
 
     # The expected outputs the model owns: the document formats, the canonical
-    # form and number spelling, determinism, and the closed functions with their
-    # template tiers. A model change that moves one fails here until the tier is
-    # regenerated (formal/README.md, "Expected outputs Lean owns").
+    # form and number spelling, determinism, the closed functions, and every
+    # conformance fixture whose manifest names `lean` as the reference. A model
+    # change that moves one fails here until the tier is regenerated
+    # (formal/README.md, "Expected outputs Lean owns").
     - name: Check the expected outputs the model owns
       run: python3 scripts/formal-audit.py fixtures
 
@@ -512,10 +455,11 @@ jobs:
       run: |
         # Use cheaper code generation for the binding's small static probes.
         # Resolve workspace features as in standard conformance while
-        # building just the inline adapter.
+        # building just these adapters.
         cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml --workspace \
           --config 'profile.dev.package.earthsci-ast.opt-level=0' \
-          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust
+          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust \
+          --bin earthsci-outcome-adapter-rust
         sccache --show-stats
 
     # TypeScript and Go have no simulator. Their adapters answer the scalar
@@ -539,33 +483,49 @@ jobs:
 
     - name: Build Go differential adapter
       working-directory: pkg/earthsci-ast-go
-      run: go build -o "$RUNNER_TEMP/esm-scalar-difftest" ./cmd/esm-scalar-difftest
+      run: go build -o "$RUNNER_TEMP/" ./cmd/esm-scalar-difftest ./cmd/esm-outcome-difftest
 
-    - name: Compare generated scalar and shaped cases with native binding compilers
+    - name: Replay recorded disagreements with native binding compilers
       run: |
         python scripts/difftest/test_scalar.py
+        python scripts/difftest/test_outcome.py
         node --test scripts/difftest/scalar_typescript.test.mjs
-        seed=20261026
-        scalar_cases=200
-        shaped_cases=140
-        if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-          seed="$GITHUB_RUN_ID"
-          scalar_cases=1200
-          shaped_cases=700
-        fi
-        adapters=(
-          --adapter 'julia=julia scripts/difftest/scalar_julia.jl'
-          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
-          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs'
-          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
-        )
-        # Every recorded disagreement replays against all participants first.
-        replays=()
+        fixtures=()
         for fixture in tests/differential/*/*.esm; do
-          replays+=(--fixture "$fixture")
+          fixtures+=(--fixture "$fixture")
         done
-        python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" \
-          --shaped-cases "$shaped_cases" --timeout 300 "${adapters[@]}" "${replays[@]}"
+        python scripts/difftest/scalar.py --timeout 300 "${fixtures[@]}" \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    # The random searches run nightly and on demand, each time on other models.
+    # Any disagreement fails them.
+    - name: Compare the values of random models
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      run: |
+        python scripts/difftest/scalar.py --seed "$GITHUB_RUN_ID" --cases 1200 \
+          --shaped-cases 700 --timeout 300 \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    - name: Compare what each binding makes of random models
+      if: (success() || failure()) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      run: |
+        python scripts/difftest/outcome.py --seed "$GITHUB_RUN_ID" --cases 1500 \
+          --adapter 'julia=julia scripts/difftest/outcome_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
+          --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \
+          --adapter "go=$RUNNER_TEMP/esm-outcome-difftest"
+
+    - uses: actions/upload-artifact@v7
+      if: failure() && hashFiles('conformance-results/outcomes.json') != ''
+      with:
+        name: outcome-difftest-reproducer-${{ github.run_attempt }}
+        path: conformance-results/outcomes.json
 
     - uses: actions/upload-artifact@v7
       if: failure() && hashFiles('conformance-results/scalar-difftest.esm') != ''
@@ -578,3 +538,31 @@ jobs:
       with:
         name: shaped-difftest-reproducer-${{ github.run_attempt }}
         path: conformance-results/shaped-difftest.esm
+
+  # Nobody is told when a nightly run fails, and the next one draws other models
+  # and may pass.
+  report-nightly-failure:
+    needs: lean
+    if: always() && github.event_name == 'schedule' && needs.lean.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: scripts/report-nightly-failure.sh
+        sparse-checkout-cone-mode: false
+
+    - uses: actions/download-artifact@v8
+      continue-on-error: true   # a step without a reproducer may have failed
+      with:
+        pattern: '*-difftest-reproducer-${{ github.run_attempt }}'
+        path: reproducers
+
+    - name: Open or update the issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: scripts/report-nightly-failure.sh reproducers

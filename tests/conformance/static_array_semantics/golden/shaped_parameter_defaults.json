@@ -1,6 +1,6 @@
 {
   "fixture": "shaped_parameter_defaults",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

@@ -1,7 +1,7 @@
 //! Cross-language conformance: a §6.6.5 assertion may read an array OBSERVED
 //! that NO LIVE EQUATION CONSUMES (esm-spec §6.6.5, §5.23).
 //!
-//! Shared fixture + Julia-minted golden live under
+//! Shared fixture + Lean-minted golden live under
 //! `tests/conformance/pde_inline_dead_observed/` (repo root); the Julia runner
 //! (`conformance_pde_inline_dead_observed_test.jl`) and the Python runner
 //! (`test_pde_inline_dead_observed_conformance.py`) gate the same golden.

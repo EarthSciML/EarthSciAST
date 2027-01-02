@@ -77,6 +77,7 @@
    "path": "fixtures/static_bool_and_or.esm",
    "model": "StaticBooleanReduction",
    "golden": "golden/static_bool_and_or.json",
+   "reference_binding": "lean",
    "tags": ["faq", "semiring", "bool_and_or", "static-evaluation"],
    "note": "Authored here. Lean and the native binding compilers score the same static assertions.",
    "required": {

@@ -328,6 +328,7 @@ fn shadowed_output_index_stays_a_binder() {
         serde_json::json!({ "type": "parameter" });
     let rhs = &mut doc["models"]["EmissionsAggregate"]["equations"][0]["rhs"];
     rhs["output_idx"] = serde_json::json!(["o", 1]);
+    rhs["ranges"]["o"] = serde_json::json!([1, 2]);
     rhs["join"] = serde_json::json!([{ "on": [["o", "sourceType"], ["src", "sourceType"]] }]);
 
     let file = earthsci_ast::load_string(&doc.to_string()).expect("parse");

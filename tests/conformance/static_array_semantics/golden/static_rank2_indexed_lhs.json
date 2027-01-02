@@ -1,6 +1,6 @@
 {
   "fixture": "static_rank2_indexed_lhs",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

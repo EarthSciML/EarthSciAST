@@ -1,6 +1,6 @@
 {
   "fixture": "07_recurrence_thirty_eight_lags",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

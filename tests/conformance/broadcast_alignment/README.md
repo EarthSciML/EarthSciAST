@@ -45,7 +45,7 @@ wrong sign, still finite.
 | Comparison | Shape (see [`../README.md`](../README.md)) |
 |---|---|
 | each binding's `actual` vs the document's `expected`, by the runner's own §6.6.3 predicate, and the binding's `passed` agreeing with it | **reference-comparing** — the authored expectation is hand-computed from §4.3.4 and lives outside every binding |
-| each binding's `actual` vs `golden/<id>.json` | **reference-comparing** — the golden is the Julia `interpreter`, which shares no code with the compiled or vectorized tiers it gates |
+| each binding's `actual` vs `golden/<id>.json` | **reference-comparing** — the golden is that of the reference the manifest names, the Lean model for a state-free document and the Julia `interpreter` for the others, which shares no code with the compiled or vectorized tiers it gates |
 | Rust / Python `actual` vs the golden | additionally **cross-binding-agreeing** |
 
 Gating both is the point. An assertion whose band is loose enough to admit two
@@ -59,7 +59,7 @@ tests/conformance/broadcast_alignment/
 ├── README.md                 # this file — the contract
 ├── manifest.json             # fixtures, tolerances, the `required` ledger, the exclusions
 ├── fixtures/<id>.esm         # the documents authored HERE
-└── golden/<id>.json          # the Julia-interpreter actual for every assertion (none for a fault fixture)
+└── golden/<id>.json          # the reference's actual for every assertion (none for a fault fixture)
 ```
 
 Four of the fixtures are **referenced, not authored**:
@@ -128,12 +128,13 @@ cell by cell and no integrator stands between the rule and the number. The
 exception is `unary_broadcast_fn`, which is a scalar exponential per cell so
 that a dropped `fn` lands on `exp(-0.3)` instead of `exp(0.3)` — two numbers
 4.5e-1 apart. The state-free fixtures assert their observeds at `t = 0`, and
-are the ones the Lean model scores.
+are the ones the Lean model scores and, where it covers the whole document, is
+the reference for.
 
 ## Tolerances
 
 `tolerances.golden_rtol` / `golden_atol` bound a producer's `actual` against the
-Julia-interpreter golden. They are **separate from, and tighter than**, each
+reference's golden. They are **separate from, and tighter than**, each
 assertion's own §6.6.4 band: the assertion states what the PHYSICS is and is
 gated at the document's tolerance — by the runner's own §6.6.3 predicate over
 the reported `actual`, with the binding's `passed` required to agree — while the
@@ -180,7 +181,8 @@ fixtures are declined with the same code in every binding.
 python3 scripts/run-inline-tests-conformance.py \
     --manifest tests/conformance/broadcast_alignment/manifest.json --self-test
 
-# Mint the goldens (reference only).
+# Mint the goldens of the fixtures whose reference is Julia. For those whose
+# reference is Lean, see formal/README.md, "Expected outputs Lean owns".
 EARTHSCI_INLINE_TESTS_ADAPTER_JULIA="julia pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl" \
   python3 scripts/run-inline-tests-conformance.py \
     --manifest tests/conformance/broadcast_alignment/manifest.json \

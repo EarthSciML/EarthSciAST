@@ -10,8 +10,8 @@ and wrapping with ordinary ESM expressions. The evaluator's optional
 The shared runner grades against each document's assertions and the committed
 reference output. The manifest requires Julia, Python, and Rust to run every
 document under both the `interpreter` and `native` compilers, so each binding
-is graded in both inline-test conformance stages. Lean scores the same
-documents in formal CI.
+is graded in both inline-test conformance stages. The reference is the Lean
+model, and the formal workflow checks that it still gives every golden.
 
 The seven entries that point at `native_model_shapes` documents are graded for
 Julia and Rust in that tier as well. They are listed here because

@@ -1,6 +1,6 @@
 {
   "fixture": "10_recurrence_slice_batch",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

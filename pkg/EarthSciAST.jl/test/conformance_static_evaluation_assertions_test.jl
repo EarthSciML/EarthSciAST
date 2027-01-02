@@ -55,7 +55,8 @@ const _SEA_MANIFEST = joinpath(_SEA_CAT_DIR, "manifest.json")
             @test isfile(golden_path)
 
             golden = JSON3.read(read(golden_path, String))
-            @test String(golden.reference_binding) == "julia"
+            @test golden.reference_binding ==
+                get(fixture, :reference_binding, manifest.reference_binding)
 
             results = run_inline_tests(
                 esm_path; model_name = String(fixture.model),

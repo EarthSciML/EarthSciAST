@@ -1,6 +1,6 @@
 {
   "fixture": "definition_operand_chosen",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

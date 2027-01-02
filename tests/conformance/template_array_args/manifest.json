@@ -294,6 +294,7 @@
    "path": "fixtures/unread_param.esm",
    "model": "template_array_args_unread_param",
    "golden": "golden/unread_param.json",
+   "reference_binding": "lean",
    "tags": [
     "expression_templates",
     "elementwise_application",
@@ -509,6 +510,7 @@
    "path": "fixtures/interval_faq_beside_application.esm",
    "model": "M",
    "golden": "golden/interval_faq_beside_application.json",
+   "reference_binding": "lean",
    "tags": [
     "expression_templates",
     "elementwise_application",

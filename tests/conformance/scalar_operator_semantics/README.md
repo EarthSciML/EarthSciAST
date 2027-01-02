@@ -35,7 +35,7 @@ divergences on its first run (see **Named exclusions** below).
 | Comparison | Shape (see [`../README.md`](../README.md)) |
 |---|---|
 | each binding's `actual` vs the document's `expected`, by the runner's own §6.6.3 predicate, and the binding's `passed` agreeing with it | **reference-comparing** — the authored value is arithmetic, computed outside every binding |
-| each binding's `actual` vs `golden/<id>.json` | **reference-comparing** — the golden is the Julia `interpreter` |
+| each binding's `actual` vs `golden/<id>.json` | **reference-comparing** — the golden is the Julia `interpreter`'s, and the Lean model's for `nan_extrema` |
 | Rust / Python `actual` vs the golden | additionally **cross-binding-agreeing** |
 
 ## The fixture, and why it is algebraic

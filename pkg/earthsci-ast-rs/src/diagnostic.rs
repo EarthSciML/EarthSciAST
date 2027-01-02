@@ -642,6 +642,10 @@ diagnostic_code_registry! {
     /// A `faq`'s `output_idx` names one symbol more than once (esm-spec
     /// §4.3.1): a symbol names one loop, so two axes would share one index.
     REPEATED_OUTPUT_INDEX = "repeated_output_index" => RepeatedOutputIndex;
+    /// A `faq`'s `output_idx` names a symbol with no `ranges` entry (esm-spec
+    /// §4.3.1), in a node that is no value invention, whose `key` or `distinct`
+    /// makes the axis.
+    OUTPUT_INDEX_WITHOUT_RANGE = "output_index_without_range" => OutputIndexWithoutRange;
     /// A tile's owned or storage box is malformed: an unknown index set, a
     /// face set not declared against a decomposed axis, a box outside
     /// `1..N`, or an owned box not inside its storage box (API_SPEC §5.8).
@@ -1090,6 +1094,7 @@ mod error_code_tests {
             "operator_unknown_definition",
             "operator_variable_missing",
             "operator_version_too_old",
+            "output_index_without_range",
             "parse_error",
             "placeholder_axis_missing",
             "placeholder_instance_ambiguous",

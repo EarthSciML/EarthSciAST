@@ -2,7 +2,7 @@
   "category": "broadcast_alignment",
   "runner": "inline_tests",
   "version": "1.0",
-  "description": "Cross-binding conformance for esm-spec \u00a74.3.4's NAME-BASED operand alignment in an array-level equation, and for the scope boundary that rule has. An operand of a bare array-level expression aligns to the result by INDEX-SET NAME: it supplies the axes it is declared over, replicates along the ones it is not, and TRANSPOSES when its declaration order differs from the result's. An operand whose shape is ANONYMOUS \u2014 one that names no index sets, such as a `faq` over inline intervals \u2014 stays POSITIONAL, while a `faq` over `{from}` index sets is placed by those names, and the `broadcast` node spelling is governed by exactly the same rule as the bare one. Every binding got the alignment half wrong in its own vocabulary and in OPPOSITE directions (EarthSciML/EarthSciAST#100): Rust flattened the operand into the result's linear layout and zero-filled the tail, Python right-aligned the way NumPy does, and both produced finite, plausible, wrong fields. A one-operand `broadcast` separately dropped its `fn` and behaved as the identity (#101), which turns a negated flux into an un-negated one \u2014 also finite and plausible. The fixtures are documents that carry their own \u00a76.6 `tests` blocks, so the authored expectation travels with the physics; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+  "description": "Cross-binding conformance for esm-spec \u00a74.3.4's NAME-BASED operand alignment in an array-level equation, and for the scope boundary that rule has. An operand of a bare array-level expression aligns to the result by INDEX-SET NAME: it supplies the axes it is declared over, replicates along the ones it is not, and TRANSPOSES when its declaration order differs from the result's. An operand whose shape is ANONYMOUS \u2014 one that names no index sets, such as a `faq` over inline intervals \u2014 stays POSITIONAL, while a `faq` over `{from}` index sets is placed by those names, and the `broadcast` node spelling is governed by exactly the same rule as the bare one. Every binding got the alignment half wrong in its own vocabulary and in OPPOSITE directions (EarthSciML/EarthSciAST#100): Rust flattened the operand into the result's linear layout and zero-filled the tail, Python right-aligned the way NumPy does, and both produced finite, plausible, wrong fields. A one-operand `broadcast` separately dropped its `fn` and behaved as the identity (#101), which turns a negated flux into an un-negated one \u2014 also finite and plausible. The fixtures are documents that carry their own \u00a76.6 `tests` blocks, so the authored expectation travels with the physics; the goldens are the actuals of the reference the manifest names, the Lean model for the state-free documents it covers and the Julia `interpreter` for the others, for the same assertions.",
   "reference_binding": "julia",
   "reference_compiler": "interpreter",
   "bindings_required": [
@@ -34,7 +34,7 @@
   "tolerances": {
     "golden_rtol": 1e-09,
     "golden_atol": 1e-11,
-    "detail": "The band between a producer's actual and the Julia-interpreter golden. It is separate from, and tighter than, each assertion's own \u00a76.6.4 band: the assertion states what the PHYSICS is (and is gated at the document's own tolerance by each binding's \u00a76.6.3 predicate), while this states how far two evaluations of the same arithmetic may drift. The state-free probes test named alignment directly. The trajectory probes integrate a constant tendency from a zero initial condition, or a scalar exponential."
+    "detail": "The band between a producer's actual and the reference golden. It is separate from, and tighter than, each assertion's own \u00a76.6.4 band: the assertion states what the PHYSICS is (and is gated at the document's own tolerance by each binding's \u00a76.6.3 predicate), while this states how far two evaluations of the same arithmetic may drift. The state-free probes test named alignment directly. The trajectory probes integrate a constant tendency from a zero initial condition, or a scalar exponential."
   },
   "fixtures": [
     {
@@ -309,6 +309,7 @@
       "path": "fixtures/static_named_broadcast.esm",
       "model": "StaticNamedBroadcast",
       "golden": "golden/static_named_broadcast.json",
+      "reference_binding": "lean",
       "tags": [
         "static",
         "array"
@@ -335,6 +336,7 @@
       "path": "fixtures/nested_producer_union.esm",
       "model": "NestedProducerUnion",
       "golden": "golden/nested_producer_union.json",
+      "reference_binding": "lean",
       "tags": [
         "static",
         "array",
@@ -507,6 +509,7 @@
       "path": "differential/shaped/permuted_static_alias.esm",
       "model": "Probe",
       "golden": "golden/permuted_static_alias.json",
+      "reference_binding": "lean",
       "tags": [
         "static",
         "named-alignment",
@@ -536,6 +539,7 @@
       "path": "fixtures/definition_sides_by_position.esm",
       "model": "DefinitionSidesByPosition",
       "golden": "golden/definition_sides_by_position.json",
+      "reference_binding": "lean",
       "tags": [
         "state-free",
         "indexed-lhs",
@@ -764,6 +768,7 @@
       "path": "fixtures/split_definition_offset_first.esm",
       "model": "SplitDefinitionOffsetFirst",
       "golden": "golden/split_definition_offset_first.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -791,6 +796,7 @@
       "path": "fixtures/split_definition_offset_last.esm",
       "model": "SplitDefinitionOffsetLast",
       "golden": "golden/split_definition_offset_last.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -818,6 +824,7 @@
       "path": "fixtures/split_definition_interleaved.esm",
       "model": "SplitDefinitionInterleaved",
       "golden": "golden/split_definition_interleaved.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -846,6 +853,7 @@
       "path": "fixtures/split_definition_many_interleaved.esm",
       "model": "SplitDefinitionManyInterleaved",
       "golden": "golden/split_definition_many_interleaved.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -949,6 +957,7 @@
       "path": "fixtures/whole_rhs_broadcast.esm",
       "model": "WholeRhsBroadcast",
       "golden": "golden/whole_rhs_broadcast.json",
+      "reference_binding": "lean",
       "tags": [
         "anonymous",
         "positional",
@@ -1014,6 +1023,7 @@
       "path": "fixtures/indexed_rhs_broadcast.esm",
       "model": "IndexedRhsBroadcast",
       "golden": "golden/indexed_rhs_broadcast.json",
+      "reference_binding": "lean",
       "tags": [
         "anonymous",
         "positional",
@@ -1082,6 +1092,7 @@
       "path": "fixtures/indexed_rhs_named.esm",
       "model": "IndexedRhsNamed",
       "golden": "golden/indexed_rhs_named.json",
+      "reference_binding": "lean",
       "tags": [
         "named",
         "indexed-lhs",
@@ -1178,6 +1189,7 @@
       "path": "fixtures/inline_faq_gather_outside.esm",
       "model": "InlineFaqGatherOutside",
       "golden": "golden/inline_faq_gather_outside.json",
+      "reference_binding": "lean",
       "tags": [
         "gather",
         "esm-spec-4.3.3"
@@ -1204,6 +1216,7 @@
       "path": "fixtures/split_definition_elements.esm",
       "model": "SplitDefinitionElements",
       "golden": "golden/split_definition_elements.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1232,6 +1245,7 @@
       "path": "fixtures/split_definition_two_axes.esm",
       "model": "SplitDefinitionTwoAxes",
       "golden": "golden/split_definition_two_axes.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1260,6 +1274,7 @@
       "path": "fixtures/split_definition_stepped.esm",
       "model": "SplitDefinitionStepped",
       "golden": "golden/split_definition_stepped.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1328,6 +1343,7 @@
       "path": "fixtures/split_definition_recurrence.esm",
       "model": "SplitDefinitionRecurrence",
       "golden": "golden/split_definition_recurrence.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1357,6 +1373,7 @@
       "path": "fixtures/split_definition_repeated_set.esm",
       "model": "SplitDefinitionRepeatedSet",
       "golden": "golden/split_definition_repeated_set.json",
+      "reference_binding": "lean",
       "tags": [
         "piecewise",
         "esm-spec-4.3.4"
@@ -1383,6 +1400,7 @@
       "path": "fixtures/split_definition_recurrence_small_pieces.esm",
       "model": "SplitDefinitionRecurrenceSmallPieces",
       "golden": "golden/split_definition_recurrence_small_pieces.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1412,6 +1430,7 @@
       "path": "fixtures/split_definition_recurrence_shifted.esm",
       "model": "SplitDefinitionRecurrenceShifted",
       "golden": "golden/split_definition_recurrence_shifted.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1645,6 +1664,7 @@
       "path": "fixtures/indexed_rhs_faq_by_name.esm",
       "model": "IndexedRhsFaqByName",
       "golden": "golden/indexed_rhs_faq_by_name.json",
+      "reference_binding": "lean",
       "tags": [
         "named",
         "indexed-lhs",
@@ -1928,6 +1948,7 @@
       "path": "fixtures/split_definition_descending.esm",
       "model": "SplitDefinitionDescending",
       "golden": "golden/split_definition_descending.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -1958,6 +1979,7 @@
       "path": "fixtures/indexed_rhs_reads_cell.esm",
       "model": "IndexedRhsReadsCell",
       "golden": "golden/indexed_rhs_reads_cell.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2027,6 +2049,7 @@
       "path": "fixtures/split_definition_recurrence_reads_cell.esm",
       "model": "SplitDefinitionRecurrenceReadsCell",
       "golden": "golden/split_definition_recurrence_reads_cell.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2057,6 +2080,7 @@
       "path": "fixtures/split_definition_transpose.esm",
       "model": "SplitDefinitionTranspose",
       "golden": "golden/split_definition_transpose.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2086,6 +2110,7 @@
       "path": "fixtures/split_definition_concat.esm",
       "model": "SplitDefinitionConcat",
       "golden": "golden/split_definition_concat.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2115,6 +2140,7 @@
       "path": "fixtures/split_definition_recurrence_arrays.esm",
       "model": "SplitDefinitionRecurrenceArrays",
       "golden": "golden/split_definition_recurrence_arrays.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2300,6 +2326,7 @@
       "path": "fixtures/split_definition_scalar_operand.esm",
       "model": "SplitDefinitionScalarOperand",
       "golden": "golden/split_definition_scalar_operand.json",
+      "reference_binding": "lean",
       "tags": [
         "split-definition",
         "indexed-lhs",
@@ -2330,6 +2357,7 @@
       "path": "fixtures/whole_rhs_scalar_operand.esm",
       "model": "WholeRhsScalarOperand",
       "golden": "golden/whole_rhs_scalar_operand.json",
+      "reference_binding": "lean",
       "tags": [
         "anonymous",
         "positional",

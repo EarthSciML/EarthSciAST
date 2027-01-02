@@ -1,6 +1,6 @@
 {
   "fixture": "ifelse_mixed_boxes_static",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

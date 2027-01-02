@@ -4749,7 +4749,7 @@ plausible number; the new message names the unresolved operand instead of
 describing a state lookup that was never the point.
 
 **Gate.** `tests/conformance/pde_inline_dead_observed/` holds the shared fixture
-and the Julia-minted golden. The fixture's `diag = 2*base` is dead, and
+and the Lean-minted golden. The fixture's `diag = 2*base` is dead, and
 `chain = diag + base` is dead AND reads a dead observed, so the recursive
 resolution is pinned and not just the one-level case. Its only state is
 integrated with a zero right-hand side, so the trajectory is constant and the
@@ -6787,8 +6787,8 @@ whole of what issue #432 was about.
 #### 5.43.9 Gate
 
 `tests/conformance/static_evaluation_assertions/` holds the shared fixtures and
-the Julia-minted goldens. Per-binding runners gate every assertion actual
-against them: **Julia** —
+the goldens, each naming the reference that minted it, Julia or Lean. Per-binding
+runners gate every assertion actual against them: **Julia** —
 `pkg/EarthSciAST.jl/test/conformance_static_evaluation_assertions_test.jl`;
 **Python** —
 `pkg/earthsci-ast-py/tests/test_static_evaluation_assertions_conformance.py`;
@@ -7161,11 +7161,14 @@ model of this specification (`formal/`) where the manifest's
 `reference_binding` is `lean`. A fixture may name its own `reference_binding`,
 so a tier can have both. `--write-golden` mints only the goldens of the
 fixtures whose reference is the binding it is given, and refuses any other
-compiler. Lean is the reference where it computes the value exactly or with the
-document's own once-rounded operations; a document that integrates in time, or
-whose values come from a platform's math library, keeps the Julia interpreter.
-Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
-fixtures`). The Julia interpreter is the same reference
+compiler. Lean is the reference of every fixture whose asserted values it
+computes in full, each exactly or with the document's own once-rounded
+operations. An assertion that needs an integration in time, or a value that
+comes from a platform's math library, keeps the fixture with the Julia
+interpreter, and so does a construct the model does not cover yet. Lean is held
+to its own goldens bit for bit, and to the fault of a fault fixture it is the
+reference of (`scripts/formal-audit.py fixtures`). The tiers each binding's own
+test suite drives name their reference the same way. The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has
@@ -7371,7 +7374,7 @@ binding per compiler, named `inline-tests <tier> <compiler> producer
 
 | Binding | Adapter |
 |---|---|
-| Julia (reference) | `pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl` |
+| Julia | `pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl` |
 | Rust | `pkg/earthsci-ast-rs/src/bin/earthsci-inline-tests-adapter-rust.rs`, feature `conformance-adapters` |
 | Python | `pkg/earthsci-ast-py/src/earthsci_ast/cli/inline_tests_adapter.py` |
 
@@ -8858,6 +8861,7 @@ ever emitted it, and the code had zero real coverage.
 | `ragged_values_not_gathered` | Structural | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body never reads that set's `values` array (esm-spec §4.3.1 "Ragged ranges", §5.6.4). The range binds the POSITION k in 1..offsets[parent], so the body reads positions where members were meant — a plausible wrong number rather than a failure. Hard error in `validate()` in EVERY binding. Pointer: the containing expression field (`…/equations/i/rhs`). Fixture: `tests/invalid/faq/ragged_values_not_gathered.esm`. |
 | `faq_bare_array_operand` | Structural | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (esm-spec §4.3.1, §5.6.4). The read must say which of the node's symbols the variable's axes are, `index(v, i, …)`. `validate()` in every binding, on the authored equations of every model and inline subsystem, a definition application opaque; refused at build by every evaluating binding on the flattened, definition-expanded system. A derivative's left-hand side exempts nothing. Fixtures: `tests/invalid/faq/bare_array_operand_*.esm`. |
 | `faq_array_body` | Build | A `faq` with no output index has a computed or literal array, of one element included, in an elementwise position of its `expr` or `filter` (esm-spec §4.3.1, §5.6.4). Refused at build by every evaluating binding, a definition application that computes the array included. Fixtures: `tests/conformance/build_refusals/invalid/*_reduction_body.esm`, `array_in_reduction_filter.esm`. |
+| `output_index_without_range` | Structural | A `faq`'s `output_idx` names a symbol with no `ranges` entry, in a node with neither `key` nor `distinct` (esm-spec §4.3.1). Reported and refused as `repeated_output_index` is. Fixture: `tests/invalid/faq/output_index_without_range.esm`. |
 | `repeated_output_index` | Structural | A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1). `validate()` in every binding, at the containing expression field; refused at flatten too. Fixture: `tests/invalid/faq/repeated_output_index.esm`. |
 | `recurrence_not_wellfounded` | Structural | A causal self-read (esm-spec §4.3.1.1) that is not strictly earlier along exactly one axis: a read provably at the same cell or later on its axis, an index argument that is not affine in its frame symbol with coefficient 1, an offset on more than one axis, self-reads disagreeing on the axis, a bare read of the variable in its own RHS, a recurrence axis that is ragged / derived / strided or does not start at 1, or an output index with no declared range. Hard error in EVERY binding, executing or not (§5.19.5) — the pre-1.0 behaviour was a plausible wrong number. Pointer: the containing expression field (`…/equations/i/rhs`). |
 | `recurrence_unsupported_form` | Structural | A self-read the runtime cannot restrict to one cell: reached through a `makearray` region value or a `reshape`/`transpose`/`concat` operand, or in an equation whose RHS is not a `faq` over the variable's frame or whose output ranges are not statically resolvable (esm-spec §4.3.1.1). Distinct from `recurrence_not_wellfounded`: the READ is causal, the CARRIER cannot sequence it. |

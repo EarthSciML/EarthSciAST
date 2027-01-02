@@ -1,7 +1,7 @@
 """Cross-language conformance: a §6.6.5 assertion may read an array OBSERVED
 that NO LIVE EQUATION CONSUMES (esm-spec §6.6.5, §5.23).
 
-Shared fixture + Julia-minted golden live under
+Shared fixture + Lean-minted golden live under
 ``tests/conformance/pde_inline_dead_observed/`` (repo root); the Julia runner
 (``conformance_pde_inline_dead_observed_test.jl``) and the Rust runner
 (``pde_inline_dead_observed_conformance.rs``) gate the same golden.
@@ -41,7 +41,7 @@ def _manifest() -> dict:
 def test_manifest_declares_the_three_executing_bindings() -> None:
     manifest = _manifest()
     assert manifest["category"] == "pde_inline_dead_observed"
-    assert manifest["reference_binding"] == "julia"
+    assert manifest["reference_binding"] == "lean"
     assert set(manifest["bindings_required"]) == {"julia", "python", "rust"}
     assert manifest["fixtures"]
 
@@ -55,7 +55,7 @@ def test_dead_observed_matches_golden(fixture: dict) -> None:
 
     esm_path = _ROOT / fixture["path"]
     golden = json.loads((_ROOT / fixture["golden"]).read_text())
-    assert golden["reference_binding"] == "julia"
+    assert golden["reference_binding"] == "lean"
 
     results = run_inline_tests(
         str(esm_path),

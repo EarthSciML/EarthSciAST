@@ -55,6 +55,15 @@ private def axes (scope : Scope) (output : List OutputIndex) (ranges : Ranges) :
     | .symbol name => axis scope.sizes name ranges
     | .singleton => { count := some 1 }
 
+/-- The axes of a `faq`, refused when an output index has no range. -/
+private def rangedAxes (scope : Scope) (output : List OutputIndex) (ranges : Ranges) :
+    Except String (List Axis) := do
+  for index in output do
+    if let .symbol name := index then
+      unless ranges.names.contains name do
+        throw s!"output_index_without_range: {name} has no range (esm-spec §4.3.1)"
+  return axes scope output ranges
+
 /-- The index sets of a `faq` whose output indices all range over one. -/
 private def namedAxes (scope : Scope) : Ast → Option (List String)
   | .faq output _ ranges _ _ | .faqWhere output _ ranges _ _ _
@@ -87,12 +96,12 @@ partial def read (scope : Scope) : Ast → Except String Ast
   | .node op args => .node op <$> args.mapM (read scope)
   | .array op args => .array op <$> args.mapM (read scope)
   | .faq output red ranges body args =>
-    return .faq output red ranges (← atCell scope (axes scope output ranges) body) args
+    return .faq output red ranges (← atCell scope (← rangedAxes scope output ranges) body) args
   | .faqWhere output red ranges filter body args => do
-    let cell := atCell scope (axes scope output ranges)
+    let cell := atCell scope (← rangedAxes scope output ranges)
     return .faqWhere output red ranges (← cell filter) (← cell body) args
   | .faqJoin output red ranges gates filter body args => do
-    let cell := atCell scope (axes scope output ranges)
+    let cell := atCell scope (← rangedAxes scope output ranges)
     return .faqJoin output red ranges gates (← cell filter) (← cell body) args
   | e => pure e
 

@@ -39,7 +39,7 @@ with different errors, so it is not pinned here.
 | Comparison | Shape (see [`../README.md`](../README.md)) |
 |---|---|
 | each binding's `actual` vs the document's `expected`, by the runner's own §6.6.3 predicate | **reference-comparing**: the authored values are sums and products of small integers, computed outside every binding |
-| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Julia `interpreter`, minted only because it matched the authored values |
+| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Lean model's, and the Julia `interpreter`'s for `stepped_derivative_lhs`, which integrates in time |
 | Rust / Python `actual` vs the golden | additionally **cross-binding-agreeing** |
 
 ## The fixtures

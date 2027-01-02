@@ -77,6 +77,7 @@
    "path": "fixtures/indexed_filter_two_outputs.esm",
    "model": "indexed_filter_two_outputs",
    "golden": "golden/indexed_filter_two_outputs.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "filter",

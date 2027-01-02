@@ -74,6 +74,7 @@
       "path": "fixtures/nan_extrema.esm",
       "model": "Probe",
       "golden": "golden/nan_extrema.json",
+      "reference_binding": "lean",
       "tags": [
         "scalar",
         "operators",

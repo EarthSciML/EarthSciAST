@@ -42,6 +42,7 @@
       "path": "fixtures/definition_covers.esm",
       "model": "DefinitionCovers",
       "golden": "golden/definition_covers.json",
+      "reference_binding": "lean",
       "tags": [
         "array-level",
         "declared-shape",
@@ -345,6 +346,70 @@
       "expected_fault": {
         "code": "repeated_output_index",
         "reason": "The right-hand side of a definition with one symbol for both output axes (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "definition_output_without_range",
+      "path": "fixtures/definition_output_without_range.esm",
+      "model": "DefinitionOutputWithoutRange",
+      "golden": null,
+      "expected_fault": {
+        "code": "output_index_without_range",
+        "reason": "The right-hand side of a definition whose output index `g` has no range (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "called_output_without_range",
+      "path": "fixtures/called_output_without_range.esm",
+      "model": "CalledOutputWithoutRange",
+      "golden": null,
+      "expected_fault": {
+        "code": "output_index_without_range",
+        "reason": "A call passes `z` for the parameter `p` that a definition names in its `output_idx`, and the body has no range for `z` (esm-spec §4.3.1)."
       },
       "tags": [
         "fault",
@@ -1835,6 +1900,7 @@
       "path": "fixtures/definition_operand_of_definition.esm",
       "model": "DefinitionOperandOfDefinition",
       "golden": "golden/definition_operand_of_definition.json",
+      "reference_binding": "lean",
       "tags": [
         "array-level",
         "declared-shape",
@@ -1862,7 +1928,8 @@
       "id": "definition_operand_of_computed_definition",
       "path": "fixtures/definition_operand_of_computed_definition.esm",
       "model": "DefinitionOperandOfComputedDefinition",
-      "golden": null,
+      "golden": "golden/definition_operand_of_computed_definition.json",
+      "reference_binding": "lean",
       "tags": [
         "array-level",
         "declared-shape",
@@ -1891,14 +1958,14 @@
           "code": "E_TREEWALK_UNSUPPORTED_SHAPE",
           "reason": "Julia does not evaluate a literal array inside the body of a definition here (#1184)."
         }
-      ],
-      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array inside the body of a definition in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+      ]
     },
     {
       "id": "definition_operand_chosen",
       "path": "fixtures/definition_operand_chosen.esm",
       "model": "DefinitionOperandChosen",
       "golden": "golden/definition_operand_chosen.json",
+      "reference_binding": "lean",
       "tags": [
         "array-level",
         "declared-shape",
@@ -1926,7 +1993,8 @@
       "id": "definition_operand_chosen_in_definition",
       "path": "fixtures/definition_operand_chosen_in_definition.esm",
       "model": "DefinitionOperandChosenInDefinition",
-      "golden": null,
+      "golden": "golden/definition_operand_chosen_in_definition.json",
+      "reference_binding": "lean",
       "tags": [
         "array-level",
         "declared-shape",
@@ -1955,8 +2023,7 @@
           "code": "E_TREEWALK_UNSUPPORTED_SHAPE",
           "reason": "Julia does not evaluate a literal array inside the body of a definition here (#1184)."
         }
-      ],
-      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: it does not evaluate a literal array inside the body of a definition in this position (#1184). The assertions are gated against the document's own expected values, which are computed by hand."
+      ]
     },
     {
       "id": "tendency_operand_fewer_axes",

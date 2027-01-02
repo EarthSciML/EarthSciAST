@@ -89,8 +89,7 @@ The report lists integrated state assertions and out-of-scope fixtures as
 exclusions. Select the `faq_pointwise_filter`, `faq_stepped_ranges`,
 `array_expression_forms`, `broadcast_alignment`, or `static_array_semantics`
 manifest to score state-free array cases. Run `python3 formal/scripts/test_static_array_assertions.py` for
-constant-gather values and faults, indexed observations, and the static array
-operation checks. The shared cases exercise rank-two indexed LHS spellings and
+indexed observations, expected faults, and the static array operation checks. The shared cases exercise rank-two indexed LHS spellings and
 elementwise gathers, named-axis alias permutation, and whole-array transpose.
 Run `python3 formal/scripts/test_ragged_faq.py` for ragged parent tuples, empty
 reductions, and scoped backing factors.
@@ -151,17 +150,23 @@ and the formal workflow fails when a committed one differs.
 | `canonical` | every `expected` and `expect_error` | `scripts/run-canonical-lean.py --write` |
 | `determinism` | every `expected` block | `scripts/run-determinism-conformance.py --write-golden --bindings lean` |
 | `tests/closed_functions` | every scenario | `scripts/run-closed-functions-lean.py --write` |
-| `interp_templates`, `datetime_templates` | every golden | `scripts/run-inline-tests-conformance.py --manifest <manifest> --write-golden --bindings lean --compiler interpreter` |
-| `relational_templates`, `geometry_templates` | the goldens of `argmin_template` and `planar_overlap` | the same |
+| `interp_templates`, `datetime_templates`, `static_array_semantics`, `recurrence`, `assertion_nonfinite` | every golden, and the faults of the fault fixtures | `scripts/run-inline-tests-conformance.py --manifest <manifest> --write-golden --bindings lean --compiler interpreter` |
+| `faq_stepped_ranges`, `array_expression_forms`, `broadcast_alignment`, `native_model_shapes`, `declared_shape_cover`, `template_array_args`, `bool_and_or_reductions`, `faq_pointwise_filter`, `scalar_operator_semantics`, `relational_templates`, `geometry_templates` | the goldens of the fixtures that name `lean` | the same |
+| `pde_inline_dead_observed`, `pde_inline_observed_rank2`, `pde_inline_observed_param_rank2`, `static_evaluation_assertions` | the goldens that name `lean` | `scripts/run-lean-inline-tests.py --manifest <manifest> --write-golden` |
+| `const_array_gather_bounds`, `join_keys` | the values and refusals written in the manifest | by hand: `scripts/run-lean-inline-tests.py --manifest <manifest> --check-reference` names each difference |
 
-The determinism and inline-test commands need the adapter variables that
-`check_fixtures` in `scripts/formal-audit.py` sets.
+`formal-audit.py fixtures` takes the conformance tiers from the manifests, so
+naming `lean` there is all it takes to have a fixture checked. The determinism
+and inline-test commands need the adapter variables that `check_fixtures` in
+`scripts/formal-audit.py` sets.
 
 The model is the reference only where its answer is the specification's: exact
 arithmetic, or the document's own operations each rounded once. A document that
 integrates in time keeps its present reference, and so does one whose values
-come from a platform's math library (`spherical_fan`), which Lean checks within
-the tier's tolerance.
+come from a platform's math library (`spherical_fan`, or `exact_quotient` with
+its `log10`), which Lean checks within the tier's tolerance. A fixture has one
+reference, so one whose assertions Lean covers only in part
+(`lean_assertion_exclusions`) keeps its present one too.
 
 Each command rewrites the committed files, so `git diff` shows what moved. A
 changed value is a decision, not a side effect: compare it with the specification text, find which side is wrong,

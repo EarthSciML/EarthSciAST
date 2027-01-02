@@ -2,7 +2,7 @@
 //! expression is EVALUATED at, including on a document with nothing to
 //! integrate (esm-spec §6.6.3, §6.3.1; issue #406).
 //!
-//! Shared fixtures + Julia-minted goldens live under
+//! Shared fixtures + goldens live under
 //! `tests/conformance/static_evaluation_assertions/` (repo root); the Julia
 //! runner (`conformance_static_evaluation_assertions_test.jl`) and the Python
 //! runner (`test_static_evaluation_assertions_conformance.py`) gate the same

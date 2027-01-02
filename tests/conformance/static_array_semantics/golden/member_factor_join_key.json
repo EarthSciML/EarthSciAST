@@ -1,6 +1,6 @@
 {
   "fixture": "member_factor_join_key",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

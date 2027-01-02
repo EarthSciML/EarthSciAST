@@ -1,9 +1,9 @@
 # Inline-test conformance categories (esm-spec §6.6) whose gate is "run the
 # fixture through `run_inline_tests` and reproduce the committed golden".
 #
-# Julia is the reference binding for each: its `run_inline_tests` minted the
-# goldens, and Python and Rust gate the same goldens from their own runners
-# (tests/conformance/<category>/). `check_inline_golden` (testutils.jl) runs one
+# Each manifest names the reference that minted its goldens: Julia, or the Lean
+# model of the specification. Python and Rust gate the same goldens from their
+# own runners (tests/conformance/<category>/). `check_inline_golden` (testutils.jl) runs one
 # category; a category with assertions of its own adds them below its row.
 #
 # * pde_inline_observed_rank2 — an assertion on a rank-2 array observed.
