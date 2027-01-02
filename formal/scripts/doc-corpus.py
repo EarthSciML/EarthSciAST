@@ -111,10 +111,15 @@ def main():
     out_dir = Path(args.keep) if args.keep else Path(tempfile.mkdtemp(prefix="esm-doc-corpus-"))
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
+        def check(src):
+            return check_one(args.binary, src, out_dir, args.typst)
+
+        # Every document imports esm. Let one Typst process unpack its dependencies
+        # before parallel compiles can race to populate a cold package cache.
+        pending = iter(files)
+        results = [check(next(pending))] if args.typst and files else []
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(
-                pool.map(lambda f: check_one(args.binary, f, out_dir, args.typst), files)
-            )
+            results.extend(pool.map(check, pending))
         fails = [x for r in results for x in r]
         if args.katex:
             p = subprocess.run(
