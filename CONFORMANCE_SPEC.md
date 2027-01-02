@@ -7967,6 +7967,13 @@ by case kind, and names each binding's test file.
    then evaluated at the lane's own). The shares of every cell, added in
    column-major order, equal `G_k` of the total within `1e-14 · Σ |share|`. Each
    rule that is not a total is refused with the code and the state named.
+   An array state whose rule is a total has the blocks the manifest lists, with
+   their positions. What every cell adds to it equals its `G_k`, each element within
+   `1e-14` of the sum of the sizes added to it, at a state that is zero nowhere
+   and at states that are zero but at one cell, where every element the cell does not
+   reach is 0. `add_shares` equals adding each slot to the element `share_elements`
+   gives it, bitwise, and the cells in one order give one result, bitwise, at
+   capacities of 1, 3, 8 and more than the number of cells.
 5. **Element reads.** `element_reads` gives, at every cell of every output of
    `element_reads.esm`, exactly the elements the manifest lists, through an
    observed, a recurrence, an operator reference, the regions of a `makearray`,

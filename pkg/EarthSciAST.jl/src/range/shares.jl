@@ -338,6 +338,16 @@ end
 # a free position of `m` elements.
 _placed_name(n::String, k::Int) = "__share_$(k)_of_$n"
 _placed_set(m::Int) = "__share_free_$m"
+# `f()`, whose refusals name a state held as contributions by its own name.
+function _naming_states(f::F) where {F}
+    return try
+        f()
+    catch err
+        (err isa TreeWalkError && startswith(err.rule, "__share_")) || rethrow()
+        own(s) = replace(s, r"__share_\d+_of_" => "")
+        throw(TreeWalkError(err.code, own(err.detail), own(err.rule)))
+    end
+end
 # The index sets of the state that holds the contributions `p`.
 _placed_shape(p::_SharePiece, S) = String[S; String[_placed_set(m) for (_, m) in p.free]]
 

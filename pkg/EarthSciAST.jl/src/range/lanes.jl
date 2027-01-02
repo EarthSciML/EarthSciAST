@@ -2537,7 +2537,11 @@ Base.@nospecializeinfer function _lanes(
             )
         )
     end
-    inst = _lane_instance(op, kind, S, chunk; form, dropped, inputs, shapes, shares, scalars, named, axes, placed, declared)
+    inst = _naming_states() do
+        _lane_instance(
+            op, kind, S, chunk; form, dropped, inputs, shapes, shares, scalars, named, axes, placed, declared
+        )
+    end
     internal = inst.internal
     whole = op.internal
     # ---- the lane layout and its copy plans ----

@@ -5465,7 +5465,7 @@ fn carried_states(
     let mut seen_carried = HashSet::new();
     for rule in &compiled.rhs_rules {
         let target = rule.state(&compiled.var_shapes).unwrap_or("?");
-        let name = format!("D({target})");
+        let name = format!("D({})", shares::state_of(target));
         if carried.contains(target) {
             let elidable = if automatic {
                 seen_carried.insert(target) && rhs_rule_writes_plus_zero(rule, &compiled.var_shapes)

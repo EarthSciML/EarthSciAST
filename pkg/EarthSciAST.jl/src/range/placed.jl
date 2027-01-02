@@ -476,9 +476,11 @@ function _piece(T::_Totals, e::ASTExpr, w::_Walk, along::Dict{Int, Int}, total =
     cell = Set{String}(_share_loop(s) for s in T.sets)
     total === nothing || union!(cell, keys(_ranges_dict(total)))
     isempty(free) || !_chosen_by_cell(body, cell) ||
-        throw(_NotATotal("a position is chosen by comparing it with a value of the cell"))
+        throw(_NotATotal(_CHOSEN_BY_CELL))
     return _SharePiece(positions, free, body, roots)
 end
+
+const _CHOSEN_BY_CELL = "a position is chosen by comparing it with a value of the cell"
 
 # Whether `e` compares a free position for equality with something that depends on
 # a name in `cell`: a position read from data or from a table.
@@ -535,7 +537,10 @@ function _placed(T::_Totals, n::String, eqs::Vector{Equation})
                 (out[k] = _with_body(out[k], OpExpr("+", ASTExpr[out[k].body, p.body])))
         end
     end
+    own = Set{String}(_share_loop(s) for s in T.sets)
     for p in out
+        # Again here: a factor or a condition outside a term is no part of its piece.
+        isempty(p.free) || !_chosen_by_cell(p.body, own) || throw(_NotATotal(_CHOSEN_BY_CELL))
         f = 0
         for (d, x) in enumerate(p.positions)
             lo, hi = x.kind === :fixed ? (x.offset, x.offset) :

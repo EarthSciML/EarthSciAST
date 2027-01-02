@@ -203,7 +203,14 @@ impl Totals<'_> {
                 }
             }
         }
+        let own: Vec<String> = self.sets.iter().map(|s| share_sym(s)).collect();
+        let own: HashSet<&str> = own.iter().map(String::as_str).collect();
         for p in &out {
+            // Again here: a factor or a condition outside a term is no part of its
+            // piece.
+            if !p.free.is_empty() && chosen_by_cell(&p.body, &own) {
+                return Err(CHOSEN_BY_CELL.into());
+            }
             for (d, at) in p.positions.iter().enumerate() {
                 let (lo, hi) = self.reach(at, p, d);
                 let first = shape.origin[d];
@@ -767,7 +774,7 @@ impl Totals<'_> {
                 .map(|(k, _)| k.as_str()),
         );
         if !free.is_empty() && chosen_by_cell(&body, &cell) {
-            return Err("a position is chosen by comparing it with a value of the cell".into());
+            return Err(CHOSEN_BY_CELL.into());
         }
         Ok(Piece {
             placed: Placed {
@@ -779,6 +786,8 @@ impl Totals<'_> {
         })
     }
 }
+
+const CHOSEN_BY_CELL: &str = "a position is chosen by comparing it with a value of the cell";
 
 /// Whether `e` compares a free position for equality with something that
 /// depends on a name in `cell`: a position read from data or from a table.

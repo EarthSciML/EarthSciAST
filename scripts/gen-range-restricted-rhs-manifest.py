@@ -69,6 +69,9 @@ DOCS = {
     "lanes_shares_columns": {"document": "fixtures/lanes_shares_columns.esm"},
     "lanes_shares_own_axes": {"document": "fixtures/lanes_shares_own_axes.esm"},
     "lanes_shares_operators": {"document": "fixtures/lanes_shares_operators.esm"},
+    "lanes_array_shares": {"document": "fixtures/lanes_array_shares.esm"},
+    "lanes_array_shares_columns": {"document": "fixtures/lanes_array_shares_columns.esm"},
+    "lanes_array_shares_operators": {"document": "fixtures/lanes_array_shares_operators.esm"},
     "lanes_select": {"document": "fixtures/lanes_select.esm"},
     "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
     "lanes_makearray_many_regions": {"document": "fixtures/lanes_makearray_many_regions.esm"},
@@ -1181,6 +1184,109 @@ def share_cases():
                 "capacity": 4,
                 "expect_error": err(code, variable=f"{name}.total"),
                 "covers": ["lanes", "shares_of_a_total"],
+            }
+        )
+    return out + array_share_cases()
+
+
+def own(lane_set, offset=0):
+    """A position at the lane's own index along `lane_set`, plus `offset`."""
+    return {"kind": "cell", "lane_set": lane_set, "offset": offset}
+
+
+def fixed(index):
+    return {"kind": "fixed", "offset": index}
+
+
+def free(offset=0):
+    return {"kind": "free", "offset": offset}
+
+
+def block(*positions, extents=()):
+    return {"positions": list(positions), "extents": list(extents)}
+
+
+def array_share_cases():
+    """Lanes of operators with array states that do not fit them: a cell's
+    contributions to an array total."""
+    out = []
+    lon, lat = own("lon"), own("lat")
+    for doc, model, kind, grid, one_cell, own_cell, shares in (
+        (
+            "lanes_array_shares",
+            "Shares",
+            "cells",
+            [[i, j] for j in range(1, 4) for i in range(1, 5)],
+            [[2, 3], [4, 1], [1, 2]],
+            ["scale"],
+            {
+                "total": [block()],
+                "along_lon": [block(lon)],
+                "other_order": [block(free(), lat, lon, extents=[2])],
+                "own_scale": [block(lon)],
+                "scaled": [block(lat)],
+                "written_at_loops": [block(lon)],
+                "bins": [block(free(), lon, extents=[2])],
+                "records": [block(fixed(1), lat, lon), block(fixed(2), lat, lon)],
+                "shifted": [block(own("lon", 2))],
+                "twice": [block(fixed(2), lat), block(free(), lat, extents=[2])],
+                "through_observed": [block(lat)],
+                "filtered": [block(lon)],
+                "by_record": [block(fixed(2), lon), block(fixed(1), lon)],
+            },
+        ),
+        (
+            "lanes_array_shares_columns",
+            "Columns",
+            "columns",
+            [[i, j] for j in range(1, 3) for i in range(1, 4)],
+            [[2, 2], [3, 1]],
+            [],
+            {
+                "profile": [block(free(), extents=[4])],
+                "section": [block(free(), lat, extents=[4])],
+                "below": [block(free(1), extents=[4])],
+                "burden": [block(lon)],
+            },
+        ),
+    ):
+        out.append(
+            {
+                "id": doc,
+                "kind": "lanes_array_shares",
+                **doc_ref(doc),
+                "selection": SELECT_ALL,
+                "lane_kind": kind,
+                "lane_sets": ["lon", "lat"],
+                "cells": grid,
+                "capacities": [1, 3, 8, 67],
+                "one_cell": {"variable": f"{model}.u", "cells": one_cell},
+                "own_cell": [f"{model}.{name}" for name in own_cell],
+                "shares": {f"{model}.{name}": blocks for name, blocks in shares.items()},
+                "covers": ["lanes", "shares_of_a_total", "shares_of_an_array_total"],
+            }
+        )
+    for name, code in (
+        ("constant_added", "range_box_invalid"),
+        ("maximum", "range_box_invalid"),
+        ("position_from_data", "range_box_invalid"),
+        ("partly_replaced", "range_box_invalid"),
+        ("diagonal", "range_box_invalid"),
+        ("own_decay", "range_box_invalid"),
+        ("product_of_totals", "range_box_invalid"),
+        ("same_everywhere", "compiler_refused_rule"),
+    ):
+        out.append(
+            {
+                "id": f"lanes_array_shares_refuse_{name}",
+                "kind": "lanes_shares_error",
+                **doc_ref("lanes_array_shares_operators"),
+                "selection": one_component(name, ["total"]),
+                "lane_kind": "cells",
+                "lane_sets": ["lon", "lat"],
+                "capacity": 4,
+                "expect_error": err(code, variable=f"{name}.total"),
+                "covers": ["lanes", "shares_of_an_array_total"],
             }
         )
     return out

@@ -1465,6 +1465,7 @@ pub enum RhsError {
     Fault { code: &'static str, message: String },
     Shape { what: &'static str, expected: usize, got: usize },
     ForeignProgram { what: &'static str },
+    NoShare { state: String },
     ForcingSignature { detail: String },
     SlotIndex { slot: usize, slots: usize },
     NotGathered,
@@ -1991,12 +1992,14 @@ magnitude of the variable".
 | `select(prog, writes, terms)` | `select(prog; writes = :all, terms = :all)` | `RhsProgram::select(&self, &RhsSelection) -> Result<RhsProgram, SimulateError>` | `select(prog, *, writes="all", terms="all") -> RhsProgram` |
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | `halo(op, dec) -> dict[tuple[str, str], tuple[int, int]]` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | `restrict(op, dec, *, owned, storage) -> TileProgram` |
-| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[], shares = false)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_holding(&self, LaneKind, capacity: usize, arrays: &[String], scalars: &[String])` holds scalar parameters per lane beside them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together; `lanes_with_shares(&self, LaneKind, capacity: usize)` admits 0-d states ("Shares of a total" below) | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
+| `lanes(op, kind, capacity)` | `lanes(op, kind, sets; chunk = 64, inputs = String[], shares = false)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>`; `lanes_with_arrays(&self, LaneKind, capacity: usize, arrays: &[String])` holds those forcing slots per lane, `LaneProgram::forcing_set(&self, bufs)` fills them; `lanes_holding(&self, LaneKind, capacity: usize, arrays: &[String], scalars: &[String])` holds scalar parameters per lane beside them; `lanes_with_inputs(&self, LaneKind, capacity: usize, inputs: &[String])` gathers those slots and scalar parameters per lane, `LaneProgram::copy_lane_inputs(&self, &mut LaneInputs, lane, &LaneInputs, from_lane)` brings lanes of several columns together; `lanes_with_shares(&self, LaneKind, capacity: usize)` admits states that do not fit the lanes ("Shares of a total" below) | `lanes(op, kind, sets, *, capacity, times="shared") -> LaneProgram` |
 | `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64, inputs = String[])` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | `cell_program(op, sets, *, capacity=64) -> CellProgram` |
 | evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | `cp(u, aux, p, t, fs, cells, du=None) -> du` |
 | evaluate one batch from filled lane buffers | — | `CellProgram::lane_slots(&self, batch) -> Result<LaneSlots, RhsError>` (per lane `u`/`aux` element, the whole-domain slot it is gathered from), then `CellProgram::eval_batch_filled(&self, batch, p, t, forcing: &ForcingSet, du, &mut CellWorkspace, fill: impl FnOnce(&mut [f64], &mut [f64])) -> Result<(), RhsError>`; bit for bit `eval_cells_into` at the batch when filled from the slots | — |
 | reuse a lane slot map | — | `CellProgram::lane_slots_into(&self, batch, out: &mut LaneSlots) -> Result<(), RhsError>` fills an existing map, which can start at `LaneSlots::default()` | — |
 | layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` |
+| blocks by name | `lane_blocks(layout, name) -> Vector{LaneBlock}` | `LaneLayout::blocks(&self, name)`, every block; `LaneLayout::block(&self, name) -> Option<&LaneBlock>` panics where there are several | — |
+| shares of a total | `share_elements!(out, lanes, block, cells, n)`, `add_shares!(out, lanes, state, du, cells, n)` | `LaneProgram::share_elements(&self, &LaneBlock, cells, n, out: &mut [usize])`, `LaneProgram::add_shares(&self, state, du, cells, n, out: &mut [f64])`, each `-> Result<(), RhsError>` | — |
 | workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | see "The public right-hand side" above |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |
 | decomposition | `Decomposition(; axes, faces)` | `Decomposition { axes: Vec<AxisCut>, faces: Vec<(String, String)> }`, `AxisCut { index_set: String, period: Option<i64> }` | `Decomposition(axes, faces={})` |
@@ -2050,8 +2053,10 @@ storage = owned = the variable's global box. `LaneLayout` holds `u` and `aux`
 lists of `LaneBlock { name, sets, extents, offset }` — the variable's non-lane
 index sets, their extents and its offset in units of lanes (below; 1-based in
 Julia, 0-based in Rust and Python) — and the lane sets. In Julia and Rust a
-`LaneBlock` also has `share`, true where `du` is a lane's share of a total
-("Shares of a total" below).
+`LaneBlock` also has `share`, true where `du` is a lane's share of a total, and
+`positions`, one `SharePosition` per axis of the state such a share belongs to
+("Shares of a total" below). `positions` is empty for a 0-d total and wherever
+`share` is false.
 
 ##### Selection (normative)
 
@@ -2290,23 +2295,27 @@ keep their global 1-based values.
   a carried state is unchanged by this rule.
 - **Shares of a total (Julia and Rust).** `lanes(op, kind, sets; shares =
   true)` and `lanes_with_shares(kind, capacity)` are `lanes` for an operator
-  that also has 0-d states beside its lane sets. Each such state is one value
-  per lane, a `LaneBlock` with no sets:
+  that also has states that do not fit the lanes: a 0-d state beside the lane
+  sets, or an array state that lacks a lane set or, for `cells`, has another axis.
   - *A share.* A state whose rule is a *total over the lane sets* has a block
     with `share` true. `du_L` at lane `l` is the lane's share: the rule with
     each total in it replaced by its term at `cells[:, l]`. The caller adds the
     shares; over every cell once they add up to `G_k(…)` of the state, within
-    rounding, as the order of the additions differs.
-  - *A state that rules read.* A state whose own rows are zero and that some
+    rounding, as the order of the additions differs. An array state has one or
+    more such blocks, and each element of a block is added to an element of the
+    state ("Shares of an array total" below).
+  - *A state that rules read.* A 0-d state whose own rows are zero and that some
     rule reads, directly or through an observed, has a block with `share`
-    false, in `u_L` when the operator writes the state and in `aux_L` when it only
+    false and no sets, in `u_L` when the operator writes the state and in `aux_L` when it only
     reads it. A call is given its value for each lane, and
     lane `l` equals `G_k` at a state that holds lane `l`'s value. One value in
-    every lane is the whole-domain state.
+    every lane is the whole-domain state. An array state of zero rows over some of
+    the lane sets that a rule reads at the lane's own cell is given in the same way:
+    its value at the lane's cell, in a block over its axes that are no lane sets.
   - *A state nothing reads*, of zero rows, is carried: it has no block, and its
     `G_k` is 0.
 
-  A state whose rule is a total may itself be read by rules. Its block has
+  A 0-d state whose rule is a total may itself be read by rules. Its block has
   `share` true, and a call is then given its value for each lane in `u_L` too;
   the `u_L` of a share that no rule reads is ignored. An operator with no total
   has no block with `share` true: its 0-d states are then only read.
@@ -2336,7 +2345,57 @@ keep their global 1-based values.
   reduction other than `+`, a sum over part of a lane set or over only some of
   them, a product of two totals of the state, any other function of a total. A
   total whose term reads another cell is refused as any such read is ("Reads").
-  Without `shares`, a 0-d state beside lane sets is carried or refused.
+  Without `shares`, a state that does not fit the lanes is carried or refused.
+- **Shares of an array total (Julia and Rust).** The rule of an array state says
+  what its element `o` is, with `o` one index per axis: `D(v[o…]) = e`, where
+  `D(v) = faq{o; …; e}` is the same with the loops not in `o` summed. It is a
+  total over the lane sets when `e` is one, as defined above, whose loops over
+  some of the lane sets may be loops in `o` in place of summed ones. Each index
+  in `o` is then a *position* of one of three kinds (`SharePosition`; indices
+  are the model's, from 1):
+
+  | Position | Index of the state's axis | Julia | Rust |
+  |---|---|---|---|
+  | fixed | the same one for every cell | `kind = :fixed`, `offset` the index | `Fixed(index)` |
+  | cell | the lane's own along one lane set, plus a constant | `kind = :cell`, `set` counted from 1 in the layout's `sets`, `offset` | `Cell { set, offset }`, `set` counted from 0 |
+  | free | each of `1..m`, plus a constant, along an axis that is no lane set | `kind = :free`, `offset`; `m` is the block's next extent | `Free { offset }` |
+
+  A 0-d total is the case with no positions. A caller that treats a share block
+  as a 0-d total MUST check that its `positions` are empty.
+
+  - *Regions.* The constants come from the regions in which a `makearray` places
+    its values (esm-spec §4.3.2). A `makearray` is a total when the value of each
+    region is zero or a total, and no later region covers a part of a region whose
+    value is not zero; a region that a later one covers whole counts for
+    nothing. Sums, factors, divisors and `ifelse` apply as above, per element.
+  - *Blocks.* Terms with equal positions are one block; a term with others is
+    another, so a state can have several blocks of its name, in the order in which
+    its rules give them. `sets` and `extents` are those of the free positions, in
+    the order of the state's axes. A lane so holds the product of the free
+    extents, and nothing along an axis whose index the cell or a constant decides:
+    a lane never holds the whole of a state it is one cell of.
+  - *Lookup.* One block of several is only a part of the state. A lookup that
+    returns one block by name MUST fail where the name has several, and a binding
+    with such a lookup also has one that returns them all.
+  - *Which element.* `share_elements` gives, for the cells of a call, the element
+    of the state each slot of a share block belongs to, column-major in the state's
+    shape, from 1 in Julia and from 0 in Rust. The build checks that every one is
+    inside the state.
+  - *Adding.* `add_shares` adds what lanes `1..n` of a call hold of one state to an
+    array of that state's elements. Over every cell once, from zeros, the result is
+    `G_k(…)` of the state within rounding. It adds lane by lane, within a lane block
+    by block in layout order, and within a block in slot order. So calls that list
+    the same cells in the same order give the same bits, whatever the capacity and
+    wherever the list is split into calls. Both functions allocate nothing. A state
+    the lanes hold no share of is an error (Rust: `RhsError::NoShare`).
+
+  Refused, with `range_box_invalid` naming the state and why: a rule that is no
+  total, as above; a term that is the same for every cell along a lane set; a loop
+  over a part of a lane set; a free position along a lane set, which would be a dense array in each
+  lane; two axes indexed by one loop; an axis index that is computed, or compared for
+  equality with a value that depends on the cell, as a position read from data or from an index
+  table is; a total that a later region covers in part; an element outside the state; and
+  an array state held as shares that a rule reads, as a lane would need all of it.
 - **Layout.** `u_L`, `aux_L` and `du_L` are species-major with the lane index
   fastest. Variable `v`, in flat-layout order, holds `C_v` column elements (the
   product of its non-lane extents; 1 for `cells`), at offset `off_v = Σ_{v'

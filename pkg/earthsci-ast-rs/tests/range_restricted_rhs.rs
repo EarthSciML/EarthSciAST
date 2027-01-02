@@ -332,6 +332,114 @@ fn a_steady_call_of_lanes_with_shares_allocates_nothing() {
     assert!(du.iter().all(|x| x.is_finite()));
 }
 
+/// The program of `lanes_array_shares.esm`, and lanes over its cells.
+fn array_shares(capacity: usize) -> (RhsProgram, LaneProgram) {
+    let doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/range_restricted_rhs/fixtures/lanes_array_shares.esm"
+    ))
+    .unwrap();
+    let prog = program(&doc, Compiler::Native);
+    let kind = LaneKind::Cells {
+        sets: vec!["lon".into(), "lat".into()],
+    };
+    let lanes = prog.lanes_with_shares(kind, capacity).expect("lanes");
+    (prog, lanes)
+}
+
+#[test]
+fn a_steady_call_of_lanes_with_array_shares_allocates_nothing() {
+    let (prog, lanes) = array_shares(12);
+    let lay = lanes.layout();
+    let (u, aux) = (vec![1.25; lay.u_len], vec![1.0; lay.aux_len]);
+    let cells: Vec<i32> = (0..12).flat_map(|c| [c % 4 + 1, c / 4 + 1]).collect();
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut du = vec![f64::NAN; lay.u_len];
+    let mut ws = lanes.new_workspace();
+    let mut sums: Vec<(&str, Vec<f64>)> = Vec::new();
+    for b in lay.u.iter().filter(|b| b.share) {
+        if sums.iter().all(|(name, _)| *name != b.name) {
+            sums.push((
+                &b.name,
+                vec![0.0; prog.layout().block(&b.name).unwrap().len()],
+            ));
+        }
+    }
+    let mut elements: Vec<Vec<usize>> = (lay.u.iter())
+        .map(|b| vec![0; b.extents.iter().product::<usize>() * 12])
+        .collect();
+    let mut before = 0;
+    for call in 0..13 {
+        // The tape prepares its code for repeated calls in the second one.
+        if call == 2 {
+            before = allocs();
+        }
+        lanes
+            .eval_into(&u, &aux, &p, 0.0, &fs, &cells, 12, &mut du, &mut ws)
+            .expect("eval");
+        for (name, sum) in &mut sums {
+            lanes.add_shares(name, &du, &cells, 12, sum).expect("add");
+        }
+        for (b, out) in lay.u.iter().zip(&mut elements) {
+            if b.share {
+                lanes.share_elements(b, &cells, 12, out).expect("elements");
+            }
+        }
+    }
+    assert_eq!(
+        allocs() - before,
+        0,
+        "a warm call of array share lanes allocated"
+    );
+    assert!(
+        sums.iter()
+            .all(|(_, sum)| sum.iter().all(|x| x.is_finite()))
+    );
+}
+
+#[test]
+#[should_panic(expected = "the state `Shares.twice` has 2 blocks")]
+fn a_state_of_several_blocks_has_no_single_block() {
+    let (_, lanes) = array_shares(4);
+    assert_eq!(lanes.layout().blocks("Shares.twice").count(), 2);
+    assert!(lanes.layout().block("Shares.along_lon").is_some());
+    lanes.layout().block("Shares.twice");
+}
+
+#[test]
+fn adding_shares_refuses_what_it_cannot_place() {
+    let (_, lanes) = array_shares(2);
+    let lay = lanes.layout();
+    let du = vec![1.0; lay.u_len];
+    let mut out = vec![0.0; 4];
+    // No share of the state, a cell outside its index set, and a wrong length.
+    let e = lanes.add_shares("Shares.u", &du, &[1, 1, 1, 1], 2, &mut out);
+    assert!(
+        matches!(e, Err(RhsError::NoShare { ref state }) if state == "Shares.u"),
+        "{e:?}"
+    );
+    for cells in [[1, 1, 5, 1], [1, 1, 1, 0]] {
+        assert!(
+            lanes
+                .add_shares("Shares.along_lon", &du, &cells, 2, &mut out)
+                .is_err()
+        );
+        // The lanes past `n` are not looked at.
+        assert!(
+            lanes
+                .add_shares("Shares.along_lon", &du, &cells, 1, &mut out)
+                .is_ok()
+        );
+    }
+    assert!(
+        lanes
+            .add_shares("Shares.twice", &du, &[1, 1, 1, 1], 2, &mut out)
+            .is_err()
+    );
+}
+
 #[test]
 fn the_interpreter_does_not_allocate_a_dense_makearray_mask_per_cell() {
     let mut doc = stencil(MASK_SIZE as i64);
