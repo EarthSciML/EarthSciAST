@@ -124,6 +124,8 @@ pub(super) struct Stream {
     tables: Tables,
     #[cfg(test)]
     runs: usize,
+    #[cfg(test)]
+    run_starts: Option<Vec<u32>>,
 }
 
 /// The operands the micro-ops name: the inputs of the piece being run, then
@@ -917,6 +919,9 @@ impl Stream {
         #[cfg(test)]
         {
             self.runs += 1;
+            if let Some(starts) = &mut self.run_starts {
+                starts.push(span.words.0);
+            }
         }
         let mut file = None;
         let mut regs = std::ptr::null_mut();
@@ -1281,9 +1286,22 @@ mod tests {
             vec![d_eq("u", 13, rhs)],
         ));
         let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
-        assert!(opcount(&prog, "JmpIfZero") > 0);
+        let false_arm = prog
+            .instrs
+            .iter()
+            .enumerate()
+            .find_map(|(pc, ins)| match ins {
+                Instr::JmpIfZero {
+                    n_true, n_false, ..
+                } => {
+                    let start = pc + 1 + *n_true as usize;
+                    Some(start..start + *n_false as usize)
+                }
+                _ => None,
+            })
+            .expect("a JmpIfZero was emitted");
         let mut ctx = TapeCtx::new(prog.into());
-        let mut run = |u: f64| {
+        let run = |ctx: &mut TapeCtx, u: f64| {
             let inputs = CallInputs {
                 state: &[u; 13],
                 params: &[],
@@ -1293,18 +1311,31 @@ mod tests {
                 declared: &HashSet::new(),
             };
             let mut dy = [f64::NAN; 13];
-            ctx.exec.stream.runs = 0;
-            run_tape_inputs(&mut ctx, &inputs, &mut dy, ZeroDy::Unwritten);
-            let s = &ctx.exec.stream;
-            (dy, s.runs, s.words.len())
+            run_tape_inputs(ctx, &inputs, &mut dy, ZeroDy::Unwritten);
+            dy
         };
-        let (dy, runs, words) = run(1.5);
-        assert_eq!(dy, [1.5f64.sin() * 3.0; 13]);
-        assert!(runs > 0);
-        let (dy, runs, after) = run(-1.5);
+        assert_eq!(run(&mut ctx, 1.5), [1.5f64.sin() * 3.0; 13]);
+        let s = &mut ctx.exec.stream;
+        assert!(s.runs > 0);
+        let words = s.words.len();
+        let false_start = s.at[false_arm]
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Span(span) => Some(span.words.0),
+                Entry::None => None,
+            })
+            .expect("the first call decoded a span in the false arm");
+
+        s.run_starts = Some(Vec::new());
+        let dy = run(&mut ctx, -1.5);
         assert_eq!(dy, values.map(|v| (-1.5f64).cos() * 2.0 + v));
-        assert!(runs > 0, "the other branch runs by the stream");
-        assert_eq!(after, words, "nothing is decoded after the first call");
+        let s = &ctx.exec.stream;
+        assert!(s.run_starts.as_ref().unwrap().contains(&false_start));
+        assert_eq!(
+            s.words.len(),
+            words,
+            "nothing is decoded after the first call"
+        );
     }
 
     #[test]
