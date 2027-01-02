@@ -87,10 +87,11 @@ registry order within each backend's build. In Rust, the lowering passes
 `covered_regions`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
 `sum_layout`, `sweep_layout`, `reroll`, `narrow`, `read_axes`, `shared_constants`,
-`table_sum`, `prune`, `fuse`, `taken_branch`,
+`table_sum`, `prune`, `fuse`, `taken_branch`, `decided_select`,
 `call_batching`. This is the order the build already used; making them passes
 did not reorder anything. `shared_constants` (§4.6), `read_axes` and `sum_layout`
-were added later, as were `covered_regions` (§4.7), `sweep_layout` and `table_sum`.
+were added later, as were `covered_regions` (§4.7), `sweep_layout`, `table_sum`
+and `decided_select`.
 `taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
 finishes it. `kept_reach` (§4.3) runs after the slab is colored because it
 reads which values keep their storage across sections.
@@ -111,17 +112,12 @@ cache key; it parses and prints the text form `name=on,name=off`, which is also
 what the `esm` command line takes (`--passes`). Julia accepts a dictionary, a
 named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
-nothing. Rust also accepts two numeric settings in the text form:
+nothing. Rust also accepts one numeric setting in the text form,
+`read_axes.min_saved=<elements>`: the fewest elements a value the pass moves
+must save.
 
-- `read_axes.min_saved=<elements>` sets the fewest elements a value the
-  pass moves must save.
-- `state_layout.min_row=<elements>` sets the minimum row length for axis
-  reversal on the tape. Among sums over several axes or over a list of terms
-  evaluated on each call, the sum with the most terms determines the row
-  length (the number of lanes in a lane program). If all such sums run
-  outside calls, the minimum does not apply. With `sum_layout=off`, any such
-  sum anywhere in the program prevents reversal.
-
+With `sum_layout=off`, a sum over several axes or over a list of terms
+anywhere in the program prevents axis reversal on the tape.
 With `sweep_layout=off`, a recurrence anywhere in the program prevents reversal
 too. Reversal changes where a recurrence stores its cells, not their order.
 
@@ -180,6 +176,7 @@ when it ran in any of them, with the firings summed.
 | `read_axes` | tape | new (EarthSciIntegrator#321); before it, arithmetic was computed over the whole box of its readers |
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
+| `decided_select` | tape | new (EarthSciIntegrator#264); before it, every row of a group ran the operations of every case |
 | `call_batching` | tape | always on |
 | `taken_branch` | tape | new (§4.2), off by default |
 | `smaller_batches` | tape | new (EarthSciIntegrator#282); cell programs only |

@@ -22,9 +22,8 @@
 //! cell along its own axis in ascending order whichever way the other axes
 //! are stored. A reduction over several axes lists them in their logical order
 //! and folds in it, and a compressed-row reduction's list is regrouped by lanes
-//! ([`super::lane_lists`]): both then fold whole rows, one term after another,
-//! which pays only where a row is long ([`rows_pay`]), so a program that holds
-//! one is reversed only from a row length on. The other constructs whose ORDER
+//! ([`super::lane_lists`]): both then fold whole rows, one term after another.
+//! The other constructs whose ORDER
 //! is a logical row-major walk — a reshape, a scatter that writes one position
 //! twice — keep the program as lowered, as does an observed read through the
 //! runtime map.
@@ -43,14 +42,13 @@ use smallvec::SmallVec;
 /// Rewrite `prog` axis-reversed and set [`TapeProgram::col_major`], when the
 /// state layout gains from it and every instruction keeps its meaning;
 /// otherwise leave it untouched. Runs before fusion and slab coloring, which
-/// then see an ordinary program. `sum_min_row` is the shortest row at which a
-/// program with folds in logical order is rewritten ([`rows_pay`]), `None`
-/// when the `sum_layout` pass is off and none is. `sweeps` says whether a
+/// then see an ordinary program. `with_sums` says whether a program with folds
+/// in logical order may be rewritten (the `sum_layout` pass), `sweeps` whether a
 /// program with a recurrence may be rewritten (the `sweep_layout` pass). Returns
 /// whether a program with such folds was rewritten.
 pub(super) fn align_state_layout(
     prog: &mut TapeProgram,
-    sum_min_row: Option<usize>,
+    with_sums: bool,
     sweeps: bool,
     payloads: &mut PayloadHashes,
 ) -> bool {
@@ -59,7 +57,7 @@ pub(super) fn align_state_layout(
     }
     let sums = prog.instrs.iter().any(|i| walks_in_order(prog, i));
     if sums {
-        if !sum_min_row.is_some_and(|min_row| rows_pay(prog, min_row)) {
+        if !with_sums {
             return false;
         }
         let Some(lists) = lane_lists::plan(prog) else {
@@ -210,31 +208,6 @@ fn walks_in_order(prog: &TapeProgram, ins: &Instr) -> bool {
         Instr::SegReduce { out, .. } => !order_free(&prog.tables.slots[*out as usize].shape),
         _ => false,
     }
-}
-
-/// Whether the rows of `prog` are long enough for its folds in logical order
-/// ([`walks_in_order`]) to be made row by row. The fold with the most terms at
-/// each call decides: it runs once per term over a row of its result's first
-/// logical axis, the lanes of a lane program, at a fixed cost per row.
-/// A program whose every such fold runs outside the calls pays nothing for them
-/// there, and is reversed at any row length, as a program without one is.
-fn rows_pay(prog: &TapeProgram, min_row: usize) -> bool {
-    let slots = &prog.tables.slots;
-    prog.instrs[prog.section_range(Cadence::Continuous)]
-        .iter()
-        .filter(|i| walks_in_order(prog, i))
-        .filter_map(|i| match i {
-            Instr::Reduce { src_shape, out, .. } => {
-                Some((src_shape.iter().product::<usize>(), *out))
-            }
-            Instr::SegReduce { src, out, .. } => Some((slots[*src as usize].elems(), *out)),
-            _ => None,
-        })
-        .max_by_key(|&(terms, _)| terms)
-        .is_none_or(|(_, out)| {
-            let row = slots[out as usize].shape.first();
-            row.is_some_and(|&row| row >= min_row)
-        })
 }
 
 /// Whether every instruction means the same thing in reversed coordinates

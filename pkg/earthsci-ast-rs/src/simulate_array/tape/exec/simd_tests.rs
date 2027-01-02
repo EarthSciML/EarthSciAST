@@ -313,6 +313,7 @@ fn drive(with_nan: bool) {
         n_folded_gathers: 0,
         skips: Vec::new(),
         short: Default::default(),
+        by_row: None,
     };
 
     let bases: Vec<*const f64> = vec![a.as_ptr(), b.as_ptr(), shifted.as_ptr(), strided.as_ptr()];

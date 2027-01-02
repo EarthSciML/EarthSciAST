@@ -351,8 +351,8 @@ pub(super) enum Layout {
 /// state layout (of a program with sums in order only with `sum_layout`, of one
 /// with a recurrence only with `sweep_layout`),
 /// rerolling, narrowing, pruning, fusion (with the sinking of build-time
-/// broadcasts it folds, and the spans of `taken_branch` inside each group, and
-/// the marking of the whole reads the executor keeps across calls), and call
+/// broadcasts it folds, the spans of `taken_branch` inside each group, the
+/// lists of `decided_select` for its runs, and the marking of the whole reads the executor keeps across calls), and call
 /// batching; then liveness and slab coloring, which give every slot its storage
 /// and are not optional.
 /// `funcs_fault` says per function the program calls whether it can latch a
@@ -376,10 +376,8 @@ pub(super) fn finish_program(
     match layout {
         Layout::Chosen(true) => {
             let sums = passes.on(Pass::SumLayout);
-            let min_row = sums.then(|| passes.state_layout_min_row() as usize);
             let sweeps = passes.on(Pass::SweepLayout);
-            let with_sums =
-                super::super::layout::align_state_layout(prog, min_row, sweeps, payloads);
+            let with_sums = super::super::layout::align_state_layout(prog, sums, sweeps, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
             if sums {
                 counts.note(Pass::SumLayout, usize::from(with_sums));
@@ -443,6 +441,8 @@ pub(super) fn finish_program(
     } else {
         prog.n_rhs = cont;
     }
+    let decided =
+        (passes.on(Pass::DecidedSelect)).then(|| super::super::decided::BuildTime::of(prog));
     if passes.on(Pass::Fuse) {
         let sunk = super::super::sink::sink_const_broadcasts(prog);
         let taken_branch = passes.on(Pass::TakenBranch);
@@ -455,6 +455,14 @@ pub(super) fn finish_program(
         if passes.on(Pass::Prune) {
             super::super::prune::split_output_only(prog);
         }
+    }
+    // A pass on fused groups runs on a program without any too, and finds
+    // nothing: its record says that it ran whatever other pass is off.
+    if let Some(known) = decided {
+        counts.note(
+            Pass::DecidedSelect,
+            super::super::decided::decide_selects(prog, &known),
+        );
     }
     if prog.is_function {
         // A function's result is its export: every instruction runs.

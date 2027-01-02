@@ -2,7 +2,8 @@
 //! shape takes, bit-identical to the interpreter in both executors.
 
 use super::test_support::{
-    ab_check, ab_check_at_times, apply, compile, fast_dy, op, opcount, seeded_state,
+    ab_check, ab_check_at_times, ab_check_compiled, apply, compile, fast_dy, op, opcount,
+    seeded_state,
 };
 use serde_json::{Value, json};
 
@@ -553,7 +554,10 @@ fn overlap_product(n: usize) -> Value {
 /// tuple per candidate and edge.
 #[test]
 fn a_gated_scatter_with_a_call_in_its_pin_walks_the_candidates_once() {
-    let prog = ab_check(overlap_product(9), -2.0, 2.0);
+    // As lowered: the reversed layout groups the list by rows.
+    let mut compiled = compile(overlap_product(9));
+    compiled.passes = compiled.passes.with("sum_layout", false).unwrap();
+    let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0]);
     assert_eq!(opcount(&prog, "SegReduce"), 1);
     let rows: Vec<u32> = (0..=36).collect();
     assert_eq!(prog.tables.seg_tables[0].rows, rows);
