@@ -36,7 +36,7 @@
 //! kernels, and is kept by the executor ([`ReachCache`]).
 
 use super::ir::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -227,7 +227,15 @@ impl KeptReach {
     /// [`Self::ranges`], written to `out`.
     fn ranges_into(&self, changed: &[u64], scratch: &mut Scratch, out: &mut Vec<Range<usize>>) {
         let Scratch { on, work, .. } = scratch;
-        on.clear();
+        // Stamp only reached entries. Clearing reserved hash tables on
+        // every miss would visit storage for the entire tape.
+        scratch.generation = scratch.generation.wrapping_add(1);
+        let generation = scratch.generation;
+        if generation == 0 {
+            on.clear();
+            scratch.slots.clear();
+            scratch.targets.clear();
+        }
         work.clear();
         out.clear();
         for (w, &bits) in changed.iter().enumerate() {
@@ -235,7 +243,12 @@ impl KeptReach {
             while bits != 0 {
                 let i = w * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                work.extend(self.readers[i].iter().copied().filter(|&k| on.insert(k)));
+                work.extend(
+                    self.readers[i]
+                        .iter()
+                        .copied()
+                        .filter(|&k| on.insert(k, generation) != Some(generation)),
+                );
             }
         }
         let mut next = 0;
@@ -247,7 +260,7 @@ impl KeptReach {
                     .consumers
                     .iter()
                     .copied()
-                    .filter(|&d| on.insert(d)),
+                    .filter(|&d| on.insert(d, generation) != Some(generation)),
             );
         }
         // A producer pulled in only to restore recycled storage still
@@ -261,7 +274,7 @@ impl KeptReach {
                     .with
                     .iter()
                     .copied()
-                    .filter(|&d| on.insert(d)),
+                    .filter(|&d| on.insert(d, generation) != Some(generation)),
             );
         }
         // Keep sparse replays proportional to the parts they reach. Once the
@@ -275,7 +288,7 @@ impl KeptReach {
             work.sort_unstable();
         } else if !work.is_sorted() {
             work.clear();
-            work.extend((0..self.parts.len() as u32).filter(|k| on.contains(k)));
+            work.extend((0..self.parts.len() as u32).filter(|k| on.get(k) == Some(&generation)));
         }
         for &k in work.iter() {
             let part = &self.parts[k as usize];
@@ -298,10 +311,11 @@ thread_local! {
 struct Scratch {
     #[cfg(test)]
     preparations: usize,
-    on: FxHashSet<u32>,
+    generation: u32,
+    on: FxHashMap<u32, u32>,
     work: Vec<u32>,
-    slots: FxHashSet<SlotId>,
-    targets: FxHashSet<RefreshTarget>,
+    slots: FxHashMap<SlotId, u32>,
+    targets: FxHashMap<RefreshTarget, u32>,
 }
 
 /// The instructions selected for a partial replay and the tables they affect.
@@ -329,14 +343,16 @@ impl Replay {
         }
         let tables = prog.slot_tables();
         let Scratch { slots, targets, .. } = scratch;
-        slots.clear();
-        targets.clear();
+        let generation = scratch.generation;
         for pc in self.ranges.iter().cloned().flatten() {
             prog.instrs[pc].for_each_def(&tables, |s| {
                 if let Some(readers) = by_slot.get(&s)
-                    && slots.insert(s)
+                    && slots.insert(s, generation) != Some(generation)
                 {
-                    let new = readers.iter().copied().filter(|&r| targets.insert(r));
+                    let new = readers
+                        .iter()
+                        .copied()
+                        .filter(|&r| targets.insert(r, generation) != Some(generation));
                     self.refresh.extend(new);
                 }
             });
@@ -357,14 +373,11 @@ impl Replay {
         self.ranges.reserve_exact(parts);
         self.refresh.clear();
         self.refresh.reserve_exact(targets);
-        scratch.on.clear();
-        scratch.on.reserve(parts);
+        scratch.on.reserve(parts - scratch.on.len());
         scratch.work.clear();
         scratch.work.reserve_exact(parts);
-        scratch.slots.clear();
-        scratch.slots.reserve(by_slot.len());
-        scratch.targets.clear();
-        scratch.targets.reserve(targets);
+        scratch.slots.reserve(by_slot.len() - scratch.slots.len());
+        scratch.targets.reserve(targets - scratch.targets.len());
     }
 }
 
@@ -421,6 +434,7 @@ impl ReachCache {
 mod tests {
     use super::*;
     use crate::simulate_array::tape::test_support::{compile, superop_cfg};
+    use rustc_hash::FxHashSet;
     use serde_json::{Map, json};
     use std::collections::HashSet;
 
@@ -496,6 +510,12 @@ mod tests {
                 assert_eq!(replay.ranges[0], 0..1);
             }
             assert_eq!(cache.scratch.preparations, CACHED_SETS);
+            // All nine marks survive eviction. Each miss updates just one,
+            // independent of how many unrelated parts were reserved.
+            assert_eq!(cache.scratch.on.len(), 9);
+            for i in 91..100 {
+                assert_eq!(cache.scratch.on[&(i % 9)], i + 1);
+            }
         }
     }
 

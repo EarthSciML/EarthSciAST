@@ -579,7 +579,7 @@ pub(super) unsafe fn copy_strided_share(
     if a >= b {
         return;
     }
-    let mut part: DimU = shape.iter().copied().collect();
+    let mut part: CallDims = shape.iter().copied().collect();
     part[d] = b - a;
     unsafe {
         super::kernels::copy_strided(
@@ -693,7 +693,7 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
         // The region's axes longer than 1: the last is walked as rows (one
         // output stride apart), the others as an odometer over rows. Unit
         // axes are fixed in `dbase`.
-        let axes: DimU = (0..rsh.len()).filter(|&d| rsh[d] > 1).collect();
+        let axes: CallDims = (0..rsh.len()).filter(|&d| rsh[d] > 1).collect();
         let (row_ax, lead) = match axes.split_last() {
             Some((&r, lead)) => (Some(r), lead),
             None => (None, &[][..]),
@@ -710,7 +710,7 @@ unsafe fn assemble_window(sh: &AsmShared, lo: usize, hi: usize) {
         // if the region starts later. Choose each axis in stride order since
         // all the inner axes together span less than that axis's stride.
         let mut offset = lo.saturating_sub(db);
-        let mut idx = DimU::new();
+        let mut idx = CallDims::new();
         for &a in lead {
             let stride = sh.out_rm[a] as usize;
             let i = (offset / stride).min(rsh[a] - 1);

@@ -187,10 +187,17 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// Stack-inlined index vectors for per-axis kernel bookkeeping. Grid rank stays
-/// ≤ 4 in practice, so these never touch the heap — a precondition for the
-/// zero-allocation steady-state RHS (ess-mro).
-type DimI = SmallVec<[i64; 4]>;
+/// The most axes an array may have for the lists of strides and positions that
+/// a call makes to stay off the heap, as no step after the first may allocate.
+/// An array with more axes gives the same values, but its calls may allocate.
+/// The test `a_read_over_many_axes_allocates_nothing` holds both.
+const CALL_AXES: usize = 8;
+/// Strides, one per axis.
+type DimI = SmallVec<[i64; CALL_AXES]>;
+/// Extents or positions, one per axis, in a list a call makes.
+type CallDims = SmallVec<[usize; CALL_AXES]>;
+/// Extents or axes in a list made when the program is built and kept with it,
+/// at any length: a call only reads it.
 type DimU = SmallVec<[usize; 4]>;
 
 /// Fast, fixed-seed loop-index binding map for the hot per-cell interpreter.

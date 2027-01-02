@@ -1670,7 +1670,7 @@ impl RowSweep {
         // Release the function scratch of shares outside the current split.
         self.share_funcs.truncate(ways - 1);
         let ns = self.serial.len();
-        let mut sig: SmallVec<[usize; 4]> = SmallVec::from_elem(0, ns);
+        let mut sig = CallDims::from_elem(0, ns);
         sig[0] = s;
         loop {
             // SAFETY: the caller's contract.

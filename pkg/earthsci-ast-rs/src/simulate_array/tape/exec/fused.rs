@@ -1572,7 +1572,7 @@ unsafe fn pre_fold_strided(pre: &PreReduce, sv: &super::resolve::SrcView, out: *
         }
         k
     };
-    let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, nd);
+    let mut idx = CallDims::from_elem(0, nd);
     for c in 0..pre.n_inner {
         // The inner coordinates of cell `c`, row-major.
         let mut rest = c;
