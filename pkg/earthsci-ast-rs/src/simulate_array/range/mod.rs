@@ -255,12 +255,17 @@ impl TileLayout {
 /// its index sets outside the lane sets, their extents, and its offset in
 /// units of lanes. Element `e` (1-based, column-major over `sets`) of lane `l`
 /// is at slot `(offset + e - 1)·L + l` (`l` 0-based in Rust).
+///
+/// With `share`, the variable is a 0-d state whose rule is a total over the
+/// cells, and its `du` at a lane is that cell's term of the total: a caller
+/// adds the lanes' ([`RhsProgram::lanes_with_shares`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneBlock {
     pub name: String,
     pub sets: Vec<String>,
     pub extents: Vec<usize>,
     pub offset: usize,
+    pub share: bool,
 }
 
 /// A lane program's `u` and `aux` layout, with the lane sets a column of
@@ -322,7 +327,12 @@ impl Blocks {
 
     /// The public record of a lane layout: each block's first axis is the
     /// lane axis of `capacity` lanes.
-    pub(crate) fn lane_public(&self, sets: &[String], capacity: usize) -> LaneLayout {
+    pub(crate) fn lane_public(
+        &self,
+        sets: &[String],
+        capacity: usize,
+        shares: &HashSet<String>,
+    ) -> LaneLayout {
         let block = |v: &Block| LaneBlock {
             name: v.name.clone(),
             sets: v.index_sets[1..].to_vec(),
@@ -331,6 +341,7 @@ impl Blocks {
                 .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
                 .collect(),
             offset: v.base / capacity.max(1),
+            share: shares.contains(&v.name),
         };
         LaneLayout {
             u: self
@@ -1536,7 +1547,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], &[], &[])
+        lanes::build(self, &kind, capacity, false, &[], &[], &[], false)
     }
 
     /// [`Self::lanes`] with the forcing slots `arrays` held per lane instead of
@@ -1552,7 +1563,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays, &[], &[])
+        lanes::build(self, &kind, capacity, false, arrays, &[], &[], false)
     }
 
     /// [`Self::lanes`] whose lanes may belong to columns that differ in the
@@ -1573,7 +1584,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], inputs, &[])
+        lanes::build(self, &kind, capacity, false, &[], inputs, &[], false)
     }
 
     /// [`Self::lanes_with_inputs`] whose lanes may also differ in the scalar
@@ -1593,7 +1604,32 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, &[], inputs, scalars)
+        lanes::build(self, &kind, capacity, false, &[], inputs, scalars, false)
+    }
+
+    /// [`Self::lanes`] of an operator that also has 0-d states (API_SPEC
+    /// §5.8, "Shares of a total"). Each such state is one value per lane:
+    ///
+    /// * One whose rule is a total over the lane sets has a block of
+    ///   [`LaneProgram::layout`] with [`LaneBlock::share`] set. Its `du` at a
+    ///   lane is that cell's term of the total, so the sum over every cell is
+    ///   the whole program's `du`.
+    /// * One that other rules read and whose own rows are zero has a block too.
+    ///   A call is given its value for each lane.
+    /// * One of zero rows that no rule reads is left out, as in
+    ///   [`Self::lanes`].
+    ///
+    /// Any other 0-d state is `range_box_invalid`, naming the state and why its
+    /// rule is not a total.
+    pub fn lanes_with_shares(
+        &self,
+        kind: LaneKind,
+        capacity: usize,
+    ) -> Result<LaneProgram, SimulateError> {
+        if self.inner.compiler != Compiler::Native {
+            return Err(native_only(self.inner.compiler, "lanes"));
+        }
+        lanes::build(self, &kind, capacity, false, &[], &[], &[], true)
     }
 
     /// [`Self::lanes_with_arrays`] whose lanes also hold the scalar parameters
@@ -1610,7 +1646,7 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity, false, arrays, &[], scalars)
+        lanes::build(self, &kind, capacity, false, arrays, &[], scalars, false)
     }
 
     /// The program's column tiling, decided once ([`column_tiles`]).

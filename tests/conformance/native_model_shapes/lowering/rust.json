@@ -1073,11 +1073,12 @@
         "lowering": {
           "fusion": {},
           "passes": {
-            "const_dedup": 22,
-            "fuse": 76,
+            "const_dedup": 2,
+            "fuse": 41,
             "kept_reach": 11,
-            "shared_constants": 180,
-            "value_numbering": 58
+            "shared_constants": 120,
+            "simplification": 31,
+            "value_numbering": 238
           },
           "rules": [
             "observed PolygonAreaInFaq.cring: const, taped",
@@ -1097,11 +1098,12 @@
         "lowering": {
           "fusion": {},
           "passes": {
-            "const_dedup": 22,
-            "fuse": 76,
+            "const_dedup": 2,
+            "fuse": 41,
             "kept_reach": 10,
-            "shared_constants": 180,
-            "value_numbering": 58
+            "shared_constants": 120,
+            "simplification": 31,
+            "value_numbering": 238
           },
           "rules": [
             "observed PolygonAreaInFaq.cring: const, taped",

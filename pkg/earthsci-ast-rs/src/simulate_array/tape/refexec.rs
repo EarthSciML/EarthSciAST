@@ -93,7 +93,12 @@ fn run_program(
                 let Some(RefVal::Arr(a)) = &mut slots[sw.out as usize] else {
                     panic!("the sweep's array is defined");
                 };
-                a[IxDyn(&cell)] = prec.round(v);
+                // The cell is logical; the array is stored as its program is.
+                if prog.col_major {
+                    a.view_mut().reversed_axes()[IxDyn(&cell)] = prec.round(v);
+                } else {
+                    a[IxDyn(&cell)] = prec.round(v);
+                }
                 if sw.advance(&mut cell) {
                     for (&c, &x) in sw.coords.iter().zip(&cell) {
                         slots[c as usize] = Some(RefVal::Scalar((x + 1) as f64));
@@ -640,7 +645,7 @@ fn run_program(
                     continue;
                 }
                 slots[sw.out as usize] = Some(RefVal::Arr(ArrayD::from_elem(
-                    IxDyn(&sw.shape[..]),
+                    IxDyn(&prog.tables.slots[sw.out as usize].shape),
                     f64::NAN,
                 )));
                 let cell = vec![0usize; sw.shape.len()];
@@ -652,6 +657,11 @@ fn run_program(
             Instr::ScalarRead { src, spec, out } => {
                 let sp = &prog.tables.scalar_reads[*spec as usize];
                 let sv = resolve_src(prog, &slots, state_arrays, src);
+                let sv = if prog.col_major {
+                    sv.view().reversed_axes()
+                } else {
+                    sv.view()
+                };
                 let raw: Vec<i64> = sp
                     .subs
                     .iter()
