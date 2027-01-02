@@ -672,10 +672,11 @@ end
 function _tpl_substituted_call(tt::_TplTable, call::OpExpr, S::Set{String}, reads, bound, params::Vector{String})
     b = call.bindings
     # A substituted value that reads a caller's name spelled like a parameter
-    # would read the parameter, so that parameter is substituted with it.
+    # would read the parameter, and a loop of its own over such a name would be
+    # taken for it, so that parameter is substituted with it.
     pending = collect(S)
     while !isempty(pending)
-        for n in reads[pop!(pending)]
+        for n in _used_names!(Set{String}(), b[pop!(pending)])
             (haskey(reads, n) && !(n in S)) || continue
             push!(S, n)
             push!(pending, n)

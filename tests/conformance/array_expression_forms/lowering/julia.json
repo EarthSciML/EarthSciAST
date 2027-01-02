@@ -1079,6 +1079,58 @@
         ]
       }
     ],
+    "index_of_elementwise_application": [
+      {
+        "lowering": {
+          "counts": {
+            "affine": 1,
+            "cg_call_fn": 4,
+            "cg_call_shared": 6,
+            "codegen_kernel": 1,
+            "gather_in_range": 8,
+            "geo_kernel": 1,
+            "share_subtrees": 8
+          },
+          "kernels": {
+            "box of rank 1": 1
+          },
+          "parameters": {
+            "const_folded": [
+              "IndexOfApplication.x"
+            ]
+          },
+          "passes": {
+            "interning": 39
+          },
+          "rules": [
+            "equation D(IndexOfApplication.u)[_lp0=4]: affine",
+            "equation ic(IndexOfApplication.u): setup_codegen",
+            "observed IndexOfApplication.application_argument: output_compiled",
+            "observed IndexOfApplication.array_argument: output_compiled",
+            "observed IndexOfApplication.array_argument_no_faq: output_compiled",
+            "observed IndexOfApplication.bare_parameter: output_compiled",
+            "observed IndexOfApplication.combined_argument: output_compiled",
+            "observed IndexOfApplication.conditional: output_compiled",
+            "observed IndexOfApplication.fixed_element: output_compiled",
+            "observed IndexOfApplication.inside_definition: output_compiled",
+            "observed IndexOfApplication.loop_named_as_parameter: output_compiled",
+            "observed IndexOfApplication.nested_definition: output_compiled",
+            "observed IndexOfApplication.next_element: output_compiled",
+            "observed IndexOfApplication.state_argument: output_compiled",
+            "observed IndexOfApplication.sum_inside_definition: output_compiled",
+            "observed IndexOfApplication.total_inside_definition: output_compiled_once"
+          ],
+          "structure": {
+            "n_acc_kernels": 1,
+            "n_classmerge_in": 1,
+            "n_obs_inlined": 13
+          }
+        },
+        "tests": [
+          "elements"
+        ]
+      }
+    ],
     "left_hand_loop_symbol_unknown": [
       {
         "lowering": {

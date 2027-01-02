@@ -695,3 +695,69 @@ end
     T["sweep"]["body"]["expr"]["args"][3] = _tc_ref("step"; phi = "phi", k = "k", s = _tc_ix("src", "k"))
     @test _tc_check(_tc_doc(vars, eqs, T, Dict("lev" => N))) == phi .- u
 end
+
+# `index(plus(v, a), i, c)` reads the element of the array the application denotes, with
+# each argument read at the axes it names (esm-spec §9.6.11), and holds the call.
+@testset "an index of an elementwise application over two axes" begin
+    lev(l) = _tc_d(l => _tc_d("from" => "lev"))
+    both = _tc_d("i" => _tc_d("from" => "lev"), "c" => _tc_d("from" => "col"))
+    faq(out, ranges, e) = _tc_op("faq"; output_idx = Any[out...], ranges, expr = e)
+    twice = faq(["k"], lev("k"), _tc_op("*", 2.0, _tc_ix("x", "k")))
+    vars = _tc_d(
+        "x" => _tc_d("type" => "unknown", "units" => "1", "shape" => ["lev"], "default" => 1.5),
+        "m" => _tc_d("type" => "unknown", "units" => "1", "shape" => ["col", "lev"], "default" => 2.5)
+    )
+    defs = _tc_d(
+        "plus" => _tc_tpl(["v", "a"], _tc_op("+", "v", "a")),
+        "element" => _tc_tpl(["v", "a", "i", "c"], _tc_ix(_tc_ref("plus"; v = "v", a = "a"), "i", "c"))
+    )
+    doc(e) = _tc_doc(
+        vars, [
+            _tc_d("lhs" => _tc_D("x"), "rhs" => 0.0),
+            _tc_d(
+                "lhs" => faq(["c", "i"], both, _tc_D(_tc_ix("m", "c", "i"))),
+                "rhs" => faq(["c", "i"], both, e)
+            ),
+        ], defs, ["lev" => 4, "col" => 3]
+    )
+    want = doc(_tc_op("+", _tc_op("*", 2.0, _tc_ix("x", "i")), _tc_ix("m", "c", "i")))
+    _tc_check(doc(_tc_ix(_tc_ref("plus"; v = twice, a = "m"), "i", "c")); ref = want)
+    _tc_check(doc(_tc_ref("element"; v = twice, a = "m", i = "i", c = "c")); ref = want)
+end
+
+@testset "positional extents of repeated operator calls" begin
+    leaf = _tc_op("faq"; output_idx = ["k"], ranges = _tc_d("k" => [1, 3]), expr = "x")
+    defs = _tc_d("f0" => _tc_tpl(["x"], leaf))
+    for i in 1:24
+        prev = _tc_ref("f$(i - 1)"; x = "x")
+        defs["f$i"] = _tc_tpl(["x"], _tc_op("+", prev, prev))
+    end
+    r = _TC._BodyArrayReader(
+        _TC._TplTable(defs), _TC._ElementwiseContext(defs), nothing, nothing,
+        Dict(), Dict(), Dict(), IdDict()
+    )
+    call = _TC.expression_from_json(_tc_ref("f24"; x = 1))
+    @test _TC._own_array_extents(r, call, r.shapes) == [3]
+end
+
+@testset "indexed applications respect parameter roles and scope" begin
+    vars = _tc_d(
+        "u" => _tc_d("type" => "unknown", "units" => "1", "shape" => ["lev"], "default" => 1.5),
+        "a" => _tc_d("type" => "unknown", "units" => "1", "shape" => ["col"], "default" => 2.5),
+        "y" => _tc_d("type" => "unknown", "units" => "1", "default" => 0.0)
+    )
+    defs = _tc_d(
+        "second" => _tc_tpl(["v", "a"], _tc_ix(_tc_op("+", "v", "a"), 2)),
+        "lookup" => _tc_tpl(["table", "i"], _tc_ix("table", "i")),
+        "pick" => _tc_tpl(["table", "i"], _tc_ix(_tc_ref("lookup"; table = "table", i = "i"), 2))
+    )
+    doc(e) = _tc_doc(
+        vars, [_tc_d("lhs" => _tc_D(v), "rhs" => v == "y" ? e : 0.0) for v in ["u", "a", "y"]],
+        defs, ["lev" => 4, "col" => 3]
+    )
+    _tc_check(doc(_tc_ref("second"; v = "u", a = 3)); ref = doc(_tc_op("+", _tc_ix("u", 2), 3)))
+    lookup = _tc_ref("lookup"; table = "a", i = _tc_op("floor", "u"))
+    expected = doc(_tc_ix("a", _tc_op("floor", _tc_ix("u", 2))))
+    _tc_check(doc(_tc_ix(lookup, 2)); ref = expected)
+    _tc_check(doc(_tc_ref("pick"; table = "a", i = _tc_op("floor", "u"))); ref = expected)
+end
