@@ -1260,6 +1260,10 @@ fn lanes_shares(c: &Value, rel: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// A state, what the cells add to each of its elements, and the sum of the sizes
+/// added.
+type Added = (String, Vec<f64>, Vec<f64>);
+
 /// Array states held as contributions: their blocks, and every cell's
 /// contributions added against the whole-domain program, at a state that is not
 /// zero anywhere and at states that are zero but at one cell.
@@ -1342,7 +1346,7 @@ fn lanes_array_shares(c: &Value, rel: f64) -> Result<(), String> {
         }
         // What every cell contributes to each state, and the sum of its sizes.
         let mut ws = lanes.new_workspace();
-        let mut add = |u: &[f64]| -> Result<Vec<(String, Vec<f64>, Vec<f64>)>, String> {
+        let mut add = |u: &[f64]| -> Result<Vec<Added>, String> {
             let zero = |name: &String| vec![0.0; whole.block(name).unwrap().len()];
             let mut out: Vec<_> = (want.keys())
                 .map(|name| (name.clone(), zero(name), zero(name)))
@@ -1400,7 +1404,7 @@ fn lanes_array_shares(c: &Value, rel: f64) -> Result<(), String> {
             }
             Ok(out)
         };
-        let close = |out: &[(String, Vec<f64>, Vec<f64>)], g: &[f64], how: &str| {
+        let close = |out: &[Added], g: &[f64], how: &str| {
             for (name, sum, size) in out {
                 let of = &g[whole.block(name).unwrap().base..][..sum.len()];
                 for (e, ((&got, &want), &size)) in sum.iter().zip(of).zip(size).enumerate() {

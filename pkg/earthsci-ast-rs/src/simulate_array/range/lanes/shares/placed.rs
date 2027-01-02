@@ -253,7 +253,7 @@ impl Totals<'_> {
         let Expr::Operator(n) = e else {
             return self.leaf(e, scope);
         };
-        if !self.divides(e, scope) {
+        if !self.divides(e) {
             return self.leaf(e, scope);
         }
         match self.parts(n, scope) {
@@ -268,11 +268,11 @@ impl Totals<'_> {
 
     /// Whether `e` has a part that can be a term of its own: an array read at
     /// the element, or a total.
-    fn divides(&self, e: &Expr, scope: &Scope) -> bool {
+    fn divides(&self, e: &Expr) -> bool {
         match e {
             Expr::Variable(x) => self.scalars.contains_key(x.as_str()) && self.by_cell.contains(x),
             Expr::Operator(n) => match n.op.as_str() {
-                "+" | "-" | "*" | "/" | "ifelse" => n.args.iter().any(|a| self.divides(a, scope)),
+                "+" | "-" | "*" | "/" | "ifelse" => n.args.iter().any(|a| self.divides(a)),
                 "index" => match &n.args[0] {
                     Expr::Variable(x) => self.array_definition(x).is_some(),
                     _ => true,

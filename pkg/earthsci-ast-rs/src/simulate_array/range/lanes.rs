@@ -4855,9 +4855,13 @@ pub(super) fn build(
     } else {
         compiled
     };
-    let carried = carried_states(
-        prog, compiled, &axes, &sets, cells_mode, &broadcast, &placed, &partial, automatic,
-    )?;
+    let held = |n: &str| {
+        broadcast.contains(n)
+            || placed.contains_key(n)
+            || partial.contains(n)
+            || fits_lanes(&axes[n], &sets, cells_mode)
+    };
+    let carried = carried_states(prog, compiled, &axes, &sets, &held, automatic)?;
     let pruned;
     let compiled: &ProgramModel = if carried.is_empty() {
         compiled
@@ -5406,30 +5410,22 @@ fn fits_lanes(axes: &[Option<String>], sets: &[String], cells: bool) -> bool {
 /// or through an observed, and whose own rows are zero. Such a state has no
 /// lane block and no per-lane storage. A state that does not fit and that a
 /// rule reads, or that a rule writes rows other than zero, is
-/// `range_box_invalid`, naming the state and the rule.
+/// `range_box_invalid`, naming the state and the rule. `held` tells the states
+/// that the lanes do hold: those that fit, and with shares those held beside them.
 fn carried_states(
     prog: &RhsProgram,
     compiled: &ProgramModel,
     axes: &HashMap<String, Vec<Option<String>>>,
     sets: &[String],
-    cells: bool,
-    broadcast: &HashSet<String>,
-    placed: &PlacedStates,
-    partial: &HashSet<String>,
+    held: &dyn Fn(&str) -> bool,
     automatic: bool,
 ) -> Result<HashSet<String>, SimulateError> {
-    let fits = |name: &str| {
-        broadcast.contains(name)
-            || placed.contains_key(name)
-            || partial.contains(name)
-            || fits_lanes(&axes[name], sets, cells)
-    };
     let carried: HashSet<String> = prog
         .inner
         .writes
         .iter()
         .chain(&prog.inner.aux)
-        .filter(|n| !fits(n))
+        .filter(|n| !held(n))
         .cloned()
         .collect();
     if carried.is_empty() {
