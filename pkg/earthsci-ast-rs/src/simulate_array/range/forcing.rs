@@ -334,7 +334,8 @@ impl ForcingSet {
     }
 
     /// [`Self::replace_slots`] in place: this set takes the buffers of the
-    /// slots `bufs` names, and a new epoch. It allocates nothing.
+    /// slots `bufs` names, and a new epoch. It allocates only for binary32
+    /// buffers that need rounding.
     ///
     /// The buffers are shared, not copied: one may fill slots of any number of
     /// sets, and the set lets go of the one it had. (A binary32 slot takes a
@@ -343,27 +344,22 @@ impl ForcingSet {
     /// set they were gathered from) this returns [`RhsError::ForcingShared`];
     /// use `replace_slots` then. On any error the set is as it was. A slot
     /// named twice holds the later buffer.
-    pub fn refill<I>(&mut self, bufs: I) -> Result<(), RhsError>
-    where
-        I: IntoIterator<Item = (usize, Arc<[f64]>)>,
-        I::IntoIter: Clone,
-    {
-        let bufs = bufs.into_iter();
+    pub fn refill(&mut self, bufs: &[(usize, Arc<[f64]>)]) -> Result<(), RhsError> {
         let Some(list) = Arc::get_mut(&mut self.bufs) else {
             return Err(RhsError::ForcingShared);
         };
         // All of them before the first is taken.
         let slots = &self.signature.slots;
-        for (slot, buf) in bufs.clone() {
+        for &(slot, ref buf) in bufs {
             let Some(s) = slots.get(slot) else {
                 return Err(RhsError::SlotIndex {
                     slot,
                     slots: slots.len(),
                 });
             };
-            check_len(s, &buf)?;
+            check_len(s, buf)?;
         }
-        for (slot, mut buf) in bufs {
+        for (slot, mut buf) in bufs.iter().cloned() {
             round_buffer(&mut buf, self.signature.precisions[slot]);
             list[slot] = buf;
         }

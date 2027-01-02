@@ -1433,7 +1433,7 @@ here except where that section says otherwise.
 | forcing set | `forcing_set(x, bufs) -> ForcingSet` | `ForcingSet::new(&RhsProgram, Vec<Arc<[f64]>>) -> Result<ForcingSet, RhsError>` | `forcing_set(prog, bufs) -> ForcingSet` |
 | default forcing | `default_forcing_set(x) -> ForcingSet` | `RhsProgram::default_forcing(&self) -> ForcingSet` | `default_forcing_set(prog) -> ForcingSet` |
 | from a provider sample | `forcing_from_sample(sample, slot::ForcingSlot) -> Vector{Float64}`, `forcing_from_sample(sample, name; shape = nothing) -> Array{Float64}` | `forcing_from_sample(&ArrayD<f64>, &ForcingSlot) -> Result<Arc<[f64]>, ProviderError>` | `forcing_from_sample(sample, slot) -> ndarray` |
-| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>`; several slots at once: `ForcingSet::replace_slots(&self, impl IntoIterator<Item = (usize, Arc<[f64]>)>)`, with the same result type; in place: `ForcingSet::refill(&mut self, impl IntoIterator<Item = (usize, Arc<[f64]>)>) -> Result<(), RhsError>` gives this set the buffers, which other sets may share, and a new epoch, or returns `RhsError::ForcingShared` and changes nothing where the set has a clone | `replace_forcing(fs, slot, buf) -> ForcingSet` |
+| refresh | `replace_forcing(fs, slot, buf) -> ForcingSet` | `ForcingSet::replace(&self, slot: usize, Arc<[f64]>) -> Result<ForcingSet, RhsError>`; several slots at once: `ForcingSet::replace_slots(&self, impl IntoIterator<Item = (usize, Arc<[f64]>)>)`, with the same result type; in place: `ForcingSet::refill(&mut self, bufs: &[(usize, Arc<[f64]>)]) -> Result<(), RhsError>` gives this set the buffers, which other sets may share, and a new epoch, or returns `RhsError::ForcingShared` and changes nothing where the set has a clone | `replace_forcing(fs, slot, buf) -> ForcingSet` |
 | epoch | `forcing_epoch(fs) -> UInt64` | `ForcingSet::epoch(&self) -> u64` | `forcing_epoch(fs) -> int` |
 | evaluate | `rhs!(du, x, ws, u, aux, p, t, fs) -> du` | `eval_into(&self, u, aux, p, t, forcing: &ForcingSet, du, ws) -> Result<(), RhsError>` on `RhsProgram` and `TileProgram` | `prog(u, aux, p, t, fs) -> du`; a `TileProgram` also takes `origin=None` |
 | evaluate lanes | `rhs!(du, lanes, ws, u, aux, p, t, fs, cells, n)` | `LaneProgram::eval_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, n, du, ws) -> Result<(), RhsError>` | `lanes(u, aux, p, t, fs, cells, active=None) -> du` |
@@ -1785,11 +1785,16 @@ when every entry of it is, else binary64.
   set and keeps its epoch. A Julia Problem's own in-place `f!` keeps a
   separate epoch per build, which `notify_forcing_refresh!(prob)` moves; the
   `rhs!` path never reads it.
-- **Refresh is a swap.** `replace_forcing(fs, slot, buf)` / `replace` returns a
+- **Refresh.** `replace_forcing(fs, slot, buf)` / `replace` returns a
   NEW set with a new epoch, sharing every other buffer; the old set is
   unchanged and stays valid for whoever still holds it. `slot` is 0-based in
   Rust and Python and 1-based in Julia; a slot past the end is
-  `RhsError::SlotIndex` in Rust and a `SimulationError` in Python. There is no in-place refresh and no invalidation call.
+  `RhsError::SlotIndex` in Rust and a `SimulationError` in Python.
+  Rust also supports in-place refresh with `refill` on an exclusively owned
+  set. It validates the entire borrowed slice before installing buffers and
+  advancing the epoch. A live clone causes `RhsError::ForcingShared`. Any
+  error leaves the set unchanged. Only binary32 buffers that need rounding
+  require allocation. There is no invalidation call.
 - **Default.** `default_forcing_set(x)` / `default_forcing()` is the Problem's
   forcing when `rhs_program(prob)` ran: provider data, a caller's array, or the
   declared default broadcast over the slot's shape, and for an

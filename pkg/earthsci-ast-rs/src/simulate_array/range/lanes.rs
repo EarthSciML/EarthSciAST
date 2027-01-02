@@ -6004,7 +6004,7 @@ mod tests {
         let mut ws = lanes.new_workspace();
         for call in 0..6 {
             let v: Arc<[f64]> = values(2.0 + f64::from(call)).into();
-            set.refill([(k, v.clone())]).expect("one owner");
+            set.refill(&[(k, v.clone())]).expect("one owner");
             let fresh = prog.default_forcing().replace(k, v).unwrap();
             let mut got = [vec![0.0; lay.u_len], vec![0.0; lay.u_len]];
             lanes

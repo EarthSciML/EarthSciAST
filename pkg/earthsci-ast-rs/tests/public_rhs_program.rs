@@ -859,7 +859,7 @@ fn a_step_that_refills_its_set_allocates_nothing() {
         let before = allocs();
         for (bufs, want) in given.iter().zip(&want) {
             let epoch = set.epoch();
-            set.refill(bufs.iter().cloned()).expect("one owner");
+            set.refill(bufs).expect("one owner");
             assert_ne!(set.epoch(), epoch);
             prog.eval_into(&u, &[], &p, 0.0, &set, &mut du, &mut ws)
                 .expect("eval");
@@ -867,6 +867,42 @@ fn a_step_that_refills_its_set_allocates_nothing() {
         }
         let n = allocs() - before;
         assert!(step == 0 || n == 0, "step {step} made {n} allocations");
+    }
+}
+
+#[test]
+fn refill_installs_updates_from_a_stateful_producer() {
+    let prog = program(&forced_1d(4), Compiler::Native);
+    let s = slot(&prog, "s");
+    let mut set = prog.default_forcing().replace(s, Arc::from([1.0])).unwrap();
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from([(s, Arc::from([3.0]))]));
+    let updates: Vec<_> = std::iter::from_fn(|| queue.borrow_mut().pop_front()).collect();
+    let before = allocs();
+    set.refill(&updates).unwrap();
+    assert_eq!(allocs(), before);
+    assert_eq!(set.buffer(s), [3.0]);
+}
+
+#[test]
+fn binary32_refresh_shares_only_already_rounded_buffers() {
+    let mut doc = forced_1d(4);
+    doc["domain"] = json!({"element_type": "Float32"});
+    let prog = program(&doc, Compiler::Native);
+    let f = slot(&prog, "F");
+    let mut set = prog
+        .default_forcing()
+        .replace(f, Arc::from([0.0; 4]))
+        .unwrap();
+    for value in [0.5, 0.1] {
+        let buf: Arc<[f64]> = Arc::from([value; 4]);
+        let rounded = f64::from(value as f32);
+        let other = set.replace_slots([(f, buf.clone())]).unwrap();
+        set.refill(&[(f, buf.clone())]).unwrap();
+        for holder in [&set, &other] {
+            assert_eq!(holder.buffer(f), [rounded; 4]);
+            assert_eq!(std::ptr::eq(holder.buffer(f), &buf[..]), value == rounded);
+        }
+        assert_eq!(&buf[..], &[value; 4]);
     }
 }
 
@@ -883,7 +919,7 @@ fn a_refused_refill_changes_nothing() {
         .unwrap();
     let (epoch, new) = (set.epoch(), buf(&[9.0; 4]));
     let refused = |set: &mut ForcingSet, bufs: &[(usize, Arc<[f64]>)], why: Option<RhsError>| {
-        let got = set.refill(bufs.iter().cloned()).unwrap_err();
+        let got = set.refill(bufs).unwrap_err();
         assert!(why.is_none_or(|w| w == got), "{got}");
         assert_eq!(set.epoch(), epoch);
         assert_eq!(set.buffer(f), [1.0, 2.0, 3.0, 4.0]);
@@ -897,7 +933,7 @@ fn a_refused_refill_changes_nothing() {
     refused(&mut set, &[(f, new.clone())], Some(RhsError::ForcingShared));
     drop(clone);
     let other = prog.default_forcing().replace(f, new.clone()).unwrap();
-    set.refill([(f, new.clone())]).expect("one owner again");
+    set.refill(&[(f, new.clone())]).expect("one owner again");
     for holder in [&set, &other] {
         assert!(std::ptr::eq(holder.buffer(f), &new[..]), "not a copy");
     }
