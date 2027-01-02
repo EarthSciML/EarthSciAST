@@ -1627,6 +1627,21 @@ _rrt_eq_ab(body) = Dict(
     end
 end
 
+@testset "shifted partial-grid reduction in a lane divisor" begin
+    totals = RRT._Totals(
+        ["x"], Dict("x" => 5), Dict{String, RRT.ASTExpr}(), Set{String}(),
+        Dict("p" => ["x"]), Set(["w"]), Set{String}()
+    )
+    op(name, args...) = RRT.OpExpr(name, RRT.ASTExpr[args...])
+    shifted = op("+", RRT.VarExpr("i"), RRT.NumExpr(1.0))
+    term = op("exp", op("*", RRT.VarExpr("w"), op("index", RRT.VarExpr("p"), shifted)))
+    divisor = RRT.OpExpr(
+        "faq", RRT.ASTExpr[]; output_idx = Any[],
+        ranges = Dict{String, Any}("i" => [1, 4]), expr_body = term
+    )
+    @test RRT._varying_reduction(totals, divisor)
+end
+
 # An array over lane sets carries the lane index on its first lane-set axis;
 # read where another lane set carries the reader's lane index (`w[j]` in a
 # scope whose lane index is `i`), it is read at the reader's lane, not at
@@ -3201,9 +3216,11 @@ end
     @test length(gdefs) == 2 && gdefs[1] != gdefs[2]
 end
 
-# An observed with no lane set is computed over the whole domain, where a lane
-# array holds only the chunk's lanes: one reading an observed computed per lane
-# takes it over the whole domain too, and one reading a state is refused.
+# An observed that reads other cells is computed over the whole domain, where a
+# lane array holds only the chunk's lanes: one reading an observed computed per
+# lane takes it over the whole domain too, and one reading a state is refused.
+# One over an index set of its own that reads the lane's cell alone is computed
+# per lane.
 @testset "an observed computed over the whole domain reads no lane array" begin
     ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
     op(o, a...) = Dict("op" => o, "args" => Any[a...])
@@ -3217,7 +3234,7 @@ end
         "op" => "faq", "args" => Any[], "output_idx" => Any["i"], "ranges" => xr,
         "expr" => Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t")
     )
-    function doc(name, read)
+    function doc(name, read, at = op("-", n + 1, "j"))
         vars = Dict(
             "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"], "default" => 1.0),
             "s" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
@@ -3226,7 +3243,7 @@ end
         return _rrt_doc_of(
             name, sets, vars, Any[
                 Dict("lhs" => "s", "rhs" => faq(["i"], xr, op("cos", op("+", "t", "i")))),
-                Dict("lhs" => "q", "rhs" => faq(["j"], Dict("j" => Dict("from" => "k")), ix(read, "j"))),
+                Dict("lhs" => "q", "rhs" => faq(["j"], Dict("j" => Dict("from" => "k")), ix(read, at))),
                 Dict("lhs" => dlhs, "rhs" => faq(["i"], xr, op("*", ix("q", "i"), ix("u", "i")))),
             ]
         )
@@ -3239,6 +3256,13 @@ end
     @test _rrt_lane_refusal(
         () -> lanes(rhs_program(doc("wholestate", "u")), :cells, ["x"]; chunk = 4)
     ) === :refused
+    for read in ("s", "u")
+        prob = doc("ownset" * read, read, "j")
+        lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+        @test isempty(lp.tshared)
+        compared, differ = _rrt_lanes_vs_whole(prob, lp, ["x"], Dict("M.u" => ["x"]), sets)
+        @test compared == n && differ == 0
+    end
 end
 
 _rrt_lane_allocated(du, lp, ws, u, aux, p, t, x, cells, n) =

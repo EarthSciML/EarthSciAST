@@ -9,13 +9,19 @@ One variable's block in a lane buffer (API_SPEC §5.8, "Lanes"): `name`, its
 non-lane index `sets` and their `extents`, and its `offset` in units of lanes:
 element `e` (1-based, column-major over the non-lane sets) of lane `l` is at
 slot `(offset + e - 1)·L + l`.
+
+With `share`, the variable is a 0-d state whose rule is a total over the cells,
+and its `du` at a lane is that cell's term of the total: a caller adds the lanes'
+(`shares` of [`lanes`](@ref)).
 """
 struct LaneBlock
     name::String
     sets::Vector{String}
     extents::Vector{Int}
     offset::Int
+    share::Bool
 end
+LaneBlock(name, sets, extents, offset) = LaneBlock(name, sets, extents, offset, false)
 
 """
     LaneLayout
@@ -279,6 +285,14 @@ mutable struct _LaneSpec <: _RangeSpec
     inputs::Vector{String}
     ibufs::Vector{Vector{Float64}}
     ishared::Vector{Vector{String}}
+    # The 0-d states each lane holds a value of (shares.jl): those whose rule is a
+    # total over the lanes' cells, and those a rule reads.
+    shares::Set{String}
+    scalars::Set{String}
+    # The index set of each axis of the program's arrays, and the axes of the
+    # observeds the build renames (`_lane_named_axes`).
+    axes::Dict{String, Vector{String}}
+    named::Dict{String, Vector{String}}
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
@@ -286,7 +300,8 @@ _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
     Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], false, _new_forcing_epoch(),
     Set{String}(), Set{String}(), false, false, String[],
-    String[], Vector{Float64}[], Vector{String}[]
+    String[], Vector{Float64}[], Vector{String}[],
+    Set{String}(), Set{String}(), Dict{String, Vector{String}}(), Dict{String, Vector{String}}()
 )
 
 # The lane build retries with these observeds computed over the whole domain.
@@ -790,7 +805,7 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
             k === nothing ||
                 return OpExpr("index", ASTExpr[VarExpr(_lane_input_name(k)), VarExpr(sc.first)])
         end
-        n in spec.promoted && return OpExpr("index", ASTExpr[e, VarExpr(sc.first)])
+        n in spec.promoted && return _lane_scalar_read(spec, n, sc)
         n in spec.laned && !_lane_needs_whole!(spec, n) &&
             _lane_refuse(rule, "it reads the whole array '$n'")
         return e
@@ -2243,12 +2258,15 @@ end
 # rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
 # state and the rule. Returns the carried states and, with them, every
 # observed that reads one (which no kept rule reads), for the build to drop.
-Base.@nospecializeinfer function _lane_carried(@nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux)
+# The 0-d states in `held` are held per lane (shares.jl).
+Base.@nospecializeinfer function _lane_carried(
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes, shared_aux, held
+    )
     # A 0-d state has the empty shape. A state with no recorded shape at all
     # is not carried: the layout check in `_lanes` refuses it.
     scalars = op.internal.scalars
     function carries(n)
-        n in shared_aux && return false
+        (n in shared_aux || n in held) && return false
         sh = haskey(scalars, n) ? String[] : get(shapes, n, nothing)
         sh === nothing && return false
         return !(all(in(sh), S) && (kind !== :cells || all(in(S), sh)))
@@ -2361,7 +2379,7 @@ function _lane_front(front, dropped::Set{String})
 end
 
 """
-    lanes(op::RhsProgram, kind::Symbol, sets; chunk = 64, inputs = String[]) -> LaneProgram
+    lanes(op::RhsProgram, kind::Symbol, sets; chunk = 64, inputs = String[], shares = false) -> LaneProgram
 
 The operator over a run-time list of cells (`kind = :cells`, `sets` every index
 set of the written variables' shape) or columns (`kind = :columns`, `sets` the
@@ -2377,17 +2395,27 @@ them as a matrix, a row per name and a column per lane, and lane `l` equals the
 whole-domain evaluation at a parameter vector that holds column `l`. A name that
 is no scalar parameter of the program is an `ArgumentError`.
 
+`shares = true` admits 0-d states of the operator (API_SPEC §5.8, "Shares of a
+total"), each one value per lane. One whose rule is a total over the lane sets
+has a block of [`lane_layout`](@ref) with `share` set: its `du` at a lane is that
+cell's term of the total, so the sum over every cell is the whole program's
+`du`. One that other rules read and whose own rows are zero has a block too: a
+call is given its value for each lane. One of zero rows that no rule reads is
+left out. Any other is `range_box_invalid`, naming the state and why its rule is
+not a total.
+
 A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
 `range_box_invalid`.
 """
 Base.@nospecializeinfer lanes(
-    @nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK, inputs = String[]
-) = _lanes(op, kind, sets, chunk; inputs = String[String(n) for n in inputs])
+    @nospecialize(op::RhsProgram), kind::Symbol, sets; chunk::Int = _LANE_CHUNK, inputs = String[],
+    shares::Bool = false
+) = _lanes(op, kind, sets, chunk; inputs = String[String(n) for n in inputs], scalar_states = shares)
 
 Base.@nospecializeinfer function _lanes(
         @nospecialize(op::RhsProgram), kind::Symbol, sets, chunk::Int; form = :inplace, shared_aux = Set{String}(),
-        inputs::Vector{String} = String[]
+        inputs::Vector{String} = String[], scalar_states::Bool = false
     )
     _require_native(op, "lanes")
     kind in (:cells, :columns) || throw(
@@ -2403,12 +2431,20 @@ Base.@nospecializeinfer function _lanes(
         throw(_box_invalid("", "no lane sets were given"))
     islots = _lane_input_slots(op, S, inputs)
     shapes = _array_shapes(op)
-    carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux)
+    named, axes = _lane_named_axes(op, kind, S, shapes)
+    shares, scalars = scalar_states && !isempty(S) ? _lane_scalar_states(op, S, axes, inputs) :
+        (Set{String}(), Set{String}())
+    # A share is an array over the lane sets, a 0-d state that is only read one
+    # over the first (shares.jl).
+    foreach(n -> shapes[n] = S[1:1], scalars)
+    foreach(n -> shapes[n] = S, shares)
+    held = union(shares, scalars)
+    carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux, held)
     writes = String[n for n in op.writes if !(n in carried)]
     aux_names = String[n for n in op.aux_names if !(n in carried)]
     isempty(S) && return _scalar_lanes(op, chunk, writes, aux_names)
     for n in vcat(writes, aux_names)
-        n in shared_aux && continue
+        (n in shared_aux || n in held) && continue
         sh = get(shapes, n, nothing)
         sh === nothing && throw(
             _box_invalid(
@@ -2433,7 +2469,7 @@ Base.@nospecializeinfer function _lanes(
             )
         )
     end
-    inst = _lane_instance(op, kind, S, chunk; form, dropped, inputs)
+    inst = _lane_instance(op, kind, S, chunk; form, dropped, inputs, shapes, shares, scalars, named, axes)
     internal = inst.internal
     whole = op.internal
     # ---- the lane layout and its copy plans ----
@@ -2451,9 +2487,8 @@ Base.@nospecializeinfer function _lanes(
             sh = shapes[n]
             ib = _layout_block(internal, n)
             nl = [d for d in eachindex(sh) if !(sh[d] in S)]
-            wb = _layout_block(whole, n)
-            extents = Int[wb.hi[d] for d in nl]
-            push!(out, LaneBlock(n, sh[nl], extents, off))
+            extents = isempty(nl) ? Int[] : Int[_layout_block(whole, n).hi[d] for d in nl]
+            push!(out, LaneBlock(n, sh[nl], extents, off, n in shares))
             fd = findfirst(s -> s in S, sh)
             slot1 = Int[]
             g = ones(Int, length(sh))
@@ -2591,13 +2626,14 @@ end
 # the whole domain, with all it reads, so a build is retried once for them.
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
-        dropped = Set{String}(), inputs::Vector{String} = String[]
+        dropped = Set{String}(), inputs::Vector{String} = String[], shapes = _array_shapes(op),
+        shares = Set{String}(), scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes
     )
     whole = Set{String}()
     front = _lane_front(op.front, dropped)
-    shapes = filter(kv -> !(first(kv) in dropped), _array_shapes(op))
+    shapes = filter(kv -> !(first(kv) in dropped), shapes)
     while true
-        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form, inputs)
+        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form, inputs, shares, scalars, named, axes)
         r isa _LaneWholeFallback || return r
         issubset(r.names, whole) && error("internal error: lanes: retry found no new whole-domain observeds")
         union!(whole, r.names)
@@ -2607,13 +2643,14 @@ end
 
 Base.@nospecializeinfer function _lane_instance(
         @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
-        front, shapes; form = :inplace, inputs::Vector{String} = String[]
+        front, shapes; form = :inplace, inputs::Vector{String} = String[], shares = Set{String}(),
+        scalars = Set{String}(), named = Dict{String, Vector{String}}(), axes = op.shapes
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
     unshaped = Set{String}(
         n for part in (op.flat.state_variables, op.flat.observed_variables)
-            for (n, v) in part if v.shape === nothing
+            for (n, v) in part if v.shape === nothing && !(n in shares || n in scalars)
     )
     spec = _LaneSpec(
         kind, S, chunk, shapes, index_bufs, _LaneGather[],
@@ -2622,6 +2659,9 @@ Base.@nospecializeinfer function _lane_instance(
         copy(whole), nothing, unshaped
     )
     spec.inputs = inputs
+    spec.shares, spec.scalars = shares, scalars
+    spec.named = named
+    isempty(shares) || (spec.axes = axes)
     spec.ibufs = Vector{Float64}[zeros(chunk) for _ in inputs]
     spec.ishared = Vector{String}[String[] for _ in inputs]
     # The lane-index buffers are live forcing buffers of the build.
@@ -3433,6 +3473,158 @@ function _range_array_axis_sets!(out::Set{String}, base, d::Int, rank::Int, axes
     return out
 end
 
+# The index sets a definition's right-hand side `e` reads along its axis `d`:
+# those of its loop there, whichever set that is `from`, of each region of a
+# `makearray`, or of each elementwise operand's axis there. An operand that is a
+# variable aligns by the sets it is declared over (`declared`, esm-spec §4.3.4),
+# as the result does (`own`), and any other by position.
+function _lane_definition_axis_sets!(out::Set{String}, e, d::Int, own::Vector{String}, declared, axes)
+    if e isa VarExpr
+        sh = get(declared, e.name, nothing)
+        sh === nothing && return out
+        at = sh == own ? d : count(==(own[d]), own) == 1 ? findfirst(==(own[d]), sh) : nothing
+        return at === nothing ? out : _range_array_axis_sets!(out, e, at, length(sh), axes)
+    end
+    e isa OpExpr || return out
+    o = e::OpExpr
+    if _is_faq_op(o.op)
+        outs = _output_idx_strings(o)
+        length(outs) == length(own) && o.expr_body !== nothing &&
+            _range_subscript_sets!(out, o.expr_body, outs[d], axes)
+    elseif o.op == "makearray"
+        _range_array_axis_sets!(out, o, d, length(own), axes)
+    elseif o.op != "index"
+        foreach_child(c -> _lane_definition_axis_sets!(out, c, d, own, declared, axes), o)
+    end
+    return out
+end
+
+# The axes of the observeds of a state that are declared over index sets of
+# their own (a derivative's shared factors, over sets named by their lengths),
+# named for the lanes: a subscript is a position, so such an axis that the
+# definition reads an array along, over one lane set of its length, is that lane
+# set's, and the observed is read and computed at the lane's own cell. `:cells`
+# lanes have no other form for it. Columns can hold the whole axis where no
+# state's array is read along it, so there only those count. The Rust binding's
+# `name_lane_axes` is the same rule. `shapes` holds the states'.
+#
+# An observed of `t` and no state that `:cells` lanes can hold whole this way is
+# named too, so that a call computes it at its cells and not over the domain; a
+# reader that needs other cells has it computed whole as ever (`spec.whole`).
+#
+# Returns those axes and every array's, those of the other observeds of no state
+# named alike: they keep their own in the build, as no lane computes them.
+Base.@nospecializeinfer function _lane_named_axes(
+        @nospecialize(op::RhsProgram), kind::Symbol, S::Vector{String}, shapes
+    )
+    named = Dict{String, Vector{String}}()
+    isempty(S) && return named, op.shapes
+    declared = copy(op.shapes)
+    for part in (op.flat.state_variables, op.flat.observed_variables, op.flat.parameters), (n, v) in part
+        _is_array_shape(v.shape) && get!(() -> String[string(s) for s in v.shape], declared, n)
+    end
+    per_lane = union!(Set{String}(keys(shapes)), vcat(op.writes, op.aux_names))
+    of_time = Set{String}(["t"])
+    known = kind === :cells ? merge(declared, shapes) : copy(shapes)
+    defs = Dict{String, Equation}()
+    for eq in _tpl_augmented_equations(op.flat.equations, op.flat.template_registry)
+        (_d_target(eq.lhs) === nothing && !_is_ic_node(eq.lhs)) || continue
+        n = _lane_def_name(eq.lhs)
+        n === nothing || haskey(shapes, n) || (defs[n] = eq)
+    end
+    any(n -> haskey(declared, n) && !all(in(S), declared[n]), keys(defs)) || return named, declared
+    ext = _program_sets(op)
+    seen = Set{String}()
+    function visit(n)
+        n in seen && return
+        push!(seen, n)
+        eq = defs[n]
+        reads = _referenced_var_names(eq.rhs)
+        for r in sort!(collect(reads))
+            haskey(defs, r) && visit(r)
+        end
+        of_state = any(in(per_lane), reads)
+        of_state && push!(per_lane, n)
+        timed = any(in(of_time), reads)
+        timed && push!(of_time, n)
+        own = get(declared, n, String[])
+        (isempty(own) || !(of_state || kind === :cells)) && return
+        axes = copy(own)
+        for (d, s) in enumerate(own)
+            (s in S || !haskey(ext, s)) && continue
+            at = _lane_def_axis(eq.lhs, d)
+            at === nothing && continue
+            found = _lane_definition_axis_sets!(Set{String}(), eq.rhs, at, own, declared, known)
+            filter!(x -> x in S && ext[x] == ext[s], found)
+            length(found) == 1 && !(only(found) in axes) && (axes[d] = only(found))
+        end
+        known[n] = axes
+        axes != own && (of_state || (timed && all(in(S), axes))) && (named[n] = axes)
+        return
+    end
+    foreach(visit, sort!(collect(keys(defs))))
+    return named, merge(declared, known)
+end
+
+# The axis of a definition's right-hand side that is axis `d` of the array its
+# left-hand side `lhs` names, or `nothing`.
+function _lane_def_axis(lhs, d::Int)
+    lhs isa OpExpr && _is_faq_op((lhs::OpExpr).op) || return d
+    body = (lhs::OpExpr).expr_body
+    (body isa OpExpr && length((body::OpExpr).args) > d) || return nothing
+    x = (body::OpExpr).args[d + 1]
+    return x isa VarExpr ? findfirst(==((x::VarExpr).name), _output_idx_strings(lhs::OpExpr)) : nothing
+end
+
+# `model` with the axes `spec.named`: of each such observed's shape and of the
+# output loops of its definition that run over the set an axis had. Elementwise
+# operands align by the names they are declared with (esm-spec §4.3.4), so an
+# elementwise definition of or over such an observed takes its loops first.
+function _lane_named_model(spec::_LaneSpec, model)
+    isempty(spec.named) && return model
+    vars = copy(model.variables)
+    shapes = Dict{String, Vector{String}}(
+        k => String[string(s) for s in v.shape] for (k, v) in vars if _is_array_shape(v.shape)
+    )
+    arrays = Set{String}(keys(shapes))
+    function looped(eq)
+        eq.lhs isa VarExpr && haskey(shapes, (eq.lhs::VarExpr).name) || return eq.rhs
+        rhs = eq.rhs
+        rhs isa OpExpr && (_is_faq_op(rhs.op) || rhs.op in ("makearray", "index")) && return rhs
+        _anyof(in(keys(spec.named)), _referenced_var_names(rhs)) || return rhs
+        return _lift_to_faq(rhs, shapes[(eq.lhs::VarExpr).name], arrays, shapes)
+    end
+    old = Dict{String, Vector{String}}()
+    for (n, sh) in spec.named
+        v = get(vars, n, nothing)
+        (v === nothing || !_is_array_shape(v.shape)) && continue
+        old[n] = String[v.shape...]
+        vars[n] = reconstruct(v; shape = sh)
+    end
+    eqs = map(model.equations) do eq
+        rhs = looped(eq)
+        n = _d_target(eq.lhs) === nothing ? _lane_def_name(eq.lhs) : nothing
+        if n === nothing || !haskey(old, n)
+            return rhs === eq.rhs ? eq : Equation(eq.lhs, rhs; _comment = eq._comment)
+        end
+        renamed(e) = _lane_renamed_loops(e, old[n], spec.named[n])
+        return Equation(renamed(eq.lhs), renamed(rhs); _comment = eq._comment)
+    end
+    return reconstruct(model; variables = vars, equations = eqs)
+end
+
+function _lane_renamed_loops(e, old::Vector{String}, new::Vector{String})
+    (e isa OpExpr && _is_faq_op((e::OpExpr).op)) || return e
+    F = e::OpExpr
+    outs = _output_idx_strings(F)
+    length(outs) == length(old) || return e
+    ranges = Dict{String, Any}(_ranges_dict(F))
+    for (o, a, b) in zip(outs, old, new)
+        a != b && haskey(ranges, o) && _lane_range_set(ranges[o]) == a && (ranges[o] = IndexSetRef(b))
+    end
+    return reconstruct(F; ranges)
+end
+
 # The index sets `e` reads the loop symbol `o` along: the axis of each
 # `index(v, …)` subscript that is `o` itself, `v` a variable with known axes.
 # A nested binder of `o` hides it.
@@ -3478,13 +3670,14 @@ evaluated once per call at one time; they are recorded in `spec.tshared`
 """
 function _range_promote_model(spec::_LaneSpec, model, index_sets)
     index_sets = copy(index_sets)
+    model = _share_model(spec, _lane_named_model(spec, model))
     model = _range_name_faq_axes(spec, model, index_sets)
     spec.tbuf === nothing && return model, index_sets
     defs = Dict{String, ASTExpr}()
     for eq in model.equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
     end
-    deps = [_range_dependent(defs, n) for n in vcat("t", spec.inputs)]
+    deps = [_range_dependent(defs, n) for n in vcat("t", spec.inputs, sort!(collect(spec.scalars)))]
     tdep = reduce(union, deps)
     shape(n) = (v = get(model.variables, n, nothing); v === nothing ? nothing : v.shape)
     laned(n) = !(n in spec.whole) &&
@@ -3535,16 +3728,16 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets)
     end
     once(dep) = sort!([n for n in dep if n in reach && !(n in P) && !laned(n)])
     spec.tshared = once(deps[1])
-    spec.ishared = Vector{String}[once(dep) for dep in @view deps[2:end]]
+    spec.ishared = Vector{String}[once(dep) for dep in @view deps[2:(1 + length(spec.inputs))]]
     spec.treaders = sort!(
         [
             n for n in deps[1] if n in reach && !(n in spec.tshared) &&
                 any(in(spec.tshared), _referenced_var_names(defs[n]))
         ]
     )
-    spec.tnames = union!(Set{String}(["t"]), spec.inputs, tdep)
+    spec.tnames = union!(Set{String}(["t"]), spec.inputs, spec.scalars, tdep)
+    spec.promoted = union(P, spec.scalars)
     isempty(P) && isempty(init_only) && return model, index_sets
-    spec.promoted = P
     L1 = spec.sets[1]
     vars = copy(model.variables)
     foreach(n -> delete!(vars, n), init_only)

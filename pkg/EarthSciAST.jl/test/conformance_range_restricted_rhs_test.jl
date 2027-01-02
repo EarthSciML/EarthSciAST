@@ -363,6 +363,91 @@ function _rrc_lanes(c, prob, full_selections)
     return
 end
 
+# An operator with 0-d states: each share against the whole-domain program's term
+# of that cell, and the shares of every cell against its total.
+function _rrc_lanes_shares(c, prob, full_selections, rel)
+    op = _rrc_op(c, prob, full_selections)
+    sets = String[String(s) for s in c.lane_sets]
+    terms = Dict{String, String}(String(k) => String(v) for (k, v) in pairs(c.shares))
+    TL = RRC.tile_layout(op)
+    ext = _rrc_extents(op)
+    whole = Dict(b.name => b for b in vcat(TL.u, TL.aux))
+    gu, gaux = (_rrc_fill(b, n, ext, (b, g) -> g) for (b, n) in ((TL.u, TL.n_u), (TL.aux, TL.n_aux)))
+    fs = RRC.default_forcing_set(op)
+    wws = RRC.rhs_workspace(op)
+    for batch in c.batches
+        @testset "batch $(batch.id)" begin
+            L, n = Int(batch.capacity), Int(batch.n)
+            lp = RRC.lanes(op, _rrc_lane_kind(c), sets; chunk = min(L, 8), shares = true)
+            LL = RRC.lane_layout(lp)
+            blocks = Dict(b.name => b for b in vcat(LL.u, LL.aux))
+            given = Dict{String, Vector{Float64}}(String(k) => Float64.(v) for (k, v) in pairs(batch.given))
+            @test all(b -> b.share == haskey(terms, b.name), values(blocks))
+            @test all(name -> isempty(blocks[name].sets), union(keys(terms), keys(given)))
+            @test !any(name -> haskey(blocks, String(name)), c.left_out)
+            cells = Int32[Int32(x[d]) for d in eachindex(sets), x in batch.cells]
+            times = haskey(batch, :times) ? Float64.(batch.times) : zeros(L)
+            at(b, name, l, rest) = (
+                wb = whole[name];
+                isempty(wb.sets) ? wb.base :
+                    RRC._tile_slot(wb, Tuple(_rrc_lane_cell(wb.sets, sets, cells[:, l], b.sets, Tuple(rest))))
+            )
+            # Each lane's state is that of its cell in a whole domain holding the
+            # lane's values of the given states. What no rule reads, and every
+            # lane past `n`, is NaN.
+            function gather(blocks, nper, G)
+                buf = fill(NaN, nper * L)
+                for b in blocks, l in 1:n
+                    b.share && !haskey(given, b.name) && continue
+                    for (e, rest) in enumerate(CartesianIndices(Tuple(1:x for x in b.extents)))
+                        buf[(b.offset + e - 1) * L + l] =
+                            haskey(given, b.name) ? given[b.name][l] : G[at(b, b.name, l, rest)]
+                    end
+                end
+                return buf
+            end
+            u, aux = gather(LL.u, LL.n_u, gu), gather(LL.aux, LL.n_aux, gaux)
+            wholes = map(1:n) do l
+                x, y = copy(gu), copy(gaux)
+                for (name, v) in given
+                    (any(b -> b.name == name, TL.u) ? x : y)[whole[name].base] = v[l]
+                end
+                RRC.rhs!(fill(NaN, TL.n_u), op, wws, x, y, prob.p, times[l], fs)
+            end
+            function check(du)
+                for b in LL.u
+                    of = get(terms, b.name, b.name)
+                    @test all(1:n) do l
+                        all(enumerate(CartesianIndices(Tuple(1:x for x in b.extents)))) do (e, rest)
+                            _rrc_bits(du[(b.offset + e - 1) * L + l]) == _rrc_bits(wholes[l][at(b, of, l, rest)])
+                        end
+                    end
+                    (b.share && get(batch, :every_cell, false)) || continue
+                    shares = du[(b.offset * L) .+ (1:n)]
+                    @test abs(foldl(+, shares) - wholes[1][whole[b.name].base]) <= rel * sum(abs, shares)
+                end
+                return
+            end
+            ws = RRC.rhs_workspace(lp)
+            lfs = RRC.default_forcing_set(lp)
+            check(RRC.rhs!(fill(NaN, LL.n_u * L), lp, ws, u, aux, prob.p, times, lfs, cells, n))
+            li = RRC.lane_inputs(lp, L)
+            RRC.gather_lane_inputs!(li, lp, prob.p, times[1], lfs, cells, n)
+            check(RRC.rhs!(fill(NaN, LL.n_u * L), lp, ws, u, aux, prob.p, times, li, cells, n))
+        end
+    end
+    return
+end
+
+function _rrc_lanes_shares_error(c, prob, full_selections)
+    op = _rrc_op(c, prob, full_selections)
+    kind, sets = _rrc_lane_kind(c), String[String(s) for s in c.lane_sets]
+    _rrc_expect_error(() -> RRC.lanes(op, kind, sets; shares = true), c)
+    # Without shares, no lanes hold a 0-d state that a rule writes or reads.
+    _rrc_expect_error(() -> RRC.lanes(op, kind, sets), (; expect_error = (; code = "range_box_invalid")))
+    return
+end
+
 # The global cell of a lane element: the lane sets from `cell`, the others from
 # `rest` (in the variable's own set order).
 function _rrc_lane_cell(vsets, lane_sets, cell, rest_sets, rest)
@@ -724,6 +809,21 @@ end
                 end
             else
                 @test k == "a case kind this binding recognizes"
+            end
+        end
+    end
+    @testset "shares of a total" begin
+        rel = Float64(manifest.share_cases.sum_tolerance.rel)
+        for c in manifest.share_cases.cases
+            pick === nothing || String(c.id) in pick || continue
+            @testset "$(c.id)" begin
+                prob = _rrc_problem(c, problems)
+                if c.kind == "lanes_shares"
+                    _rrc_lanes_shares(c, prob, full_selections, rel)
+                else
+                    @test c.kind == "lanes_shares_error"
+                    _rrc_lanes_shares_error(c, prob, full_selections)
+                end
             end
         end
     end

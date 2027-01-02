@@ -15,6 +15,7 @@ pub(super) mod chains;
 pub(super) mod dy;
 pub(super) mod lane_fold;
 
+use super::super::{DimI, DimU};
 use super::ir::*;
 use super::layout::rm_strides;
 use super::positions::Positions;
@@ -56,18 +57,22 @@ pub(in crate::simulate_array::tape) struct Prepared {
     /// skipped (every element is overwritten by a part).
     pub(in crate::simulate_array::tape) asm_covered: Vec<bool>,
     /// Per instruction position (and one past the last), whether a straight
-    /// run of decoded scalar instructions may not continue through it: the
-    /// start of a section, of a conditional region, of its false arm or past
-    /// its end (a jump or a pending skip lands there), the start or end of a
-    /// recurrence body (the instruction loop publishes a cell there), or the
-    /// start of a segmented-reduction chain (which runs through its own
-    /// path).
+    /// run of decoded instructions may not continue through it: the start of
+    /// a section, the end of the part a call without exports runs
+    /// ([`TapeProgram::n_rhs`]), the start of a conditional region, of its
+    /// false arm or past its end (a jump or a pending skip lands there), the
+    /// start or end of a recurrence body (the instruction loop publishes a
+    /// cell there), or the start of a segmented-reduction chain (which runs
+    /// through its own path).
     pub(in crate::simulate_array::tape) block_cuts: Vec<bool>,
     /// Per fused group, [`node_elems`] of its schedule: what lets a worker
     /// step straight to the start of its share of the group.
     pub(in crate::simulate_array::tape) node_elems: Vec<Vec<usize>>,
     /// Per fused group, the scratch space needed for whole-read gathers.
     pub(in crate::simulate_array::tape) whole_reads: Vec<WholeReads>,
+    /// Logical source shape and strides by ScalarRead spec for reversed programs.
+    /// In row-major programs resolve_src already borrows both.
+    pub(super) reversed_reads: Vec<(DimU, DimI)>,
     /// Per slot, the row-major strides of its box: what an operand's view
     /// over its own box walks, looked up instead of computed again at every
     /// execution of every instruction that reads or writes the slot.
@@ -143,10 +148,24 @@ impl Prepared {
         for c in [Cadence::Const, Cadence::Segment, Cadence::Continuous] {
             block_cuts[prog.section_range(c).start.min(n)] = true;
         }
+        // A call that publishes no observeds ends here.
+        let end = prog.section_range(Cadence::Continuous).start + prog.n_rhs as usize;
+        block_cuts[end.min(n)] = true;
         let plan_full = plans_full(prog);
         let plan_positions = plan_positions(prog, &plan_full);
         let tables = prog.slot_tables();
+        let mut reversed_reads = if prog.col_major {
+            vec![(DimU::new(), DimI::new()); prog.tables.scalar_reads.len()]
+        } else {
+            Vec::new()
+        };
         for (pc, ins) in prog.instrs.iter().enumerate() {
+            if prog.col_major
+                && let Instr::ScalarRead { src, spec, .. } = ins
+            {
+                reversed_reads[*spec as usize] =
+                    super::layout::logical_view(super::layout::src_shape(prog, src), true);
+            }
             if let Instr::Gather { src, plan, .. } = ins {
                 let i = *plan as usize;
                 if plan_positions[i].is_some() {
@@ -228,6 +247,7 @@ impl Prepared {
                 .collect(),
             lane_codes,
             slot_off,
+            reversed_reads,
             slot_rm: prog
                 .tables
                 .slots
