@@ -548,7 +548,7 @@ type Bindings = Vec<(String, Axis)>;
 fn resolve_axis(env: &[(String, Axis)], name: String) -> Axis {
     env.iter()
         .find(|(p, _)| *p == name)
-        .map_or_else(|| Axis::Bound(name), |(_, v)| v.clone())
+        .map_or(Axis::Bound(name), |(_, v)| v.clone())
 }
 
 pub(crate) struct OutputIndexCheck<'a> {
