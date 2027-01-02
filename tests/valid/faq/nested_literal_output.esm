@@ -46,6 +46,7 @@
       ],
       "operators": {
         "inner": {
+          "defines": "inner",
           "params": [
             "p"
           ],
@@ -68,6 +69,7 @@
           }
         },
         "outer": {
+          "defines": "outer",
           "params": [
             "i"
           ],
