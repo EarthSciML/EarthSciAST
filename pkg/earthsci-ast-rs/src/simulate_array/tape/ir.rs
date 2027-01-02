@@ -1563,7 +1563,7 @@ pub(crate) enum MRef {
 /// `exec::eval_micro_op` (which the per-element interpreters share; the
 /// chunked executor's monomorphized loops are pinned bit-identical to it by
 /// the A/B tests).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MicroOp {
     Bin {
         op: BinCode,
@@ -2367,6 +2367,39 @@ pub(crate) struct FusedSpec {
     /// worked out when the group first runs; `None` inside when its box is
     /// larger.
     pub short: std::sync::OnceLock<Option<super::exec::ShortCode>>,
+    /// The micro-ops each row needs, where the build knows which side a
+    /// select takes along it (the `decided_select` pass, [`super::decided`]).
+    /// An executor that ignores them runs `micro`, with the same bits.
+    pub by_row: Option<Box<RowLists>>,
+}
+
+/// Lists of micro-ops for the rows of a group (see [`FusedSpec::by_row`]).
+#[derive(Clone, Debug)]
+pub(crate) struct RowLists {
+    /// Distinct, so at most one per stretch.
+    pub lists: Vec<MicroList>,
+    /// What covers the box, in the order of the schedule.
+    pub stretches: Vec<Stretch>,
+}
+
+/// Elements `from .. from + len` of a run, and the list they take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stretch {
+    pub run: u32,
+    pub from: u32,
+    pub len: u32,
+    pub list: u16,
+}
+
+/// Micro-ops with what [`FusedSpec`] says of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MicroList {
+    pub micro: Vec<MicroOp>,
+    /// The register of each output.
+    pub outputs: SmallVec<[GroupIx; 2]>,
+    pub direct: SmallVec<[(u32, u32); 2]>,
+    /// The register a reduction folds.
+    pub reduce: Option<GroupIx>,
 }
 
 /// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).

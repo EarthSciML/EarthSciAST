@@ -1650,7 +1650,7 @@ pub(super) fn micro_out(op: &MicroOp) -> GroupIx {
 /// register's last writer is followed by no read of it, which `reduce_reg`
 /// (an absorbed reduction's register) is not, and which no other output
 /// names, in ascending micro-op order.
-fn direct_stores(
+pub(super) fn direct_stores(
     micro: &[MicroOp],
     outputs: &[(GroupIx, SlotId)],
     reduce_reg: Option<GroupIx>,
@@ -2004,6 +2004,11 @@ pub(super) fn mark_invariant_reads(prog: &mut TapeProgram) {
     for ins in body {
         let Instr::Fused { spec } = ins else { continue };
         let fs = &mut prog.fused[*spec as usize];
+        // Rows with lists of their own read only the elements those need, for
+        // less than it costs to run a group beside a kept box.
+        if fs.by_row.is_some() {
+            continue;
+        }
         let n_elems = fs.n_elems();
         for inp in &mut fs.inputs {
             // A constant payload never changes: primed like a setup slot.
@@ -2690,6 +2695,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         n_folded_gathers: (folded.len() + folded_index.len()) as u32,
         skips,
         short: Default::default(),
+        by_row: None,
     });
     fx.sink.instrs.push((Instr::Fused { spec: spec_ix }, first));
     for ix in deferred {

@@ -290,7 +290,7 @@ mod tests {
     /// not-a-number position and infinite terms among them.
     #[test]
     fn every_form_has_the_bits_of_the_plain_sum() {
-        for lanes in [2usize, 3, 4, 7, 8, 129, 130, 259] {
+        for lanes in [2usize, 3, 4, 7, 8, AHEAD + 1, 130, 259] {
             let (rows, kept, deep) = (6usize, 3usize, 5usize);
             let noise = |k: usize| ((k * 7919 + 13) % 1009) as f64 / 97.0 - 5.0;
             let mut x: Vec<f64> = (0..rows * lanes).map(noise).collect();

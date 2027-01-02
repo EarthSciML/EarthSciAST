@@ -69,6 +69,9 @@ mod const_pool;
 mod covered_regions_tests;
 #[cfg(test)]
 mod data_gather_tests;
+mod decided;
+#[cfg(test)]
+mod decided_tests;
 mod dedup;
 mod exec;
 #[cfg(test)]

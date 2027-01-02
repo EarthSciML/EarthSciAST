@@ -63,3 +63,46 @@ pub fn check_a_sum_over_a_table() {
         check_native_rhs_doc(&format!("a sum over a table, {lanes} lanes"), &text);
     }
 }
+
+/// Cases by the row's number, whose condition each row knows, around one that
+/// the state decides, and a sum over the rows that leaves one out.
+pub fn check_cases_by_row() {
+    let op = |o: &str, args: Value| json!({"op": o, "args": args});
+    for lanes in LANES.into_iter().chain([64]) {
+        let (a, c) = (at("a", &["l"]), at("c", &["l", "e"]));
+        let by_state = op(
+            "ifelse",
+            json!([op(">", json!([c, 1.0])), op("log", json!([c])), a]),
+        );
+        let fourth = op("==", json!(["e", 4]));
+        let y = op(
+            "ifelse",
+            json!([
+                op("==", json!(["e", 1])),
+                op("sqrt", json!([a])),
+                op(
+                    "ifelse",
+                    json!([
+                        fourth,
+                        op("*", json!([by_state, c])),
+                        op("/", json!([a, c]))
+                    ])
+                )
+            ]),
+        );
+        let kept = op("*", json!([c, at("y", &["l", "e"])]));
+        let sum = json!({"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"e": {"from": "e"}},
+            "expr": op("ifelse", json!([op("==", json!(["e", 3])), 0.0, kept]))});
+        let text = document(
+            lanes,
+            json!({"a": state(&["l"]), "c": state(&["l", "e"]), "y": state(&["l", "e"])}),
+            vec![
+                rate("y", &["l", "e"], y),
+                rate("a", &["l"], sum),
+                rate("c", &["l", "e"], json!(0.0)),
+            ],
+        );
+        check_native_rhs_doc(&format!("cases by row, {lanes} lanes"), &text);
+    }
+}
