@@ -30,7 +30,9 @@ class FormalWorkflow(unittest.TestCase):
         generate = next(s for s in steps if s.get("id") == "lean-build-key")
         restore = next(s for s in steps if s.get("id") == "lean-build-cache")
         self.assertEqual(restore["with"]["key"], "${{ steps.lean-build-key.outputs.key }}")
-        self.assertEqual(restore["with"]["restore-keys"], "${{ steps.lean-build-key.outputs.prefix }}")
+        self.assertEqual(
+            restore["with"]["restore-keys"], "${{ steps.lean-build-key.outputs.prefix }}"
+        )
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,7 +52,9 @@ class FormalWorkflow(unittest.TestCase):
                 output.write_text("")
                 subprocess.run(
                     ["bash", "-eo", "pipefail", "-c", generate["run"]],
-                    cwd=root, check=True, env=dict(os.environ, GITHUB_OUTPUT=str(output)),
+                    cwd=root,
+                    check=True,
+                    env=dict(os.environ, GITHUB_OUTPUT=str(output)),
                 )
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertTrue(values["key"].startswith(values["prefix"]))
