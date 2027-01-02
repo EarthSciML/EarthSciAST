@@ -21,6 +21,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any
 
 from .classification import _args, _op, _slot
+from .error_handling import OUTPUT_INDEX_WITHOUT_RANGE, REPEATED_OUTPUT_INDEX
 from .esm_types import ExprNode
 from .expr_walk import walk_once
 from .index_alignment import ELEMENTWISE_OPS
@@ -255,23 +256,52 @@ def first_repeated(outputs: list) -> str | None:
     return None
 
 
-def repeated_output_index(expr: Any) -> tuple[list, str] | None:
-    """The first ``output_idx`` in ``expr`` that names a symbol twice, with the
-    symbol."""
-    for node in walk_once(expr):
-        outputs = _outputs(node) if _op(node) == "faq" else []
-        sym = first_repeated(outputs)
-        if sym is not None:
-            return outputs, sym
-    return None
+@dataclass(frozen=True)
+class OutputIndexFault:
+    """What is wrong with the ``output_idx`` of a ``faq`` (esm-spec §4.3.1)."""
+
+    code: str
+    message: str
+    details: dict[str, Any]
 
 
-def repeated_message(outputs: list, sym: str) -> str:
-    """The refusal's text for the symbol ``sym`` of ``outputs``."""
-    return (
-        f"output_idx [{', '.join(map(str, outputs))}] names the symbol '{sym}' more than once; "
-        "a symbol names one loop, so each output axis needs its own (esm-spec §4.3.1)"
-    )
+def output_index_faults(node: Any) -> Iterator[OutputIndexFault]:
+    """What is wrong with the ``output_idx`` of the ``faq`` ``node``: a symbol it names
+    twice, and the first one with no range, which a value invention may have."""
+    outputs = _outputs(node)
+    shown = f"output_idx [{', '.join(map(str, outputs))}] names the symbol"
+
+    def fault(code: str, sym: str, problem: str) -> OutputIndexFault:
+        details = {"output_idx": outputs, "symbol": sym}
+        return OutputIndexFault(code, f"{shown} '{sym}'{problem} (esm-spec §4.3.1)", details)
+
+    repeated = first_repeated(outputs)
+    if repeated is not None:
+        yield fault(
+            REPEATED_OUTPUT_INDEX,
+            repeated,
+            " more than once; a symbol names one loop, so each output axis needs its own",
+        )
+    if (
+        _slot(node, "distinct", "distinct") is True
+        or _slot(node, "key", "key") is not None
+        or _op(_slot(node, "expr", "expr")) == "distinct"
+    ):
+        return
+    ranges = _slot(node, "ranges", "ranges") or {}
+    missing = next((s for s in outputs if isinstance(s, str) and s not in ranges), None)
+    if missing is not None:
+        yield fault(
+            OUTPUT_INDEX_WITHOUT_RANGE,
+            missing,
+            ", which has no `ranges` entry; give the range of every output axis",
+        )
+
+
+def output_index_fault(expr: Any) -> OutputIndexFault | None:
+    """The first of :func:`output_index_faults` in ``expr``."""
+    faqs = (node for node in walk_once(expr) if _op(node) == "faq")
+    return next((fault for node in faqs for fault in output_index_faults(node)), None)
 
 
 class ForeignSetError(ValueError):

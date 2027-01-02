@@ -50,7 +50,9 @@ The evaluator covers the scalar operations and the array operations below:
 * scalar `bool_and_or` (`CONFORMANCE_SPEC` §5.6.1), with exact zero/one
   results and NaN counted as a nonzero admitted term.
 
-The model infers an omitted range from a bare subscript into a known array.
+The evaluator takes an omitted range from a bare subscript into a known array. A
+document cannot omit the range of an output index (`esm-spec.md` §4.3.1): the
+adapter refuses it.
 Ragged contractions visit each parent's positions in order. Resolved join
 gates admit only matching positions and preserve the FAQ's visiting order.
 Signed zeros are
@@ -896,6 +898,10 @@ def foldBoolRanges (term : Env α → Except EvalError Bool) :
     Semiring.foldBoolM values
       (fun i => foldBoolRanges term rest ((name, .num (Lits.ofDec i 0)) :: env))
 
+/-- The value of a reduction over no terms, which is also where every reduction
+starts: `0` for `+` and for `bool_and_or` (false), `1` for `*`, `+∞` for `min` and
+`−∞` for `max`. It is exact, so no tolerance applies to it, and it never comes from
+the document. -/
 def faqIdentity (red : String) : Except EvalError (Val α) :=
   match red with
   | "+" | "bool_and_or" => pure (.num zero)
@@ -1194,8 +1200,17 @@ theorem faqFold_unmatched_right (gate : JoinPartners) (reverse : Bool)
   apply faqFold_empty_range
   simp [boundPosition, bound, asNum, asInt, decoded, empty, bind, Except.bind]
 
-/-- Evaluate a rectangular output box in output-axis order. Each cell folds
-its admitted contracted tuples using the same evaluator as the scalar case. -/
+/-- Evaluate a `faq`. The output box is evaluated in output-axis order, and each cell
+folds its admitted contracted tuples using the same evaluator as the scalar case.
+
+A cell starts from `faqIdentity`. An index tuple that the `filter` refuses, or that
+no `join` partner matches, leaves it as it is. A cell with no admitted tuple
+therefore has the identity as its value, whether the range is empty as written, is
+an empty set, or has a bound that comes out empty for this cell.
+
+A `bool_and_or` reduction without an output index is a number, `0` or `1`. A term
+counts as true when it is not zero, so NaN is true (`nonzeroTerm`). The model answers
+`unsupported_construct` for an array-valued one. -/
 def evalFaq (output : List OutputIndex) (red : String) (ranges : List (FaqRange α))
     (isReverse : List String → List String → Bool)
     (passesFilter : Env α → Except EvalError Bool) (term : Env α → Except EvalError (Val α))

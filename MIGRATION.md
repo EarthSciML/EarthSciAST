@@ -1719,6 +1719,15 @@ whatever `esm` they declare. Each topic below is its own list.
 - To migrate: write the literal (here `cells`, or 6) in place of the call or the
   expression.
 
+**A `faq` output index without a range** (esm-spec §4.3.1):
+
+- `format`: a symbol in `output_idx` with no `ranges` entry is refused with
+  `output_index_without_range`, unless the `faq` has a `key` or `distinct`. The
+  spec used to say that such a range is inferred from the shapes of the operands,
+  but the evaluators did not infer it.
+- To migrate: add the range, such as `"i": {"from": "x"}` for an axis over the
+  index set `x`.
+
 # Part V — What did NOT change
 
 Listed because knowing the boundary is what stops you over-migrating.

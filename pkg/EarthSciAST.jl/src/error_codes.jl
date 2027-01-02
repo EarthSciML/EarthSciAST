@@ -188,6 +188,9 @@ const ERROR_CODES = (
     FAQ_ARRAY_BODY = "faq_array_body",
     # A `faq`'s `output_idx` names one symbol more than once (esm-spec §4.3.1).
     REPEATED_OUTPUT_INDEX = "repeated_output_index",
+    # A `faq`'s `output_idx` names a symbol with no `ranges` entry (esm-spec §4.3.1),
+    # in a node that is no value invention, whose `key` or `distinct` makes the axis.
+    OUTPUT_INDEX_WITHOUT_RANGE = "output_index_without_range",
     # An output name -- an `observed` request handed to `derive_output_plan` --
     # that matches no variable exactly and whose last dotted segment is shared
     # by more than one variable (CONFORMANCE_SPEC §5.17.4). A last-segment match

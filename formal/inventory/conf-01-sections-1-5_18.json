@@ -681,7 +681,7 @@
     {
       "id": "conf.5.6.identities-not-in-file",
       "section": "5.6",
-      "quote": "are fixed by the registry table below and **MUST NOT be written into the file**",
+      "quote": "are fixed by the registry (§5.6.1) and **MUST NOT be written into the file**",
       "class": "semantic",
       "phase": 2,
       "area": "semiring",
@@ -691,7 +691,12 @@
     {
       "id": "conf.5.6.3.empty-reduction-registry-identity",
       "section": "5.6.3",
-      "quote": "Every binding MUST return the registry `0̄` for an empty `⊕`-reduction",
+      "lean": [
+        "Esm.Expr.faqIdentity",
+        "Esm.Expr.evalFaq",
+        "Esm.Expr.faqFold_empty_range"
+      ],
+      "replaced_quote": "Every binding MUST return the registry `0̄` for an empty `⊕`-reduction",
       "class": "semantic",
       "phase": 2,
       "area": "semiring",

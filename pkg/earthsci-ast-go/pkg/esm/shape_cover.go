@@ -713,18 +713,51 @@ func firstRepeatedIndex(outputs []any) (string, bool) {
 	return "", false
 }
 
-// repeatedIndexMessage is the refusal's text for the symbol sym of outputs.
-func repeatedIndexMessage(outputs []any, sym string) string {
-	shown := make([]string, len(outputs))
-	for i, raw := range outputs {
-		shown[i] = fmt.Sprint(raw)
-	}
-	return fmt.Sprintf("output_idx [%s] names the symbol '%s' more than once; a symbol names one loop, "+
-		"so each output axis needs its own (esm-spec §4.3.1)", strings.Join(shown, ", "), sym)
+// outputIndexFault is what is wrong with the `output_idx` of a `faq`
+// (esm-spec §4.3.1).
+type outputIndexFault struct {
+	code, message string
+	details       map[string]any
 }
 
-// checkShapeCovers refuses an `output_idx` that names a symbol twice
-// (repeated_output_index, esm-spec §4.3.1), and a definition, a `D(u)`
+// outputIndexFaults returns what is wrong with the `output_idx` of node: a symbol
+// it names twice, and the first one with no range, which a value invention may
+// have.
+func outputIndexFaults(node ExprNode) []outputIndexFault {
+	var faults []outputIndexFault
+	add := func(code, sym, problem string) {
+		shown := make([]string, len(node.OutputIdx))
+		for i, raw := range node.OutputIdx {
+			shown[i] = fmt.Sprint(raw)
+		}
+		faults = append(faults, outputIndexFault{
+			code: code,
+			message: fmt.Sprintf("output_idx [%s] names the symbol '%s'%s (esm-spec §4.3.1)",
+				strings.Join(shown, ", "), sym, problem),
+			details: map[string]any{"output_idx": node.OutputIdx, "symbol": sym},
+		})
+	}
+	if sym, repeated := firstRepeatedIndex(node.OutputIdx); repeated {
+		add(CodeRepeatedOutputIndex, sym,
+			" more than once; a symbol names one loop, so each output axis needs its own")
+	}
+	if node.Key != nil || isValueInventionFAQ(node) {
+		return faults
+	}
+	for _, raw := range node.OutputIdx {
+		sym, isSymbol := raw.(string)
+		if _, ranged := node.Ranges[sym]; isSymbol && !ranged {
+			add(CodeOutputIndexWithoutRange, sym,
+				", which has no `ranges` entry; give the range of every output axis")
+			break
+		}
+	}
+	return faults
+}
+
+// checkShapeCovers refuses an `output_idx` that names a symbol twice or one
+// without a range (repeated_output_index, output_index_without_range, esm-spec
+// §4.3.1), and a definition, a `D(u)`
 // right-hand side or a solved initial condition that does not fit the cells it
 // gives values to (array_shape_mismatch, §4.3.4, §6.3, §11.4.3).
 func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
@@ -744,9 +777,12 @@ func checkShapeCovers(flat *FlattenedSystem, lookup shapeLookup) error {
 	for _, side := range sides {
 		var err *ExpressionTemplateError
 		walkOperatorNodes(side, func(node ExprNode) {
-			if sym, repeated := firstRepeatedIndex(node.OutputIdx); repeated && err == nil {
-				err = newETErr(CodeRepeatedOutputIndex, "flatten: "+repeatedIndexMessage(node.OutputIdx, sym))
-				err.Details = map[string]any{"output_idx": node.OutputIdx, "symbol": sym}
+			if node.Op != opAggregate || err != nil {
+				return
+			}
+			if faults := outputIndexFaults(node); len(faults) > 0 {
+				err = newETErr(faults[0].code, "flatten: "+faults[0].message)
+				err.Details = faults[0].details
 			}
 		})
 		if err != nil {

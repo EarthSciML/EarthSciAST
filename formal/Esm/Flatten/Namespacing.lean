@@ -659,9 +659,10 @@ inductive HRef where
   | document (name : String)
   deriving DecidableEq
 
-/-- §4.6 read off the document's tree: a reference read at `owner` is local
-when it is bare, or when its first segment is a key of the `subsystems` of the
-component at `owner` (walking `owner` and then that key reaches a component).
+/-- Whether a reference written in the component at `owner` is read relative to
+that component. It is when it is bare, or when its first segment is a key of the
+component's own `subsystems`. The first segment alone decides; what the rest of
+the document declares is not consulted.
 This is the spec side; the flattener's `isLocal` tests the same thing against
 its list of component paths (`localHead_eq_isLocal`). -/
 def localHead (system : System) (owner : List String) (name : String) : Bool :=
@@ -684,7 +685,16 @@ theorem localHead_eq_isLocal (system : System) (owner : List String) (name : Str
       rw [Bool.eq_iff_iff, isComponent_cons_iff, List.contains_iff_mem]
   · rfl
 
-/-- A reference in the scope of the component at `owner`, under the loop symbols
+/-- What a reference written in the component at `owner` names. This holds for
+every expression the component carries: its equations, the `update` expressions and
+bounds of the variables it declares, its events and its guesses.
+
+There is no fallback from the component to the top level. In a model `A` with a
+subsystem `B`, the reference `B.k` is `A.B.k`, even when `A.B` declares no `k` and a
+top-level `B` does. `none` means that the reference names nothing, which is the
+error `unresolvedCode` gives.
+
+In order: a reference in the scope of the component at `owner`, under the loop symbols
 `bound`. A bare name an enclosing node binds is that loop symbol (§4.3); then
 the independent variable is time; else, for a bare reference or one whose first
 segment is a key of the owner's `subsystems` (`localHead`), the reference's
@@ -701,6 +711,11 @@ def resolveAt (system : System) (coordinates : List String) (time : String)
     else none
   else if resolve system (segments name) then some (.path (segments name))
   else none
+
+/-- The error code of a reference that names nothing: `unresolved_scoped_ref` when
+it has a dot, and `undefined_variable` when it is bare. -/
+def unresolvedCode (name : String) : String :=
+  if name.contains '.' then "unresolved_scoped_ref" else "undefined_variable"
 
 /-- A join name of a node binding `own`, in the scope of the component at
 `owner` (CONFORMANCE §5.5.6): the node's own loop symbol; else a variable the

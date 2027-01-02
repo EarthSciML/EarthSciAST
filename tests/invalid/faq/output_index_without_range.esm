@@ -1,0 +1,69 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "OutputIndexWithoutRange",
+    "description": "A `faq` that names `g` in its `output_idx` and gives it no range, though the read `index(u, g, l)` runs over `lat`. Rejected with `output_index_without_range` (esm-spec §4.3.1).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lat": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "OutputIndexWithoutRange": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lat",
+            "lev"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [
+              "u"
+            ],
+            "output_idx": [
+              "g",
+              "l"
+            ],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "u",
+                "g",
+                "l"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

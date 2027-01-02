@@ -45,7 +45,8 @@ defines them and rendered from it.
 ## Reference
 
 - [`esm-spec.md`](https://github.com/EarthSciML/EarthSciAST/blob/main/esm-spec.md)
-  — the authoritative, normative specification. Everything here is a guide to it.
+  — the authoritative, normative specification, with the Lean definitions its
+  sections link to. Everything here is a guide to it.
 - [`esm-schema.json`](https://github.com/EarthSciML/EarthSciAST/blob/main/esm-schema.json)
   — the machine-readable schema; single source of truth for field names and types.
 - [Standard library](standard_library/) — the shipped `.esm` library files.

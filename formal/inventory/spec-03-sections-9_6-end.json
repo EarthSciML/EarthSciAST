@@ -986,7 +986,11 @@
     {
       "id": "spec.10.2.translate-var-redundant",
       "section": "10.2",
-      "quote": "Writing it MUST produce the same flattened system as omitting it",
+      "lean": [
+        "Esm.Coupling.Compose.isPlaceholder",
+        "Esm.Coupling.Compose.compose_placeholder_redundant"
+      ],
+      "replaced_quote": "Writing it MUST produce the same flattened system as omitting it",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
@@ -995,7 +999,11 @@
     {
       "id": "spec.10.2.translate-bare-scoped-equivalent",
       "section": "10.2",
-      "quote": "so the two spellings denote the same variable and MUST produce the same flattened system",
+      "lean": [
+        "Esm.Coupling.Compose.qualify",
+        "Esm.Coupling.Compose.compose_bare_scoped_equivalent"
+      ],
+      "replaced_quote": "so the two spellings denote the same variable and MUST produce the same flattened system",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
@@ -1013,7 +1021,11 @@
     {
       "id": "spec.10.3.additive-needs-tendency-table",
       "section": "10.3",
-      "quote": "Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one",
+      "lean": [
+        "Esm.Coupling.Couple.apply",
+        "Esm.Coupling.Couple.needs_tendency"
+      ],
+      "replaced_quote": "Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
@@ -1022,7 +1034,11 @@
     {
       "id": "spec.10.3.multiplicative-needs-tendency-table",
       "section": "10.3",
-      "quote": "Multiply existing tendency by expression. `to` MUST already have one",
+      "lean": [
+        "Esm.Coupling.Couple.apply",
+        "Esm.Coupling.Couple.needs_tendency"
+      ],
+      "replaced_quote": "Multiply existing tendency by expression. `to` MUST already have one",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
@@ -1031,7 +1047,11 @@
     {
       "id": "spec.10.3.multiplicative-no-tendency",
       "section": "10.3",
-      "quote": "a library MUST raise `couple_additive_no_tendency` or `couple_multiplicative_no_tendency` respectively",
+      "lean": [
+        "Esm.Coupling.Couple.Failure",
+        "Esm.Coupling.Couple.needs_tendency"
+      ],
+      "replaced_quote": "a library MUST raise `couple_additive_no_tendency` or `couple_multiplicative_no_tendency` respectively",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
@@ -1040,7 +1060,11 @@
     {
       "id": "spec.10.3.replacement-needs-algebraic-table",
       "section": "10.3",
-      "quote": "`to` MUST be an unknown with no tendency",
+      "lean": [
+        "Esm.Coupling.Couple.apply",
+        "Esm.Coupling.Couple.replacement_refused_iff_implicit"
+      ],
+      "replaced_quote": "`to` MUST be an unknown with no tendency",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",
@@ -1049,7 +1073,12 @@
     {
       "id": "spec.10.3.replacement-not-algebraic",
       "section": "10.3",
-      "quote": "MUST raise `couple_replacement_not_algebraic` naming the target",
+      "lean": [
+        "Esm.Coupling.Couple.Failure",
+        "Esm.Coupling.Couple.apply",
+        "Esm.Coupling.Couple.replacement_refused_iff_implicit"
+      ],
+      "replaced_quote": "MUST raise `couple_replacement_not_algebraic` naming the target",
       "class": "semantic",
       "phase": 5,
       "area": "coupling",

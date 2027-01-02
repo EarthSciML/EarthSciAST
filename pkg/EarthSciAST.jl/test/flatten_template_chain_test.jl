@@ -205,3 +205,13 @@ _equation(flat, name) = only(eq for eq in flat.equations if eq.lhs isa EarthSciA
         end
     end
 end
+
+@testset "FAQ reports the first repeated parameter after singleton axes" begin
+    symbols = EarthSciAST._OutputAxis[1, 1, "p", "i", "q", "i"]
+    output = EarthSciAST._OutputIndices(symbols, Set(["i"]), false)
+    axes = copy(symbols)
+    axes[3] = axes[5] = EarthSciAST._OpenAxis(1)
+    fault = only(EarthSciAST._output_index_faults(output, axes))
+    @test fault.code == EarthSciAST.ERROR_CODES.REPEATED_OUTPUT_INDEX
+    @test fault.symbol == "q"
+end

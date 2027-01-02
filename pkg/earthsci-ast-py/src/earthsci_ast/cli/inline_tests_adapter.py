@@ -89,6 +89,7 @@ REFUSAL_CODES = (
     "equation_count_mismatch",
     "faq_bare_array_operand",
     "repeated_output_index",
+    "output_index_without_range",
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",

@@ -1,23 +1,16 @@
 import Esm.Units.Rat
 
 /-!
-# The unit registry table (esm-spec §4.8.1)
+# The unit registry (esm-spec §4.8.1)
 
-The flat table, exactly as written in §4.8.1: a symbol is in it, spelled exactly,
-or it does not resolve. Each entry is built from the scale the spec STATES for it,
-so the identities in `Esm.Units.Identities` are checks of the table rather than
-restatements — with three exceptions, where the spec states the scale AS a
-product: `hp` (`550 × 0.3048 × 0.45359237 × 9.80665`), `psi`
-(`0.45359237 × 9.80665 / 0.0254²`) and `Torr` (`101325/760`). Their identities
-confirm only that those products agree with the `ft`, `lb` and `atm` entries;
-the independent check on `hp` is its binary64 fold (`hp_fold_left_to_right`).
+This table is the definition of every unit symbol in the ESM format, for every
+binding. `table` is the registry and `lookup` is how a symbol is found in it. A
+unit string is read by the grammar in `Esm.Units.Grammar`.
 
-Scales the spec does not state are the SI definitions the symbol names (`km` is
-1000 m, `bar` is 10⁵ Pa, …), except for three choices recorded as questions in
-the phase-1 report: `cal` (thermochemical 4.184 J — the spec names no
-calorie), and the scales of the mixing ratios `ppm`/`ppb`/`ppt` (the spec calls
-them dimensionless and gives no scale; `ppt` is read as 10⁻¹², parts per
-trillion), each matching every binding.
+`Esm.Units.Identities` proves the identities the entries are meant to satisfy
+(`mi` is `5280 ft`, `inHg` is `25.4 mmHg`, …). The entries of `hp`, `psi` and
+`Torr` are written as the products that define them, so for those three the
+identity only confirms agreement with the `ft`, `lb` and `atm` entries.
 -/
 
 namespace Esm.Units
@@ -60,7 +53,57 @@ def column : Dim := D (-2) 0 0 0 0 0 0 0
 end Dims
 
 open Dims in
-/-- The §4.8.1 table, group by group, in the spec's order. -/
+/-- The unit registry: every symbol, with its dimension over the eight axes of
+`Axis` and its exact scale relative to the SI unit of that dimension.
+
+**The table is closed and flat.** A symbol is in it, spelled exactly as here, or
+it does not resolve. A binding adds no symbol, no axis, and no dimension or scale
+of its own. A general-purpose units library may do the arithmetic, but only for
+the symbols, dimensions and scales given here. There is no SI-prefix mechanism:
+`mm` is an entry, not `m` with a prefix, and a library that composes prefixes has
+that turned off or its lookups checked against this table. A prefix rule would
+accept nonsense (`kmolec`, `nppb`), leave the set of legal strings unbounded, and
+make `T` and `M` ambiguous (tesla or tera, molar or mega).
+
+**Scales are exact and part of the definition**, because dimensional analysis
+cannot see a wrong scale. Each is a rational number, or for `deg` a rational times
+`π`. Where a name alone leaves the scale open, the entry settles it:
+
+* `yr` and `year` are the Julian year, 365.25 days of 86400 s.
+* `ft`, `mi` and `lb` are the international foot, mile and avoirdupois pound (1959).
+* `hp` is 550 ft·lbf/s, not the metric horsepower (735.49875 W). A binding that
+  keeps it as a binary64 number uses 745.6998715822702, which
+  `550 × 0.3048 × 0.45359237 × 9.80665` gives when multiplied from left to right
+  (`hp_fold_left_to_right`) and not in every other order.
+* `gal` is the US liquid gallon, 231 in³, not the imperial gallon (4.54609 L).
+* `Torr` is `atm / 760`, which is not `mmHg` (133.322387415 Pa). `inHg` is
+  `25.4 mmHg`.
+* `psi` is the pound-force (standard gravity) per square inch.
+* `cal` is the thermochemical calorie (4.184 J), not the International Table one
+  (4.1868 J). `BTU` is the International Table BTU, unrounded.
+* `ppt` and `pptv` are parts per trillion (10¹²), never per thousand.
+* `DU` and `Dobson` are `2.6867e20 molec/m²`: counts are dimensionless, so the
+  dimension is `m⁻²`. The value is the Loschmidt constant times 10⁻⁵ m, fixed here
+  at five significant figures.
+
+**Dimensions that are easy to get wrong:**
+
+* `molec`, `molecule`, `individuals`, `vehicles`, `units` and `count` are counts.
+  A count is a pure number, not an amount of substance (`mol`) or a luminance, so
+  `molec/cm^3` is `m⁻³`. `psu` is a pure number too.
+* `C` is the coulomb, never Celsius, which is `degC`, `°C` or `Celsius`.
+* `sr` is `rad²`. A solid angle is not a ninth axis, as an area is not one.
+* `degC` and `degF` have the dimension of `K` and the scales 1 and 5/9. Their zero
+  offsets are not modelled and not checked: `T_c = T_k - 273.15` is accepted, and
+  so is the same equation with a wrong offset or none. A conversion that needs
+  the offset is a `unit_conversion` expression (esm-spec §8).
+
+**Names left out on purpose** (`exclusions_do_not_resolve`). There is no `ton`,
+which may be the short, metric or long ton: write `short_ton` (2000 lb) or `tonne`
+(1000 kg). There is no `t` or `d`, which read as prefixes. The US customary entries
+are here because US emission inventories are written in them, by symbol only: no
+`in`, `yd`, `foot`, `feet`, `mile`, `miles`, and no fused `mph` (write `mi/h`). The
+table grows only when real data needs a unit. -/
 def table : List (String × U) := [
   -- SI base
   ("m", mk len 1), ("kg", mk mass 1), ("s", mk time 1), ("mol", mk amount 1),
@@ -127,7 +170,8 @@ def table : List (String × U) := [
 /-- The table's keys. -/
 def keys : List String := table.map Prod.fst
 
-/-- Look a symbol up, exactly as spelled. -/
+/-- The unit of a symbol, looked up exactly as spelled. `none` means that the
+symbol is no unit, and a unit string that uses it does not resolve. -/
 def lookup (s : String) : Option U := table.lookup s
 
 /-- The table entry for a key (dimensionless 1 for a non-key; used only on keys). -/

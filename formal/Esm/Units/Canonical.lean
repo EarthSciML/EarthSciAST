@@ -151,9 +151,32 @@ resolve.) -/
 def keepsSyms (e : UExpr) : Bool :=
   e.factors.all fun f => (syms (norm2 e.factors)).contains f.1 || (lookup f.1).isSome
 
-/-- The canonical spelling of a unit string; the identity on a string that does
-not parse, whose factors include a symbol the spelling cannot write, or that
-drops a symbol naming no unit (`keepsSyms`). -/
+/-- The canonical spelling of a unit string. Every binding writes this spelling,
+byte for byte, wherever a canonical form holds a unit string.
+
+1. Parse the string and flatten it to factors, each a symbol and a rational
+   exponent (`UExpr.factors`): a product concatenates, a quotient negates the
+   exponents on its right, a power multiplies them. `1` and `dimensionless`
+   contribute no factor.
+2. The factors with a positive exponent are the numerator, and those with a
+   negative one the denominator. On each side a symbol appears once, with its
+   exponents summed, a sum of 0 drops it, and the symbols are in code point order.
+   Nothing cancels across the fraction bar (`norm2`): `mol/mol` stays `mol/mol`.
+3. Write each factor as its symbol, then nothing for the exponent 1, `^n` for an
+   integer, and `^(p/q)` in lowest terms otherwise. Denominator factors are
+   written with the absolute value of the exponent. Join factors with `*`, without
+   spaces.
+4. Write the numerator alone, `numerator/factor`, or
+   `numerator/(factor*factor*…)`. An empty numerator is `1` (`spell`).
+
+So `""`, `"1"` and `"dimensionless"` are all written `1`. Symbols are kept as
+written, known or not: `km` stays `km`.
+
+The string is returned unchanged when it does not lex or parse, when a symbol in
+it contains `.` (`1.5m`), and when a symbol that is no unit would disappear because
+its exponent is 0 (`bogus^0*s`, `keepsSyms`). A string that does not resolve
+therefore still does not resolve afterwards (`resolve_of_canon`), and one that does
+keeps its unit (`resolve_canon`). -/
 def canon (s : String) : String :=
   match parseChars s.toList with
   | .ok e =>

@@ -626,7 +626,8 @@ All packages follow semantic versioning:
 1. Update `esm-schema.json` with operator definition
 2. Add conformance fixtures under `tests/valid/` (or `tests/invalid/` for parse errors)
 3. Implement in each language package
-4. Update format specification (`esm-spec.md`)
+4. Update the format specification: `esm-spec.md`, or the Lean definition when the
+   section names one (`formal/README.md`, "Changing the specification")
 
 **Adding a registered function (the `call` escape hatch):**
 

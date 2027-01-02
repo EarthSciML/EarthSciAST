@@ -7,8 +7,10 @@ EarthSciAST repository, rendered page by page.
 
 The `Esm.Document` modules, with `Esm.Units.Canonical` and `Esm.Units.Typeset`
 for the unit spellings, are the authority for these formats: `esm-spec.md` only
-points here, and a change to the notation is a change to the modules first. The
-other `Esm.Units` modules are included as the supporting model of units and
-dimensional analysis, which `esm-spec.md` §4.8 still defines. Every proof
+points here, and a change to the notation is a change to the modules first.
+`Esm.Units.Registry`, `Esm.Units.Grammar` and `Esm.Units.Core` likewise define the
+unit symbols and the unit-string grammar (`esm-spec.md` §4.8.1 and §4.8.2 point to
+them). The remaining `Esm.Units` modules model dimensional analysis, which
+`esm-spec.md` §4.8.3 onward still defines. Every proof
 is checked by Lean in EarthSciAST's CI (the `formal` workflow; `formal/README.md`
 explains how to build it locally).

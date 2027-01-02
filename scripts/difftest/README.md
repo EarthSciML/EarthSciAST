@@ -28,6 +28,45 @@ reports operation and edge coverage. Agreement here covers
 the generated static slice. Angle conversion and validator diagnostics have
 separate test surfaces.
 
+## Outcomes
+
+`scalar.py` compares the values of valid, simple documents. `outcome.py` draws
+documents of other kinds, valid and invalid, and compares what each participant
+makes of them:
+
+- whether it accepts the document when it loads, validates and flattens it,
+- the error codes, and the path and variable each error names,
+- the document it saves,
+- the values of the inline tests, where it can run them, and
+- whether it answers within the time limit.
+
+```sh
+python scripts/difftest/outcome.py --cases 300 \
+  --adapter 'julia=julia --project=formal/.lake/difftest-julia scripts/difftest/outcome_julia.jl' \
+  --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
+  --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \
+  --adapter 'go=formal/.lake/esm-outcome-difftest'
+```
+
+`outcome_cases.py` holds the generators, one family for each part of the spec.
+`--family NAME` runs one of them. Lean is the reference where it models the
+document, and the most common answer elsewhere. Comparing participants cannot
+show a mistake that they all make, so a family also states whether a document is
+valid where the spec plainly decides it.
+
+A difference has a signature such as `cycles/accepts:go:observed_cycle`: the
+family, the kind of difference, the participant, and the codes concerned.
+Any difference fails the run. `known_disagreements.json` lists the signatures of
+those already found, with a summary and a document that shows them, and the run
+reports them apart from new ones. It writes the new ones, shrunk, to
+`conformance-results/outcomes.json`. It also names a known one that its document
+no longer shows: remove that signature with the fix, and add a shared fixture.
+
+**Do not narrow a generator to avoid a known difference.** List it instead. To
+list every new difference of a run, pass `--record` and then write their
+summaries. The list need not be complete: the nightly workflow draws other
+documents each time, and finding what is missing is its purpose.
+
 ## Elementary functions
 
 The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
@@ -111,13 +150,7 @@ double. JSON cannot spell the first four, so an array holding one of them is
 the `broadcast` of `/` over a numerator array and a denominator array
 (`0/0`, `±1/0`, `0/-1`). The filters (`>`, `<=`, `!=`) and reductions see these
 cells, so NaN is excluded by some filters and admitted by `!=`. Transposes,
-reshapes and concatenations carry them through. The indirect gather reads only
-the finite edge values, because Julia refuses a computed subscript into an
-array defined element-wise (`index reached _compile unresolved`), whatever its
-values. Lean, Python and Rust return the gathered cell. For the same reason a
-one-cell bare transpose reads only those values: Julia refuses a bare
-transpose of a one-cell array defined element-wise (`the result is rank 0 but
-got 2 subscripts`).
+reshapes and concatenations carry them through.
 
 Each participant stays alive for the sweep. Use `--adapter NAME=COMMAND` to
 add a participant. `--timeout` bounds each complete request and response.
@@ -169,12 +202,17 @@ document at `conformance-results/scalar-difftest.esm` or
 another location or `--fixture PATH` to replay that document. The driver prints
 the test ID and assertion number for the first differing cell.
 
-Formal CI runs 200 scalar and 140 shaped cases with seed `20261026`. The
-nightly workflow runs 1,200 scalar and 700 shaped cases with its GitHub run ID
-as the seed, so a rerun uses the same cases. Both runs compare Lean with the
-native compilers of Python, Julia and Rust and, for scalar cases, with the
-TypeScript and Go evaluators. They fail on disagreement and upload the shrunk
-reproducer.
+On a pull request and on `main`, formal CI replays the recorded disagreements
+under `tests/differential/` and draws nothing. The nightly and manual runs search:
+they draw 1,200 scalar cases, 700 shaped ones and 1,500 documents for
+`outcome.py`, with the GitHub run ID as the seed, so a rerun uses the same cases.
+Both compare Lean with the native compilers of Python, Julia and Rust and, for
+scalar cases, with the TypeScript and Go evaluators. They fail on disagreement
+and upload the shrunk reproducer.
+
+When a nightly run fails, for this or another reason,
+`scripts/report-nightly-failure.sh` opens an issue with the failed steps and the
+reproducer, or comments on the one that is still open.
 
 The 1,200-case sweep with seed 20261026 shrank one disagreement to
 `min(+0, -0)`. The model returned positive zero and Python returned negative
@@ -212,8 +250,7 @@ that reverses its operand's declared axes and returns `3` for the saved cell.
 
 Pass `--fixture` more than once to replay several documents with one set of
 adapters. Add `--shaped-cases N` to run a scalar sweep and then an N-case shaped
-sweep with the same adapters. Formal CI uses this mode to replay the resolved
-cases in the `scalar` and `shaped` directories before both generated sweeps.
+sweep with the same adapters.
 
 `tests/differential/shaped/lazy_cell_gather.esm` reads the first cell of a
 conditional broadcast and returns `7`. `lazy_cell_gather_parameter_index.esm`

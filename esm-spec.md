@@ -2,6 +2,27 @@
 
 **EarthSciML Abstract Syntax Tree Format — Version 2.8.0**
 
+## Where the rules are: this document and the Lean model
+
+The specification of the ESM format is this document together with the Lean model in
+[`formal/`](formal/README.md). Each rule is stated in one of the two:
+
+- **A section with the line "Normative definition (Lean)" names Lean
+  definitions, and those definitions are normative.** That includes their doc
+  comments and every definition they use. A theorem named there is a proven
+  consequence of them. The rest of the section, its examples included, only
+  describes them. The one exception is text under "Also normative (not in
+  Lean)", which states what the Lean model does not cover.
+- **In every other section the prose is normative.**
+
+**If a named Lean definition and any prose disagree, the Lean definition
+holds**, whether the prose is in this document or in another one. The prose is
+then a mistake to correct, and an implementation that follows it is wrong. If the
+Lean definition is not what the format should do, change the Lean definition
+first, with its proofs and the shared fixtures (`formal/README.md`, "Changing the
+specification"). Until that change is made, the Lean definition holds. Where the
+model answers `unsupported_construct` it defines nothing, and the prose holds.
+
 > **2.8.0: the axes of `_var`.** An operator model MAY declare the index sets of
 > `_var` in the object `placeholder` (§6.4, "Axes of `_var`"), so that a
 > discretization rule applies to `_var` itself; a document declaring an earlier
@@ -1493,7 +1514,7 @@ Fields:
 - `output_idx`: array. Each entry is either a string (a symbolic index variable) or the integer literal `1` (a singleton dimension that can be inserted for reshape/broadcast, mirroring `@arrayop (i, 1, j, 1) ...`). The symbols within one `output_idx` MUST be distinct: a symbol names one loop, so a repeated one would give two axes one index. A repeated symbol is refused with `repeated_output_index` (§9.6.6). The integer literal `1` may repeat, and different `faq` nodes may use the same symbol. Where a `faq` is the whole right-hand side of a definition, a `D(u)` equation or an `ic(u)` equation, a `1` stands on the axis of the declared shape at its position, and the values repeat along that axis.
 - `expr`: a sub-expression. This is the scalar body evaluated at each index point. It may reference any index symbol appearing in `output_idx` plus additional "contracted" index symbols that are reduced away. An array in it is read at the cell, or refused when `output_idx` is empty ("Arrays inside a `faq`" below).
 - `reduce`: optional string, one of `"+"`, `"*"`, `"max"`, `"min"`. Default `"+"`. Applied to index symbols that appear in `expr` but not in `output_idx`.
-- `ranges`: optional object mapping an index symbol name to either a 2-element array `[start, stop]` (unit step) or a 3-element array `[start, step, stop]`. Indices not listed are inferred at runtime from the operand shapes. The symbol of a 3-element range takes `start`, `start + step`, `start + 2·step`, … for as long as the value has not passed `stop`, so a `stop` the steps do not land on is not taken: `[1, 2, 6]` is 1, 3, 5. A negative `step` descends, and a `stop` already passed at `start` leaves the range empty. The `step` of a range MUST NOT be 0. An output axis over a range has one element per value, numbered `1..n` in that order, while the body reads the value; a `join.on` key that names the symbol compares values.
+- `ranges`: optional object mapping an index symbol name to either a 2-element array `[start, stop]` (unit step) or a 3-element array `[start, step, stop]`. Every symbol a `faq` loops over needs an entry; nothing is inferred from the shapes of the operands. Each symbol of `output_idx` MUST have one, or the document is refused with `output_index_without_range` (§9.6.6). The exception is a node with a `key` or with `distinct`, whose output axis is over the values it finds. The symbol of a 3-element range takes `start`, `start + step`, `start + 2·step`, … for as long as the value has not passed `stop`, so a `stop` the steps do not land on is not taken: `[1, 2, 6]` is 1, 3, 5. A negative `step` descends, and a `stop` already passed at `start` leaves the range empty. The `step` of a range MUST NOT be 0. An output axis over a range has one element per value, numbered `1..n` in that order, while the body reads the value; a `join.on` key that names the symbol compares values.
 - `args`: the input array operands that `expr` references. These are included so that a serializer can attach the operand list without walking `expr`; at runtime they must match the arrays referenced in `expr`.
 
 **Semantics.** Let `O = output_idx` and let `C` be the set of index symbols that occur in `expr` but not in `O`. Then
@@ -1502,7 +1523,7 @@ Fields:
 result[O] = reduce over C of expr
 ```
 
-evaluated with each index taking every value in its inferred (or declared) range. A `+` reduction is a fold seeded from `+0.0`: `0 + t_1 + t_2 + …` in the term order this section fixes, so a non-empty `+` reduction whose terms are all `-0.0` is `+0.0`; the seed changes no other `+` result.
+evaluated with each index taking every value in its range. A `+` reduction is a fold seeded from `+0.0`: `0 + t_1 + t_2 + …` in the term order this section fixes, so a non-empty `+` reduction whose terms are all `-0.0` is `+0.0`; the seed changes no other `+` result.
 
 **Ragged ranges (normative).** A `ranges` entry MAY instead reference a declared index set, `{"from": <name>}` or `{"from": <name>, "of": [<parent symbols>]}` (RFC semiring-faq-unified-ir §5.2). When the named set is `kind: "ragged"`, its `offsets` factor gives the per-parent LENGTH `offsets[i]` — not a cumulative offset — and its `values` factor is a PADDED `[parent, max length]` array whose row `i` holds parent `i`'s members in positions `1..offsets[i]`; entries past `offsets[i]` are padding and are never read. The range symbol `k` of `{"from": <ragged set>, "of": ["i"]}` binds the **position** `k ∈ 1..offsets[i]`, never a member. A body that needs the member gathers it explicitly — `index(values, i, k)`, e.g. `index(dvEdge, index(edgesOnCell, i, k))` for MPAS. A `faq` whose range iterates a ragged set but whose body (`expr` and `filter`) never reads that set's `values` array MUST be rejected by `validate()` with `ragged_values_not_gathered` (§9.6.6): such a body reads positions where members were meant, which yields a plausible wrong number rather than a failure. The body can read the factor by its local name, its full qualified path, or a direct observed alias in the enclosing component. A bare factor name without a local declaration may also match a scoped reference ending in that name. A body that holds an `apply_operator` reference is checked as it reads through the referenced definitions (§9.6.9). The check is deferred for a set the document does not declare itself (a §9.7.10 agnostic leaf, whose registry arrives by injection). The reduction over a ragged range visits the positions `k = 1, 2, …, offsets[i]` in increasing order, the left fold `((t_1 ⊕ t_2) ⊕ t_3) ⊕ …` of each row's own terms, as every other contraction does; a row with `offsets[i] = 0` reduces over the empty set and takes the semiring's additive identity, not an error. A binding may run each row over its own length (no dense padded box is implied) and must reach the same bits. For the same reason a ragged range is never a `join.on` key: a key that names it directly — its loop symbol, or the set's name — is refused with `join_key_kind` (CONFORMANCE_SPEC §5.5.8); the equality is written as a `filter` on the gathered member, `index(values, i, k) == j`.
 
@@ -1532,6 +1553,7 @@ Only the output indices identify the element. A **contracted** index names no ce
       { "op": "index", "args": ["B", "k", "j"] }
     ]
   },
+  "ranges": { "i": { "from": "row" }, "j": { "from": "col" }, "k": { "from": "inner" } },
   "args": ["A", "B"]
 }
 ```
@@ -1572,6 +1594,7 @@ The `ranges` entries use the form `[start, stop]` to say that the interior point
   "output_idx": ["j"],
   "expr": { "op": "index", "args": ["A", "i", "j"] },
   "reduce": "+",
+  "ranges": { "i": { "from": "row" }, "j": { "from": "col" } },
   "args": ["A"]
 }
 ```
@@ -1925,8 +1948,8 @@ by a binding's build inspection, together with whether it was *proved* or is
 runtime-guarded; **no evaluation rule depends on either**, so neither is authored.
 
 **The frame's ranges (normative).** A recurrence definition MUST declare a range for every
-symbol of its `output_idx`: the order of the sweep is read off those ranges, so the §4.3.1
-inference of an unlisted index does not apply to it. The range of the recurrence axis MUST be
+symbol of its `output_idx` (§4.3.1): the order of the sweep is read off those ranges. The
+range of the recurrence axis MUST be
 an ascending unit-step interval that starts at 1. A self-read `index(V, k_d − 1)` names a
 position of `V`, counted from 1, and only on an axis that starts at 1 is `k_d` the
 position being written. A definition that breaks either rule is `recurrence_not_wellfounded`.
@@ -2356,33 +2379,33 @@ After load this lowers to `{"op": "index", "args": ["r_c_table", 3, 3]}` — the
 
 ### 4.6 Scoped References
 
-Variables are referenced across systems using **hierarchical dot notation**. Systems can contain subsystems to arbitrary depth, and the dot-separated path walks the hierarchy from the top-level system down to the variable:
+An expression names a variable of another component by a dotted path: the keys of the components on the way down, then the variable. Components nest to any depth, and so do the paths.
 
-```
-"System.variable"              →  variable in a top-level system
-"System.Subsystem.variable"    →  variable in a subsystem of a top-level system
-"A.B.C.variable"               →  variable in A → B → C (nested subsystems)
-```
+**References inside a component.** A bare name is one of the component's own variables. A dotted name whose first segment is a key of the component's own `subsystems` is read from the component, and every other dotted name is read from the top level of the document.
 
-The **last** segment is always the variable (or species/parameter) name. All preceding segments are system names forming a path through the subsystem hierarchy. For example:
+Illustration, in a document whose top-level model `Atmosphere` has the subsystem `Chemistry`, which has the subsystem `FastChem`:
 
-| Reference | Meaning |
+| Written in `Atmosphere` | Names |
 |---|---|
-| `"SuperFast.O3"` | Variable `O3` in top-level model `SuperFast` |
-| `"SuperFast.GasPhase.O3"` | Variable `O3` in subsystem `GasPhase` of model `SuperFast` |
-| `"Atmosphere.Chemistry.FastChem.NO2"` | Variable `NO2` in `Atmosphere` → `Chemistry` → `FastChem` |
+| `T` | the variable `T` of `Atmosphere` |
+| `Chemistry.FastChem.NO2` | the variable `NO2` of `FastChem`, read from `Atmosphere` |
+| `Ocean.SST` | the variable `SST` of the top-level system `Ocean` |
 
-**Resolution algorithm:** Given a scoped reference string, split on `"."` to produce segments `[s₁, s₂, …, sₙ]`. The final segment `sₙ` is the variable name. The preceding segments `[s₁, …, sₙ₋₁]` form a path: `s₁` must match a key in the top-level `models` or `reaction_systems` section — the two maps share one namespace, so a model and a reaction system never share a key (§4.9.1.4) — (a `data_sources` entry is not a component and never appears in a scoped reference), and each subsequent segment must match a key in the parent system's `subsystems` map. The one exception is the instance scope of an operator model (§6.4, "Intermediate equations"), which only the flattened system has. There is **no depth limit**, and a resolver MUST walk every segment — see §4.9.2 for the two-segment shortcut this rules out.
+If a subsystem and a top-level system have the same key, the subsystem is the one read. To reach the top-level one from there, rename one of the two.
 
-**References inside a component.** A reference written in any expression a component carries is read by its **first segment**, and the rest of the document is never consulted to choose the reading. This covers its equations, its variables' `update` expressions (`when`, `expression`, `unit_conversion`) and bounds (`lb`, `ub`, §6.3.2), its events and its `guesses` (Q-150 ruling 2026-12-21): every one of them is read in the scope of the component that carries it, which for a variable's own fields is the component that declares the variable:
+**Normative definition (Lean).**
 
-- A **bare reference** (no dot) names a variable the component itself declares.
-- A dotted reference whose first segment is a key of the component's own `subsystems` map is **relative to the component**: the walk starts at that subsystem, and the reference names a variable of it or of its subsystems. When the rest of the path is not declared there, the reference does not resolve (`unresolved_scoped_ref`), even if the same dotted path read from the top level would.
-- Any other dotted reference walks from the top level, as above.
+- [`Esm.Flatten.resolveAt`](formal/Esm/Flatten/Namespacing.lean): what a reference written in a component names, in every expression the component carries.
+- [`Esm.Flatten.localHead`](formal/Esm/Flatten/Namespacing.lean): when a reference is read from its own component. There is no fallback to the top level.
+- [`Esm.Scoping.segments`](formal/Esm/Scoping/Paths.lean), [`Esm.Scoping.resolve`](formal/Esm/Scoping/Paths.lean): the walk along the path, one segment at a time.
+- [`Esm.Scoping.Document.system`](formal/Esm/Scoping/Paths.lean): what the top level holds.
+- [`Esm.Flatten.unresolvedCode`](formal/Esm/Flatten/Namespacing.lean): the error when a reference names nothing (`unresolved_scoped_ref` or `undefined_variable`).
 
-A resolver MUST NOT fall back to the top level for a reference whose first segment is a local subsystem key. So in a model `A` with a subsystem `B` declaring `m`, next to a top-level model `B` declaring `k`, the reference `B.k` written in `A` is `A.B.k`, which is undeclared: it does not fall back to the top-level `B.k`. To reach the top-level `B` from inside `A`, rename one of the two. `tests/invalid/scoped_ref_local_head_no_fallback.esm` pins the rule (`unresolved_scoped_ref` at the equation side, `/models/A/equations/0/rhs`).
+**Also normative (not in Lean).**
 
-In coupling entries, all references must be fully qualified from the top-level system name.
+- The instance scope of an operator model (§6.4, "Intermediate equations") is an exception to the walk. Only the flattened system has one.
+- In coupling entries, all references must be fully qualified from the top-level system name. The coupling sections say where a bare name is also read (§10.2, §10.3, §10.4).
+- `tests/invalid/scoped_ref_local_head_no_fallback.esm` is reported at the equation side, `/models/A/equations/0/rhs`.
 
 ### 4.7 Subsystem Inclusion by Reference
 
@@ -2591,141 +2614,123 @@ Every `units` string in a document (unknowns, parameters, species) is resolved a
 
 #### 4.8.1 The unit registry
 
-**The eight canonical dimension axes.** A dimension is a vector of rational exponents over **exactly these eight axes and no others**:
+The registry is one closed table of unit symbols, the same for every binding. It
+gives each symbol a dimension, over the eight axes `m kg s mol K A cd rad`, and an
+exact scale relative to SI. Write a symbol exactly as the table spells it: `mm` is
+in the table, and there is no general rule for SI prefixes. Besides the SI units
+and the usual metric ones, the table has the US customary units that emission
+inventories are written in (`ft`, `mi`, `lb`, `short_ton`, `hp`, `gal`), mixing
+ratios, and dimensionless counts such as `molec`. To add a unit, add a row to the
+Lean table. The shared cases are in `tests/conformance/unit_registry`.
 
-```
-m    kg    s    mol    K    A    cd    rad
-```
+Illustration: `"J/(mol*K)"`, `"molec/cm^3"` and `"mi/h"` are built from symbols of
+the table. `"ton"` is not in it; write `"short_ton"` or `"tonne"`.
 
-A binding MUST NOT introduce a ninth axis, and MUST NOT map a registry symbol onto an axis the table below does not give it. This is pinned because it has been violated: one binding delegated the registry to a general-purpose units library, which typed the count noun `molec` as an *amount of substance* (`mol`) and the count noun `units` as **micro-nit — a luminance** — so a clinical concentration `units/L` resolved to `cd·m⁻⁵`. A general-purpose units library MAY be used as the arithmetic engine, but it MUST be constrained to this table and these axes.
+**Normative definition (Lean).**
 
-**The registry is a flat table**: a symbol is either in it, exactly as spelled, or the unit string does not resolve. There is deliberately **no SI-prefix mechanism** — `mm` is a table entry, not `m` composed with `milli-`. A prefix rule would silently accept nonsense (`kmolec`, `nppb`), make the set of legal unit strings unbounded and un-pinnable across five languages, and reintroduce the prefix collisions the flat table avoids (`T` = tesla or tera? `M` = molar or mega?). The cost is that a new prefixed unit must be added to the table; that is a one-line change and a deliberate one. A binding whose underlying units library *does* have a prefix mechanism (pint, uom, Unitful) MUST disable it or gate lookups on this table.
+- [`Esm.Units.Axis`](formal/Esm/Units/Core.lean): the eight dimension axes.
+- [`Esm.Units.table`](formal/Esm/Units/Registry.lean): every symbol, with its
+  dimension and exact scale, what was chosen where a name is ambiguous, and which
+  names are left out.
+- [`Esm.Units.lookup`](formal/Esm/Units/Registry.lean),
+  [`Esm.Units.lookup_isSome_iff`](formal/Esm/Units/Registry.lean): a symbol is a
+  unit only if it is a key of the table, exactly as spelled.
+- [`Esm.Units.exclusions_do_not_resolve`](formal/Esm/Units/GrammarLaws.lean): names
+  that are not units, such as `ton`, `t`, `in` and `mph`.
+- [`Esm.Units.U.Agree`](formal/Esm/Units/Core.lean): when two units agree, decided
+  on exact scales.
+- [`Esm.Units.hp_fold_left_to_right`](formal/Esm/Units/Identities.lean): the
+  binary64 value of `hp`.
 
-| Group | Symbols |
-|---|---|
-| SI base | `m` `kg` `s` `mol` `K` `A` `cd` `rad` |
-| Mass | `g` `mg` `ug` `ng` `lb` `short_ton` `tonne` |
-| Length | `dm` `cm` `mm` `um` `nm` `km` `ft` `mi` |
-| Time | `ms` `us` `ns` `min` `h` `hr` `day` `yr` `year` (`yr` = `year` = the **Julian** year, `31557600` s exactly = 365.25 × 86400 — pinned because one binding shipped a 365-day year, 0.0685% short, and a scale error is invisible to dimensional analysis) |
-| Volume | `L` `l` `mL` `gal` |
-| Amount | `kmol` `mmol` `umol` `nmol` `M` |
-| Derived | `Hz` `N` `mN` `dyn` `Pa` `J` `kJ` `MJ` `cal` `kcal` `W` `kW` `MW` `hp` |
-| Pressure | `atm` `uatm` `bar` `hPa` `kPa` `mbar` `Torr` `mmHg` `inHg` `psi` |
-| Energy | `erg` `BTU` `Wh` `kWh` |
-| Electromagnetic | `C` `V` `Ohm` `F` `T` |
-| Temperature / angle | `degC` `degF` `deg` |
-| Solid angle | `sr` (steradian — `rad²`) |
-| Mixing ratios (dimensionless) | `ppm` `ppb` `ppt` `ppmv` `ppbv` `pptv` (`ppt` is parts per **trillion**; scales below) |
-| Fractions (dimensionless) | `%` (scale 0.01) · `psu` (scale 1 — practical salinity is a pure number by definition) |
-| Counts (dimensionless) | `molec` `molecule` `individuals` `vehicles` `units` `count` |
-| Column amount | `Dobson` `DU` |
-| Long-form aliases | `meter` `meters` → `m` · `hour` → `h` · `Celsius` → `degC` · `percent` → `%` · `degree` `degrees` → `deg` |
-| Dimensionless spellings | `""` · `"1"` · `"dimensionless"` |
+**Also normative (not in Lean).**
 
-**The US customary entries are in the table because US emission inventories are written in them.** The EPA FF10 point-source format — the input every US air-quality model reads — stores stack height and stack diameter in **feet**, stack velocity in **feet per second**, and the annual emission total in **short tons per year**. EPA MOVES, the onroad and nonroad inventory model, stores link length in **miles** and link speed in **mi/h**, bins its nonroad model on engine ratings in **horsepower**, tabulates every emission rate in **g/(hp·h)** and brake-specific fuel consumption in **lb/(hp·h)**, and stores fuel density and its refuelling and dioxin rates per **US gallon**. A format for air-quality models that cannot spell the units its own input files use forces every such column to be declared in a unit it is not stored in, and that lie is invisible to a dimensional checker: `ft` declared as `m` is dimensionally perfect and numerically wrong by 3.28.
-
-Every one of these is **exact by definition** (`inHg`, by convention), and the **scale** — not only the dimension — is normative, because a scale error is invisible to dimensional analysis. The table also pins the calorie and the mixing ratios, whose names alone leave the scale open:
-
-| Symbol | Scale | Exact because |
-|---|---|---|
-| `ft` | `0.3048` m | the international foot, 1959 agreement |
-| `mi` | `1609.344` m | exactly `5280 × ft`, same agreement |
-| `lb` | `0.45359237` kg | the international avoirdupois pound, 1959 — and exactly `short_ton / 2000` |
-| `hp` | `745.6998715822702` W | 550 ft·lbf/s = `550 × ft × lb × 9.80665`, folded LEFT TO RIGHT — this product of rounded literals lands on different doubles under different fold orders, and its exact value is not a double, so the fold order is what makes every binding land on the same double (proven in `formal/Esm/Units/Identities.lean`); NIST SP 811 App. B gives 7.456 999 E+02 W |
-| `gal` | `0.003785411784` m³ | 231 in³, the US **liquid** gallon; NIST SP 811 App. B |
-| `inHg` | `3386.388640341` Pa | exactly `25.4 × mmHg`, the conventional value; NIST SP 811 |
-| `Torr` | `101325/760` Pa | exactly `atm / 760`, by definition — NOT the same as `mmHg` (133.322387415 Pa), and NOT a rounded decimal |
-| `psi` | `0.45359237 × 9.80665 / 0.0254²` Pa (≈ `6894.757293168361`) | lbf/in²: the international pound, standard gravity and the international inch, all exact |
-| `degF` | `5/9` K | the Fahrenheit degree; its affine offset is not modelled (below) |
-| `BTU` | `1055.05585262` J | the International Table BTU, exact by definition — NOT the rounded `1055.06` some units libraries carry |
-| `cal` | `4.184` J | the **thermochemical** calorie, exact by definition — NOT the International Table calorie (`4.1868` J) |
-| `kcal` | `4184` J | exactly `1000 × cal` |
-| `ppm` `ppmv` | `1e-6` | parts per million |
-| `ppb` `ppbv` | `1e-9` | parts per billion (10⁹) |
-| `ppt` `pptv` | `1e-12` | parts per **trillion** (10¹²) — never parts per thousand |
-
-`hp` and `gal` are why the scale is normative and not merely recommended: the **metric** horsepower (PS) is 735.49875 W and the **imperial** gallon is 4.54609 L. Each shares its dimension with the entry above — 1.4% and 20% away respectively — so a binding that picks the other convention passes every dimensional check and mis-scales every rate in the file. A binding MUST use the values above.
-
-**Scales are EXACT.** Every scale in this registry is an exact rational number — or, for `deg` (`π/180` rad), an exact rational times a power of π. `mi` is `201168/125` m, `hp` is `550 × 0.3048 × 0.45359237 × 9.80665` W, `Torr` is `20265/152` Pa. A conforming checker MUST decide every scale agreement (§4.8.3) **exactly**, never by comparing floating-point numbers within a tolerance: rounding would make a verdict depend on the order a binding multiplied its factors in, and the five tables would stop agreeing at the last bit. The recommended representation is a map from **prime factor** (and the symbol `π`) to a **rational exponent** — `mi` is `2⁴ · 3² · 5⁻³ · 11 · 127` m. Multiplying units adds exponents, dividing subtracts them, and a rational power multiplies them, so a composite unit's scale stays exact without big integers, and `sqrt(km)` is still exact. A binding MAY keep a floating-point scale for NUMERIC unit conversion (loaders, coupling transforms), but that float MUST NOT decide a dimensional verdict. Before this rule the five tables disagreed on four entries and nothing could see it: `degF` was 1 in one binding and 5/9 in the rest, `Torr` was a rounded decimal in one, `psi` was rounded to 13 significant figures in three, and `BTU` was a library's rounded `1055.06` J in one.
-
-**The imperial family is symbol-only, and the table grows only by demonstrated need.** `in` and `yd` are absent because no corpus column is stored in them. The long forms `foot`, `feet`, `mile`, `miles` are not aliases, and the fused spelling `mph` is not a name — `mi/h` composes from the table and is exactly `0.44704` m/s, the constant MOVES's own SQL writes. All five are pinned as REJECTS by `tests/conformance/unit_registry`, so the membership of this family is a stated fact rather than an accident of what happened to get filed. MOVES's own `g/hp-hr` spelling does not resolve either: `-` is not an operator (§4.8.2), so it reads as a dangling minus; the ESM spelling is `g/(hp*h)`.
-
-**There is deliberately no `ton` and no `t`.** A bare `ton` is three different masses — short (907.18474 kg, = 2000 international pounds), metric (1000 kg), long (1016.0469088 kg) — and a table whose entire purpose is to make a declared unit mean ONE thing cannot hold a name that means three. Both tons are therefore spelled in full: **`short_ton`** (exactly `2000 * lb`, i.e. `907.18474` kg — this is what a US emissions inventory means by "tons", and exactly InMAP's `907184740000` µg-per-short-ton emission-conversion constant) and **`tonne`** (the metric ton, 1000 kg). `t` is excluded for the same reason `d` is: a one-letter mass symbol reads as the tera- prefix to half its readers. A document that means short tons MUST write `short_ton`; there is no spelling under which it can be mistaken.
-
-**Unit strings carry DIMENSIONS ONLY — never species tags.** A trailing chemical species is NOT part of a unit. `"kg C/m^2"` for "kilograms of carbon per square metre" is ILLEGAL: whitespace is multiplication (§4.8.2), so it parses as kg·coulomb·m⁻², a *silently wrong dimension* rather than an error, and no checker can catch it. The same trap holds for `"kg N/ha"`, `"mg C/m^3/d"`, `"ug S/m^3"`. **The species belongs in the variable's name or `description`; the unit is `"kg/m^2"`.**
-
-```json
-{ "carbon_pool": { "type": "unknown", "units": "kg/m^2",
-                   "description": "Total soil carbon pool (kilograms of CARBON per m^2)" } }
-```
-
-**The steradian is `sr = rad²`** — the SI unit of SOLID ANGLE. `rad` is one of the eight axes, so a solid angle is `rad^2` and NOT a ninth axis, exactly as an area is `m^2` and not a new axis. This is what lets a spherical-mesh cell area declared `"units": "sr"` (a patch of the unit sphere, e.g. an MPAS Voronoi cell or a Girard triangle) parse and stay commensurate with itself; a binding whose underlying library types `sr` as dimensionless (Unitful models both `rad` and `sr` as `NoDims`) is admissible so long as `sr` resolves and matches `rad^2`.
-
-**Counts are DIMENSIONLESS.** `molec`, `molecule`, `count`, `individuals`, `vehicles`, `units` carry NO dimension — not `mol`, not `cd`. A count is a pure number; `molec/cm^3` is a number density with dimension `m^-3`, and `cm^3/(molec*s)` is the second-order rate constant that pairs with it.
-
-**`C` is the COULOMB**, per SI — never Celsius. Celsius has its own unambiguous spellings (`degC`, `°C`, `Celsius`); binding `C` to Celsius silently injects a temperature dimension into every electromagnetic expression, so that charge × field comes out as `kg*m*K/(s^3*A)` instead of a newton.
-
-**The Dobson unit is `2.6867e20 molec/m^2`** — with counts dimensionless, `DU` has **dimension `m^-2`** and **scale exactly `2.6867e20`**. It is a column thickness of 10 µm of pure ozone at STP, so its magnitude is the Loschmidt constant (2.6867811e25 m⁻³ at 273.15 K, 101325 Pa) times 10⁻⁵ m. `Dobson` is a spelling of the same entry. The value is pinned to five significant figures because two bindings shipped *different* roundings (2.6867e20 and 2.69e20) and one of them then compared conversions to a 1e-9 tolerance — so the same file produced a unit error in one binding and not in the other. A binding MUST use `2.6867e20`.
-
-**Affine offsets are not modelled, and NOT CHECKED.** `degC` and `degF` carry the Kelvin *dimension* and their *scale* (1 and 5/9); their zero offset is not represented. A checker therefore accepts `T_c [degC] = T_k [K] - 273.15` — `degC` and `K` agree in dimension and in scale — and nothing verifies the `273.15`: an equation with a wrong offset, or with none, is accepted just the same. A unit conversion that needs the offset is a `unit_conversion` expression (§8), not a dimensional judgement.
+- A unit string never carries a species tag. `"kg C/m^2"` for "kilograms of carbon
+  per square metre" is illegal, although no checker can catch it: it reads as
+  kilogram-coulomb per square metre. The unit is `"kg/m^2"`, and the species
+  belongs in the variable's name or `description`.
+- A binding whose underlying library types `sr` as dimensionless (Unitful models
+  both `rad` and `sr` as `NoDims`) is admissible so long as `sr` resolves and
+  matches `rad^2`.
 
 #### 4.8.2 Unit-string grammar
 
-**Unicode normalisation is MANDATORY and happens BEFORE parsing.** These spellings are ordinary in the literature and in real model metadata (`W/m²`, `J/(kg·K)`, `µg/m^3`, `°C`), and they currently fail in every binding. A conforming parser rewrites the string first, then applies the grammar:
+A unit string is a product of unit symbols with rational exponents. Write
+products with `*` or a space, quotients with `/`, and powers with `^` or `**`. The
+usual Unicode spellings (`W/m²`, `J/(kg·K)`, `µg/m^3`, `°C`) are accepted and
+rewritten to ASCII first. `*` and `/` are read from left to right, so a compound
+denominator needs parentheses, and the only number that can stand as a unit is
+`1`. A string that is not a unit is a `unit_parse_error` (§4.8.4).
 
-| From | To | Example |
+One unit has many spellings. The canonical form of a document writes each unit
+string in one of them: the symbols of the numerator in order, then at most one
+`/`, then the symbols of the denominator.
+
+Illustration:
+
+| Written | Read as | Canonical spelling |
 |---|---|---|
-| Superscript digits `⁰¹²³⁴⁵⁶⁷⁸⁹` | `^n` | `m²` → `m^2`, `cm³` → `cm^3` |
-| Superscript minus `⁻` | `^-` (with the following superscript digits) | `s⁻¹` → `s^-1` |
-| Middot `·` (U+00B7) and dot operator `⋅` (U+22C5) | `*` | `J/(kg·K)` → `J/(kg*K)`, `kg⋅m/s` → `kg*m/s` |
-| Micro sign `µ` (U+00B5) and Greek mu `μ` (U+03BC) | `u` | `µg/m^3` → `ug/m^3` |
-| `°C` | `degC` | `°C/min` → `degC/min` |
-| `°F` | `degF` | |
-| Ohm sign `Ω` (U+2126) and Greek omega `Ω` (U+03A9) | `Ohm` | `Ω*m` → `Ohm*m` |
+| `J/mol*K` | `(J/mol)*K` | `J*K/mol` |
+| `m·h/(mi·s)` | `m*h/(mi*s)` | `h*m/(mi*s)` |
+| `1/s^0.5` | `s^(-1/2)` | `1/s^(1/2)` |
+| `1000/s` | refused: `1000` is a scaling factor | unchanged |
 
-Superscripts normalise **positionally**: a run of `⁻`? followed by superscript digits becomes `^` + the ASCII transliteration of that run.
+**Normative definition (Lean).**
 
-The table is the whole rewrite. In particular a degree sign is rewritten only as part of `°C` or `°F`: a bare `°` (and `°K`) is not rewritten, so it stays an unexpected character and the string does not resolve. The angle is spelled `deg`.
+- [`Esm.Units.resolve`](formal/Esm/Units/Grammar.lean): which strings are units, and
+  which unit each one is. Its four steps are
+  [`Esm.Units.normalize`](formal/Esm/Units/Grammar.lean) (the Unicode rewrite),
+  [`Esm.Units.lex`](formal/Esm/Units/Grammar.lean) (the tokens),
+  [`Esm.Units.parse`](formal/Esm/Units/Grammar.lean) (the grammar and its precedence)
+  and [`Esm.Units.UExpr.eval`](formal/Esm/Units/Grammar.lean) (the lookup in the
+  registry).
+- [`Esm.Units.Err`](formal/Esm/Units/Grammar.lean),
+  [`Esm.Units.Err.message`](formal/Esm/Units/Grammar.lean),
+  [`Esm.Units.scaling_factor_message`](formal/Esm/Units/Strings.lean): why a string is
+  refused, and what the message for a scaling factor says.
+- [`Esm.Units.percent_resolves`](formal/Esm/Units/Strings.lean): `%` is a symbol.
+- [`Esm.Units.canon`](formal/Esm/Units/Canonical.lean): the canonical spelling.
+- [`Esm.Units.canon_idem`](formal/Esm/Units/Canonical.lean),
+  [`Esm.Units.resolve_canon`](formal/Esm/Units/Canonical.lean),
+  [`Esm.Units.resolve_of_canon`](formal/Esm/Units/Canonical.lean): the canonical
+  spelling is stable, and is a unit exactly when the original is, the same one.
 
-**The grammar**, applied to the normalised string:
+**Also normative (not in Lean).**
 
-```
-unit     := term (('*' | '/')? term)*
-term     := atom (('^' | '**') exponent)?
-exponent := '-'? (integer | decimal) | '(' '-'? integer '/' '-'? integer ')'
-atom     := '1' | symbol | '(' unit ')'
-integer  := digit+
-decimal  := digit+ '.' digit+
-```
-
-**Tokens.** The normalised string is read as a sequence of tokens: the operators `*`, `**` (one token, never two `*`), `/`, `^`, `-`, the parentheses `(` `)`, the one-character symbol `%`, and **runs**. A run is a maximal sequence of the identifier characters `A`–`Z`, `a`–`z`, `0`–`9` and `_`. A run of digits alone — optionally followed by `.` and a second run of digits alone — is a NUMBER; every other run is a SYMBOL. Whitespace (space, tab, carriage return, line feed) separates tokens and is otherwise ignored, except that whitespace between two terms is multiplication (below). Any other character — `+`, `,`, a `.` that is not inside a number, a bare `°`, a non-ASCII letter left after normalisation — makes the string unresolvable.
-
-A conforming parser MUST resolve exactly the strings this grammar and these token rules derive, and MUST NOT resolve any other string. The consequences that are easy to get wrong:
-
-- **Only `""` is the empty unit.** A whitespace-only string (`" "`, `"\t"`) has no tokens, so it derives no `unit` and does not resolve; it is not a spelling of dimensionless. The dimensionless spellings are the three §4.8.1 lists: `""`, `"1"`, `"dimensionless"`.
-- **An exponent has no `+` sign and no exponent notation.** `m^+2` does not resolve (`+` is not a token; a positive exponent is unsigned). `m^1e3` does not resolve: `1e3` is one run containing a letter, so it is a symbol, not a number, and a symbol is not an exponent.
-- **Whitespace may stand between any two tokens**, so `m ^ 2`, `kg * m / s ^ 2`, `m^- 1` and `(m/s)^( -1 / 3 )` resolve exactly as their unspaced spellings do. Only between two TERMS does whitespace carry meaning (multiplication).
-- **`%` is a token on its own, whatever is adjacent.** `%h` is `%`·`h` and `%/h` is `%`/`h`, exactly as `% h` is.
-
-- **A numeric atom is legal ONLY when it is spelled exactly `1`.** The leading `1` of `"1/s"` is the whole reason `atom` admits a number at all; any OTHER number is a **scaling factor**, and a unit string denotes a *unit*, not a *quantity*. `"1000/s"` and `"0.5 m"` are hard errors, and so are `"01/s"` and `"1.0/s"`: the atom is the literal `1`, not a number whose value is one, and those two get the same scaling-factor diagnostic as `"2/s"`. This is pinned because the alternative produced three different answers for one string: an author writing `"(m/s)^-1/3"` — reaching for a rational exponent — gets `((m/s)^-1)/3` under this grammar, and the bindings variously **dropped** the 1/3 (leaving `s/m`), **retained** it (leaving `s/m` scaled by 1/3), or **rejected** the whole string. None of the three is what the author meant. With the scaling factor illegal, `"(m/s)^(-1/3)"` is the only spelling of that unit and the mistake is a diagnostic instead of a silently wrong dimension. The diagnostic MUST say that a number other than 1 is a scaling factor and that a rational exponent is spelled `^(p/q)`.
-- **Exponents are RATIONAL, not integer.** `2`, `-1`, `0.5`, `1.5`, `(1/2)` are all admissible. An integer-only grammar cannot express `1/s^0.5` — the intensity of a Wiener noise term, which is the unit of every `wiener`-updated parameter in an SDE (`tests/fixtures/sde/*.esm`) — and under the §4.8.4 hard-error severity an integer-only parser would FALSELY REJECT every conforming SDE file in the corpus. A *symbolic* exponent in a unit string remains inadmissible; a symbolic exponent in an *expression* is a different case (§4.8.4).
-- **Whitespace between terms means MULTIPLICATION**, as in pint and UDUNITS — `"ppb^-1 s^-1"` is `ppb⁻¹·s⁻¹`. This is what makes a species tag (§4.8.1) illegal rather than merely discouraged.
-- **`*` and `/` are ONE precedence level, evaluated LEFT to RIGHT.** `"J/mol*K"` is `(J/mol)*K` = `J·mol⁻¹·K`, NOT `J/(mol·K)`. A parser that gives `*` a higher precedence than `/` silently negates the exponent of every symbol after the first `/` — it read `J/mol*K` as `J·mol⁻¹·K⁻¹` — and, because the result is a *plausible* dimension, nothing downstream can detect it. Likewise `"kg/m*s"` is `kg·m⁻¹·s`, and `"L/mol/s"` is `L·mol⁻¹·s⁻¹`.
-- **Parentheses are REQUIRED for a compound denominator**: `"J/(mol*K)"`, `"cm^3/(molec*s)"`. A parser that cannot handle parentheses reads `J/(mol*K)` as dimensionless and silently disables every check downstream of it.
-- A `symbol` is a whole run (the token rules above), and it resolves only when the WHOLE run is a §4.8.1 table key. A run is never split into a table-key prefix and a remainder: `s1`, `kgm`, `1s` and `mil` are each one symbol, none is a table key, and none resolves — `s1` is not `s`·`1`, `kgm` is not `kg`·`m`. Table keys are alphanumeric, plus `_` (as in `short_ton`), with two further exceptions — `%` and the empty string — so a lexer MUST admit `%` as a symbol token (`"%"`, `"%/h"`).
-- A digit run that is NOT separated from a symbol by `^`/`**` is part of the same run, so it makes a *different symbol*, not an implicit exponent: `"cm3"` and `"m/s2"` do not resolve (`cm3` is not a table key). Write `"cm^3"`, `"m/s^2"`.
-
-**Canonical spelling.** One unit has many spellings: `m*h/(mi*s)`, `m h/(mi s)` and `m·h/(mi·s)` are the same string to the grammar. The canonical form of a document writes EVERY units string in ONE of them, built from the parsed string: the `units` and `default_units` of every variable, species, parameter and coordinate, and the `units` of every `const` node (§4.8.5), wherever they sit — nested subsystems, definition bodies, tests, coupling entries. Free-form objects (`metadata`, `x_esd`, `attrs`, `config`, `reader_options`) are not part of it.
-
-1. Parse the normalised string with the grammar above and flatten it to factors (a symbol and a rational exponent): `*` and juxtaposition concatenate, `/` negates the exponents of its right operand, `^q` multiplies every exponent below it by `q`. The atom `1` and the symbol `dimensionless` contribute no factor.
-2. The **numerator** is the factors with a positive exponent and the **denominator** the factors with a negative one. Within each side, each symbol appears once with its exponents summed, a symbol whose sum is 0 is dropped, and the symbols are sorted in codepoint order (so uppercase before lowercase: `J/(K*mol)`).
-3. **Nothing cancels across the fraction bar.** A symbol on both sides stays on both: `mol/mol` stays `mol/mol`, `mol/mol/s` is `mol/(mol*s)`, `m m^-1` is `m/m`. Summing happens only within a side: `m*m/m` is `m^2/m`, `m^2/m^-1` is `m^3`.
-4. A factor is written as its symbol, then nothing when the exponent's absolute value is 1, `^n` when it is an integer, and `^(p/q)` in lowest terms otherwise (`1/s^0.5` is `1/s^(1/2)`, `m^(4/2)` is `m^2`). Factors are joined by `*` with no spaces; denominator factors are written with the absolute value of their exponent.
-5. The spelling is the numerator alone, or `numerator/factor` when the denominator has one factor, or `numerator/(factor*factor*…)` when it has more: there is at most one `/`. An empty numerator is `1` (`ppb^-1 s^-1` is `1/(ppb*s)`).
-
-So `""`, `"1"` and `"dimensionless"` all canonicalize to `"1"`. **A `const` node is the exception: when its `units` spell `1` the canonical form drops them** (ruling of 2026-11-14) — a scalar `const` becomes the bare literal, and an array `const` stays a `const` without `units`. Its dimension is then a bare literal's (§4.8.4, §4.8.6), so this changes meaning wherever the two differ, and validating the canonical form can give a different verdict than validating the document. While bare literals are undeterminable (the §4.8.6 warning stage) that holds for **every value**: `x [m] + const(5, units "1")` is a mismatch, but its canonical form `x [m] + 5` passes with only `units_dimensionless_literal_mismatch`, and `L [m] = const(2, units "1") * y [kg]` is a mismatch whose canonical form is skipped as undeterminable. Once nonzero literals are dimensionless (§4.8.6, "A future version"), only zero still differs: a zero is neutral in a sum, and the rest of the canonical form applies to the literal (`x + const(0, units "dimensionless")` canonicalizes to `x`). A variable, species or parameter keeps `units: "1"`. Symbols are kept as written: the spelling is syntactic, not a reduction to SI, so `km` stays `km`, `ppm` stays `ppm`, and an unknown symbol is spelled like any other (`foo/foo`). A string the spelling leaves **unchanged** is one that does not lex or parse (`"g/hp-hr"`, `"1000/s"`, `" "`), one whose spelling would have to write a symbol containing `.` (`"1.5m"`), and one that drops a zero-exponent symbol that is not a §4.8.1 table key (`"bogus^0*s"`), so a string that does not resolve keeps failing to resolve. Canonicalization never changes the unit a string denotes: the canonical spelling resolves exactly when the original does, to the same dimension and exact scale.
-
-A binding's canonicalizer MUST write every `units` string of the canonical form in this spelling, byte for byte. Two entry points apply it: `canonicalize_document` (API_SPEC.md §5.4) takes a decoded document and respells all of its units strings, and also rewrites the deprecated `neg` and `pow` (§4.2), drops the default fields of a `faq` node (`reduce: "+"` and `semiring: "sum_product"`, §4.3.1; both are kept when either is anything else, since a semiring other than `sum_product` decides the reduction itself) and writes every number, free-form objects included, in canonical form (CONFORMANCE_SPEC.md §5.5.3.1), changing nothing else; and the expression canonicalizer `canonicalize` (discretization RFC §5.4.10) respells the `units` of each `const` node it visits. The authority is the Lean definition `Esm.Units.canon` in `formal/Esm/Units/Canonical.lean`, with its theorems (idempotent, same unit, spellings with one normal form spell alike) there and its worked examples in `formal/Esm/Units/CanonicalExamples.lean`; where this prose and the Lean definition differ, the Lean definition holds. The cross-binding fixtures are `tests/conformance/canonical/unit_spelling.json` (expressions) and `tests/conformance/canonical_document/units.json` and `ops_and_numbers.json` (documents).
+- A *symbolic* exponent in an *expression* is a different case from one in a unit
+  string (§4.8.4).
+- An exponent with a zero denominator, `m^(1/0)`, is an open question
+  (`formal/QUESTIONS.md`, Q-187).
+- The canonical form of a document uses the canonical spelling for the `units` and
+  `default_units` of every variable, species, parameter and coordinate, and the
+  `units` of every `const` node (§4.8.5), wherever they sit: nested subsystems,
+  definition bodies, tests, coupling entries. Free-form objects (`metadata`,
+  `x_esd`, `attrs`, `config`, `reader_options`) are not part of it.
+- **A `const` node whose `units` spell `1` loses them in the canonical form**
+  (ruling of 2026-11-14): a scalar `const` becomes the bare literal, and an array
+  `const` stays a `const` without `units`. A variable, species or parameter keeps
+  `units: "1"`. The dimension of the `const` is then a bare literal's (§4.8.4,
+  §4.8.6), so this changes meaning wherever the two differ, and validating the
+  canonical form can give a different verdict than validating the document. While
+  bare literals are undeterminable (the §4.8.6 warning stage) that holds for
+  **every value**: `x [m] + const(5, units "1")` is a mismatch, but its canonical
+  form `x [m] + 5` passes with only `units_dimensionless_literal_mismatch`, and
+  `L [m] = const(2, units "1") * y [kg]` is a mismatch whose canonical form is
+  skipped as undeterminable. Once nonzero literals are dimensionless (§4.8.6, "A
+  future version"), only zero still differs: a zero is neutral in a sum, and the
+  rest of the canonical form applies to the literal (`x + const(0, units
+  "dimensionless")` canonicalizes to `x`).
+- Two entry points apply the canonical spelling. `canonicalize_document`
+  (API_SPEC.md §5.4) takes a decoded document and respells all of its units
+  strings. It also rewrites the deprecated `neg` and `pow` (§4.2), drops the default
+  fields of a `faq` node (`reduce: "+"` and `semiring: "sum_product"`, §4.3.1; both
+  are kept when either is anything else, since a semiring other than `sum_product`
+  decides the reduction itself), and writes every number, free-form objects
+  included, in canonical form (CONFORMANCE_SPEC.md §5.5.3.1). It changes nothing
+  else. The expression canonicalizer `canonicalize` (discretization RFC §5.4.10)
+  respells the `units` of each `const` node it visits. The cross-binding fixtures
+  are `tests/conformance/canonical/unit_spelling.json` (expressions) and
+  `tests/conformance/canonical_document/units.json` and `ops_and_numbers.json`
+  (documents).
 
 #### 4.8.3 Dimensional rules for operators
 
@@ -3018,11 +3023,18 @@ with the same code. The schema enforces the rule as well, through
 
 #### 4.9.2 Scoped references are ARBITRARY DEPTH
 
-§4.6 defines a scoped reference as a dot path of unbounded length: `A.B.C.variable` walks `A` → `B` → `C`. A resolver MUST **walk** the path — take the last segment as the name and resolve the preceding segments one at a time against each parent's `subsystems` map.
+A scoped reference (§4.6) may have any number of segments, and a resolver walks all of them. Splitting a reference into a system and a variable at its first dot is wrong for every reference with three or more segments.
 
-A resolver MUST NOT split on `"."` and treat segment `[0]` as the system and segment `[1]` as the variable. That two-segment shortcut turns every three-or-more-segment reference in the corpus into a spurious `unresolved_scoped_ref` (`"Meteorology.Temperature.surface_temp"` is reported as *variable `Temperature.surface_temp` not found in system `Meteorology`*), and it is the single defect behind the scoped-reference rejections in `tests/valid/scoped_refs_coupling.esm`, `tests/scoping/deep_nesting_scoped_references.esm`, `tests/scoping/hierarchical_scoped_references.esm` and `tests/scoping/scoped_reference_resolution.esm`.
+Illustration: `Meteorology.Temperature.surface_temp` is the variable `surface_temp` of the subsystem `Temperature` of `Meteorology`. It is not a variable called `Temperature.surface_temp`.
 
-The same walk applies to the **system** position of a coupling entry (`systems`, `from`, `to`): `"EarthSystem.Atmosphere.Chemistry"` names a subsystem three levels down, not a nonexistent top-level system (`undefined_system`).
+**Normative definition (Lean).**
+
+- [`Esm.Scoping.segments`](formal/Esm/Scoping/Paths.lean), [`Esm.Scoping.resolve`](formal/Esm/Scoping/Paths.lean): the walk.
+- [`Esm.Scoping.resolve_iff_mem_paths`](formal/Esm/Scoping/Paths.lean): the walk finds exactly the declared variables.
+
+**Also normative (not in Lean).**
+
+- The same walk applies to the **system** position of a coupling entry (`systems`, `from`, `to`): `"EarthSystem.Atmosphere.Chemistry"` names a subsystem three levels down, not a nonexistent top-level system (`undefined_system`). The Lean flattener does not do this yet (`formal/QUESTIONS.md`, Q-188).
 
 #### 4.9.3 Where a scoped reference may appear
 
@@ -6484,6 +6496,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `duplicate_node_id` | Two or more expression nodes in one document carry the same `id` (§4.7: `id` is unique per document, because `from_faq` resolves at document scope). A load-time error reported by `validate()` in every binding at the pointer of every node carrying the duplicated `id`, with the `id` in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `faq_bare_array_operand` | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (§4.3.1 "Shaped variables inside a `faq` are read through `index`"). The node names its axes by its range symbols, so the read must be `index(v, i, …)`. Reported by `validate()` in every binding at the containing expression field, on the authored equations of every model and inline subsystem, where a definition application is opaque; refused at build by every evaluating binding on the flattened, definition-expanded system after the §9.6.11 elementwise lift, against declared and inferred shapes. A loop symbol of the node or an enclosing node shadows the declaration; an observed or recurrence definition's own variable is left to `recurrence_not_wellfounded` / `observed_cycle`, a derivative's is not. |
 | `faq_array_body` | A `faq` with no output index has an array in an elementwise position of its `expr` or `filter`: a computed or literal array, of one element included, or a definition application that is one (§4.3.1 "Arrays inside a `faq` are read at the cell"). Nothing says which element an index tuple reads, so the read must be `index(array, i, …)`. Refused at build by every evaluating binding on the definition-expanded system; `validate()` need not report it. A shaped variable read by bare name is `faq_bare_array_operand`. |
+| `output_index_without_range` | A `faq`'s `output_idx` names a symbol with no `ranges` entry (§4.3.1), and the node has neither a `key` nor `distinct`, which make an axis of the values they find. Nothing is inferred from the operands. Reported where `repeated_output_index` is. |
 | `repeated_output_index` | A `faq`'s `output_idx` names one symbol more than once (§4.3.1). A symbol names one loop, so two axes would share one index. The integer literal `1` is not a symbol and may repeat. Reported by `validate()` in every binding at the containing expression field, and refused at flatten by every binding, a referenced definition's body included. |
 | `operator_constraint_unknown_index_set` | A `where` `shape` constraint (§9.6.1) names an index set the consuming document's merged `index_sets` registry (§9.7.5) does not declare. Raised at rule registration in the consuming component — a loud typo failure, mirroring `operator_import_unknown_name`. A constrained rule that merely never fires is NOT an error. |
 
@@ -7259,99 +7272,58 @@ Grid-level loss processes (dry deposition, below-cloud scavenging) that earlier 
 
 ### 10.2 The `translate` Field
 
-For `operator_compose`, `translate` specifies variable mappings when LHS variables don't have matching names. Keys and values use scoped references (`"System.var"`). Note that the `_var` placeholder (Section 6.4) is automatically expanded to all ODE states in the target system (§6.3.1), so `translate` is only needed when two non-placeholder systems have differently-named variables representing the same quantity:
+For `operator_compose`, `translate` pairs variables of the two systems that represent the same quantity under different names. For `"systems": [A, B]`, each key names a variable of `A` and each value a variable of `B`. Either may be written bare or scoped. The `_var` placeholder (§6.4) is expanded to all ODE states of the target system without an entry here, so `translate` is only needed when two non-placeholder systems name a variable differently.
+
+Illustration, with and without a conversion factor:
 
 ```json
+"systems": ["ChemModel", "PhotolysisModel"],
 "translate": {
-  "ChemModel.ozone": "PhotolysisModel.O3"
+  "ChemModel.ozone": "PhotolysisModel.O3",
+  "ChemModel.nitrate": { "var": "PhotolysisModel.NO3", "factor": 1e-9 }
 }
 ```
 
-Optionally with a conversion factor:
+**Normative definition (Lean).**
 
-```json
-"translate": {
-  "ChemModel.ozone": { "var": "PhotolysisModel.O3", "factor": 1e-9 }
-}
-```
+- [`Esm.Coupling.Compose.Entry`](formal/Esm/Coupling/Compose.lean): which system each side of an entry names.
+- [`Esm.Coupling.Compose.qualify`](formal/Esm/Coupling/Compose.lean): what a bare endpoint means.
+- [`Esm.Coupling.Compose.isPlaceholder`](formal/Esm/Coupling/Compose.lean): the two spellings of the placeholder.
+- [`Esm.Coupling.Compose.findMatch`](formal/Esm/Coupling/Compose.lean), [`Esm.Coupling.Compose.inverse`](formal/Esm/Coupling/Compose.lean): which equation of `A` an equation of `B` merges into, and how the map is consulted.
+- [`Esm.Coupling.Compose.compose_placeholder_redundant`](formal/Esm/Coupling/Compose.lean), [`Esm.Coupling.Compose.compose_bare_scoped_equivalent`](formal/Esm/Coupling/Compose.lean): an entry for the placeholder changes nothing, and the bare and scoped spellings give the same merge.
 
-**Direction.** For `"systems": [A, B]`, every KEY names a variable of `A` (`systems[0]`) and every
-VALUE names a variable of `B` (`systems[1]`), as both examples above show. `esm-libraries-spec.md`
-§4.7.1 step 2 makes this normative and explains why it matters: the matching loop walks `B`'s
-equations, so an implementation that looks up `B`'s dependent variable in a map keyed by `A`'s names
-consults it backwards, and a correctly spelled `translate` map then matches nothing at all.
+**Also normative (not in Lean).**
 
-**A `translate` value of `"_var"` or `"B._var"` is redundant, and must stay harmless.** Here `B` is
-`systems[1]`; these two are the only spellings of the placeholder in a `translate` map. Placeholder
-expansion (§6.4) is automatic, so naming `_var` explicitly asks for something that already happens.
-Writing it MUST produce the same flattened system as omitting it — see `esm-libraries-spec.md`
-§4.7.1 step 3, where expansion runs before matching and a direct match takes precedence over a
-translation. Any other name ending in `._var`, such as `A._var` or `Other._var`, is not the
-placeholder: it is an ordinary scoped reference, and since `_var` is reserved (§6.4) and declared
-by no component, it names no variable and is refused as below.
-
-**Either name form is admitted, and both mean the scoped name.** An endpoint may be written bare
-(`"O3"`) or fully scoped (`"ChemistrySystem.O3"`); §10.10.2 lists both key and value as
-scoped-reference sites. A bare endpoint is resolved against the system it belongs to under the
-direction rule above — a key against `systems[0]`, a value against `systems[1]` — so the two
-spellings denote the same variable and MUST produce the same flattened system. An endpoint that
-already contains a `.` is taken as written. A bare `_var`, a global sentinel (§6.4), is never
-namespaced in either position; as a key it names no variable and is refused below.
-
-**Every endpoint names a variable.** Once qualified, each key and each value names a variable a
-component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`.
-An endpoint that names no variable — a misspelling, say, or `A._var` — MUST be refused with
-`unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an
-entry that matches nothing indistinguishable from one that was never written.
-
-**"The same flattened system" means the same equations and declarations.** Both invariants above
-compare the flattened system's equations (with their contributions) and its variable declarations.
-`metadata.coupling_rules` records each coupling entry as authored, `translate` spelling included,
-so it is excluded from the comparison: two spellings of one map produce the same flattened system
-and may produce different `coupling_rules` text.
-
-**A translation match consumes the merged-away name.** Because a `translate` pair names one physical
-quantity under two spellings, only `A`'s spelling survives the composition: `B`'s declaration of the
-translated variable is removed from the flattened system and every remaining reference to it —
-anywhere in the document, not only inside `B` — is retargeted at `A`'s name. See
-`esm-libraries-spec.md` §4.7.1 step 4.
+- **Every endpoint names a variable.** Once qualified, each key and each value names a variable a component of the document declares (§4.6); the only exemption is a value of `"_var"` or `"B._var"`. An endpoint that names no variable — a misspelling, say, or `A._var`, or `_var` as a key — MUST be refused with `unresolved_scoped_ref` naming the endpoint, by validation and by flatten. Ignored, it would make an entry that matches nothing indistinguishable from one that was never written.
+- **`metadata.coupling_rules` keeps the authored spelling.** It records each coupling entry as written, `translate` included. Two spellings of one map therefore give the same equations (with their contributions) and the same variable declarations, and may give different `coupling_rules` text.
+- **A translation match consumes the merged-away name.** Only `A`'s spelling survives the composition: `B`'s declaration of the translated variable is removed from the flattened system, and every remaining reference to it — anywhere in the document, not only inside `B` — is retargeted at `A`'s name. See `esm-libraries-spec.md` §4.7.1 step 4.
 
 ### 10.3 The `connector` Field
 
-For `couple`, `connector` defines the `ConnectorSystem` — the set of equations that link two systems. Each equation is explicitly provided by the user and specifies which variable is affected and how:
+For `couple`, `connector` defines the `ConnectorSystem`: the equations that link two systems. Each one names the variable it affects (`to`), an `expression`, and a `transform` that says how the expression acts:
 
-| Transform | Description |
+| Transform | Effect |
 |---|---|
-| `additive` | Add expression as a source/sink term to the tendency of `to`. `to` MUST already have one — see below |
-| `multiplicative` | Multiply existing tendency by expression. `to` MUST already have one — see below |
-| `replacement` | Replace the algebraic value of `to`: its last defining equation, bare (`to ~ g`) or indexed (`to[i] ~ g`, §6.3.1), becomes `to ~ expression`, or `to ~ expression` is added when it has none. `to` MUST be an unknown with no tendency — see below |
+| `additive` | adds the expression to the tendency of `to`, as a source or sink |
+| `multiplicative` | multiplies the tendency of `to` by the expression |
+| `replacement` | makes the expression the algebraic value of `to` |
 
-`additive` and `multiplicative` are defined against an **existing** tendency, the right-hand side of
-the last `D(to)` equation in the flattened system. When `to` names something with no `D(to)`
-equation — a parameter, an observed, an algebraic unknown, or an undefined name — there is no
-tendency to add to or to multiply, and a library MUST raise `couple_additive_no_tendency` or
-`couple_multiplicative_no_tendency` respectively, naming the target, rather than silently dropping
-the connector equation or creating a tendency for it (`esm-libraries-spec.md` §4.7.2).
+The first two need a `to` that already has a `D(to)` equation. The third needs an unknown that has none.
 
-`replacement` is defined against the **algebraic value** of `to`. When `to` has a `D(to)` equation
-(its value is the integrator's, not an expression's), is a parameter, names nothing, or occurs in an
-implicit equation, a library MUST raise `couple_replacement_not_algebraic` naming the target.
-An **implicit equation** is one whose left-hand side is not a bare name, `D(…)`, `ic(…)`, an
-`index(…)` element or a `faq` definition — `0 ~ f(to)` or `g(to) ~ h(to)`, say. `to` occurs in one when either side mentions `to` anywhere. Such an
-equation may be the one that determines `to`, and which unknown an implicit equation determines
-cannot be read from its syntax, so a new `to ~ expression` could determine `to` twice. An unknown
-with no defining equation, occurring in no implicit equation, takes `to ~ expression` as its
-definition.
+Illustration: with `D(A.x) ~ f` in the flattened system, an `additive` connector with `"to": "A.x"` and the expression `B.s` gives `D(A.x) ~ f + B.s`.
 
-**Names in a connector expression.** A connector equation's `expression` reads
-the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a
-`variable_map` Expression transform does (§10.4), with the same two exemptions
-that are never namespaced: a loop symbol the expression itself binds (§4.3
-"Shadowing") and the independent variable (`domain.independent_variable`), so
-`A.u * sin(t)` is a valid expression. Any other bare name, such as `k` meaning
-`A.k`, is `undefined_variable` at the expression's pointer
-(`/coupling/<i>/connector/equations/<j>/expression`); a scoped reference that
-does not resolve is `unresolved_scoped_ref` there.
+**Normative definition (Lean).**
+
+- [`Esm.Coupling.Couple.Transform`](formal/Esm/Coupling/Couple.lean), [`Esm.Coupling.Couple.apply`](formal/Esm/Coupling/Couple.lean): what each transform does to the equations, and when it is refused.
+- [`Esm.Coupling.Couple.lastHead`](formal/Esm/Coupling/Couple.lean): which equation is changed when several define `to`.
+- [`Esm.Coupling.Couple.explicitHeads`](formal/Esm/Coupling/Couple.lean): which equations are implicit. An unknown in one cannot be replaced.
+- [`Esm.Coupling.Couple.Failure`](formal/Esm/Coupling/Couple.lean): the refusals, `couple_additive_no_tendency`, `couple_multiplicative_no_tendency` and `couple_replacement_not_algebraic`.
+- [`Esm.Coupling.Couple.needs_tendency`](formal/Esm/Coupling/Couple.lean), [`Esm.Coupling.Couple.replacement_refused_iff_implicit`](formal/Esm/Coupling/Couple.lean): each is refused in exactly those cases.
+
+**Also normative (not in Lean).**
+
+- **`replacement` of an indexed definition.** When the last defining equation of `to` is indexed (`to[i] ~ g`, §6.3.1), it too becomes `to ~ expression`.
+- **Names in a connector expression.** A connector equation's `expression` reads the coupled systems by fully-scoped reference (`System.var`, §4.6), exactly as a `variable_map` Expression transform does (§10.4), with the same two exemptions that are never namespaced: a loop symbol the expression itself binds (§4.3 "Shadowing") and the independent variable (`domain.independent_variable`), so `A.u * sin(t)` is a valid expression. Any other bare name, such as `k` meaning `A.k`, is `undefined_variable` at the expression's pointer (`/coupling/<i>/connector/equations/<j>/expression`); a scoped reference that does not resolve is `unresolved_scoped_ref` there.
 
 ### 10.4 The `variable_map` Transforms
 

@@ -1,0 +1,78 @@
+{
+  "esm": "2.8.0",
+  "metadata": {
+    "name": "CalledOutputWithoutRange",
+    "description": "A call passes `z` for the parameter `p` that a definition names in its `output_idx`, and the body has no range for `z` (esm-spec §4.3.1). Refused with `output_index_without_range`. With `q`, which has a range, the call is valid."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "CalledOutputWithoutRange": {
+      "operators": {
+        "filled": {
+          "params": [
+            "p"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "p"
+            ],
+            "ranges": {
+              "q": {
+                "from": "lev"
+              }
+            },
+            "expr": 2.0
+          }
+        }
+      },
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "filled",
+            "bindings": {
+              "p": "z"
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "y",
+              "coords": {
+                "lev": 1
+              },
+              "time": 0.0,
+              "expected": 2.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

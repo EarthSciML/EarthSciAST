@@ -68,6 +68,12 @@ required-features = ["conformance-adapters"]
 test = false
 
 [[bin]]
+name = "earthsci-outcome-adapter-rust"
+path = "src/bin/earthsci-outcome-adapter-rust.rs"
+required-features = ["conformance-adapters"]
+test = false
+
+[[bin]]
 name = "earthsci-determinism-adapter-rust"
 path = "src/bin/earthsci-determinism-adapter-rust.rs"
 required-features = ["conformance-adapters"]

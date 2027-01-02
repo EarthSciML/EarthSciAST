@@ -26,12 +26,15 @@ on:
       - 'esm-spec.md'
       - 'CONFORMANCE_SPEC.md'
       - 'scripts/formal-audit.py'
+      - 'scripts/test_formal_audit.py'
       - 'scripts/run-closed-functions-lean.py'
       - 'scripts/gen-datetime-fixtures.py'
       - 'scripts/run-inline-tests-conformance.py'
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
@@ -97,12 +100,15 @@ on:
       - 'esm-spec.md'
       - 'CONFORMANCE_SPEC.md'
       - 'scripts/formal-audit.py'
+      - 'scripts/test_formal_audit.py'
       - 'scripts/run-closed-functions-lean.py'
       - 'scripts/gen-datetime-fixtures.py'
       - 'scripts/run-inline-tests-conformance.py'
       - 'scripts/run-lean-inline-tests.py'
       - 'scripts/set-julia-precompile-mtimes.py'
       - 'scripts/difftest/**'
+      - 'scripts/report-nightly-failure.sh'
+      - 'scripts/test-report-nightly-failure.sh'
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
@@ -198,13 +204,18 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Test nightly failure reporting
+      run: bash scripts/test-report-nightly-failure.sh
+
     # The inventory and token checks need no Lean, so they run first and
     # report even when the Lean build fails.
-    - name: Audit inventory, tokens and notation
+    - name: Audit inventory, Lean references, tokens and notation
       run: |
         python3 scripts/formal-audit.py tokens
         python3 scripts/formal-audit.py notation
         python3 scripts/formal-audit.py inventory
+        python3 scripts/formal-audit.py references
+        python3 -m unittest scripts/test_formal_audit.py
 
     - name: Check the datetime scenario set
       run: python3 scripts/gen-datetime-fixtures.py --check
@@ -288,8 +299,10 @@ jobs:
       working-directory: formal
       run: lake build
 
-    - name: Audit registry against the build
-      run: python3 scripts/formal-audit.py registry --lean
+    - name: Audit registry and the spec's Lean references against the build
+      run: |
+        python3 scripts/formal-audit.py registry --lean
+        python3 scripts/formal-audit.py references --lean
 
     - name: Save Lean model build
       if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.lean-build-cache.outputs.cache-hit != 'true'
@@ -512,10 +525,11 @@ jobs:
       run: |
         # Use cheaper code generation for the binding's small static probes.
         # Resolve workspace features as in standard conformance while
-        # building just the inline adapter.
+        # building just these adapters.
         cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml --workspace \
           --config 'profile.dev.package.earthsci-ast.opt-level=0' \
-          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust
+          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust \
+          --bin earthsci-outcome-adapter-rust
         sccache --show-stats
 
     # TypeScript and Go have no simulator. Their adapters answer the scalar
@@ -539,33 +553,49 @@ jobs:
 
     - name: Build Go differential adapter
       working-directory: pkg/earthsci-ast-go
-      run: go build -o "$RUNNER_TEMP/esm-scalar-difftest" ./cmd/esm-scalar-difftest
+      run: go build -o "$RUNNER_TEMP/" ./cmd/esm-scalar-difftest ./cmd/esm-outcome-difftest
 
-    - name: Compare generated scalar and shaped cases with native binding compilers
+    - name: Replay recorded disagreements with native binding compilers
       run: |
         python scripts/difftest/test_scalar.py
+        python scripts/difftest/test_outcome.py
         node --test scripts/difftest/scalar_typescript.test.mjs
-        seed=20261026
-        scalar_cases=200
-        shaped_cases=140
-        if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-          seed="$GITHUB_RUN_ID"
-          scalar_cases=1200
-          shaped_cases=700
-        fi
-        adapters=(
-          --adapter 'julia=julia scripts/difftest/scalar_julia.jl'
-          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
-          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs'
-          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
-        )
-        # Every recorded disagreement replays against all participants first.
-        replays=()
+        fixtures=()
         for fixture in tests/differential/*/*.esm; do
-          replays+=(--fixture "$fixture")
+          fixtures+=(--fixture "$fixture")
         done
-        python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" \
-          --shaped-cases "$shaped_cases" --timeout 300 "${adapters[@]}" "${replays[@]}"
+        python scripts/difftest/scalar.py --timeout 300 "${fixtures[@]}" \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    # The random searches run nightly and on demand, each time on other models.
+    # Any disagreement fails them, including one that is already known.
+    - name: Compare the values of random models
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      run: |
+        python scripts/difftest/scalar.py --seed "$GITHUB_RUN_ID" --cases 1200 \
+          --shaped-cases 700 --timeout 300 \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    - name: Compare what each binding makes of random models
+      if: (success() || failure()) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      run: |
+        python scripts/difftest/outcome.py --seed "$GITHUB_RUN_ID" --cases 1500 \
+          --adapter 'julia=julia scripts/difftest/outcome_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
+          --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \
+          --adapter "go=$RUNNER_TEMP/esm-outcome-difftest"
+
+    - uses: actions/upload-artifact@v7
+      if: failure() && hashFiles('conformance-results/outcomes.json') != ''
+      with:
+        name: outcome-difftest-reproducer-${{ github.run_attempt }}
+        path: conformance-results/outcomes.json
 
     - uses: actions/upload-artifact@v7
       if: failure() && hashFiles('conformance-results/scalar-difftest.esm') != ''
@@ -578,3 +608,31 @@ jobs:
       with:
         name: shaped-difftest-reproducer-${{ github.run_attempt }}
         path: conformance-results/shaped-difftest.esm
+
+  # Nobody is told when a nightly run fails, and the next one draws other models
+  # and may pass.
+  report-nightly-failure:
+    needs: lean
+    if: always() && github.event_name == 'schedule' && needs.lean.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: scripts/report-nightly-failure.sh
+        sparse-checkout-cone-mode: false
+
+    - uses: actions/download-artifact@v8
+      continue-on-error: true   # a step without a reproducer may have failed
+      with:
+        pattern: '*-difftest-reproducer-${{ github.run_attempt }}'
+        path: reproducers
+
+    - name: Open or update the issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: scripts/report-nightly-failure.sh reproducers

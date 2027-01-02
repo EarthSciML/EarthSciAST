@@ -10,6 +10,12 @@ happens when each phase starts; purely editorial defects (numbering,
 wording, a default only one reading permits) are fixed without a ruling
 and recorded here, and substantive ones go to the maintainer.
 
+When the section of a clause names a Lean definition, that definition is the
+specification (`README.md`, "Changing the specification"). A question about it asks
+whether the definition is what is wanted, and a ruling is carried out by changing
+the definition, its proofs and the shared fixtures. An older entry may quote a
+sentence the spec no longer has; the clause keeps it in `replaced_quote`.
+
 Ordered by the plan phase that needs the ruling first. A phase cannot close
 with a pending question among its own clauses.
 
@@ -1322,3 +1328,31 @@ with a pending question among its own clauses.
 - Readings: (a) an array stands for its element at the cell the output indices name, and is refused where there are none; (b) any array there is refused, and the author writes `index`; (c) a contracted index over the same set makes the read ambiguous.
 - Recommendation: (a). A nested `faq` that rebinds the outer index name is an ordinary spelling. Reading (c) has no support in the text: the axes of the result are the output indices (§4.3.4), and index symbols are local to their `faq` (§4.3).
 - Ruling: Ruled 2026-12-27: reading (a). `faq_array_body` with no output index; with output indices the array is aligned as in §4.3.4, or refused with `array_shape_mismatch`. Clauses `spec.4.3.1.array-in-reduction-refused` and `spec.4.3.1.array-read-at-cell`; fixtures `faq_body_array_*` in `tests/conformance/array_expression_forms/` and the refusals in `tests/conformance/build_refusals/`.
+
+## Q-186 esm-spec.md §4.3.1: what is the range of an output index that `ranges` leaves out?
+- Clauses: `spec.4.3.1.output-symbols-have-ranges`
+- Phase: 3
+- Found by: comparing the evaluators on arrays in the body of a `faq` (Q-185)
+- Problem: §4.3.1 said that indices not listed in `ranges` "are inferred at runtime from the operand shapes", without saying how: from `index(a, i)` alone, or also from `index(a, i + 1)`, and what two arrays of different sizes give.
+- What the bindings did when the question was asked: Python and Rust failed when the model was evaluated; Lean took the extent from a bare subscript into a known array. Of about 4,170 documents in three repositories, none relied on the inference.
+- Readings: (a) the range must be written; (b) every evaluator infers it, by rules the spec would have to add.
+- Recommendation: (a).
+- Ruling: Ruled 2027-01-01: reading (a). An `output_idx` symbol without a range is refused with `output_index_without_range`, except in a node with a `key` or `distinct`. Fixtures `tests/invalid/faq/output_index_without_range.esm` and `definition_output_without_range` in `tests/conformance/declared_shape_cover/`.
+
+## Q-187 esm-spec.md §4.8.2: is a unit exponent with a zero denominator refused?
+- Clauses: `spec.4.8.2.grammar-exact`
+- Phase: 2
+- Found by: comparing the prose grammar with the Lean grammar before naming Lean the definition
+- Problem: The prose grammar had `exponent := … | '(' '-'? integer '/' '-'? integer ')'` and said that a parser resolves exactly the strings the grammar derives. It derives `m^(1/0)`, which denotes no unit.
+- What the bindings do: Rust and Go refuse it, as Lean does (`zero denominator in a rational exponent`). Python's `parse_unit` raises a bare `ZeroDivisionError` instead of a unit error. Julia and TypeScript were not run.
+- Readings: (a) refused with `unit_parse_error`; (b) the second integer is meant to be nonzero, which is the same thing.
+- Recommendation: (a), and then the sentence in §4.8.2 that points here goes.
+
+## Q-188 esm-spec.md §4.9.2: may `operator_compose` name a nested system?
+- Clauses: `spec.4.9.2.scoped-ref-arbitrary-depth`
+- Phase: 5
+- Found by: comparing §4.9.2 with the Lean flattener before naming Lean the definition
+- Problem: §4.9.2 says the walk along a dotted path also applies to the system position of a coupling entry (`systems`, `from`, `to`), so `"EarthSystem.Atmosphere.Chemistry"` names a subsystem. The Lean flattener's `operator_compose` accepts only top-level systems and refuses any other with `unresolved_scoped_ref`. That refusal is in `formal/Adapter/Flatten.lean` (`applyCompose`), not in a definition the spec names.
+- What the bindings do: not compared.
+- Readings: (a) as the prose says, and the Lean flattener is to be extended; (b) `operator_compose` takes top-level systems only, and the prose is to be narrowed.
+- Model: (b), without a ruling. The prose holds.

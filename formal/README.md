@@ -1,13 +1,18 @@
 # `formal/` — a Lean 4 model of the ESM specification
 
-This directory holds one Lean model of `esm-spec.md` and `CONFORMANCE_SPEC.md`,
-written clause by clause from the spec text, **not** from any binding's source.
-It serves two purposes:
+This directory holds one Lean model of the ESM format. **It is the specification
+wherever a section of `esm-spec.md` or `CONFORMANCE_SPEC.md` names one of its
+definitions** (maintainer ruling, 2027-01-01): that section then only describes
+the construct and links to the definition. Everywhere else the prose is the
+specification, and the model follows it clause by clause. The model is never
+written from a binding's source. It serves three purposes:
 
-1. **Proofs.** Claims the spec makes (rewriting is deterministic, the units
+1. **The specification** of the constructs whose sections name it ("Changing the
+   specification" below).
+2. **Proofs.** Claims the spec makes (rewriting is deterministic, the units
    checker is sound, an empty `min_sum` reduction is `+∞`, …) are stated as
    Lean theorems about the model and proven, or refuted with a counterexample.
-2. **A reference participant.** The model is executable. The `esm-lean`
+3. **A reference participant.** The model is executable. The `esm-lean`
    adapter reads the same fixture JSON the bindings read and emits the same
    result JSON, so the conformance runners can score every binding against a
    reference that is not one of the bindings.
@@ -167,21 +172,68 @@ Each command rewrites the committed files, so `git diff` shows what moved. A
 changed value is a decision, not a side effect: compare it with the specification text, find which side is wrong,
 and show it to the maintainer before committing it.
 
+## Changing the specification
+
+To change what a construct does when its section names a Lean definition:
+
+1. Get the maintainer's ruling, as for any change to the format. An open question
+   goes to `QUESTIONS.md` first.
+2. Change the Lean definition and its doc comment.
+3. Repair the proofs. A theorem whose statement is no longer true is retired with
+   a pointer to the ruling, and a new one is stated (Rules, below).
+4. Change the shared fixtures under `tests/`, and the bindings.
+5. Read the section's description again. It holds no rules, so it usually stays
+   as it is.
+
+To change a rule that the prose still states, change the prose, then the model,
+the fixtures and the bindings.
+
+To hand a prose section over to Lean ("convert" it):
+
+1. Compare every rule in it with the Lean definition. Where the two differ, or
+   Lean says nothing or answers `unsupported_construct`, that rule stays as prose
+   under "**Also normative (not in Lean).**", and a difference gets a
+   `QUESTIONS.md` entry. Converting a section never changes a rule.
+2. Make the definition readable as a specification. It belongs in `Esm/`, not in
+   `Adapter/`. Its doc comment says in plain words what it defines, and a refusal
+   names its error code.
+3. Keep the heading and its number. Write what the construct is for and how to
+   write it, at most one small example marked as an illustration, and then the
+   references, each link labelled with the full declaration name:
+
+   ```markdown
+   **Normative definition (Lean).**
+
+   - [`Esm.Units.table`](formal/Esm/Units/Registry.lean): every symbol, with its
+     dimension and exact scale.
+   ```
+
+4. Move each inventory clause of the section from `quote` to `lean` (below), and
+   run `python3 scripts/formal-audit.py inventory` and `references --lean`. The
+   second fails when a named file or declaration is missing, renamed or moved,
+   or has no doc comment.
+
 ## Rules
 
 - **Properties quantify.** A statement about fixed inputs is a test, not a
   theorem. The audit rejects a `lean_statement` with no quantifier unless the
   entry carries `closed_ok` with a reason.
-- **Statements are never edited to make them pass.** If the spec changes, the
-  old property is retired (with a pointer to the ruling) and a new one added.
+- **Statements are never edited to make them pass.** If the spec changes
+  (in Lean or in prose), the old property is retired (with a pointer to the ruling) and a new one added.
   A fix turns a refuted property into a proven one with its statement unchanged.
   An edit that only adds an instance binder an extended model needs (such as
   `[Elem α]` when the evaluator gained elementary functions) to an existing
   statement is allowed and does not count as weakening it (ruling 17).
 - **A refutation needs a reproducer**: a fixture under `tests/` showing the
   behaviour in at least one binding, or a `QUESTIONS.md` entry showing the spec
-  admits it. A Lean counterexample with neither is presumed to be a model bug.
-- **When the model disagrees with every binding, the model is suspect first.**
+  admits it. For a rule the prose states, a Lean counterexample with neither is
+  presumed to be a model bug.
+- **When the model and a binding disagree, the specification decides.** If the
+  section names the Lean definition, the binding is wrong, even if every binding
+  agrees with it. When every binding disagrees, first check with the maintainer
+  that the definition says what was meant; it holds until it is changed. If
+  the prose states the rule, compare both with the prose. When the model then
+  disagrees with every binding, suspect the model first.
 - **No escape hatches.** `sorry`, `admit`, `native_decide`, new `axiom`
   declarations and kernel-check skipping are rejected everywhere except in a
   registered verified checker (`verified_checkers` in `properties.json`), and
@@ -212,7 +264,9 @@ in the full cross-binding run.
 
 Every occurrence of `MUST` (including `MUST NOT`) in `esm-spec.md` and
 `CONFORMANCE_SPEC.md` is covered by exactly one clause entry's quote (a clause
-whose quote contains several `MUST`s covers them all). One file per chunk of
+whose quote contains several `MUST`s covers them all). A clause whose rule now
+lives in Lean names the definitions instead, so the inventory still lists every
+requirement. One file per chunk of
 one spec file:
 
 ```json
@@ -237,6 +291,8 @@ one spec file:
 | `id` | `spec.<section>.<slug>` for `esm-spec.md`, `conf.<section>.<slug>` for `CONFORMANCE_SPEC.md`. Lower case; the slug names the requirement. Unique across all files. |
 | `section` | The number of the nearest numbered heading above the quote (`4.2`, `9.6.3`, `7.3a`). Un-numbered sub-headings belong to the numbered section that contains them. |
 | `quote` | Verbatim text from the spec containing the `MUST`, long enough to occur exactly once in the file. Line breaks and runs of spaces are ignored when matching, so a quote may be copied across a hard wrap. |
+| `lean` | Instead of `quote`, once Lean states the rule: the definitions or theorems that state it. The clause's section must link to each of them. |
+| `replaced_quote` | Only with `lean`: the sentence the spec used to have. It is a record, not a rule, and must no longer occur in the spec. |
 | `class` | `semantic`, `later` or `out_of_scope` (below). |
 | `phase` | For `semantic` and `later`: the plan phase that formalizes it (below). Omit for `out_of_scope`. |
 | `area` | One of the areas listed in `scripts/formal-audit.py` (`AREAS`). |

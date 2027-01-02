@@ -523,6 +523,10 @@ FAQ_ARRAY_BODY = "faq_array_body"
 #: symbol names one loop, so two axes would share one index.
 REPEATED_OUTPUT_INDEX = "repeated_output_index"
 
+#: A ``faq``'s ``output_idx`` names a symbol with no ``ranges`` entry (esm-spec §4.3.1),
+#: in a node that is no value invention, whose ``key`` or ``distinct`` makes the axis.
+OUTPUT_INDEX_WITHOUT_RANGE = "output_index_without_range"
+
 
 # ===========================================================================
 # Evaluator refusal (esm-spec §9.6.6), raised as

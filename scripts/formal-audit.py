@@ -14,6 +14,11 @@ Subcommands:
               that section, and every `MUST` in the spec is covered by some
               clause's quote. `--source F --lines A-B` restricts the coverage
               report to one chunk (for whoever is writing that chunk).
+              A clause whose rule the spec now leaves to Lean names the
+              definitions instead of a quote (`lean`, formal/README.md).
+  references  Every link from the spec files to a Lean file names a documented
+              declaration of that file. With `--lean`, the built model must
+              also hold it, in that module.
   registry    Every property names inventory clauses that exist (or, for the
               document source formats, which the spec does not define, the
               `defined_by` file under formal/ that does) and carries the
@@ -44,6 +49,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -222,9 +228,14 @@ def check_inventory(args):
         if not c.get("note"):
             report.error(f"{where}: note is required")
         quote = c.get("quote", "")
-        if "MUST" not in quote:
-            report.error(f"{where}: quote must contain the clause's MUST")
-        cite_errors, span = check_citation(texts[source], source, c.get("section"), quote)
+        if ("quote" in c) == ("lean" in c):
+            report.error(f"{where}: needs exactly one of quote and lean")
+        if "lean" in c:
+            cite_errors, span = check_lean_clause(texts[source], source, c), None
+        else:
+            if "MUST" not in quote:
+                report.error(f"{where}: quote must contain the clause's MUST")
+            cite_errors, span = check_citation(texts[source], source, c.get("section"), quote)
         if span:
             covered[source].append(span)
         # A citation that fails because the SPEC is defective is recorded as a
@@ -276,15 +287,38 @@ def check_inventory(args):
     return report.done("inventory")
 
 
+def check_section(text, source, section):
+    n = text.heading_counts.get(section, 0)
+    if n == 1:
+        return []
+    return [
+        f"section {section!r} has {n} headings in {source}; a citation must resolve to exactly one"
+    ]
+
+
+def check_lean_clause(text, source, clause):
+    """Errors in a clause whose rule Lean defines: its section must name each definition."""
+    section = clause.get("section")
+    errors = check_section(text, source, section)
+    names = clause["lean"]
+    if not isinstance(names, list) or not names:
+        errors.append("lean must be a non-empty list of declaration names")
+        names = []
+    named = {ref.name for ref in lean_references(text)[0] if ref.section == section}
+    for name in names:
+        if name not in named:
+            errors.append(f"section {section} of {source} has no Lean reference to {name}")
+    old = clause.get("replaced_quote", "")
+    if not old:
+        errors.append("a lean clause keeps the sentence it replaced in replaced_quote")
+    elif text.find(old):
+        errors.append("replaced_quote is still in the spec: quote it, or remove it there")
+    return errors
+
+
 def check_citation(text, source, section, quote):
     """Errors in one clause's citation, and the raw span its quote covers."""
-    errors = []
-    n = text.heading_counts.get(section, 0)
-    if n != 1:
-        errors.append(
-            f"section {section!r} has {n} headings in {source}; "
-            "a citation must resolve to exactly one"
-        )
+    errors = check_section(text, source, section)
     hits = text.find(quote)
     if len(hits) != 1:
         errors.append(f"quote occurs {len(hits)} times in {source}; needs exactly 1")
@@ -370,6 +404,16 @@ def check_registry(args):
     return report.done("registry")
 
 
+def run_lean_file(name, lines):
+    """Elaborate generated Lean source against the built model."""
+    path = FORMAL / ".lake" / "audit" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return subprocess.run(
+        ["lake", "env", "lean", str(path)], cwd=FORMAL, capture_output=True, text=True
+    )
+
+
 def run_lean_checks(checks, report):
     """Elaborate each theorem against its registered type and list its axioms."""
     # A property about the adapter's own instance names an `Adapter.<Module>`
@@ -383,15 +427,7 @@ def run_lean_checks(checks, report):
         lines.append(f"-- {pid}")
         lines.append(f"example : {target} := @{thm}")
         lines.append(f"#print axioms {thm}")
-    audit = FORMAL / ".lake" / "audit" / "Audit.lean"
-    audit.parent.mkdir(parents=True, exist_ok=True)
-    audit.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    proc = subprocess.run(
-        ["lake", "env", "lean", str(audit)],
-        cwd=FORMAL,
-        capture_output=True,
-        text=True,
-    )
+    proc = run_lean_file("Audit.lean", lines)
     out = proc.stdout + proc.stderr
     if proc.returncode != 0:
         report.error("theorem/statement mismatch or missing theorem:\n" + out.strip())
@@ -473,6 +509,136 @@ def strip_comments_and_strings(text):
             out.append(text[i])
             i += 1
     return "".join(out)
+
+
+# A spec section hands its rules to Lean under this line, in bullets that open
+# with links such as [`Esm.Units.table`](formal/Esm/Units/Registry.lean).
+LEAN_MARKER = "**Normative definition (Lean).**"
+LEAN_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*formal/[^)\s]*\.lean[^)\s]*)\)")
+LEAN_BULLET_RE = re.compile(r"^- \[`[^`]+`\]\([^)\s]+\)(?:,\s+\[`[^`]+`\]\([^)\s]+\))*:\s", re.M)
+LEAN_SCOPE_RE = re.compile(
+    r"^(?:noncomputable )?(namespace|section|mutual|end)\b[ \t]*([^\s]*)", re.M
+)
+LEAN_DECL_RE = re.compile(
+    r"^(?:@\[[^\]]*\]\s*)*((?:(?:private|protected|noncomputable|partial|unsafe)\s+)*)"
+    r"(?:def|abbrev|theorem|lemma|structure|inductive|class|instance|opaque)\s+([^\s:({\[]+)",
+    re.M,
+)
+LeanReference = namedtuple("LeanReference", "name path section line")
+
+
+def lean_references(text):
+    """Every Lean reference in one spec file, and the errors in how they are written."""
+    refs, errors = [], []
+    where = text.path.name
+    bullets = [
+        (
+            m.start(),
+            m.end() + len(re.split(r"\n(?=- |\s*\n|#)", text.raw[m.end() :], maxsplit=1)[0]),
+        )
+        for m in LEAN_BULLET_RE.finditer(text.raw)
+    ]
+    markers = {}
+    for m in re.finditer(r"^" + re.escape(LEAN_MARKER), text.raw, re.M):
+        markers.setdefault(text.section_at(m.start()), m.start())
+    for m in LEAN_LINK_RE.finditer(text.raw):
+        label, target = m.groups()
+        line, section = text.line_of(m.start()), text.section_at(m.start())
+        at = f"{where}:{line}"
+        if not re.fullmatch(r"`[^`]+`", label):
+            errors.append(f"{at}: the link to {target} must be labelled with a declaration name")
+            continue
+        if not re.fullmatch(r"formal/[\w/]+\.lean", target):
+            errors.append(f"{at}: {target} must be a plain path formal/….lean, without an anchor")
+            continue
+        if markers.get(section, m.start()) >= m.start() or not any(
+            a <= m.start() < b for a, b in bullets
+        ):
+            errors.append(f"{at}: {label} must be in a bullet under {LEAN_MARKER!r}")
+        refs.append(LeanReference(label.strip("`"), target, section, line))
+    for section, offset in markers.items():
+        if not any(r.section == section for r in refs):
+            errors.append(f"{where}:{text.line_of(offset)}: {LEAN_MARKER!r} names no definition")
+    return refs, errors
+
+
+def lean_declarations(source):
+    """The public declarations of a Lean source text: full name -> has a doc comment."""
+    # Stripping keeps every offset, so a position in `code` is one in `source`.
+    code = strip_comments_and_strings(source)
+    events = [(m.start(), "scope", m) for m in LEAN_SCOPE_RE.finditer(code)]
+    events += [(m.start(), "decl", m) for m in LEAN_DECL_RE.finditer(code)]
+    scopes, found = [], {}
+    for start, kind, m in sorted(events, key=lambda e: e[0]):
+        if kind == "scope":
+            word, name = m.groups()
+            if word != "end":
+                scopes.append(name if word == "namespace" else "")
+            elif scopes:
+                scopes.pop()
+            continue
+        modifiers, name = m.groups()
+        if "private" in modifiers.split():
+            continue
+        if name.startswith("_root_."):
+            full = name.removeprefix("_root_.")
+        else:
+            full = ".".join([s for s in scopes if s] + [name])
+        before = len(code[:start].rstrip())
+        found[full] = source[before:start].rstrip().endswith("-/") and "/--" in source[before:start]
+    return found
+
+
+def check_references(args):
+    report = Report()
+    refs, declared = [], {}
+    for name in SPEC_FILES:
+        found, errors = lean_references(SpecText(ROOT / name))
+        refs += [(name, ref) for ref in found]
+        for e in errors:
+            report.error(e)
+    for spec, ref in refs:
+        at = f"{spec}:{ref.line} (§{ref.section})"
+        path = ROOT / ref.path
+        if ref.path not in declared:
+            declared[ref.path] = (
+                lean_declarations(path.read_text(encoding="utf-8")) if path.is_file() else None
+            )
+        names = declared[ref.path]
+        if names is None:
+            report.error(f"{at}: no file {ref.path}")
+        elif ref.name not in names:
+            report.error(f"{at}: {ref.path} declares no public {ref.name}")
+        elif not names[ref.name]:
+            report.error(f"{at}: {ref.name} has no doc comment; a specification needs one")
+    if args.lean and refs and not report.errors:
+        run_lean_references(refs, report)
+    print(f"references: {len(refs)} from the spec to Lean")
+    return report.done("references")
+
+
+def run_lean_references(refs, report):
+    """Look each referenced declaration up in the built model."""
+    wanted = sorted(
+        {
+            (ref.name, ref.path.removeprefix("formal/").removesuffix(".lean").replace("/", "."))
+            for _, ref in refs
+        }
+    )
+    imports = sorted({module for _, module in wanted})
+    lines = ["import Lean", *(f"import {module}" for module in imports), ""]
+    lines += ["open Lean in", "run_cmd do", "  let env ← getEnv"]
+    for name, module in wanted:
+        lines += [
+            f"  unless (env.getModuleIdxFor? `{name}).map (env.header.moduleNames[·]!)"
+            f" == some `{module} do",
+            f'    logError "the built {module} has no {name}"',
+            f"  if (← findDocString? env `{name}).isNone then",
+            f'    logError "{name} has no doc comment"',
+        ]
+    proc = run_lean_file("References.lean", lines)
+    if proc.returncode != 0:
+        report.error("Lean references:\n" + (proc.stdout + proc.stderr).strip())
 
 
 def check_tokens(args):
@@ -616,6 +782,8 @@ def main():
     inv.add_argument("--lines", help="restrict MUST coverage to lines A-B of --source")
     reg = sub.add_parser("registry")
     reg.add_argument("--lean", action="store_true", help="elaborate theorems against statements")
+    ref = sub.add_parser("references")
+    ref.add_argument("--lean", action="store_true", help="also look each name up in the build")
     sub.add_parser("tokens")
     sub.add_parser("notation")
     sub.add_parser("fixtures")
@@ -625,6 +793,8 @@ def main():
         ok = check_inventory(args)
     elif args.cmd == "registry":
         ok = check_registry(args)
+    elif args.cmd == "references":
+        ok = check_references(args)
     elif args.cmd == "tokens":
         ok = check_tokens(args)
     elif args.cmd == "notation":
@@ -639,6 +809,7 @@ def main():
                 check_tokens(args),
                 check_notation(args),
                 check_inventory(args),
+                check_references(args),
                 check_registry(args),
                 check_fixtures(args),
             ]

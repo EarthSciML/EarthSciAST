@@ -20,7 +20,9 @@ match, then a translation, then the bare-name fallback. The flatten adapter
 
 namespace Esm.Coupling.Compose
 
-/-- One authored `translate` entry: `key` (of `A`) ↦ `value` (of `B`). -/
+/-- One authored `translate` entry of an `operator_compose` with `"systems": [A, B]`.
+The key names a variable of `A`, the value a variable of `B`, and the factor
+converts `B`'s contribution (`1` when none is written). -/
 structure Entry (F : Type) where
   key : String
   value : String
@@ -29,15 +31,18 @@ structure Entry (F : Type) where
 /-- The name contains a `.`. -/
 def hasDot (name : String) : Bool := name.toList.contains '.'
 
-/-- §10.2: the placeholder as a `translate` value is `"_var"` or `"B._var"`,
-`B` being `systems[1]`, and nothing else. Any other name ending in `._var` is
-an ordinary scoped name, which names no variable since `_var` is reserved. -/
+/-- Whether a `translate` value is the placeholder: `"_var"` or `"B._var"`, `B` being
+`systems[1]`, and nothing else. Such an entry changes nothing, because placeholder
+expansion happens anyway (`compose_placeholder_redundant`). Any other name ending in
+`._var` is an ordinary scoped name, which names no variable since `_var` is
+reserved. -/
 def isPlaceholder (b name : String) : Bool :=
   name == "_var" || name == b ++ "._var"
 
-/-- §10.2: a bare endpoint is resolved against its own system; one that
-already contains a `.` is taken as written; the bare `_var` is never
-namespaced. -/
+/-- The full name of a `translate` endpoint. A bare endpoint belongs to its own
+system: a key to `systems[0]`, a value to `systems[1]`. One that already contains a
+`.` is taken as written. A bare `_var` never gets a system. So the bare and the
+scoped spelling of an endpoint mean the same (`compose_bare_scoped_equivalent`). -/
 def qualify (system name : String) : String :=
   if name == "_var" || hasDot name then name else system ++ "." ++ name
 
@@ -74,7 +79,8 @@ def findMatchWith (hasDep : String → Bool) (translation : String → Option (S
     | some (target, factor) => if hasDep target then some ⟨target, some factor, false⟩ else none
     | none => (bySuffix (localName dep)).map fun target => ⟨target, none, true⟩
 
-/-- §4.7.1 step 3: a direct match, else the translation (which, when it names
+/-- The equation of `A` that an equation of `B` for `dep` merges into
+(esm-libraries-spec §4.7.1 step 3): a direct match, else the translation (which, when it names
 no equation of `A`, leaves the variable unmatched), else the first equation
 of `A` whose dependent variable has the same local name. -/
 def findMatch (aDeps : List String) (map : List (String × String × F)) (dep : String) :

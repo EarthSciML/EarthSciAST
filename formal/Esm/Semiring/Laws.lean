@@ -27,7 +27,9 @@ theorem resolveReduction_registered (n : Name) (legacy : Option String) :
   rw [resolveReduction, n.parse_spelling]
   rfl
 
-/-- The two operations and two identities fixed by a registry row. -/
+/-- The two operations and two identities fixed by a registry row: the reduction ⊕,
+the value `empty` of a reduction over nothing (0̄), the product ⊗, and the value
+`one` of a product of nothing (1̄). -/
 structure Operations (α : Type) where
   reduce : α → α → α
   empty : α
@@ -58,7 +60,15 @@ noncomputable def maxProductMul : MaxProduct → MaxProduct → MaxProduct
 theorem maxProductMul_finite (a b : ℝ≥0) :
     maxProductMul (↑a) (↑b) = ↑(a * b) := rfl
 
-/-- The exact carrier of each row, including its empty-reduction value. -/
+/-- The numbers each row is defined on, including its empty-reduction value: the
+reals for `sum_product`, the nonnegative reals with a bottom for `max_product`, the
+reals with `+∞` for `min_sum` and with `−∞` for `max_sum`, and the truth values for
+`bool_and_or`.
+
+The laws of `Valid` hold on these sets exactly. They say nothing about a document
+that leaves them. A `faq` with `max_product` takes the `max` of its terms, whatever
+their sign, and a `*` the author writes is the ordinary product: in binary64,
+`0 × (−∞)` is NaN. -/
 abbrev Carrier : Name → Type
   | .sumProduct => ℝ
   | .maxProduct => MaxProduct
@@ -66,6 +76,7 @@ abbrev Carrier : Name → Type
   | .maxSum => WithBot ℝ
   | .boolAndOr => Bool
 
+/-- The registry: the operations and identities of each row. -/
 noncomputable def operations : (row : Name) → Operations (Carrier row)
   | .sumProduct => ⟨(· + ·), 0, (· * ·), 1⟩
   | .maxProduct => ⟨max, ⊥, maxProductMul, ↑(1 : ℝ≥0)⟩
@@ -150,6 +161,8 @@ theorem foldBoolM_except_eq_any {α ε : Type} (items : List α)
       rw [ih _ (fun y hy => hxs y (List.mem_cons_of_mem x hy)), Bool.or_assoc]
   exact foldAny items false h
 
+/-- When every term evaluates, the order of the terms does not change a `bool_and_or`
+reduction. -/
 theorem foldBoolM_except_perm {α ε : Type} (items reordered : List α)
     (term : α → Except ε Bool) (predicate : α → Bool)
     (h : ∀ x ∈ items, term x = .ok (predicate x)) (perm : items.Perm reordered) :

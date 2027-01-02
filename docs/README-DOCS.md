@@ -117,5 +117,6 @@ Pull requests build the bundle but neither publish nor dispatch.
   navigation tree elsewhere.
 - Keep API documentation in the source docstrings; show usage with an example
   region that runs in CI.
-- The authoritative format definition is [`esm-spec.md`](../esm-spec.md); pages
-  here link to it rather than paraphrase normative rules.
+- The authoritative format definition is [`esm-spec.md`](../esm-spec.md), with the
+  Lean definitions in [`formal/`](../formal/README.md) that its sections name;
+  pages here link to it rather than paraphrase normative rules.
