@@ -775,20 +775,16 @@ pub struct OverlapClause {
     pub sym_tgt: Option<String>,
 }
 
-// Keep the existing decimal representation for integer axes. Escape numeric
-// names and the escape prefix itself so every JSON string round-trips.
-pub(crate) fn output_symbol(s: &str) -> String {
-    if s.starts_with('\0') || matches!(s.parse::<i64>(), Ok(n) if n.to_string() == s) {
-        format!("\0{s}")
-    } else {
-        s.to_owned()
-    }
-}
-
-pub(crate) fn output_name(s: &str) -> &str {
-    s.strip_prefix('\0').unwrap_or(s)
-}
-
+/// (De)serialize [`ExpressionNode::output_idx`] as a heterogeneous list of
+/// index names and integer literals while storing each entry as a `String`.
+///
+/// On the wire an entry is either a string (`"i"`) or an integer (`1`, a
+/// singleton-dimension marker). On deserialize an integer entry is stored as
+/// its canonical decimal string; on serialize a stored string that is exactly a
+/// canonical `i64` literal is emitted as a JSON integer, everything else as a
+/// JSON string. Because symbolic index names are identifiers (never bare
+/// decimal integers), this preserves both `["i"] ↔ ["i"]` and `[1] ↔ [1]`
+/// byte-for-byte.
 mod output_idx_serde {
     use serde::de::Error as _;
     use serde::ser::SerializeSeq;
@@ -809,7 +805,7 @@ mod output_idx_serde {
             // string (every real index name) stays a string.
             match item.parse::<i64>() {
                 Ok(n) if n.to_string() == *item => seq.serialize_element(&n)?,
-                _ => seq.serialize_element(super::output_name(item))?,
+                _ => seq.serialize_element(item)?,
             }
         }
         seq.end()
@@ -824,7 +820,7 @@ mod output_idx_serde {
         let mut out = Vec::with_capacity(items.len());
         for v in items {
             match v {
-                Value::String(s) => out.push(super::output_symbol(&s)),
+                Value::String(s) => out.push(s),
                 Value::Number(n) if n.is_i64() || n.is_u64() => out.push(n.to_string()),
                 other => {
                     return Err(D::Error::custom(format!(
@@ -877,8 +873,15 @@ pub struct ExpressionNode {
 
     /// Output index names for `faq` (e.g. `["i", "j"]`).
     ///
-    /// Integer axes use decimal strings. Use `output_symbol` for symbolic
-    /// names that could be confused with integer axes.
+    /// Each entry is normally a symbolic index name (string), but the schema
+    /// (and the semiring IR) also admits a bare integer literal for a singleton
+    /// dimension — property-corpus fixtures carry `output_idx: [1]`. Stored as
+    /// `String` so the ~15 evaluator/scope call sites keep their `&[String]`
+    /// ergonomics; the [`output_idx_serde`] adaptor round-trips an integer entry
+    /// back to a JSON integer (never a stringified `"1"`), so byte identity with
+    /// the JS/Julia/Python bindings holds. Symbolic index names are always
+    /// identifiers, never bare decimal integers, so the "looks like an integer ⇒
+    /// emit as integer" rule cannot misfire on a real name.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

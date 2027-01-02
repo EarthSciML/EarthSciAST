@@ -239,103 +239,150 @@ function _compare_spans(spans, declared, initial::Bool, operand::Bool)
     )
 end
 
-# Unresolved parameters are identified by position, so a literal in a
-# callee can never be captured by a parameter of its caller.
-struct _OpenAxis
-    position::Int
-end
-
 # The first symbol an `output_idx` names twice, or `nothing` (`1` is a singleton
 # axis, not a symbol).
-function _first_repeated_index(outs, names = outs)
-    seen = Set{Union{String, _OpenAxis}}()
-    for (i, s) in enumerate(outs)
-        s isa Union{AbstractString, _OpenAxis} || continue
-        s in seen && return String(names[i])
-        push!(seen, s)
+function _first_repeated_index(outs)
+    seen = Set{String}()
+    for s in outs
+        s isa AbstractString || continue
+        s in seen && return String(s)
+        push!(seen, String(s))
     end
     return nothing
 end
 
+# An unresolved parameter, known by its position, so that a literal in a callee
+# is never taken for a parameter of its caller.
+struct _OpenAxis
+    position::Int
+end
+
+# What an output index is: a symbol, a singleton axis or an unresolved parameter.
+# `nothing` is a parameter bound to what names no axis.
+const _OutputAxis = Union{String, Int, _OpenAxis, Nothing}
+const _OutputAxisBindings = Dict{String, _OutputAxis}
+const _OutputFault = @NamedTuple{code::String, symbol::String, text::String}
+
 # The output indices of a `faq`, and which symbols it has ranges for. A value
 # invention's axis is over what it finds, so it needs no range.
 struct _OutputIndices
-    symbols::Vector{Any}
+    symbols::Vector{_OutputAxis}
     ranged::Set{String}
     invents::Bool
 end
 
 function _OutputIndices(e::OpExpr)
+    symbols = _OutputAxis[]
+    if e.output_idx !== nothing
+        for s in e.output_idx
+            push!(symbols, s isa AbstractString ? String(s) : 1)
+        end
+    end
     body = e.expr_body
     return _OutputIndices(
-        something(e.output_idx, Any[]),
+        symbols,
         e.ranges === nothing ? Set{String}() : Set{String}(keys(e.ranges)),
         e.key !== nothing || e.distinct === true || (body isa OpExpr && body.op == "distinct")
     )
 end
 
 """
-    _output_index_faults(o::_OutputIndices, axes = o.symbols) -> Vector{@NamedTuple{code, symbol, text}}
+    _output_index_faults(o::_OutputIndices, axes = o.symbols) -> Vector{_OutputFault}
 
 What is wrong with the output indices `o` (esm-spec §4.3.1): a symbol named twice, and
-the first one with no range, which a value invention may have. In the body of a
-definition, the symbol a parameter stands for is known only at the call.
+the first one with no range, which a value invention may have. `axes` gives what each
+stands for where `o` is in the body of a definition.
 """
-function _output_index_faults(o::_OutputIndices, axes = o.symbols)
-    names = Any[s isa _OpenAxis ? o.symbols[i] : s for (i, s) in enumerate(axes)]
-    faults = @NamedTuple{code::String, symbol::String, text::String}[]
-    fault!(code, symbol, problem) = push!(
-        faults, (;
-            code, symbol,
-            text = "output_idx [$(join(names, ", "))] names the symbol '$symbol'$problem (esm-spec §4.3.1)",
-        )
-    )
-    repeated = _first_repeated_index(axes, names)
+function _output_index_faults(o::_OutputIndices, axes::Vector{_OutputAxis} = o.symbols)
+    # An unresolved parameter goes by its own name.
+    names = String[]
+    for (axis, symbol) in zip(axes, o.symbols)
+        shown = axis isa _OpenAxis ? symbol : axis
+        push!(names, shown isa String ? shown : "1")
+    end
+    faults = _OutputFault[]
+    function fault!(code, i, problem)
+        text = "output_idx [$(join(names, ", "))] names the symbol '$(names[i])'$problem (esm-spec §4.3.1)"
+        push!(faults, _OutputFault((code, names[i], text)))
+        return nothing
+    end
+    repeated = findfirst(i -> !(axes[i] isa Int) && any(==(axes[i]), view(axes, 1:(i - 1))), eachindex(axes))
     repeated === nothing || fault!(
         ERROR_CODES.REPEATED_OUTPUT_INDEX, repeated,
         " more than once; a symbol names one loop, so each output axis needs its own"
     )
-    o.invents && return faults
-    for s in axes
-        (!(s isa AbstractString) || s in o.ranged) && continue
-        fault!(
-            ERROR_CODES.OUTPUT_INDEX_WITHOUT_RANGE, s,
-            ", which has no `ranges` entry; give the range of every output axis"
-        )
-        break
-    end
+    missing_range = findfirst(axis -> axis isa String && !(axis in o.ranged), axes)
+    missing_range === nothing || o.invents || fault!(
+        ERROR_CODES.OUTPUT_INDEX_WITHOUT_RANGE, missing_range,
+        ", which has no `ranges` entry; give the range of every output axis"
+    )
     return faults
 end
 
-function _output_fault(e::ASTExpr, ctx, checked, env)
-    fault = nothing
-    foreach_subexpr_once(e) do x
-        (fault === nothing && x isa OpExpr) || return nothing
+# The state of the check of the output indices of one system. `naming` holds, per
+# definition, its parameters that name an output index, there or in a definition it
+# calls: only these tell two calls of it apart.
+struct _OutputCheck{C}
+    ctx::C
+    naming::Dict{String, Set{String}}
+    checked::Set{Tuple{String, _OutputAxisBindings}}
+end
+
+_OutputCheck(ctx) =
+    _OutputCheck(ctx, Dict{String, Set{String}}(), Set{Tuple{String, _OutputAxisBindings}}())
+
+function _naming_params(check::_OutputCheck, name::String, params::Vector{String}, body::ASTExpr)
+    haskey(check.naming, name) && return check.naming[name]
+    check.naming[name] = Set{String}()
+    names = Set{String}()
+    foreach_subexpr_once(body) do x
+        x isa OpExpr || return nothing
         if _is_faq_op(x.op)
-            o = _OutputIndices(x)
-            symbols = Any[get(env, s, s) for s in o.symbols]
-            any(isnothing, symbols) && return nothing
-            faults = _output_index_faults(o, symbols)
-            isempty(faults) || (fault = first(faults))
-        elseif x.op == "apply_operator" && x.name !== nothing
-            t = _ew_template(ctx, x.name)
+            x.output_idx === nothing || union!(names, String[s for s in x.output_idx if s isa AbstractString])
+        elseif x.op == "apply_operator" && x.name !== nothing && x.bindings !== nothing
+            t = _ew_template(check.ctx, x.name)
             t === nothing && return nothing
-            params, body = t
-            bindings = Dict{String, Any}()
-            for p in params
-                b = x.bindings === nothing ? nothing : get(x.bindings, p, nothing)
-                bindings[p] = b isa VarExpr ? get(env, b.name, b.name) :
-                    b isa IntExpr ? b.value : nothing
-            end
-            key = (x.name, bindings)
-            if !(key in checked)
-                push!(checked, key)
-                fault = _output_fault(body, ctx, checked, bindings)
+            for p in _naming_params(check, x.name, t...)
+                b = get(x.bindings, p, nothing)
+                b isa VarExpr && push!(names, b.name)
             end
         end
         nothing
     end
-    return fault
+    return check.naming[name] = intersect!(names, params)
+end
+
+# The first fault in `e` and in the definitions it calls. `env` gives what each
+# parameter of the body `e` stands for.
+function _output_fault(e::ASTExpr, check::_OutputCheck, env::_OutputAxisBindings)
+    found = Ref{Union{Nothing, _OutputFault}}(nothing)
+    foreach_subexpr_once(e) do x
+        (found[] === nothing && x isa OpExpr) || return nothing
+        if _is_faq_op(x.op)
+            o = _OutputIndices(x)
+            axes = _OutputAxis[s isa String ? get(env, s, s) : s for s in o.symbols]
+            any(isnothing, axes) && return nothing
+            faults = _output_index_faults(o, axes)
+            isempty(faults) || (found[] = first(faults))
+        elseif x.op == "apply_operator" && x.name !== nothing
+            t = _ew_template(check.ctx, x.name)
+            t === nothing && return nothing
+            params, body = t
+            bindings = _OutputAxisBindings()
+            for p in _naming_params(check, x.name, params, body)
+                b = x.bindings === nothing ? nothing : get(x.bindings, p, nothing)
+                bindings[p] = b isa VarExpr ? get(env, b.name, b.name) :
+                    b isa IntExpr ? Int(b.value) : nothing
+            end
+            key = (x.name, bindings)
+            if !(key in check.checked)
+                push!(check.checked, key)
+                found[] = _output_fault(body, check, bindings)
+            end
+        end
+        nothing
+    end
+    return found[]
 end
 
 """
@@ -354,10 +401,10 @@ inside it would go unseen.
 function _shape_cover_refusal(st::FlattenState)
     equations = _pool_equations(st.equations)
     ctx = _ElementwiseContext(isempty(st.template_registry) ? nothing : st.template_registry)
-    checked = Set{Tuple{String, Dict{String, Any}}}()
-    function outputs(site, e, params = String[])
-        env = Dict(p => _OpenAxis(i) for (i, p) in enumerate(params))
-        found = _output_fault(e, ctx, checked, env)
+    check = _OutputCheck(ctx)
+    function outputs(site, e::ASTExpr, params::Vector{String} = String[])
+        env = _OutputAxisBindings(p => _OpenAxis(i) for (i, p) in enumerate(params))
+        found = _output_fault(e, check, env)
         if found !== nothing
             return FlattenRefusal(found.code, "[$(found.code)] $(site()): $(found.text)")
         end
