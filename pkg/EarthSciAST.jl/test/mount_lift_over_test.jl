@@ -64,27 +64,27 @@ end
             mounted_path = joinpath(dir, "computed-host.esm")
             cp(joinpath(fixture_dir, "computed-host.esm"), mounted_path)
             column_path = joinpath(fixture_dir, "computed-column.esm")
-            for mode in (:inferred_singleton, :strided)
+            for mode in (:shadowed_singleton, :strided)
                 column = JSON3.read(read(column_path, String), Dict{String, Any})
                 model = column["models"]["Col"]
                 column_rhs = model["equations"][1]["rhs"]
                 for input in (column_rhs["args"][1], column_rhs["expr"]["args"][1])
                     u_index = input["expr"]["args"][1]["args"]
-                    if mode == :inferred_singleton
-                        # j binds even without a range and shadows the parameter.
+                    if mode == :shadowed_singleton
+                        # The output index j shadows the parameter.
                         model["variables"]["j"] = Dict("type" => "parameter", "default" => 2)
                         input["output_idx"] = Any["j", 1]
-                        delete!(input, "ranges")
+                        input["ranges"] = Dict("j" => Dict("from" => "lev"))
                         u_index[2] = "j"
                     else
                         input["ranges"]["i"] = [0, 2, 4]
                         u_index[2] = Dict("op" => "+", "args" => Any[Dict("op" => "/", "args" => Any["i", 2]), 1])
                     end
                 end
-                mode == :inferred_singleton && push!(column_rhs["expr"]["args"], 1)
+                mode == :shadowed_singleton && push!(column_rhs["expr"]["args"], 1)
                 write(joinpath(dir, "computed-column.esm"), JSON3.write(column))
                 mounted = load_path(mounted_path)
-                if mode == :inferred_singleton
+                if mode == :shadowed_singleton
                     actual = serialize_esm_file(mounted)["models"]["Col"]["equations"][1]["rhs"]["args"][1]
                     @test actual["output_idx"] == ["j", 1]
                     @test actual["expr"]["args"][1]["args"][end] == "j"

@@ -173,6 +173,7 @@ end
         m = d["models"]["EmissionsAggregate"]
         m["variables"]["o"] = Dict("type" => "parameter")
         m["equations"][1]["rhs"]["output_idx"] = Any["o", 1]
+        m["equations"][1]["rhs"]["ranges"]["o"] = Dict("from" => "sourceType")
         m["equations"][1]["rhs"]["join"] = Any[
             Dict(
                 "on" => Any[
