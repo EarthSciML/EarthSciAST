@@ -319,8 +319,9 @@ jobs:
 
     # The expected outputs the model owns: the document formats, the canonical
     # form and number spelling, determinism, the closed functions, and every
-    # conformance fixture whose manifest names `lean` as the reference. A model change that moves one fails here until the tier is
-    # regenerated (formal/README.md, "Expected outputs Lean owns").
+    # conformance fixture whose manifest names `lean` as the reference. A model
+    # change that moves one fails here until the tier is regenerated
+    # (formal/README.md, "Expected outputs Lean owns").
     - name: Check the expected outputs the model owns
       run: python3 scripts/formal-audit.py fixtures
 
