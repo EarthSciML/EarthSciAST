@@ -341,22 +341,43 @@ function _folded(a::OpExpr, rest::Dict{String, Any})
     return reconstruct(a; output_idx = Any[], ranges = rest)
 end
 
-# A later point write, even of zero, fully replaces the earlier cell.
-function _overwritten_cells(boxes, order)
-    all(k -> all(b -> b[1] == b[2], boxes[k]), order) || return nothing
-    seen = Set{eltype(boxes)}()
-    overwritten = falses(length(boxes))
-    for k in Iterators.reverse(order)
-        n = length(seen)
-        push!(seen, boxes[k])
-        overwritten[k] = length(seen) == n
+# A point or adjacent pair is completely described by its two corners.
+# Record the first later writer at each, including zeros, since a narrowed
+# read may only see one corner.
+function _cell_hits(boxes, order)
+    wide = Int[]
+    for k in order
+        b = boxes[k]
+        if any(x -> x[2] > x[1] && x[2] != x[1] + 1, b) || count(x -> x[1] != x[2], b) > 1
+            push!(wide, k)
+        end
     end
-    return overwritten
+    seen = Dict{Vector{Int}, Int}()
+    stop = length(boxes) + 1
+    hits = fill((stop, stop), length(boxes))
+    remaining = length(wide)
+    for k in Iterators.reverse(order)
+        if remaining > 0 && wide[remaining] == k
+            remaining -= 1
+            continue
+        end
+        lo = first.(boxes[k])
+        a = get(seen, lo, stop)
+        seen[lo] = k
+        if all(x -> x[1] == x[2], boxes[k])
+            hits[k] = (a, a)
+        else
+            hi = last.(boxes[k])
+            hits[k] = (a, get(seen, hi, stop))
+            seen[hi] = k
+        end
+    end
+    return hits, wide
 end
 
 # The pieces of the `makearray` `m` at `at`: those of every region whose value is
 # not zero, where no later region replaces it.
-function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk)
+function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk, build = _cover_box_index)
     boxes = map(m.regions) do region
         b = [(_lane_int(r[1]), _lane_int(r[2])) for r in region]
         any(x -> x[1] === nothing || x[2] === nothing, b) &&
@@ -366,27 +387,52 @@ function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk)
     end
     empty(b) = any(x -> x[2] < x[1], b)
     out = _SharePiece[]
-    order = findall(b -> !empty(b), boxes)
+    order = Int[]
+    for k in eachindex(boxes)
+        empty(boxes[k]) && continue
+        isempty(order) && (k > length(m.values) || _lane_is_zero(m.values[k])) && continue
+        push!(order, k)
+    end
     isempty(order) && return out
-    overwritten = _overwritten_cells(boxes, order)
-    index = if overwritten === nothing
+    hits, wide = _cell_hits(boxes, order)
+    # A single wide read can check later writes in one linear scan.
+    reads = filter(k -> k <= length(m.values) && !_lane_is_zero(m.values[k]), wide)
+    scan = length(reads) == 1 ? only(reads) : 0
+    length(reads) > 1 && (wide = order)
+    index = if !isempty(wide)
         # Include the region number so the first hit is the first later writer.
         indexed = map(eachindex(boxes)) do k
             axes = _CoverAxis[_cover_axis(lo, hi) for (lo, hi) in boxes[k]]
             push!(axes, _cover_axis(k, k))
         end
-        _cover_box_index(indexed, order)
+        build(indexed, wide)
     end
     for (k, (box, value)) in enumerate(zip(boxes, m.values))
         (empty(box) || _lane_is_zero(value)) && continue
-        overwritten !== nothing && overwritten[k] && continue
         v = copy(w)
         v.depth += 1
         all(((x, b),) -> _keep!(v, x, b...), collect(zip(at, box))) || continue
-        if index !== nothing && k < length(boxes)
+        stop = length(boxes) + 1
+        if k < length(boxes) && (index !== nothing || hits[k] != (stop, stop))
             query = _CoverAxis[_cover_axis(_reach(v, x)...) for x in at]
             push!(query, _cover_axis(k + 1, length(boxes)))
-            hit = _cover_first_before(index, query, length(boxes) + 1)
+            hit = stop
+            if k == scan
+                for j in (k + 1):length(boxes)
+                    empty(boxes[j]) && continue
+                    if all(((r, b),) -> b[1] <= last(r) && first(r) <= b[2], zip(query, boxes[j]))
+                        hit = j
+                        break
+                    end
+                end
+            else
+                for d in 1:2
+                    if hits[k][d] < hit && all(((r, b),) -> b[d] in r, zip(query, box))
+                        hit = hits[k][d]
+                    end
+                end
+                index === nothing || (hit = _cover_first_before(index, query, hit))
+            end
             if hit <= length(boxes)
                 all(((r, b),) -> b[1] <= first(r) && last(r) <= b[2], zip(query, boxes[hit])) && continue
                 throw(_NotATotal("a later region of a makearray covers part of a total"))

@@ -161,24 +161,40 @@ fn with_args(n: &ExpressionNode, args: Vec<Expr>) -> Expr {
 
 type Pieces = Result<Vec<Piece>, String>;
 
-// For point writes, any later hit fully replaces the cell. Include zero
-// writers here, then emit the surviving contributions in their original order.
-fn overwritten_cells(
+// A point or adjacent pair is completely described by its two corners.
+// Record the first later writer at each, including zero writes. A narrowed
+// read may only see one corner.
+fn cell_hits(
     boxes: &[Vec<[i64; 2]>],
     order: impl DoubleEndedIterator<Item = usize> + Clone,
-) -> Option<Vec<bool>> {
-    if order
-        .clone()
-        .any(|k| boxes[k].iter().any(|[lo, hi]| lo != hi))
-    {
-        return None;
+) -> (Vec<[usize; 2]>, Vec<usize>) {
+    let mut wide = Vec::new();
+    for k in order.clone() {
+        let mut spans = boxes[k].iter().filter(|[lo, hi]| lo != hi);
+        if let Some(&[lo, hi]) = spans.next()
+            && (lo.abs_diff(hi) > 1 || spans.next().is_some())
+        {
+            wide.push(k);
+        }
     }
-    let mut seen = HashSet::with_capacity(boxes.len());
-    let mut overwritten = vec![false; boxes.len()];
+    let mut seen = HashMap::new();
+    let mut hits = vec![[boxes.len(); 2]; boxes.len()];
+    let mut remaining = wide.len();
     for k in order.rev() {
-        overwritten[k] = !seen.insert(&boxes[k]);
+        if remaining > 0 && wide[remaining - 1] == k {
+            remaining -= 1;
+            continue;
+        }
+        for d in 0..2 {
+            let corner: Vec<_> = boxes[k].iter().map(|b| b[d]).collect();
+            hits[k][d] = seen.insert(corner, k).unwrap_or(boxes.len());
+            if d == 0 && boxes[k].iter().all(|[lo, hi]| lo == hi) {
+                hits[k][1] = hits[k][0];
+                break;
+            }
+        }
     }
-    Some(overwritten)
+    (hits, wide)
 }
 
 impl Totals<'_> {
@@ -598,13 +614,29 @@ impl Totals<'_> {
             boxes.push(bounds);
         }
         let empty = |b: &[[i64; 2]]| b.iter().any(|[lo, hi]| hi < lo);
-        let mut order: Vec<_> = (0..boxes.len()).filter(|&k| !empty(&boxes[k])).collect();
+        let order: Vec<_> = (0..boxes.len())
+            .filter(|&k| !empty(&boxes[k]))
+            .skip_while(|&k| values.get(k).is_none_or(is_zero))
+            .collect();
         let mut out = Vec::new();
         if order.is_empty() {
             return Ok(out);
         }
-        let overwritten = overwritten_cells(&boxes, order.iter().copied());
-        let index = overwritten.is_none().then(|| {
+        let (hits, mut wide) = cell_hits(&boxes, order.iter().copied());
+        // A single wide read can check later writes in one linear scan.
+        // Repeated wide reads need the spatial index for those writes too.
+        let mut reads = wide
+            .iter()
+            .copied()
+            .filter(|&k| values.get(k).is_some_and(|v| !is_zero(v)));
+        let scan = reads.next();
+        let repeated = reads.next().is_some();
+        if repeated {
+            wide = order;
+        }
+        let index = (!wide.is_empty()).then(|| {
+            #[cfg(test)]
+            INDEXED.with(|n| n.set(n.get() + wide.len()));
             // Index the region number as one more axis so the first hit is
             // the first later writer, even when the read narrows a region.
             let indexed: Vec<Vec<Axis>> = boxes
@@ -618,10 +650,10 @@ impl Totals<'_> {
                 })
                 .collect();
             let entries: Vec<_> = indexed.iter().map(Vec::as_slice).enumerate().collect();
-            BoxIndex::build(&entries, &mut order, 0)
+            BoxIndex::build(&entries, &mut wide, 0)
         });
         'region: for (k, (bounds, value)) in boxes.iter().zip(values).enumerate() {
-            if empty(bounds) || is_zero(value) || overwritten.as_ref().is_some_and(|mask| mask[k]) {
+            if empty(bounds) || is_zero(value) {
                 continue;
             }
             let mut inner = scope.clone();
@@ -629,9 +661,7 @@ impl Totals<'_> {
             if !(at.iter().zip(bounds)).all(|(&at, &[lo, hi])| inner.keep(at, lo, hi)) {
                 continue;
             }
-            if let Some(index) = &index
-                && k + 1 < boxes.len()
-            {
+            if k + 1 < boxes.len() && (index.is_some() || hits[k] != [boxes.len(); 2]) {
                 let query: Vec<_> = at
                     .iter()
                     .map(|&x| {
@@ -640,7 +670,33 @@ impl Totals<'_> {
                     })
                     .chain([Axis::dense(k as i64 + 1, boxes.len() as i64)])
                     .collect();
-                if let Some(later) = boxes.get(index.first_before(&query, boxes.len())) {
+                let mut hit = boxes.len();
+                if !repeated && scan == Some(k) {
+                    hit = (k + 1..boxes.len())
+                        .find(|&j| {
+                            !empty(&boxes[j])
+                                && query
+                                    .iter()
+                                    .zip(&boxes[j])
+                                    .all(|(x, &[lo, hi])| lo <= x.hi && x.lo <= hi)
+                        })
+                        .unwrap_or(hit);
+                } else {
+                    for d in 0..2 {
+                        if hits[k][d] < hit
+                            && query
+                                .iter()
+                                .zip(bounds)
+                                .all(|(x, b)| x.lo <= b[d] && b[d] <= x.hi)
+                        {
+                            hit = hits[k][d];
+                        }
+                    }
+                    if let Some(index) = &index {
+                        hit = index.first_before(&query, hit);
+                    }
+                }
+                if let Some(later) = boxes.get(hit) {
                     if query
                         .iter()
                         .zip(later)
@@ -1007,12 +1063,60 @@ fn grid_writers_use_one_reverse_pass() {
         let visits = std::cell::Cell::new(0);
         let order = (0..boxes.len()).inspect(|_| visits.set(visits.get() + 1));
         assert_eq!(
-            overwritten_cells(&boxes, order),
-            Some(vec![false; boxes.len()])
+            cell_hits(&boxes, order),
+            (vec![[boxes.len(); 2]; boxes.len()], vec![])
         );
         assert_eq!(visits.get(), 2 * boxes.len());
         boxes.push(boxes[0].clone());
-        let mask = overwritten_cells(&boxes, 0..boxes.len()).unwrap();
-        assert!(mask[0] && !mask[1..].contains(&true));
+        let (hits, _) = cell_hits(&boxes, 0..boxes.len());
+        assert_eq!(hits[0], [boxes.len() - 1; 2]);
+        assert!(hits[1..].iter().all(|h| *h == [boxes.len(); 2]));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn grid_regions_skip_zero_background() {
+    use crate::types::RegionBound::Int;
+    let mut totals = Totals {
+        by_cell: Default::default(),
+        scalars: Default::default(),
+        arrays: Default::default(),
+        ops: &Default::default(),
+        varying: Default::default(),
+        shared: Default::default(),
+        axes: &Default::default(),
+        sets: &[],
+        sizes: &Default::default(),
+    };
+    let scope = Scope {
+        roots: vec![],
+        names: Default::default(),
+        axes: &[],
+        depth: 0,
+    };
+    for n in [64, 4096, 65536] {
+        for width in [1, 2] {
+            let mut regions = vec![vec![[Int(1), Int(n)]]];
+            let mut values = vec![Expr::Integer(0)];
+            for i in (1..=n).step_by(width) {
+                regions.push(vec![[Int(i), Int(i + width as i64 - 1)]]);
+                values.push(Expr::Integer(1));
+            }
+            let m = ExpressionNode {
+                op: "makearray".into(),
+                regions: Some(regions),
+                values: Some(values),
+                ..Default::default()
+            };
+            INDEXED.set(0);
+            let pieces = totals.regions(&m, &[At::Fixed(1)], &scope).unwrap();
+            assert_eq!(pieces.len(), 1);
+            assert_eq!(INDEXED.get(), 0);
+        }
     }
 }

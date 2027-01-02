@@ -17,10 +17,28 @@ const RRC = EarthSciAST
         boxes = [[(i, i), (j, j)] for i in 1:side for j in 1:side]
         visits = Ref(0)
         order = ((visits[] += 1; k) for k in eachindex(boxes))
-        @test RRC._overwritten_cells(boxes, order) == falses(length(boxes))
+        stop = length(boxes) + 1
+        @test RRC._cell_hits(boxes, order) == (fill((stop, stop), length(boxes)), Int[])
         @test visits[] == 2 * length(boxes)
         push!(boxes, copy(first(boxes)))
-        @test findall(RRC._overwritten_cells(boxes, eachindex(boxes))) == [1]
+        hits, _ = RRC._cell_hits(boxes, eachindex(boxes))
+        @test findall(!=((stop + 1, stop + 1)), hits) == [1]
+    end
+end
+
+@testset "Grid regions skip zero background" begin
+    T = RRC._Totals(String[], Dict(), Dict(), Dict(), Set(), Set(), Dict(), Dict(), Dict())
+    w = RRC._Walk([], Dict(), [], 0)
+    for n in (64, 4096, 65536), width in (1, 2)
+        regions = [[[1, n]]]
+        values = RRC.ASTExpr[RRC.NumExpr(0.0)]
+        for i in 1:width:n
+            push!(regions, [[i, i + width - 1]])
+            push!(values, RRC.NumExpr(1.0))
+        end
+        m = RRC.OpExpr("makearray", RRC.ASTExpr[]; regions, values)
+        pieces = RRC._regions(T, m, [RRC._At(0, 1)], w, (_, _) -> error("indexed grid"))
+        @test length(pieces) == 1
     end
 end
 
