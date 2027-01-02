@@ -492,33 +492,74 @@ fn rules_write_references_emitted_and_expanded_goldens() {
     }
 }
 
+/// Each level of a chain of references is lowered from inside the level above
+/// it, so the stack a build takes grows with the depth, and the deepest chain
+/// the format allows has to fit in a thread's default stack of 2 MiB. It is
+/// built on 1 MiB as well, what a WebAssembly module has, so that a change that
+/// makes a level dearer fails here while 2 MiB is still enough.
+///
+/// Each size runs in a process of its own: a thread can be given the larger
+/// stack of a finished one, and the result would then depend on the tests that
+/// ran before.
 #[test]
 #[cfg(all(not(target_arch = "wasm32"), feature = "solve"))]
 fn depth_64_chain_lowers_on_a_two_mib_stack() {
+    const STACK_KIB: &str = "EARTHSCI_TEST_CHAIN_STACK_KIB";
+    if let Ok(kib) = std::env::var(STACK_KIB) {
+        let bytes = 1024 * kib.parse::<usize>().expect("a number of KiB");
+        return std::thread::Builder::new()
+            .stack_size(bytes)
+            .spawn(solve_the_depth_64_chain)
+            .expect("start the worker")
+            .join()
+            .expect("the depth-64 worker succeeds");
+    }
+    for (kib, otherwise) in [
+        (2048, "the deepest chain does not build on a default stack"),
+        (
+            1024,
+            "the deepest chain still builds on a default stack (2048 KiB), but a level of it \
+             takes more stack than before: see `TapeBuilder::lower_call_in`",
+        ),
+    ] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(module_path!(), "::depth_64_chain_lowers_on_a_two_mib_stack")
+                    .split_once("::")
+                    .unwrap()
+                    .1,
+            ])
+            .env(STACK_KIB, kib.to_string())
+            .output()
+            .expect("run this test in a process of its own");
+        let (out, err) = (
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr),
+        );
+        assert!(
+            run.status.success() && out.contains("1 passed"),
+            "on a stack of {kib} KiB: {otherwise}\n{out}\n{err}"
+        );
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "solve"))]
+fn solve_the_depth_64_chain() {
     use earthsci_ast::{
         Compiler, ProblemOptions, SolveOptions, esm_problem, observed_trajectory, solve,
     };
 
-    std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(|| {
-            let path = conf("rewrite_depth_through_bodies").join("chain_depth_64.esm");
-            let file = earthsci_ast::load_path(path).expect("load the depth-64 model");
-            let options = ProblemOptions {
-                compiler: Some(Compiler::Native),
-                ..Default::default()
-            };
-            let problem =
-                esm_problem(&file, (0.0, 1.0), options).expect("compile the depth-64 model");
-            let solution =
-                solve(&problem, &SolveOptions::default()).expect("solve the depth-64 model");
-            let y = observed_trajectory(&problem, &solution, "m.y")
-                .expect("read the nested observed m.y");
-            assert_eq!(y[0], 1.0); // y = 2*u and u starts at 0.5.
-        })
-        .expect("start worker with a 2 MiB stack")
-        .join()
-        .expect("depth-64 worker succeeds");
+    let path = conf("rewrite_depth_through_bodies").join("chain_depth_64.esm");
+    let file = earthsci_ast::load_path(path).expect("load the depth-64 model");
+    let options = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        ..Default::default()
+    };
+    let problem = esm_problem(&file, (0.0, 1.0), options).expect("compile the depth-64 model");
+    let solution = solve(&problem, &SolveOptions::default()).expect("solve the depth-64 model");
+    let y = observed_trajectory(&problem, &solution, "m.y").expect("read the nested observed m.y");
+    assert_eq!(y[0], 1.0); // y = 2*u and u starts at 0.5.
 }
 
 /// unlowered_in_template_body (esm-spec §9.6.3 constraint 6, §9.6.4 rule 3):
