@@ -1431,14 +1431,14 @@
         "lowering": {
           "counts": {
             "affine": 1,
-            "cg_call_fn": 48,
-            "cg_call_shared": 378,
+            "cg_call_fn": 30,
+            "cg_call_shared": 246,
             "cg_shared_nest": 1,
             "cg_split_by_value": 1,
             "codegen_kernel": 1,
             "gather_in_range": 456,
             "geo_kernel": 2,
-            "share_subtrees": 186
+            "share_subtrees": 282
           },
           "kernels": {
             "box of rank 1: const box x1": 1
@@ -1451,7 +1451,8 @@
           },
           "passes": {
             "interning": 1,
-            "taken_branch": 30
+            "simplification": 31,
+            "taken_branch": 39
           },
           "rules": [
             "equation D(PolygonAreaInFaq.acc)[c=3]: affine",
@@ -1472,11 +1473,11 @@
       {
         "lowering": {
           "counts": {
-            "cg_call_fn": 48,
-            "cg_call_shared": 378,
+            "cg_call_fn": 30,
+            "cg_call_shared": 246,
             "gather_in_range": 456,
             "geo_kernel": 2,
-            "share_subtrees": 186
+            "share_subtrees": 282
           },
           "kernels": {},
           "parameters": {
@@ -1487,7 +1488,8 @@
           },
           "passes": {
             "interning": 1,
-            "taken_branch": 30
+            "simplification": 31,
+            "taken_branch": 39
           },
           "rules": [
             "observed PolygonAreaInFaq.out: output_compiled_once",
