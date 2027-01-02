@@ -1493,7 +1493,7 @@ Fields:
 - `output_idx`: array. Each entry is either a string (a symbolic index variable) or the integer literal `1` (a singleton dimension that can be inserted for reshape/broadcast, mirroring `@arrayop (i, 1, j, 1) ...`). The symbols within one `output_idx` MUST be distinct: a symbol names one loop, so a repeated one would give two axes one index. A repeated symbol is refused with `repeated_output_index` (§9.6.6). The integer literal `1` may repeat, and different `faq` nodes may use the same symbol. Where a `faq` is the whole right-hand side of a definition, a `D(u)` equation or an `ic(u)` equation, a `1` stands on the axis of the declared shape at its position, and the values repeat along that axis.
 - `expr`: a sub-expression. This is the scalar body evaluated at each index point. It may reference any index symbol appearing in `output_idx` plus additional "contracted" index symbols that are reduced away. An array in it is read at the cell, or refused when `output_idx` is empty ("Arrays inside a `faq`" below).
 - `reduce`: optional string, one of `"+"`, `"*"`, `"max"`, `"min"`. Default `"+"`. Applied to index symbols that appear in `expr` but not in `output_idx`.
-- `ranges`: optional object mapping an index symbol name to either a 2-element array `[start, stop]` (unit step) or a 3-element array `[start, step, stop]`. Indices not listed are inferred at runtime from the operand shapes. The symbol of a 3-element range takes `start`, `start + step`, `start + 2·step`, … for as long as the value has not passed `stop`, so a `stop` the steps do not land on is not taken: `[1, 2, 6]` is 1, 3, 5. A negative `step` descends, and a `stop` already passed at `start` leaves the range empty. The `step` of a range MUST NOT be 0. An output axis over a range has one element per value, numbered `1..n` in that order, while the body reads the value; a `join.on` key that names the symbol compares values.
+- `ranges`: optional object mapping an index symbol name to either a 2-element array `[start, stop]` (unit step) or a 3-element array `[start, step, stop]`. Every symbol a `faq` loops over needs an entry; nothing is inferred from the shapes of the operands. Each symbol of `output_idx` MUST have one, or the document is refused with `output_index_without_range` (§9.6.6). The exception is a node with a `key` or with `distinct`, whose output axis is over the values it finds. The symbol of a 3-element range takes `start`, `start + step`, `start + 2·step`, … for as long as the value has not passed `stop`, so a `stop` the steps do not land on is not taken: `[1, 2, 6]` is 1, 3, 5. A negative `step` descends, and a `stop` already passed at `start` leaves the range empty. The `step` of a range MUST NOT be 0. An output axis over a range has one element per value, numbered `1..n` in that order, while the body reads the value; a `join.on` key that names the symbol compares values.
 - `args`: the input array operands that `expr` references. These are included so that a serializer can attach the operand list without walking `expr`; at runtime they must match the arrays referenced in `expr`.
 
 **Semantics.** Let `O = output_idx` and let `C` be the set of index symbols that occur in `expr` but not in `O`. Then
@@ -1502,7 +1502,7 @@ Fields:
 result[O] = reduce over C of expr
 ```
 
-evaluated with each index taking every value in its inferred (or declared) range. A `+` reduction is a fold seeded from `+0.0`: `0 + t_1 + t_2 + …` in the term order this section fixes, so a non-empty `+` reduction whose terms are all `-0.0` is `+0.0`; the seed changes no other `+` result.
+evaluated with each index taking every value in its range. A `+` reduction is a fold seeded from `+0.0`: `0 + t_1 + t_2 + …` in the term order this section fixes, so a non-empty `+` reduction whose terms are all `-0.0` is `+0.0`; the seed changes no other `+` result.
 
 **Ragged ranges (normative).** A `ranges` entry MAY instead reference a declared index set, `{"from": <name>}` or `{"from": <name>, "of": [<parent symbols>]}` (RFC semiring-faq-unified-ir §5.2). When the named set is `kind: "ragged"`, its `offsets` factor gives the per-parent LENGTH `offsets[i]` — not a cumulative offset — and its `values` factor is a PADDED `[parent, max length]` array whose row `i` holds parent `i`'s members in positions `1..offsets[i]`; entries past `offsets[i]` are padding and are never read. The range symbol `k` of `{"from": <ragged set>, "of": ["i"]}` binds the **position** `k ∈ 1..offsets[i]`, never a member. A body that needs the member gathers it explicitly — `index(values, i, k)`, e.g. `index(dvEdge, index(edgesOnCell, i, k))` for MPAS. A `faq` whose range iterates a ragged set but whose body (`expr` and `filter`) never reads that set's `values` array MUST be rejected by `validate()` with `ragged_values_not_gathered` (§9.6.6): such a body reads positions where members were meant, which yields a plausible wrong number rather than a failure. The body can read the factor by its local name, its full qualified path, or a direct observed alias in the enclosing component. A bare factor name without a local declaration may also match a scoped reference ending in that name. A body that holds an `apply_operator` reference is checked as it reads through the referenced definitions (§9.6.9). The check is deferred for a set the document does not declare itself (a §9.7.10 agnostic leaf, whose registry arrives by injection). The reduction over a ragged range visits the positions `k = 1, 2, …, offsets[i]` in increasing order, the left fold `((t_1 ⊕ t_2) ⊕ t_3) ⊕ …` of each row's own terms, as every other contraction does; a row with `offsets[i] = 0` reduces over the empty set and takes the semiring's additive identity, not an error. A binding may run each row over its own length (no dense padded box is implied) and must reach the same bits. For the same reason a ragged range is never a `join.on` key: a key that names it directly — its loop symbol, or the set's name — is refused with `join_key_kind` (CONFORMANCE_SPEC §5.5.8); the equality is written as a `filter` on the gathered member, `index(values, i, k) == j`.
 
@@ -1532,6 +1532,7 @@ Only the output indices identify the element. A **contracted** index names no ce
       { "op": "index", "args": ["B", "k", "j"] }
     ]
   },
+  "ranges": { "i": { "from": "row" }, "j": { "from": "col" }, "k": { "from": "inner" } },
   "args": ["A", "B"]
 }
 ```
@@ -1572,6 +1573,7 @@ The `ranges` entries use the form `[start, stop]` to say that the interior point
   "output_idx": ["j"],
   "expr": { "op": "index", "args": ["A", "i", "j"] },
   "reduce": "+",
+  "ranges": { "i": { "from": "row" }, "j": { "from": "col" } },
   "args": ["A"]
 }
 ```
@@ -1925,8 +1927,8 @@ by a binding's build inspection, together with whether it was *proved* or is
 runtime-guarded; **no evaluation rule depends on either**, so neither is authored.
 
 **The frame's ranges (normative).** A recurrence definition MUST declare a range for every
-symbol of its `output_idx`: the order of the sweep is read off those ranges, so the §4.3.1
-inference of an unlisted index does not apply to it. The range of the recurrence axis MUST be
+symbol of its `output_idx` (§4.3.1): the order of the sweep is read off those ranges. The
+range of the recurrence axis MUST be
 an ascending unit-step interval that starts at 1. A self-read `index(V, k_d − 1)` names a
 position of `V`, counted from 1, and only on an axis that starts at 1 is `k_d` the
 position being written. A definition that breaks either rule is `recurrence_not_wellfounded`.
@@ -6484,6 +6486,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `duplicate_node_id` | Two or more expression nodes in one document carry the same `id` (§4.7: `id` is unique per document, because `from_faq` resolves at document scope). A load-time error reported by `validate()` in every binding at the pointer of every node carrying the duplicated `id`, with the `id` in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `faq_bare_array_operand` | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (§4.3.1 "Shaped variables inside a `faq` are read through `index`"). The node names its axes by its range symbols, so the read must be `index(v, i, …)`. Reported by `validate()` in every binding at the containing expression field, on the authored equations of every model and inline subsystem, where a definition application is opaque; refused at build by every evaluating binding on the flattened, definition-expanded system after the §9.6.11 elementwise lift, against declared and inferred shapes. A loop symbol of the node or an enclosing node shadows the declaration; an observed or recurrence definition's own variable is left to `recurrence_not_wellfounded` / `observed_cycle`, a derivative's is not. |
 | `faq_array_body` | A `faq` with no output index has an array in an elementwise position of its `expr` or `filter`: a computed or literal array, of one element included, or a definition application that is one (§4.3.1 "Arrays inside a `faq` are read at the cell"). Nothing says which element an index tuple reads, so the read must be `index(array, i, …)`. Refused at build by every evaluating binding on the definition-expanded system; `validate()` need not report it. A shaped variable read by bare name is `faq_bare_array_operand`. |
+| `output_index_without_range` | A `faq`'s `output_idx` names a symbol with no `ranges` entry (§4.3.1), and the node has neither a `key` nor `distinct`, which make an axis of the values they find. Nothing is inferred from the operands. Reported where `repeated_output_index` is. |
 | `repeated_output_index` | A `faq`'s `output_idx` names one symbol more than once (§4.3.1). A symbol names one loop, so two axes would share one index. The integer literal `1` is not a symbol and may repeat. Reported by `validate()` in every binding at the containing expression field, and refused at flatten by every binding, a referenced definition's body included. |
 | `operator_constraint_unknown_index_set` | A `where` `shape` constraint (§9.6.1) names an index set the consuming document's merged `index_sets` registry (§9.7.5) does not declare. Raised at rule registration in the consuming component — a loud typo failure, mirroring `operator_import_unknown_name`. A constrained rule that merely never fires is NOT an error. |
 

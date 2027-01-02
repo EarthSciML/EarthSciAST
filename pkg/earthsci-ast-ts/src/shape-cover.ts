@@ -13,6 +13,7 @@
 
 import { updateRules } from './classification.js'
 import { carryTemplateOrigin } from './template-origin.js'
+import { ERROR_CODES } from './errors.js'
 import { forEachChild, isExprNode } from './expression.js'
 import type { Expr } from './expression.js'
 import { isFloatLit, numericValue } from './numeric-literal.js'
@@ -430,8 +431,8 @@ function aggregationSpans(
 ): Span[] | undefined {
   const outputs = outputsOf(node)
   // A value-invention node's extent is the count of the values it finds.
-  const invents = node.distinct === true || (isExprNode(node.expr) && node.expr.op === 'distinct')
-  if (outputs.length === 0 || invents || firstRepeated(outputs) !== undefined) return undefined
+  if (outputs.length === 0 || findsValues(node) || firstRepeated(outputs) !== undefined)
+    return undefined
   const sets = namedSets(node)
   // Placed by name, each axis on the one of its position.
   if (sets?.length === shape.length && sets.every((s, d) => s === shape[d])) return undefined
@@ -532,31 +533,55 @@ export function firstRepeated(outputs: readonly unknown[]): string | undefined {
   return undefined
 }
 
-/** Every `output_idx` in `expr` that names a symbol twice, with that symbol. */
-export function repeatedOutputIndices(
-  expr: Expression,
-): Array<{ outputs: unknown[]; symbol: string }> {
-  const found: Array<{ outputs: unknown[]; symbol: string }> = []
+/** What is wrong with the `output_idx` of a `faq` (esm-spec §4.3.1). */
+export interface OutputIndexFault {
+  code: string
+  message: string
+  details: { output_idx: unknown[]; symbol: string }
+}
+
+/** A `faq` whose `distinct` finds the values its output axis holds. */
+function findsValues(node: Faq): boolean {
+  return node.distinct === true || (isExprNode(node.expr) && node.expr.op === 'distinct')
+}
+
+/**
+ * What is wrong with the output indices of each `faq` in `expr`: a symbol named
+ * twice, and the first one with no range, which a value invention may have.
+ */
+export function outputIndexFaults(expr: Expression): OutputIndexFault[] {
+  const faults: OutputIndexFault[] = []
   const visit = (e: Expr): void => {
     if (!isExprNode(e)) return
-    if (e.op === 'faq') {
-      const outputs = outputsOf(e as Faq)
-      const symbol = firstRepeated(outputs)
-      if (symbol !== undefined) found.push({ outputs, symbol })
-    }
+    if (e.op === 'faq') faults.push(...faultsOf(e as Faq))
     forEachChild(e, visit)
   }
   visit(expr as Expr)
-  return found
+  return faults
 }
 
-/** The refusal's text for the symbol `symbol` of `outputs`. */
-export function repeatedMessage(outputs: readonly unknown[], symbol: string): string {
+function faultsOf(node: Faq): OutputIndexFault[] {
+  const outputs = outputsOf(node)
   const shown = outputs.map((sym) => (typeof sym === 'string' ? sym : numericValue(sym)))
-  return (
-    `output_idx [${shown.join(', ')}] names the symbol '${symbol}' more than once; a symbol ` +
-    `names one loop, so each output axis needs its own (esm-spec §4.3.1)`
-  )
+  const fault = (code: string, symbol: string, problem: string): OutputIndexFault => ({
+    code,
+    message: `output_idx [${shown.join(', ')}] names the symbol '${symbol}'${problem} (esm-spec §4.3.1)`,
+    details: { output_idx: outputs, symbol },
+  })
+  const faults: OutputIndexFault[] = []
+  const repeated = firstRepeated(outputs)
+  if (repeated !== undefined) {
+    const problem = ' more than once; a symbol names one loop, so each output axis needs its own'
+    faults.push(fault(ERROR_CODES.REPEATED_OUTPUT_INDEX, repeated, problem))
+  }
+  if (findsValues(node) || (node.key !== undefined && node.key !== null)) return faults
+  const ranges = node.ranges ?? {}
+  const missing = outputs.find((sym) => typeof sym === 'string' && !Object.hasOwn(ranges, sym))
+  if (missing !== undefined) {
+    const problem = ', which has no `ranges` entry; give the range of every output axis'
+    faults.push(fault(ERROR_CODES.OUTPUT_INDEX_WITHOUT_RANGE, missing as string, problem))
+  }
+  return faults
 }
 
 /** An aggregation ranges over an index set the target does not have. */

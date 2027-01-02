@@ -155,6 +155,10 @@ export const ERROR_CODES = {
   //   once. A symbol names one loop, so two output axes would share one index
   //   (esm-spec §4.3.1).
   REPEATED_OUTPUT_INDEX: 'repeated_output_index',
+  // `output_index_without_range` — a `faq`'s `output_idx` names a symbol with no
+  //   `ranges` entry (esm-spec §4.3.1), in a node that is no value invention,
+  //   whose `key` or `distinct` makes the axis.
+  OUTPUT_INDEX_WITHOUT_RANGE: 'output_index_without_range',
   // `invalid_broadcast_fn` — a `broadcast` node's `fn` is absent, does not name
   //   a SCALAR operator, or is applied to an argument count that operator's
   //   §4.2 arity does not admit (esm-spec §4.3.4 / §9.6.6). `broadcast` is the

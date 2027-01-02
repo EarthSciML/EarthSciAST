@@ -12,6 +12,7 @@ What defines an arrayed unknown covers its declared shape (esm-spec §6.3
 | More axes than the declared shape, with no names to align by | `array_shape_mismatch` | the same; so are fewer |
 | An index set the declared shape lacks | `array_shape_mismatch` (§4.3.4) | the same |
 | An `output_idx` that names a symbol twice | `repeated_output_index` (§4.3.1) | the same |
+| An `output_idx` that names a symbol with no range | `output_index_without_range` (§4.3.1) | the same |
 
 A stepped range covers as many elements as it has values: `[1, 2, 7]` covers an
 axis of 4. As the whole of an initial condition it names cells, and its values
@@ -36,6 +37,8 @@ outside the array.
   one in one respect, and `expected_fault` gives the code. Julia reports an index
   set the shape lacks as `E_TREEWALK_ARRAY_SHAPE_MISMATCH`. The foreign set is an
   interval in one initial condition and a derived set in another.
+  `called_output_without_range`, over `lev` alone, names the symbol in a call: the
+  definition has its parameter as the output index.
   In the `*_applied_literal_short` fixtures the literal sits in the body of a
   definition applied to an array, so the elementwise lift (§9.6.11) puts it
   inside a `faq` over the declared shape; the refusal is decided before that.

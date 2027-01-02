@@ -46,7 +46,6 @@ from .classification import (
 from .error_handling import (
     ARRAY_SHAPE_MISMATCH,
     CONFLICTING_DERIVATIVE,
-    REPEATED_OUTPUT_INDEX,
     VARIABLE_MAP_TRANSFORM_MISSING_FROM,
     ErrorCode,
 )
@@ -696,9 +695,9 @@ def _check_region_covers(
 
 
 class ShapeCoverError(FlattenError):
-    """An ``output_idx`` names a symbol twice (``repeated_output_index``,
-    esm-spec §4.3.1), or an array gives an arrayed unknown its value without
-    covering its declared shape (``array_shape_mismatch``, §6.3, §11.4.3)."""
+    """An ``output_idx`` names a symbol twice or one without a range
+    (``repeated_output_index``, ``output_index_without_range``, esm-spec §4.3.1), or
+    an array gives an arrayed unknown its value without covering its declared shape (``array_shape_mismatch``, §6.3, §11.4.3)."""
 
     def __init__(self, code: str, detail: str, details: dict[str, Any]) -> None:
         super().__init__(f"[{code}] {detail}")
@@ -717,30 +716,25 @@ def _index_set_extents(flat: FlattenedSystem) -> dict[str, int]:
 
 
 def _check_shape_covers(flat: FlattenedSystem, extents: dict[str, int]) -> None:
-    """Refuse an ``output_idx`` that names a symbol twice, and a definition, a
-    ``D(u)`` right-hand side or a solved initial condition that does not
+    """Refuse an ``output_idx`` that names a symbol twice or one without a range, and a
+    definition, a ``D(u)`` right-hand side or a solved initial condition that does not
     cover the declared shape (:mod:`.shape_cover`). Raises
     :class:`ShapeCoverError`."""
     from . import shape_cover
     from ._show import show_expr
 
-    def refuse_repeated(site: str, expr: Expr) -> None:
-        found = shape_cover.repeated_output_index(expr)
-        if found is not None:
-            outputs, sym = found
-            raise ShapeCoverError(
-                REPEATED_OUTPUT_INDEX,
-                f"{site}: {shape_cover.repeated_message(outputs, sym)}",
-                {"output_idx": outputs, "symbol": sym},
-            )
+    def refuse_outputs(site: str, expr: Expr) -> None:
+        fault = shape_cover.output_index_fault(expr)
+        if fault is not None:
+            raise ShapeCoverError(fault.code, f"{site}: {fault.message}", fault.details)
 
     written: list[tuple[str, Expr, str]] = []
     for eq in [*flat.equations, *flat.initialization_equations]:
         for side in (eq.lhs, eq.rhs):
             target = _lhs_dependent_var(eq.lhs) or show_expr(eq.lhs)
-            refuse_repeated(f"the equation of {target}", side)
+            refuse_outputs(f"the equation of {target}", side)
     for name, value in flat.field_ics:
-        refuse_repeated(f"the initial condition of {name}", value)
+        refuse_outputs(f"the initial condition of {name}", value)
     for eq in flat.equations:
         lhs = eq.lhs
         if isinstance(lhs, ExprNode) and lhs.op == "D" and len(lhs.args) == 1:

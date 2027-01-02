@@ -140,18 +140,10 @@ def fixture(draw, model, test_id, kind):
         return draw(st.lists(cells, min_size=count, max_size=count))
 
     if kind in {"faq", "transpose"}:
-        # Julia refuses a bare transpose of a one-cell array defined
-        # element-wise ("the result is rank 0 but got 2 subscripts").
-        cells = JSON_CELLS if kind == "transpose" and rows == columns == 1 else CELLS
-        matrix = [values(columns, cells) for _ in range(rows)]
+        matrix = [values(columns, CELLS) for _ in range(rows)]
         define_array(definitions, "source", ["rows", "columns"], matrix)
-    if kind in {"concat", "broadcast"}:
+    if kind in {"concat", "broadcast", "gather"}:
         define_array(definitions, "source", ["rows"], values(rows, CELLS))
-    if kind == "gather":
-        # Julia refuses a computed subscript into an elementwise-defined array
-        # ("index reached _compile unresolved"), so the gathered array holds
-        # only the edge values a `const` can spell.
-        define_array(definitions, "source", ["rows"], values(rows, JSON_CELLS))
 
     if kind == "faq":
         output_axes = ["rows"]

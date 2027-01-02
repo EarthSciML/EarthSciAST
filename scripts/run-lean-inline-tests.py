@@ -28,6 +28,7 @@ REFUSAL_CODES = {
     "inline_array_shape_mismatch",
     "invalid_broadcast_fn",
     "observed_cycle",
+    "output_index_without_range",
     "recurrence_group_axis_mismatch",
     "recurrence_not_wellfounded",
     "recurrence_unsupported_form",

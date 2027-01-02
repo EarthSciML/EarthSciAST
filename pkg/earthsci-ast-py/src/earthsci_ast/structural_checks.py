@@ -81,7 +81,6 @@ from .error_handling import (
     RAGGED_VALUES_NOT_GATHERED,
     RECURRENCE_GROUP_AXIS_MISMATCH,
     REFERENCE_MENTIONS_TIME_MESSAGE,
-    REPEATED_OUTPUT_INDEX,
     ErrorCode,
 )
 from .index_alignment import (
@@ -92,7 +91,7 @@ from .index_alignment import (
 from .esm_types import ExprNode
 from .expr_walk import iter_children, iter_free_names, lift_loops, lift_stencils, loop_symbols
 from .json_walk import iter_child_values, pointer_token, walk_dict_exprs
-from .shape_cover import INITIAL, WHOLE, first_repeated, mismatch, repeated_message
+from .shape_cover import INITIAL, WHOLE, mismatch, output_index_faults
 
 # StructuralValidationError is built lazily (and cached) so that its base class,
 # ``earthsci_ast.parse.SchemaValidationError``, can be imported without
@@ -852,17 +851,9 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
             for agg in _iter_aggregate_nodes(expr, set() if template_sites is not None else None):
                 ranges = agg.get("ranges") or {}
 
-                # --- repeated_output_index: a symbol names one loop (§4.3.1).
-                outputs = agg.get("output_idx")
-                outputs = outputs if isinstance(outputs, list) else []
-                repeated = first_repeated(outputs)
-                if repeated is not None:
-                    emit(
-                        REPEATED_OUTPUT_INDEX,
-                        pointer,
-                        repeated_message(outputs, repeated),
-                        {"output_idx": outputs, "symbol": repeated},
-                    )
+                # --- repeated_output_index, output_index_without_range (§4.3.1).
+                for fault in output_index_faults(agg):
+                    emit(fault.code, pointer, fault.message, fault.details)
 
                 # --- undefined_index_set: a {"from": NAME} not in the registry.
                 for spec in (

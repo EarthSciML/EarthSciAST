@@ -370,6 +370,70 @@
       }
     },
     {
+      "id": "definition_output_without_range",
+      "path": "fixtures/definition_output_without_range.esm",
+      "model": "DefinitionOutputWithoutRange",
+      "golden": null,
+      "expected_fault": {
+        "code": "output_index_without_range",
+        "reason": "The right-hand side of a definition whose output index `g` has no range (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
+      "id": "called_output_without_range",
+      "path": "fixtures/called_output_without_range.esm",
+      "model": "CalledOutputWithoutRange",
+      "golden": null,
+      "expected_fault": {
+        "code": "output_index_without_range",
+        "reason": "A call passes `z` for the parameter `p` that a definition names in its `output_idx`, and the body has no range for `z` (esm-spec §4.3.1)."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "declared-shape",
+        "issue-1177"
+      ],
+      "note": "Every required compiler of every executing binding must decline the document.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native",
+          "jax"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "definition_foreign_set",
       "path": "fixtures/definition_foreign_set.esm",
       "model": "DefinitionForeignSet",
