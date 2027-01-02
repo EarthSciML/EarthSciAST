@@ -1,0 +1,25 @@
+{
+  "fixture": "06_recurrence_float32_state",
+  "reference_binding": "lean",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "carried_state_is_binary32_at_every_step",
+      "assertion_idx": 1,
+      "variable": "s",
+      "actual": 0.30000001192092896
+    },
+    {
+      "test_id": "carried_state_is_binary32_at_every_step",
+      "assertion_idx": 2,
+      "variable": "s",
+      "actual": 0.5
+    },
+    {
+      "test_id": "carried_state_is_binary32_at_every_step",
+      "assertion_idx": 3,
+      "variable": "s",
+      "actual": 1.0000001192092896
+    }
+  ]
+}

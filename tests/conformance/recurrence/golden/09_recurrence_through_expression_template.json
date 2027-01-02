@@ -1,6 +1,6 @@
 {
   "fixture": "09_recurrence_through_expression_template",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

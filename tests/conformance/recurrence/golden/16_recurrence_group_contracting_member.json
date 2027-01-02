@@ -1,6 +1,6 @@
 {
   "fixture": "16_recurrence_group_contracting_member",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

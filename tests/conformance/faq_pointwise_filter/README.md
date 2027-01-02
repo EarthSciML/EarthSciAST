@@ -31,7 +31,7 @@ CONTRACTION, which Julia did apply, so nothing shared noticed.
 | Comparison | Shape (see [`../README.md`](../README.md)) |
 |---|---|
 | each binding's `actual` vs the document's `expected`, by the runner's own §6.6.3 predicate | **reference-comparing**: the authored values are arithmetic (the rate is constant, so the state at t = 1 is the rate), computed outside every binding |
-| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Julia `interpreter`, minted after its fix and only because it matched the authored values |
+| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Lean model's for `indexed_filter_two_outputs` and the Julia `interpreter`'s for `pointwise_filter`, which integrates in time |
 | Rust / Python `actual` vs the golden | additionally **cross-binding-agreeing** |
 
 ## The fixtures

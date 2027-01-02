@@ -1,6 +1,6 @@
 {
   "fixture": "faq_body_array_of_definition_arguments",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

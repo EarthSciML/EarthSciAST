@@ -1,6 +1,6 @@
 {
   "fixture": "guarded_out_of_range_static",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

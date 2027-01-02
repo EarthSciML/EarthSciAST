@@ -29,7 +29,7 @@ interpreter's.
 
 `fixtures/static_bool_and_or.esm` evaluates a negative admitted term, a
 nonempty reduction over zeros, and an empty range. A parameter override
-excludes every term of the first reduction. Lean scores these static
+excludes every term of the first reduction. Its golden is the Lean model's. Lean scores these static
 assertions alongside the binding checks.
 
 ## Named exclusions

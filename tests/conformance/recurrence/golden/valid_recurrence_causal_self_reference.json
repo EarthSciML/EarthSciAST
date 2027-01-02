@@ -1,6 +1,6 @@
 {
   "fixture": "valid_recurrence_causal_self_reference",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

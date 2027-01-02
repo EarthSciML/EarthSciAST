@@ -36,7 +36,8 @@ Each fixture but `unread_param`, `interval_faq_beside_application` and the `flat
 (`interp.linear`, …) gave the expected values. Every element of every
 application is asserted at `t = 0`. An observed declared without a shape is
 asserted through a shaped `<name>_out` that reads it element by element, since
-§6.6.5 `coords` need a declared shape. The golden is the Julia interpreter's.
+§6.6.5 `coords` need a declared shape. The golden is the Julia interpreter's, and the
+Lean model's for `unread_param` and `interval_faq_beside_application`.
 The fixtures are generated from the variant pairs by a script that is not
 committed. The expected values were read from the Python binding's `fn` form
 under `native`, and Julia and Rust give the same bits wherever their `fn` form

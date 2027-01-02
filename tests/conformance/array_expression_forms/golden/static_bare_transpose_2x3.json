@@ -1,6 +1,6 @@
 {
   "fixture": "static_bare_transpose_2x3",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

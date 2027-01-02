@@ -2,7 +2,7 @@
  "category": "native_model_shapes",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "The document shapes the downstream models (EqWeFiC, eqice, moves.esm, isrm.esm) need and the native compiler refused or mis-evaluated on 2026-10-15: computed and data-dependent subscripts, reversed / offset / clamped / mod-floor subscripts into const arrays, a rank-0 faq nested in an array faq, an ifelse with a scalar condition and branches of different shapes, an out-of-range const subscript in a branch no cell takes, an initial condition gathered from a const array, a join keyed on a computed observed, an overlap-gated faq, and a polygon overlap area (now the `overlap_area_planar` template) in a faq. Each shape has a STATIC variant (no state: every rule is a build-time observed) and a DYNAMIC one (the same rules read by a right-hand side). Every value is checked against a hand computation in the document's own `tests` block; the goldens are the Julia interpreter's actuals.",
+ "description": "The document shapes the downstream models (EqWeFiC, eqice, moves.esm, isrm.esm) need and the native compiler refused or mis-evaluated on 2026-10-15: computed and data-dependent subscripts, reversed / offset / clamped / mod-floor subscripts into const arrays, a rank-0 faq nested in an array faq, an ifelse with a scalar condition and branches of different shapes, an out-of-range const subscript in a branch no cell takes, an initial condition gathered from a const array, a join keyed on a computed observed, an overlap-gated faq, and a polygon overlap area (now the `overlap_area_planar` template) in a faq. Each shape has a STATIC variant (no state: every rule is a build-time observed) and a DYNAMIC one (the same rules read by a right-hand side). Every value is checked against a hand computation in the document's own `tests` block; the goldens are the actuals of the Lean model for the state-free documents it covers and of the Julia interpreter for the others.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -42,6 +42,7 @@
    "path": "fixtures/computed_scalar_index_static.esm",
    "model": "ComputedScalarIndex",
    "golden": "golden/computed_scalar_index_static.json",
+   "reference_binding": "lean",
    "tags": [
     "index",
     "computed-subscript",
@@ -100,6 +101,7 @@
    "path": "fixtures/const_subscript_maps_static.esm",
    "model": "ConstSubscriptMaps",
    "golden": "golden/const_subscript_maps_static.json",
+   "reference_binding": "lean",
    "tags": [
     "index",
     "const-array",
@@ -162,6 +164,7 @@
    "path": "fixtures/data_dependent_gather_static.esm",
    "model": "DataDependentGather",
    "golden": "golden/data_dependent_gather_static.json",
+   "reference_binding": "lean",
    "tags": [
     "index",
     "gather",
@@ -222,6 +225,7 @@
    "path": "fixtures/mod_floor_unflatten_static.esm",
    "model": "ModFloorUnflatten",
    "golden": "golden/mod_floor_unflatten_static.json",
+   "reference_binding": "lean",
    "tags": [
     "index",
     "mod-floor",
@@ -280,6 +284,7 @@
    "path": "fixtures/nested_scalar_reduction_static.esm",
    "model": "NestedScalarReduction",
    "golden": "golden/nested_scalar_reduction_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "nested",
@@ -398,6 +403,7 @@
    "path": "fixtures/ifelse_mixed_boxes_static.esm",
    "model": "IfelseMixedBoxes",
    "golden": "golden/ifelse_mixed_boxes_static.json",
+   "reference_binding": "lean",
    "tags": [
     "ifelse",
     "scalar-condition",
@@ -456,6 +462,7 @@
    "path": "fixtures/ifelse_mixed_whole_static.esm",
    "model": "IfelseMixedWhole",
    "golden": "golden/ifelse_mixed_whole_static.json",
+   "reference_binding": "lean",
    "tags": [
     "ifelse",
     "scalar-condition",
@@ -516,6 +523,7 @@
    "path": "fixtures/ifelse_gathered_scalar_static.esm",
    "model": "IfelseGatheredScalar",
    "golden": "golden/ifelse_gathered_scalar_static.json",
+   "reference_binding": "lean",
    "tags": [
     "ifelse",
     "scalar-condition",
@@ -578,6 +586,7 @@
    "path": "fixtures/ifelse_calendar_scalar_static.esm",
    "model": "IfelseCalendarScalar",
    "golden": "golden/ifelse_calendar_scalar_static.json",
+   "reference_binding": "lean",
    "tags": [
     "ifelse",
     "scalar-condition",
@@ -642,6 +651,7 @@
    "path": "fixtures/guarded_out_of_range_static.esm",
    "model": "GuardedOutOfRange",
    "golden": "golden/guarded_out_of_range_static.json",
+   "reference_binding": "lean",
    "tags": [
     "index",
     "const-array",
@@ -718,6 +728,7 @@
    "path": "fixtures/join_on_computed_key_static.esm",
    "model": "JoinOnComputedKey",
    "golden": "golden/join_on_computed_key_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "join",
@@ -986,6 +997,7 @@
    "path": "fixtures/polygon_area_in_faq_static.esm",
    "model": "PolygonAreaInFaq",
    "golden": "golden/polygon_area_in_faq_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "geometry",
@@ -1073,6 +1085,7 @@
    "path": "fixtures/join_on_parameter_key_static.esm",
    "model": "JoinOnParameterKey",
    "golden": "golden/join_on_parameter_key_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "join",
@@ -1137,6 +1150,7 @@
    "path": "fixtures/makearray_prefix_scan_static.esm",
    "model": "MakearrayPrefixScan",
    "golden": "golden/makearray_prefix_scan_static.json",
+   "reference_binding": "lean",
    "tags": [
     "makearray",
     "prefix-scan",
@@ -1195,6 +1209,7 @@
    "path": "fixtures/ragged_contraction_static.esm",
    "model": "RaggedContraction",
    "golden": "golden/ragged_contraction_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "ragged",
@@ -1253,6 +1268,7 @@
    "path": "fixtures/nested_window_reduction_static.esm",
    "model": "NestedWindowReduction",
    "golden": "golden/nested_window_reduction_static.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "nested",

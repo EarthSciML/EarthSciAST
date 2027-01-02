@@ -1,6 +1,6 @@
 {
   "fixture": "19_recurrence_step_of_one",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

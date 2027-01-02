@@ -52,7 +52,7 @@ describe('conformance: assertion_nonfinite (scope)', () => {
   it('excludes TypeScript by name, with a reason', () => {
     const m = manifest()
     expect(m.category).toBe('assertion_nonfinite')
-    expect(m.reference_binding).toBe('julia')
+    expect(m.reference_binding).toBe('lean')
     // Requiring TypeScript would be a claim this binding cannot honour: there
     // is nothing here that compares an assertion actual to an expectation.
     expect(m.bindings_required).not.toContain('typescript')

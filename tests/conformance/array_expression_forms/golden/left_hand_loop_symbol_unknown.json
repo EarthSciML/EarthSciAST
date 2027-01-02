@@ -1,6 +1,6 @@
 {
   "fixture": "left_hand_loop_symbol_unknown",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

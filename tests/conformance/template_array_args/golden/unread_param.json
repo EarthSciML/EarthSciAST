@@ -1,6 +1,6 @@
 {
   "fixture": "unread_param",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

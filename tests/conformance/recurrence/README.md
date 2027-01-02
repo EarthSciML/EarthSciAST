@@ -59,7 +59,7 @@ drives each executing binding's OWN inline-test runner over the documents in
 `tests/fixtures/recurrence/` (plus `tests/valid/recurrence_causal_self_reference.esm`)
 under a NAMED compiler. Each stage gates two things: the binding's verdict on
 every authored assertion, and its actual value against `golden/<id>.json`, the
-Julia `interpreter`'s, at a **zero** golden band — §5.19.1's bit-identity, so a
+Lean model's, at a **zero** golden band — §5.19.1's bit-identity, so a
 cross-binding drift in the last bit is red.
 
 Each fixture's `required` map names the compilers that MUST run it, and its
@@ -88,8 +88,7 @@ is a gap in `native` and not a statement that the document has no answer.
 
 `06` (binary32) is refused by Julia under both compilers: Julia evaluates in
 binary64 only, and §5.19.3a forbids folding a `Float32` recurrence in binary64.
-It therefore has no golden (`golden_absent_reason`); its assertions are still
-gated against the document's own binary32 values in the bindings that run it.
+The Lean model folds it in binary32, so it has a golden like the others.
 
 TypeScript and Go have no array numeric executor and are `scope_excluded`: a
 non-executing port MUST still **validate** every fixture here, and must reject

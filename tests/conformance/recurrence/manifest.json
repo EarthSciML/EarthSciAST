@@ -3,7 +3,7 @@
   "runner": "inline_tests",
   "version": "2.0",
   "description": "Cross-port fixtures for the CAUSAL SELF-REFERENCE along one index axis (esm-spec 4.3.1.1, CONFORMANCE_SPEC 5.19): an equation defining an array-shaped unknown V whose defining `faq` body reads index(V, ...) at a strictly earlier position along one of that faq's output axes, materialized cell by cell with that axis outermost and ascending, each cell published before the axis advances.\n\nEXECUTING ports run each fixture through their OWN inline-test runner under each compiler its `required` map names (CONFORMANCE_SPEC 5.45) and must match every inline assertion at ZERO tolerance (5.19.1: the sweep order is fixed and each cell is published before the axis advances, so the value is a fully determined function of the document exactly as a left fold is -- there is no reassociation left to choose, and a divergence is a defect rather than a floating-point fact).\n\nNON-EXECUTING ports must still VALIDATE every fixture, and must reject the malformed shapes in rejections.json (5.19.5 rejection parity). Rejection parity cuts both ways: a binding whose cycle detector or trivial-DAE factoring treats a self-read as a cycle rejects a LEGAL document, which is the same defect as admitting an illegal one. A skip is a documented gap, not a pass.",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "bindings_required": [
     "julia",
@@ -250,7 +250,7 @@
       "id": "06_recurrence_float32_state",
       "path": "fixtures/recurrence/06_recurrence_float32_state.esm",
       "model": "RecurrenceFloat32State",
-      "golden": null,
+      "golden": "golden/06_recurrence_float32_state.json",
       "tags": [
         "element_type",
         "float32",
@@ -280,8 +280,7 @@
           "code": "float32_unsupported",
           "reason": "The variable declares element_type Float32 and Julia evaluates in binary64 only (no binary32 arithmetic, esm-spec 11.3.1); CONFORMANCE_SPEC 5.19.3a forbids folding it in binary64, so both compilers refuse the binary32 variable by name (float32_unsupported, CONFORMANCE_SPEC 5.18.2) before the recurrence is reached."
         }
-      ],
-      "golden_absent_reason": "The reference (Julia interpreter) refuses this document: Julia evaluates in binary64 only and has no binary32 arithmetic, and 5.19.3a forbids carrying binary64 through a Float32 fold, so it declines rather than return the more precise 0.9999999999999999. The assertions are still gated against the document's own expected values, the binary32 fold, in every binding that runs it."
+      ]
     },
     {
       "id": "07_recurrence_thirty_eight_lags",

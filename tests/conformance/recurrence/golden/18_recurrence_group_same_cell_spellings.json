@@ -1,6 +1,6 @@
 {
   "fixture": "18_recurrence_group_same_cell_spellings",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

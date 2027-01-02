@@ -1,6 +1,6 @@
 {
   "fixture": "static_overlap_points_and_rectangles",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {

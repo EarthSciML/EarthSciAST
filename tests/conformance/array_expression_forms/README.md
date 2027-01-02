@@ -73,7 +73,7 @@ so every compiled tier sees an ordinary gather.
 | Comparison | Shape (see [`../README.md`](../README.md)) |
 |---|---|
 | each binding's `actual` vs the document's `expected`, by the runner's own §6.6.3 predicate | **reference-comparing**: every probe integrates a constant tendency (or a linear decay with a closed form), computed outside every binding |
-| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Julia `interpreter` |
+| each binding's `actual` vs `golden/<id>.json` | **reference-comparing**: the golden is the Lean model's for the documents without a derivative that it covers in full, the Julia `interpreter`'s for the others |
 | Rust / Python `actual` vs the golden | additionally **cross-binding-agreeing** |
 
 ## The fixtures
@@ -135,7 +135,8 @@ named exclusion; it is recorded for the cross-binding follow-up instead.
 python3 scripts/run-inline-tests-conformance.py \
     --manifest tests/conformance/array_expression_forms/manifest.json --self-test
 
-# Mint the goldens (reference only).
+# Mint the goldens of the fixtures whose reference is Julia. For those whose
+# reference is Lean, see formal/README.md, "Expected outputs Lean owns".
 EARTHSCI_INLINE_TESTS_ADAPTER_JULIA="julia pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl" \
   python3 scripts/run-inline-tests-conformance.py \
     --manifest tests/conformance/array_expression_forms/manifest.json \

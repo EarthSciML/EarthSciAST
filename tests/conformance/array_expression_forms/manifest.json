@@ -2,7 +2,7 @@
  "category": "array_expression_forms",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). The `compose_per_cell*` fixtures merge derivatives written per element by `operator_compose` (esm-libraries-spec §4.7.1), and the `compose_definition*` fixtures definitions. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+ "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. The `left_hand_loop_symbols*` fixtures read the loop of a left-hand `faq` as a number on the right-hand side (§4.3), and `derivative_elementwise_application` applies a scalar definition to an array under a time derivative (§9.6.11). The `compose_per_cell*` fixtures merge derivatives written per element by `operator_compose` (esm-libraries-spec §4.7.1), and the `compose_definition*` fixtures definitions. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the actuals of the reference the manifest names, the Lean model for the state-free documents it covers and the Julia `interpreter` for the others, for the same assertions.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -34,7 +34,7 @@
  "tolerances": {
   "golden_rtol": 1e-09,
   "golden_atol": 1e-11,
-  "detail": "The band between a producer's actual and the Julia-interpreter golden, separate from and tighter than each assertion's own §6.6.4 band. The state-free probes test relabelled cells directly. The trajectory probes integrate a constant tendency from a zero initial condition, or a linear decay."
+  "detail": "The band between a producer's actual and the reference golden, separate from and tighter than each assertion's own §6.6.4 band. The state-free probes test relabelled cells directly. The trajectory probes integrate a constant tendency from a zero initial condition, or a linear decay."
  },
  "fixtures": [
   {
@@ -339,6 +339,7 @@
    "path": "fixtures/static_array_operators.esm",
    "model": "StaticArrayOperators",
    "golden": "golden/static_array_operators.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "array"
@@ -365,6 +366,7 @@
    "path": "differential/shaped/bare_transpose_1x1.esm",
    "model": "Probe",
    "golden": "golden/bare_transpose_1x1.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "transpose",
@@ -393,6 +395,7 @@
    "path": "fixtures/static_bare_transpose_2x3.esm",
    "model": "Probe",
    "golden": "golden/static_bare_transpose_2x3.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "transpose",
@@ -421,6 +424,7 @@
    "path": "fixtures/makearray_extent.esm",
    "model": "Probe",
    "golden": "golden/makearray_extent.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "makearray",
@@ -449,6 +453,7 @@
    "path": "fixtures/makearray_past_extent.esm",
    "model": "Probe",
    "golden": "golden/makearray_past_extent.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "makearray",
@@ -509,6 +514,7 @@
    "path": "fixtures/left_hand_loop_symbols.esm",
    "model": "M",
    "golden": "golden/left_hand_loop_symbols.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "loop-symbols",
@@ -538,6 +544,7 @@
    "path": "fixtures/left_hand_loop_symbol_unknown.esm",
    "model": "M",
    "golden": "golden/left_hand_loop_symbol_unknown.json",
+   "reference_binding": "lean",
    "tags": [
     "static",
     "loop-symbols",
@@ -1306,6 +1313,7 @@
    "path": "fixtures/faq_body_array_at_cell.esm",
    "model": "FaqBodyArrayAtCell",
    "golden": "golden/faq_body_array_at_cell.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "array-body",
@@ -1334,6 +1342,7 @@
    "path": "fixtures/faq_body_array_by_index_set.esm",
    "model": "FaqBodyArrayByIndexSet",
    "golden": "golden/faq_body_array_by_index_set.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "array-body",
@@ -1362,6 +1371,7 @@
    "path": "fixtures/faq_body_array_by_position.esm",
    "model": "FaqBodyArrayByPosition",
    "golden": "golden/faq_body_array_by_position.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "array-body",
@@ -1423,6 +1433,7 @@
    "path": "fixtures/faq_body_array_of_definition_arguments.esm",
    "model": "FaqBodyArrayOfDefinitionArguments",
    "golden": "golden/faq_body_array_of_definition_arguments.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "array-body",
@@ -1488,6 +1499,7 @@
    "path": "fixtures/faq_body_array_under_contraction.esm",
    "model": "FaqBodyArrayUnderContraction",
    "golden": "golden/faq_body_array_under_contraction.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "array-body",
@@ -1516,6 +1528,7 @@
    "path": "fixtures/running_sum_of_cell_value.esm",
    "model": "RunningSumOfCellValue",
    "golden": "golden/running_sum_of_cell_value.json",
+   "reference_binding": "lean",
    "tags": [
     "faq",
     "running-sum",

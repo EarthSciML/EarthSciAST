@@ -1,6 +1,6 @@
 {
   "fixture": "17_recurrence_group_frame_spellings",
-  "reference_binding": "julia",
+  "reference_binding": "lean",
   "reference_compiler": "interpreter",
   "assertions": [
     {
