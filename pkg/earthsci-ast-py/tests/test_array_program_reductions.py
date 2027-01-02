@@ -18,7 +18,7 @@ from array_program_helpers import (
 )
 
 from earthsci_ast.array_program.nodes import Fold, Scan
-from earthsci_ast.compiler import CompilerRefusedRuleError
+from earthsci_ast.structural_checks import StructuralValidationError
 
 pytestmark = pytest.mark.usefixtures("jax")
 
@@ -175,5 +175,9 @@ def test_a_ragged_range_stops_at_the_length_of_its_row() -> None:
 
 
 def test_an_output_axis_needs_a_range() -> None:
-    with pytest.raises(CompilerRefusedRuleError, match="'q' does not have one range of its own"):
+    with pytest.raises(StructuralValidationError) as error:
         problem(document(rhs=faq(u("j"), ["i", "q"], XX)))
+    assert any(
+        code == "output_index_without_range" and "'q'" in message
+        for code, message in error.value.findings
+    )

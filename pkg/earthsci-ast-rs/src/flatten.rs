@@ -1447,7 +1447,7 @@ fn check_shape_cover(
     registry: &IndexMap<String, serde_json::Value>,
     index_sets: &IndexMap<String, IndexSet>,
 ) -> Result<(), FlattenError> {
-    use crate::shape_cover::{Target, mismatch, repeated_message, repeated_output_index};
+    use crate::shape_cover::{OutputIndexCheck, Target, mismatch};
     use crate::validate::StructuralErrorCode;
     let refusal = |code, message, details| {
         FlattenError::Structural(Box::new(crate::validate::StructuralError {
@@ -1460,14 +1460,16 @@ fn check_shape_cover(
     let instances = crate::operator_refs::Instances::new(
         crate::operator_refs::OperatorRegistry::from_json(registry.iter()),
     );
-    let repeated = |site: &dyn Fn() -> String, e: &Expr| match repeated_output_index(e) {
-        None => Ok(()),
-        Some((outputs, symbol)) => Err(refusal(
-            StructuralErrorCode::RepeatedOutputIndex,
-            format!("{}: {}", site(), repeated_message(&outputs, &symbol)),
-            serde_json::json!({ "output_idx": outputs, "symbol": symbol }),
-        )),
-    };
+    let mut check = OutputIndexCheck::new(instances.registry());
+    let mut outputs =
+        |site: &dyn Fn() -> String, e: &Expr, params: &[String]| match check.fault(e, params) {
+            None => Ok(()),
+            Some(fault) => Err(refusal(
+                fault.code,
+                format!("{}: {}", site(), fault.message),
+                fault.details,
+            )),
+        };
     let equations = || parts.equations.iter().map(|fe| &fe.eq);
     for eq in equations().chain(&parts.initialization_equations) {
         let site = || match crate::region_cover::lhs_target(&eq.lhs) {
@@ -1475,15 +1477,15 @@ fn check_shape_cover(
             None => format!("the equation of {}", eq.lhs),
         };
         for e in [&eq.lhs, &eq.rhs] {
-            repeated(&site, e)?;
+            outputs(&site, e, &[])?;
         }
     }
     for (name, e) in &parts.field_ics {
-        repeated(&|| format!("the initial condition of {name}"), e)?;
+        outputs(&|| format!("the initial condition of {name}"), e, &[])?;
     }
     for (name, d) in instances.registry().iter() {
         if let Some(body) = &d.body {
-            repeated(&|| format!("the definition `{name}`"), body)?;
+            outputs(&|| format!("the definition `{name}`"), body, &d.params)?;
         }
     }
     let size = |set: &str| index_set_extent(index_sets, set);

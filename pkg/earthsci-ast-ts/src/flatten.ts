@@ -119,8 +119,7 @@ import {
   mismatchMessage,
   namedAxes,
   placeInFrame,
-  repeatedMessage,
-  repeatedOutputIndices,
+  outputIndexFaults,
   scalarParameter,
   shapeMismatch,
 } from './shape-cover.js'
@@ -5466,9 +5465,9 @@ function indexSetExtents(flat: FlattenedSystem): Map<string, number> {
 }
 
 /**
- * Refuse an `output_idx` that names a symbol twice (`repeated_output_index`,
- * esm-spec §4.3.1), and a definition, a `D(u)` right-hand side or an explicit
- * initial condition that does not fit the cells it gives values to
+ * Refuse an `output_idx` that names a symbol twice or one without a range
+ * (`repeated_output_index`, `output_index_without_range`, esm-spec §4.3.1), and
+ * a definition, a `D(u)` right-hand side or an explicit initial condition that does not fit the cells it gives values to
  * (`array_shape_mismatch`, §4.3.4, §6.3, §11.4.3).
  */
 function checkShapeCovers(
@@ -5498,13 +5497,8 @@ function checkShapeCovers(
     initial(state, expr)
   }
   for (const side of sides) {
-    const [repeated] = repeatedOutputIndices(side)
-    if (repeated === undefined) continue
-    const { outputs, symbol } = repeated
-    throw new FlattenError(repeatedMessage(outputs, symbol), ERROR_CODES.REPEATED_OUTPUT_INDEX, {
-      output_idx: outputs,
-      symbol,
-    })
+    const [fault] = outputIndexFaults(side)
+    if (fault !== undefined) throw new FlattenError(fault.message, fault.code, { ...fault.details })
   }
   for (const [value, frame] of written) {
     // Placing by name refuses an index set the frame lacks. An initial condition

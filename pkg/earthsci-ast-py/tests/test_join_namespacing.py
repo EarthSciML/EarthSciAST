@@ -246,6 +246,7 @@ def test_shadowed_output_index_stays_a_binder():
     m["variables"]["o"] = {"type": "parameter"}
     rhs = m["equations"][0]["rhs"]
     rhs["output_idx"] = ["o", 1]
+    rhs["ranges"]["o"] = [1, 2]
     rhs["join"] = [{"on": [["o", "sourceType"], ["src", "sourceType"]]}]
 
     node = producer(flatten_doc(doc))

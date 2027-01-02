@@ -1196,7 +1196,10 @@ impl Rewriter<'_> {
                 shape = value.clone();
                 literals.clear();
             }
-            let text = text_hash(&serde_json::to_string(&shape).unwrap_or_default());
+            // Equal shapes can serialize bindings and ranges in different HashMap orders.
+            let mut key = serde_json::to_value(&shape).unwrap_or_default();
+            key.sort_all_objects();
+            let text = text_hash(&key.to_string());
             let same = by_text.entry(text).or_default();
             match same.iter().find(|&&k| forms[k].shape == shape) {
                 Some(&k) => {
@@ -1949,6 +1952,76 @@ mod tests {
     use super::*;
     use crate::simulate_array::tape::Instr;
     use serde_json::json;
+
+    #[test]
+    fn region_forms_ignore_nested_range_order() {
+        let rw = Rewriter {
+            axes: &HashMap::new(),
+            shapes: &Default::default(),
+            off_cell: &mut |_, _| {},
+            lane_vars: &HashSet::new(),
+            lane_scalars: &HashSet::new(),
+            timed: false,
+            no_hoist: &HashSet::new(),
+            own: &HashSet::new(),
+            sets: &[],
+            sizes: &HashMap::new(),
+            cells: false,
+            capacity: 1,
+            lane: "lane",
+            rule: String::new(),
+            gathers: Reads::default(),
+            ops: &Instances::default(),
+            frame: None,
+            depth: 0,
+            defs: Vec::new(),
+            references: HashMap::new(),
+            const_scope: &Default::default(),
+            checks: Reads::default(),
+            may_raise: 0,
+            body_reads: BTreeSet::new(),
+            region_cells: std::cell::Cell::new(REGION_CELLS_MAX),
+            lookups: 0,
+            input_ranges: Vec::new(),
+        };
+
+        // With four buckets at least two of five names collide. Reuse the
+        // same hasher so reversing that pair changes iteration order for any seed.
+        let mut ranges = HashMap::with_capacity(2);
+        let mut read = |i: &str, j: &str| {
+            ranges.clear();
+            for name in [i, j] {
+                ranges.insert(name.to_owned(), RangeSpec::Interval([1, 2]));
+            }
+            let sum = Expr::operator(ExpressionNode {
+                op: "faq".into(),
+                output_idx: Some(vec![]),
+                reduce: Some("sum".into()),
+                ranges: Some(ranges.clone()),
+                expr: Some(Box::new(Expr::Variable("t".into()))),
+                ..Default::default()
+            });
+            op_node("abs", vec![sum])
+        };
+        let names = ["i", "j", "k", "l", "m"];
+        for (n, i) in names.iter().enumerate() {
+            for j in &names[..n] {
+                let reads = [read(i, j), read(j, i)];
+                if serde_json::to_string(&reads[0]).unwrap()
+                    == serde_json::to_string(&reads[1]).unwrap()
+                {
+                    continue;
+                }
+                assert_eq!(reads[0], reads[1]);
+                let forms =
+                    rw.region_forms(&[1, 2], &reads, &HashSet::new(), "lit", &LScope::default());
+                assert_eq!(forms.len(), 1);
+                assert_eq!(forms[0].regions, [1, 2]);
+                return;
+            }
+        }
+        panic!("no pair serialized in different orders");
+    }
 
     /// The table that gives a cell its region has an entry per box the region
     /// bounds cut, not per cell, and the last region that holds a cell owns it.

@@ -613,6 +613,7 @@ class StaticArrayAssertions(unittest.TestCase):
             "pointwise": faq(
                 [1, "i"],
                 node("index", "signal", node("+", "i", 2)),
+                ranges={"i": axis},
                 filter=node("index", "mask", "i"),
             ),
             "strided": faq(["i"], "i", ranges={"i": [1, 2, 5]}),

@@ -62,7 +62,7 @@ use crate::types::ModelTest;
 /// declared shape (§6.3), and `equation_count_mismatch` one whose equations do
 /// not cover an array exactly once (§4.9.4). `faq_bare_array_operand` and the last
 /// four name errors of the document itself, which `validate` reports too.
-const REFUSAL_CODES: [&str; 15] = [
+const REFUSAL_CODES: [&str; 16] = [
     "array_shape_mismatch",
     "compiler_refused_rule",
     "compiler_unavailable",
@@ -70,6 +70,7 @@ const REFUSAL_CODES: [&str; 15] = [
     "equation_count_mismatch",
     "faq_bare_array_operand",
     "repeated_output_index",
+    "output_index_without_range",
     "unevaluable_operator",
     "unlowered_operator",
     "unsupported_construct",
