@@ -472,7 +472,8 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
                 @test isfile(esm_path)
                 @test isfile(golden_path)
                 golden = JSON3.read(read(golden_path, String))
-                @test String(golden.reference_binding) == "julia"
+                @test golden.reference_binding ==
+                    get(fixture, :reference_binding, manifest.reference_binding)
                 results = run_inline_tests(
                     esm_path; model_name = String(fixture.model), alg = alg,
                     reltol = reltol, abstol = abstol, compiler = compiler

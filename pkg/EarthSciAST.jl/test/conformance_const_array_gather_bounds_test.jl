@@ -17,7 +17,7 @@ include("testutils.jl")  # conformance_manifest
 
 @testset "Conformance: const_array_gather_bounds (manifest-driven)" begin
     dir, manifest = conformance_manifest("const_array_gather_bounds"; bindings = ("julia",))
-    @test String(manifest.reference_binding) == "julia"
+    @test String(manifest.reference_binding) == "lean"
     @test any(f -> f.outcome == "error", manifest.fixtures)
     @test any(f -> f.outcome == "pass", manifest.fixtures)
 

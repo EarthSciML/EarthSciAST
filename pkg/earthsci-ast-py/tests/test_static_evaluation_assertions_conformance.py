@@ -57,7 +57,8 @@ def test_static_evaluation_assertions_match_golden(fixture: dict) -> None:
 
     esm_path = _ROOT / fixture["path"]
     golden = json.loads((_ROOT / fixture["golden"]).read_text())
-    assert golden["reference_binding"] == "julia"
+    reference = fixture.get("reference_binding", manifest["reference_binding"])
+    assert golden["reference_binding"] == reference
 
     results = run_inline_tests(
         str(esm_path),

@@ -62,10 +62,13 @@ pub fn tier_manifest(category: &str) -> Value {
 }
 
 /// The header every cross-binding tier manifest carries: its own `category`,
-/// Julia as the reference binding, and Julia, Python and Rust all required.
+/// Julia or the Lean model as the reference, and Julia, Python and Rust all required.
 pub fn assert_tier_header(manifest: &Value, category: &str) {
     assert_eq!(manifest["category"].as_str(), Some(category));
-    assert_eq!(manifest["reference_binding"].as_str(), Some("julia"));
+    assert!(matches!(
+        manifest["reference_binding"].as_str(),
+        Some("julia" | "lean")
+    ));
     let required: Vec<&str> = manifest["bindings_required"]
         .as_array()
         .expect("bindings_required")
