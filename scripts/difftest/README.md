@@ -56,13 +56,11 @@ valid where the spec plainly decides it.
 
 A difference has a signature such as `cycles/accepts:go:observed_cycle`: the
 family, the kind of difference, the participant, and the codes concerned.
-`known_disagreements.json` maps the signatures of known ones to a summary and a
-document that shows each. A run
-
-- reports a known difference and goes on,
-- fails on a new one, and writes it, shrunk, to `conformance-results/outcomes.json`,
-- fails on a known one that its document no longer shows: remove the entry with
-  the fix.
+Any difference fails the run. `known_disagreements.json` lists the signatures of
+those already found, with a summary and a document that shows them, and the run
+reports them apart from new ones. It writes the new ones, shrunk, to
+`conformance-results/outcomes.json`. It also names a known one that its document
+no longer shows: remove that signature with the fix, and add a shared fixture.
 
 **Do not narrow a generator to avoid a known difference.** List it instead. To
 list every new difference of a run, pass `--record` and then write their
@@ -204,12 +202,13 @@ document at `conformance-results/scalar-difftest.esm` or
 another location or `--fixture PATH` to replay that document. The driver prints
 the test ID and assertion number for the first differing cell.
 
-Formal CI runs 200 scalar and 140 shaped cases with seed `20261026`. The
-nightly workflow runs 1,200 scalar and 700 shaped cases with its GitHub run ID
-as the seed, so a rerun uses the same cases. Both runs compare Lean with the
-native compilers of Python, Julia and Rust and, for scalar cases, with the
-TypeScript and Go evaluators. They fail on disagreement and upload the shrunk
-reproducer.
+On a pull request and on `main`, formal CI replays the recorded disagreements
+under `tests/differential/` and draws nothing. The nightly and manual runs search:
+they draw 1,200 scalar cases, 700 shaped ones and 1,500 documents for
+`outcome.py`, with the GitHub run ID as the seed, so a rerun uses the same cases.
+Both compare Lean with the native compilers of Python, Julia and Rust and, for
+scalar cases, with the TypeScript and Go evaluators. They fail on disagreement
+and upload the shrunk reproducer.
 
 When a nightly run fails, for this or another reason,
 `scripts/report-nightly-failure.sh` opens an issue with the failed steps and the
@@ -251,8 +250,7 @@ that reverses its operand's declared axes and returns `3` for the saved cell.
 
 Pass `--fixture` more than once to replay several documents with one set of
 adapters. Add `--shaped-cases N` to run a scalar sweep and then an N-case shaped
-sweep with the same adapters. Formal CI uses this mode to replay the resolved
-cases in the `scalar` and `shaped` directories before both generated sweeps.
+sweep with the same adapters.
 
 `tests/differential/shaped/lazy_cell_gather.esm` reads the first cell of a
 conditional broadcast and returns `7`. `lazy_cell_gather_parameter_index.esm`

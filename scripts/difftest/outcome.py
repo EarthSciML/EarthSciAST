@@ -6,9 +6,9 @@ and unusual ones (`outcome_cases.py`) and compares whether each participant
 accepts a document, the errors it reports, the form it saves, the values of the
 inline tests, and whether it answers in time.
 
-Differences listed in `known_disagreements.json` are reported and do not fail
-the run. Any other fails it, and so does a listed one that no longer occurs in
-its recorded document. The generator never avoids a known difference.
+Any difference fails the run. `known_disagreements.json` lists those already
+found, each with a document that shows it, so that the report tells them from new
+ones. The generator never avoids a known difference.
 """
 
 from __future__ import annotations
@@ -439,11 +439,14 @@ def main() -> int:
             print(f"FIXED: {key} no longer occurs; remove it from {KNOWN.name}")
     for key, entry in sorted(new.items()):
         print(f"NEW: {key}: {entry['detail'][:400]}")
+    unfixed = sorted({entry["summary"] for entry in entries})
+    print(f"{len(new)} new differences, {len(stale)} fixed, {len(unfixed)} known problems left")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(new, indent=1) + "\n", encoding="utf-8")
+    report = {"new": new, "fixed": [s for _, gone in stale for s in gone], "known": unfixed}
+    args.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     if args.record:
         return 0
-    return 1 if new or stale else 0
+    return 1 if new or stale or unfixed else 0
 
 
 if __name__ == "__main__":

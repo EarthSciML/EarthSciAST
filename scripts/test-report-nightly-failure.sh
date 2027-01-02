@@ -33,7 +33,13 @@ export PATH="$work:$PATH"
 echo '[{"number":1,"title":"Unrelated"}]' > "$work/issues"
 mkdir -p "$work/reproducers/artifact"
 echo '{"model":"example"}' > "$work/reproducers/artifact/scalar-difftest.esm"
+echo '{"new": {"units/repeats:go": {"detail": "twice", "files": {"main.esm": {"esm": "2.8.0"}}}},
+  "fixed": [], "known": ["Rust panics."]}' \
+  > "$work/reproducers/artifact/outcomes.json"
 scripts/report-nightly-failure.sh "$work/reproducers"
+grep -Fxq '`units/repeats:go`: twice' "$work/body"
+grep -Fxq '{"main.esm":{"esm":"2.8.0"}}' "$work/body"
+grep -Fxq -- '- Rust panics.' "$work/body"
 grep -Fxq -- '- Build' "$work/body"
 grep -Fxq '{"model":"example"}' "$work/body"
 grep -Fq 'scalar models under `tests/differential/scalar/`' "$work/body"

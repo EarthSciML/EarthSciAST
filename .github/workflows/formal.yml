@@ -549,45 +549,37 @@ jobs:
       working-directory: pkg/earthsci-ast-go
       run: go build -o "$RUNNER_TEMP/" ./cmd/esm-scalar-difftest ./cmd/esm-outcome-difftest
 
-    - name: Compare generated scalar and shaped cases with native binding compilers
+    - name: Replay recorded disagreements with native binding compilers
       run: |
         python scripts/difftest/test_scalar.py
-        node --test scripts/difftest/scalar_typescript.test.mjs
-        seed=20261026
-        scalar_cases=200
-        shaped_cases=140
-        if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-          seed="$GITHUB_RUN_ID"
-          scalar_cases=1200
-          shaped_cases=700
-        fi
-        adapters=(
-          --adapter 'julia=julia scripts/difftest/scalar_julia.jl'
-          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
-          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs'
-          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
-        )
-        # Every recorded disagreement replays against all participants first.
-        replays=()
-        for fixture in tests/differential/*/*.esm; do
-          replays+=(--fixture "$fixture")
-        done
-        python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" \
-          --shaped-cases "$shaped_cases" --timeout 300 "${adapters[@]}" "${replays[@]}"
-
-    # Valid and invalid documents: who accepts them, with which errors, and what
-    # they save and compute. Known differences are listed, not avoided.
-    - name: Compare what each binding makes of generated documents
-      if: success() || failure()
-      run: |
         python scripts/difftest/test_outcome.py
-        seed=20261026
-        cases=300
-        if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-          seed="$GITHUB_RUN_ID"
-          cases=1500
-        fi
-        python scripts/difftest/outcome.py --seed "$seed" --cases "$cases" \
+        node --test scripts/difftest/scalar_typescript.test.mjs
+        fixtures=()
+        for fixture in tests/differential/*/*.esm; do
+          fixtures+=(--fixture "$fixture")
+        done
+        python scripts/difftest/scalar.py --timeout 300 "${fixtures[@]}" \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    # The random searches run nightly and on demand, each time on other models.
+    # Any disagreement fails them, including one that is already known.
+    - name: Compare the values of random models
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      run: |
+        python scripts/difftest/scalar.py --seed "$GITHUB_RUN_ID" --cases 1200 \
+          --shaped-cases 700 --timeout 300 \
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl' \
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs' \
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
+
+    - name: Compare what each binding makes of random models
+      if: (success() || failure()) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      run: |
+        python scripts/difftest/outcome.py --seed "$GITHUB_RUN_ID" --cases 1500 \
           --adapter 'julia=julia scripts/difftest/outcome_julia.jl' \
           --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
           --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \

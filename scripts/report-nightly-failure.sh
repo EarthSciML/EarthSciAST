@@ -38,9 +38,16 @@ trap 'rm -f "$body"' EXIT
         echo "It is too long to show here. Download it from the run's artifacts."
       fi
     done
+    find "$reproducers" -type f -name outcomes.json -exec jq -r '
+      "\n### New differences between the participants: \(.new | length)",
+      (.new | to_entries[:10][] | "\n`\(.key)`: \(.value.detail[:500])\n\n````json\n\(.value.files | tojson | .[:4000])\n````"),
+      (if (.new | length) > 10 then "\nThe rest are in the artifacts of the run." else empty end),
+      (if .fixed != [] then "\n### Fixed, to remove from the list\n", (.fixed[] | "- `\(.)`") else empty end),
+      (if .known != [] then "\n### Known and not fixed\n", (.known[] | "- \(.)") else empty end)
+    ' {} +
   fi
   echo
-  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save scalar models under \`tests/differential/scalar/\` and shaped models under \`tests/differential/shaped/\` with the fix, and every run replays it (\`scripts/difftest/README.md\`)."
+  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save scalar models under \`tests/differential/scalar/\` and shaped models under \`tests/differential/shaped/\` with the fix, and every run replays it. List a new difference that is not fixed at once in \`scripts/difftest/known_disagreements.json\` (\`scripts/difftest/README.md\`)."
 } > "$body"
 
 open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author 'app/github-actions' --limit 100 \
