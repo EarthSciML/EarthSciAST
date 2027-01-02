@@ -1107,7 +1107,7 @@ end
         dec = Decomposition(axes = ["parents" => (period = nothing,)])
         for f in (
                 () -> halo(prog, dec),
-                () -> restrict(prog, dec; owned = ("parents" => 1:2,), storage = ("parents" => 1:3,))
+                () -> restrict(prog, dec; owned = ("parents" => 1:2,), storage = ("parents" => 1:3,)),
             )
             err = try
                 f()
