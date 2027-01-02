@@ -341,6 +341,19 @@ function _folded(a::OpExpr, rest::Dict{String, Any})
     return reconstruct(a; output_idx = Any[], ranges = rest)
 end
 
+# A later point write, even of zero, fully replaces the earlier cell.
+function _overwritten_cells(boxes, order)
+    all(k -> all(b -> b[1] == b[2], boxes[k]), order) || return nothing
+    seen = Set{eltype(boxes)}()
+    overwritten = falses(length(boxes))
+    for k in Iterators.reverse(order)
+        n = length(seen)
+        push!(seen, boxes[k])
+        overwritten[k] = length(seen) == n
+    end
+    return overwritten
+end
+
 # The pieces of the `makearray` `m` at `at`: those of every region whose value is
 # not zero, where no later region replaces it.
 function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk)
@@ -355,18 +368,22 @@ function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk)
     out = _SharePiece[]
     order = findall(b -> !empty(b), boxes)
     isempty(order) && return out
-    # Include the region number so the first hit is the first later writer.
-    indexed = map(eachindex(boxes)) do k
-        axes = _CoverAxis[_cover_axis(lo, hi) for (lo, hi) in boxes[k]]
-        push!(axes, _cover_axis(k, k))
+    overwritten = _overwritten_cells(boxes, order)
+    index = if overwritten === nothing
+        # Include the region number so the first hit is the first later writer.
+        indexed = map(eachindex(boxes)) do k
+            axes = _CoverAxis[_cover_axis(lo, hi) for (lo, hi) in boxes[k]]
+            push!(axes, _cover_axis(k, k))
+        end
+        _cover_box_index(indexed, order)
     end
-    index = _cover_box_index(indexed, order)
     for (k, (box, value)) in enumerate(zip(boxes, m.values))
         (empty(box) || _lane_is_zero(value)) && continue
+        overwritten !== nothing && overwritten[k] && continue
         v = copy(w)
         v.depth += 1
         all(((x, b),) -> _keep!(v, x, b...), collect(zip(at, box))) || continue
-        if k < length(boxes)
+        if index !== nothing && k < length(boxes)
             query = _CoverAxis[_cover_axis(_reach(v, x)...) for x in at]
             push!(query, _cover_axis(k + 1, length(boxes)))
             hit = _cover_first_before(index, query, length(boxes) + 1)

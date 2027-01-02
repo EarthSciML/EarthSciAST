@@ -12,6 +12,18 @@ using EarthSciAST
 
 const RRC = EarthSciAST
 
+@testset "Single-cell writers take two linear passes" begin
+    for side in (8, 64, 256)
+        boxes = [[(i, i), (j, j)] for i in 1:side for j in 1:side]
+        visits = Ref(0)
+        order = ((visits[] += 1; k) for k in eachindex(boxes))
+        @test RRC._overwritten_cells(boxes, order) == falses(length(boxes))
+        @test visits[] == 2 * length(boxes)
+        push!(boxes, copy(first(boxes)))
+        @test findall(RRC._overwritten_cells(boxes, eachindex(boxes))) == [1]
+    end
+end
+
 const _RRC_DIR = joinpath(
     @__DIR__, "..", "..", "..", "tests", "conformance",
     "range_restricted_rhs"

@@ -161,6 +161,26 @@ fn with_args(n: &ExpressionNode, args: Vec<Expr>) -> Expr {
 
 type Pieces = Result<Vec<Piece>, String>;
 
+// For point writes, any later hit fully replaces the cell. Include zero
+// writers here, then emit the surviving contributions in their original order.
+fn overwritten_cells(
+    boxes: &[Vec<[i64; 2]>],
+    order: impl DoubleEndedIterator<Item = usize> + Clone,
+) -> Option<Vec<bool>> {
+    if order
+        .clone()
+        .any(|k| boxes[k].iter().any(|[lo, hi]| lo != hi))
+    {
+        return None;
+    }
+    let mut seen = HashSet::with_capacity(boxes.len());
+    let mut overwritten = vec![false; boxes.len()];
+    for k in order.rev() {
+        overwritten[k] = !seen.insert(&boxes[k]);
+    }
+    Some(overwritten)
+}
+
 impl Totals<'_> {
     /// The contributions of a lane to the array state `state`, of shape `shape`
     /// over the index sets `axes`, whose rules are `rules`.
@@ -578,27 +598,30 @@ impl Totals<'_> {
             boxes.push(bounds);
         }
         let empty = |b: &[[i64; 2]]| b.iter().any(|[lo, hi]| hi < lo);
-        // Index the region number as one more axis so the first hit is
-        // the first later writer, even when the read narrows a region.
-        let indexed: Vec<Vec<Axis>> = boxes
-            .iter()
-            .enumerate()
-            .map(|(k, b)| {
-                b.iter()
-                    .map(|&[lo, hi]| Axis::dense(lo, hi))
-                    .chain([Axis::dense(k as i64, k as i64)])
-                    .collect()
-            })
-            .collect();
-        let entries: Vec<_> = indexed.iter().map(Vec::as_slice).enumerate().collect();
         let mut order: Vec<_> = (0..boxes.len()).filter(|&k| !empty(&boxes[k])).collect();
         let mut out = Vec::new();
         if order.is_empty() {
             return Ok(out);
         }
-        let index = BoxIndex::build(&entries, &mut order, 0);
+        let overwritten = overwritten_cells(&boxes, order.iter().copied());
+        let index = overwritten.is_none().then(|| {
+            // Index the region number as one more axis so the first hit is
+            // the first later writer, even when the read narrows a region.
+            let indexed: Vec<Vec<Axis>> = boxes
+                .iter()
+                .enumerate()
+                .map(|(k, b)| {
+                    b.iter()
+                        .map(|&[lo, hi]| Axis::dense(lo, hi))
+                        .chain([Axis::dense(k as i64, k as i64)])
+                        .collect()
+                })
+                .collect();
+            let entries: Vec<_> = indexed.iter().map(Vec::as_slice).enumerate().collect();
+            BoxIndex::build(&entries, &mut order, 0)
+        });
         'region: for (k, (bounds, value)) in boxes.iter().zip(values).enumerate() {
-            if empty(bounds) || is_zero(value) {
+            if empty(bounds) || is_zero(value) || overwritten.as_ref().is_some_and(|mask| mask[k]) {
                 continue;
             }
             let mut inner = scope.clone();
@@ -606,7 +629,9 @@ impl Totals<'_> {
             if !(at.iter().zip(bounds)).all(|(&at, &[lo, hi])| inner.keep(at, lo, hi)) {
                 continue;
             }
-            if k + 1 < boxes.len() {
+            if let Some(index) = &index
+                && k + 1 < boxes.len()
+            {
                 let query: Vec<_> = at
                     .iter()
                     .map(|&x| {
@@ -970,5 +995,24 @@ fn element_rule(rule: &RhsRule, shape: &VarShape) -> Result<ElementRule, String>
             };
             Ok((positions, loops, folded(body, rest, &f)))
         }
+    }
+}
+
+#[test]
+fn grid_writers_use_one_reverse_pass() {
+    for side in [8, 64, 256] {
+        let mut boxes: Vec<_> = (0..side * side)
+            .map(|k| vec![[k % side; 2], [k / side; 2]])
+            .collect();
+        let visits = std::cell::Cell::new(0);
+        let order = (0..boxes.len()).inspect(|_| visits.set(visits.get() + 1));
+        assert_eq!(
+            overwritten_cells(&boxes, order),
+            Some(vec![false; boxes.len()])
+        );
+        assert_eq!(visits.get(), 2 * boxes.len());
+        boxes.push(boxes[0].clone());
+        let mask = overwritten_cells(&boxes, 0..boxes.len()).unwrap();
+        assert!(mask[0] && !mask[1..].contains(&true));
     }
 }
