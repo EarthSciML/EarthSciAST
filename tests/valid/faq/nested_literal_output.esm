@@ -66,8 +66,7 @@
               }
             },
             "expr": 2.0
-          },
-          "defines": "inner"
+          }
         },
         "outer": {
           "defines": "outer",
@@ -87,8 +86,7 @@
               },
               "i"
             ]
-          },
-          "defines": "outer"
+          }
         }
       }
     }

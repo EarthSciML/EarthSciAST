@@ -306,11 +306,18 @@ function _output_index_faults(o::_OutputIndices, axes::Vector{_OutputAxis} = o.s
         push!(faults, _OutputFault((code, names[i], text)))
         return nothing
     end
-    repeated = findfirst(i -> !(axes[i] isa Int) && any(==(axes[i]), view(axes, 1:(i - 1))), eachindex(axes))
-    repeated === nothing || fault!(
-        ERROR_CODES.REPEATED_OUTPUT_INDEX, repeated,
-        " more than once; a symbol names one loop, so each output axis needs its own"
-    )
+    seen = Set{Union{String, _OpenAxis}}()
+    for (i, axis) in enumerate(axes)
+        axis isa Union{String, _OpenAxis} || continue
+        if axis in seen
+            fault!(
+                ERROR_CODES.REPEATED_OUTPUT_INDEX, i,
+                " more than once; a symbol names one loop, so each output axis needs its own"
+            )
+            break
+        end
+        push!(seen, axis)
+    end
     missing_range = findfirst(axis -> axis isa String && !(axis in o.ranged), axes)
     missing_range === nothing || o.invents || fault!(
         ERROR_CODES.OUTPUT_INDEX_WITHOUT_RANGE, missing_range,
