@@ -810,16 +810,23 @@ impl<'m> TapeBuilder<'m> {
         let mut prog = self.assemble(exports);
         let mut counts = PassCounts::default();
         let mut funcs = funcs.borrow_mut();
-        super::calls::finish_program(
+        let not_run = super::calls::lay_out_and_fuse(
             &mut prog,
             super::calls::Layout::Chosen(align_layout),
             passes,
             cfg,
-            &funcs_fault,
             &mut counts,
             &mut funcs.payloads,
         )?;
         prog.funcs = funcs.finish(prog.col_major, passes, cfg, &mut counts)?;
+        super::calls::finish_program(
+            &mut prog,
+            passes,
+            &not_run,
+            &funcs_fault,
+            &mut counts,
+            &mut funcs.payloads,
+        );
         prog.pass_counts = counts;
         Ok(prog)
     }

@@ -641,7 +641,7 @@ impl Encoder<'_> {
         let code = ShortCode::cached(fs)?;
         let kept = |i: &FusedInput| i.gather.as_deref().is_some_and(|g| g.invariant);
         if fs.pre.is_some()
-            || !fs.skips.is_empty()
+            || !fs.skips.is_empty() && fs.by_row.is_none()
             || fs.inputs.iter().any(|i| i.index.is_some() || kept(i))
         {
             return None;
@@ -665,7 +665,17 @@ impl Encoder<'_> {
             if inp.gather.as_deref().is_some_and(|g| g.whole) {
                 let dst = Addr::new(space::WHOLE, whole);
                 whole += fs.n_elems();
-                self.read_positions(dst, src, g.whole[i].as_ref()?.list())?;
+                let mut pairs = Vec::new();
+                for (from, pos) in g.whole[i].as_ref()? {
+                    let at = pos.list();
+                    pairs.extend(
+                        (at.iter().enumerate()).map(|(k, &p)| ((from + k) as i64, i64::from(p))),
+                    );
+                }
+                if pairs.len() > MAX_ELEMS {
+                    return None;
+                }
+                self.pairs(dst, src, &pairs)?;
                 bases.push(dst);
             } else {
                 bases.push(src);
@@ -713,10 +723,13 @@ impl Encoder<'_> {
             }) as u64
         };
         let n_out = outs.len() as u64;
+        // with a list per row, each piece names its own.
+        let by_piece = code.lists.len() > 1;
         let n_ops = code.ops.len() as u64;
         self.s.words.push(
             GROUP
                 | u64::from(red.is_some()) << 8
+                | u64::from(by_piece) << 9
                 | (g.pieces.len() as u64) << 16
                 | n_ops << 32
                 | n_out << 52,
@@ -726,7 +739,7 @@ impl Encoder<'_> {
         }
         if let Some((r, k, acc)) = red {
             let n = if r.trail != 1 { r.trail } else { r.n_inner };
-            let reg = regs0 + r.reg as usize;
+            let reg = regs0 + code.lists[0].reduce as usize;
             let k: FoldKernel = k;
             self.s.words.extend([
                 k as usize as u64,
@@ -760,7 +773,8 @@ impl Encoder<'_> {
         Some(())
     }
 
-    /// One piece: a word with its length, its box offset and its numbers of
+    /// One piece: where the group has several lists of micro-ops, a word with
+    /// the piece's list and the register its reduction folds; a word with its length, its box offset and its numbers of
     /// copies before and after, the copies before, the inputs, where the
     /// outputs go, the copies after.
     fn piece(
@@ -773,9 +787,16 @@ impl Encoder<'_> {
     ) -> Option<()> {
         let g = &code.group;
         let run = &g.runs[piece.run];
+        let list = &code.lists[piece.list];
         let (done, len) = (piece.done, piece.len);
         let at = run.out_off as usize + done;
         let whole = len.is_multiple_of(BLOCK);
+        if code.lists.len() > 1 {
+            let reduce = self.s.n_in + self.s.n_shared + list.reduce as usize;
+            self.s.words.push(
+                list.ops.start as u64 | (list.ops.len() as u64) << 20 | (reduce as u64) << 40,
+            );
+        }
         let head = self.s.words.len();
         self.s.words.push(0);
         // Copies here are counted by the piece, not by an operation.
@@ -786,6 +807,9 @@ impl Encoder<'_> {
         };
         for (&i, planned) in g.loads.iter().zip(&piece.reads) {
             let i = i as usize;
+            if !list.loads(fs, i) {
+                continue;
+            }
             let inp = &fs.inputs[i];
             let dst = self.reg(inp.load_reg as usize);
             if inp.gather.is_some() {
@@ -803,6 +827,10 @@ impl Encoder<'_> {
         let n_sc = fs.scalars.len();
         let mut ins: SmallVec<[u64; 8]> = SmallVec::new();
         for (i, how) in code.inputs.iter().enumerate() {
+            if !list.loads(fs, i) {
+                ins.push(Addr::new(space::LITS, 0).0 | SHARED);
+                continue;
+            }
             let shifted = |s: u16| match run.in_off[s as usize] {
                 GHOST_OFF => None,
                 o => Some(bases[i].plus(o)),
@@ -849,9 +877,9 @@ impl Encoder<'_> {
         self.s
             .words
             .extend(outs.iter().map(|o| o.map_or(0, |o| o.plus(at as i64).0)));
-        for (k, &(reg, _)) in fs.outputs.iter().enumerate() {
+        for (k, &reg) in list.outs.iter().enumerate() {
             if let Some(o) = outs[k]
-                && (!whole || code.stored[k / 64] >> (k % 64) & 1 == 0)
+                && list.copies(k, whole)
             {
                 let src = self.reg(reg as usize);
                 self.moves(o.plus(at as i64), 1, src, 1, len)?;
@@ -1060,6 +1088,7 @@ unsafe fn run_group(
     let n_pieces = (head >> 16 & 0xffff) as usize;
     let n_ops = (head >> 32 & 0xf_ffff) as usize;
     let n_out = (head >> 52) as usize;
+    let by_piece = head >> 9 & 1 != 0;
     let table = table.as_mut_ptr();
     // SAFETY: as for `run_words`; the kernels are the function pointers the
     // encoder wrote, and every entry of the table a micro-op names holds the
@@ -1074,6 +1103,14 @@ unsafe fn run_group(
         let ops = w;
         w = w.add(2 * n_ops);
         for _ in 0..n_pieces {
+            let (mut first, mut n_ops, mut folded) = (0, n_ops, None);
+            if by_piece {
+                first = (*w & 0xf_ffff) as usize;
+                n_ops = (*w >> 20 & 0xf_ffff) as usize;
+                folded = Some((*w >> 40) as usize);
+                w = w.add(1);
+            }
+            let ops = ops.add(2 * first);
             let p = *w;
             let len = (p & 0xff) as usize;
             w = run_moves(w.add(1), (p >> 24 & 0xffff) as usize, bases);
@@ -1103,7 +1140,7 @@ unsafe fn run_group(
             }
             w = run_moves(w, (p >> 40 & 0xfff) as usize, bases);
             if let Some((fold, acc, init, how)) = red {
-                let v = (*table.add((how & 0xffff) as usize)).ptr;
+                let v = (*table.add(folded.unwrap_or((how & 0xffff) as usize))).ptr;
                 fold(
                     acc,
                     (how >> 16) as usize,

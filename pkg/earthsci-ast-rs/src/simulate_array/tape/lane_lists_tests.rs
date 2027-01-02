@@ -76,10 +76,10 @@ pub(super) fn pair() -> Value {
     op("*", vec![at("x", &["c", "b"]), at("y", &["c", "e"])])
 }
 
-/// The fused program at the shortest row `min_row`, its values checked.
-fn program(doc: Value, min_row: usize) -> TapeProgram {
+/// The fused program with the `sum_layout` pass on or off, its values checked.
+fn program(doc: Value, sum_layout: bool) -> TapeProgram {
     let mut compiled = compile(doc);
-    compiled.passes = compiled.passes.with_state_layout_min_row(min_row as u32);
+    compiled.passes = compiled.passes.with("sum_layout", sum_layout).unwrap();
     ab_check_compiled(&compiled, -2.0, 2.0, &[0.0])
 }
 
@@ -88,7 +88,7 @@ fn program(doc: Value, min_row: usize) -> TapeProgram {
 #[test]
 fn a_sum_over_two_axes_keeps_its_order_reversed() {
     let term = op("*", vec![pair(), at("x", &["c", "a"])]);
-    let reversed = program(doc(term.clone(), "a"), NC);
+    let reversed = program(doc(term.clone(), "a"), true);
     assert!(reversed.col_major);
     assert!(
         reversed
@@ -97,14 +97,14 @@ fn a_sum_over_two_axes_keeps_its_order_reversed() {
             .any(|i| matches!(i, Instr::Reduce { axes, .. } if axes[..] == [1, 0])),
         "the axes in visiting order"
     );
-    assert!(!program(doc(term, "a"), NC + 1).col_major, "rows too short");
+    assert!(!program(doc(term, "a"), false).col_major);
 }
 
 #[test]
 fn a_term_list_is_grouped_by_lanes_reversed() {
     with_kept_permille(900, || {
         let term = op("*", vec![at("k", &["a", "b", "e"]), pair()]);
-        let reversed = program(doc(term.clone(), "a"), NC);
+        let reversed = program(doc(term.clone(), "a"), true);
         assert!(reversed.col_major);
         let lists = &reversed.tables.seg_tables;
         assert!(
@@ -121,7 +121,7 @@ fn a_term_list_is_grouped_by_lanes_reversed() {
                 .any(|t| t.run as usize == NC),
             "the lanes of a term are read as one run"
         );
-        let kept = program(doc(term, "a"), NC + 1);
+        let kept = program(doc(term, "a"), false);
         assert_eq!(lists.len(), kept.tables.seg_tables.len());
         assert_eq!(
             reversed.tables.gather_tables.len(),
@@ -146,7 +146,7 @@ fn lists_that_differ_between_lanes_are_folded_cell_by_cell() {
             "*",
             vec![at("k", &["c", "b", "e"]), pair(), at("x", &["c", "a"])],
         );
-        let prog = program(doc(term, "c"), 1);
+        let prog = program(doc(term, "c"), true);
         assert!(opcount(&prog, "SegReduce") > 0);
         assert!(prog.col_major);
         let lists = &prog.tables.seg_tables;
@@ -166,7 +166,7 @@ fn grouped_terms_obey_each_lanes_runtime_mask() {
         let mut model = doc(term, "a");
         model["models"]["M"]["equations"][3]["rhs"]["expr"]["filter"] =
             op(">", vec![at("x", &["c", "b"]), json!(0)]);
-        let prog = program(model, NC);
+        let prog = program(model, true);
         assert!(prog.col_major);
         assert!(prog.instrs.iter().any(|ins| matches!(ins,
             Instr::SegReduce { mask: Some(_), table, .. }
@@ -180,7 +180,6 @@ fn grouped_terms_obey_each_lanes_runtime_mask() {
 #[test]
 fn only_the_tape_reverses_a_program_with_sums() {
     let mut compiled = compile(doc(pair(), "a"));
-    compiled.passes = compiled.passes.with_state_layout_min_row(1);
     let none = HashSet::new();
     let reversed = |c: &ArrayCompiled, backend| {
         let (prog, report) = c.build_tape_backend(&none, backend, superop_cfg(), true);
@@ -193,11 +192,10 @@ fn only_the_tape_reverses_a_program_with_sums() {
     assert_eq!(reversed(&compiled, "tape"), (false, Some(0)));
 }
 
-/// Folds outside the calls cost a call nothing, so their rows, however short,
-/// do not decide the layout: here the only sum over two axes is over build-time
-/// coefficients, with three results.
+/// A sum over two axes of build-time coefficients, made outside the calls, is
+/// one such sum too: with `sum_layout` off its program keeps the layout.
 #[test]
-fn a_sum_outside_the_calls_does_not_decide_the_layout() {
+fn a_program_with_a_sum_outside_the_calls_is_reversed() {
     let total = json!({"op": "faq", "args": [], "output_idx": ["r"], "reduce": "+",
         "ranges": {"r": [1, NA], "b": [1, NB], "e": [1, NE]},
         "expr": at("k", &["r", "b", "e"])});
@@ -212,7 +210,6 @@ fn a_sum_outside_the_calls_does_not_decide_the_layout() {
         .unwrap()
         .push(json!({"lhs": "total", "rhs": total}));
     let mut compiled = compile(model);
-    compiled.passes = compiled.passes.with_state_layout_min_row((NC + 1) as u32);
     let prog = ab_check_compiled(&compiled, -2.0, 2.0, &[0.0]);
     let folds = |section| {
         prog.instrs[prog.section_range(section)]

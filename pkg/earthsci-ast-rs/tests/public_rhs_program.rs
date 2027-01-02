@@ -593,9 +593,27 @@ fn a_fault_is_returned_on_its_own_thread_only() {
 // Allocation (RFC test 7).
 // ---------------------------------------------------------------------------
 
+/// [`forced_2d`] with a term that differs by `j`, so that rows over `x` run
+/// lists of their own (the `decided_select` pass).
+fn cases_2d(nx: i64, ny: i64) -> serde_json::Value {
+    let mut doc = forced_2d(nx, ny);
+    let args = &mut doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"];
+    let u = json!({"op": "index", "args": ["u", "i", "j"]});
+    let case = |j: i64, then: serde_json::Value, other: serde_json::Value| json!({"op": "ifelse", "args": [{"op": "==", "args": ["j", j]}, then, other]});
+    let root = json!({"op": "sqrt", "args": [u]});
+    let ratio = json!({"op": "/", "args": ["k", u]});
+    let square = json!({"op": "*", "args": [u, u]});
+    let cases = case(1, root, case(2, ratio, case(3, square, json!(0.5))));
+    args.as_array_mut().unwrap().push(cases);
+    doc
+}
+
 #[test]
 fn a_warm_call_allocates_nothing() {
-    for doc in [forced_1d(64), forced_2d(8, 8)] {
+    let rows = problem(&cases_2d(64, 6), Compiler::Native, false);
+    let lists = rows.compiler_report().pass("decided_select").unwrap();
+    assert!(lists.fired > 0);
+    for doc in [forced_1d(64), forced_2d(8, 8), cases_2d(64, 6)] {
         let prog = program(&doc, Compiler::Native);
         let sets = three_sets(
             &prog,

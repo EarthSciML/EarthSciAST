@@ -69,6 +69,9 @@ mod const_pool;
 mod covered_regions_tests;
 #[cfg(test)]
 mod data_gather_tests;
+mod decided;
+#[cfg(test)]
+mod decided_tests;
 mod dedup;
 mod exec;
 #[cfg(test)]
@@ -137,6 +140,9 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod tuple_tests;
+mod unread;
+#[cfg(test)]
+mod unread_tests;
 #[cfg(all(test, feature = "xla"))]
 mod xla_atan_tests;
 #[cfg(all(test, feature = "xla"))]
@@ -555,7 +561,7 @@ struct TapeKey {
     unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
-    passes: (u32, u32, u32),
+    passes: (u32, u32),
 }
 
 impl TapeCache {

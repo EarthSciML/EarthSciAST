@@ -323,15 +323,22 @@ impl FuncTable {
         counts.absorb(&self.lowering);
         for mut prog in std::mem::take(&mut self.progs) {
             prog.funcs = done.clone();
-            finish_program(
+            let not_run = lay_out_and_fuse(
                 &mut prog,
                 Layout::Forced(col_major),
                 passes,
                 cfg,
-                &faults,
                 counts,
                 &mut self.payloads,
             )?;
+            finish_program(
+                &mut prog,
+                passes,
+                &not_run,
+                &faults,
+                counts,
+                &mut self.payloads,
+            );
             faults.push(prog.can_fault_with(&faults));
             done.push(Arc::new(prog));
         }
@@ -346,26 +353,25 @@ pub(super) enum Layout {
     Forced(bool),
 }
 
-/// The passes after lowering, in their fixed order (`crate::passes::PASSES`),
+/// The passes after lowering up to fusion, in their fixed order
+/// (`crate::passes::PASSES`),
 /// each run only when `passes` has it on: constant dedup, scan reads, the
 /// state layout (of a program with sums in order only with `sum_layout`, of one
 /// with a recurrence only with `sweep_layout`),
 /// rerolling, narrowing, pruning, fusion (with the sinking of build-time
-/// broadcasts it folds, and the spans of `taken_branch` inside each group, and
-/// the marking of the whole reads the executor keeps across calls), and call
-/// batching; then liveness and slab coloring, which give every slot its storage
-/// and are not optional.
-/// `funcs_fault` says per function the program calls whether it can latch a
-/// fault. What each pass did is added to `counts`.
-pub(super) fn finish_program(
+/// broadcasts it folds, the spans of `taken_branch` inside each group and the
+/// lists of `decided_select` for its runs). The functions a program calls are
+/// laid out like it, so they are finished between this and [`finish_program`].
+/// What each pass did is added to `counts`. Returns the lists of rows that
+/// `decided_select` found and no group runs.
+pub(super) fn lay_out_and_fuse(
     prog: &mut TapeProgram,
     layout: Layout,
     passes: PassSwitches,
     cfg: super::super::fuse::SuperopCfg,
-    funcs_fault: &[bool],
     counts: &mut PassCounts,
     payloads: &mut PayloadHashes,
-) -> Result<(), String> {
+) -> Result<super::super::decided::NotRun, String> {
     if passes.on(Pass::ConstDedup) {
         counts.note(Pass::ConstDedup, super::super::dedup::dedup_const(prog));
     }
@@ -376,10 +382,8 @@ pub(super) fn finish_program(
     match layout {
         Layout::Chosen(true) => {
             let sums = passes.on(Pass::SumLayout);
-            let min_row = sums.then(|| passes.state_layout_min_row() as usize);
             let sweeps = passes.on(Pass::SweepLayout);
-            let with_sums =
-                super::super::layout::align_state_layout(prog, min_row, sweeps, payloads);
+            let with_sums = super::super::layout::align_state_layout(prog, sums, sweeps, payloads);
             counts.note(Pass::StateLayout, usize::from(prog.col_major));
             if sums {
                 counts.note(Pass::SumLayout, usize::from(with_sums));
@@ -443,6 +447,8 @@ pub(super) fn finish_program(
     } else {
         prog.n_rhs = cont;
     }
+    let decided =
+        (passes.on(Pass::DecidedSelect)).then(|| super::super::decided::BuildTime::of(prog));
     if passes.on(Pass::Fuse) {
         let sunk = super::super::sink::sink_const_broadcasts(prog);
         let taken_branch = passes.on(Pass::TakenBranch);
@@ -455,6 +461,35 @@ pub(super) fn finish_program(
         if passes.on(Pass::Prune) {
             super::super::prune::split_output_only(prog);
         }
+    }
+    // A pass on fused groups runs on a program without any too, and finds
+    // nothing: its record says that it ran whatever other pass is off.
+    let mut not_run = Default::default();
+    if let Some(known) = decided {
+        let n;
+        (n, not_run) = super::super::decided::decide_selects(prog, &known);
+        counts.note(Pass::DecidedSelect, n);
+    }
+    Ok(not_run)
+}
+
+/// The passes after fusion: the rows `unread_rows` leaves out, which follow
+/// from what the finished functions in `prog.funcs` read, the marking of the
+/// whole reads the executor keeps across calls, and call batching; then
+/// liveness and slab coloring, which give every slot its storage and are not
+/// optional. `funcs_fault` says per function the program calls whether it can
+/// latch a fault.
+pub(super) fn finish_program(
+    prog: &mut TapeProgram,
+    passes: PassSwitches,
+    not_run: &super::super::decided::NotRun,
+    funcs_fault: &[bool],
+    counts: &mut PassCounts,
+    payloads: &mut PayloadHashes,
+) {
+    if passes.on(Pass::UnreadRows) {
+        let n = super::super::unread::leave_out_unread(prog, not_run);
+        counts.note(Pass::UnreadRows, n);
     }
     if prog.is_function {
         // A function's result is its export: every instruction runs.
@@ -494,7 +529,6 @@ pub(super) fn finish_program(
     for d in prog.tables.const_data.iter_mut() {
         d.values = const_pool::intern(&d.values, payloads);
     }
-    Ok(())
 }
 
 impl<'m> TapeBuilder<'m> {

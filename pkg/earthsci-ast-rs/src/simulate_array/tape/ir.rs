@@ -1563,7 +1563,7 @@ pub(crate) enum MRef {
 /// `exec::eval_micro_op` (which the per-element interpreters share; the
 /// chunked executor's monomorphized loops are pinned bit-identical to it by
 /// the A/B tests).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MicroOp {
     Bin {
         op: BinCode,
@@ -1927,9 +1927,21 @@ impl ChunkGather {
     /// The flat source offset of output position `flat`, or `None` in the
     /// ghost (the per-element definition the reference executor uses).
     pub(crate) fn src_offset(&self, flat: usize) -> Option<i64> {
+        self.offset_of_axes(self.shape.len(), flat)
+    }
+
+    /// What the axes before the last one add to the offset of every element of
+    /// row `row` of the output, or `None` in the ghost.
+    pub(super) fn leading_offset(&self, row: usize) -> Option<i64> {
+        self.offset_of_axes(self.shape.len() - 1, row)
+    }
+
+    /// The offset of position `flat` of the box of the first `n` axes.
+    #[inline(always)]
+    fn offset_of_axes(&self, n: usize, flat: usize) -> Option<i64> {
         let mut rest = flat;
         let mut off = 0i64;
-        for a in (0..self.shape.len()).rev() {
+        for a in (0..n).rev() {
             let i = rest % self.shape[a];
             rest /= self.shape[a];
             off += self.strides[a] * self.coord(a, i)? as i64;
@@ -2367,6 +2379,45 @@ pub(crate) struct FusedSpec {
     /// worked out when the group first runs; `None` inside when its box is
     /// larger.
     pub short: std::sync::OnceLock<Option<super::exec::ShortCode>>,
+    /// The micro-ops each row needs, where the build knows which side a
+    /// select takes along it (the `decided_select` pass, [`super::decided`]).
+    /// An executor that ignores them runs `micro`, with the same bits.
+    pub by_row: Option<Box<RowLists>>,
+}
+
+/// Lists of micro-ops for the rows of a group (see [`FusedSpec::by_row`]).
+#[derive(Clone, Debug)]
+pub(crate) struct RowLists {
+    /// Distinct, so at most one per stretch.
+    pub lists: Vec<MicroList>,
+    /// What covers the box, in the order of the schedule.
+    pub stretches: Vec<Stretch>,
+}
+
+/// Elements `from .. from + len` of a run, and the list they take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stretch {
+    pub run: u32,
+    pub from: u32,
+    pub len: u32,
+    pub list: u16,
+}
+
+/// Micro-ops with what [`FusedSpec`] says of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MicroList {
+    pub micro: Vec<MicroOp>,
+    /// The register of each output, or [`Self::NOT_READ`].
+    pub outputs: SmallVec<[GroupIx; 2]>,
+    pub direct: SmallVec<[(u32, u32); 2]>,
+    /// The register a reduction folds.
+    pub reduce: Option<GroupIx>,
+}
+
+impl MicroList {
+    /// In place of an output's register: nothing reads the output in these
+    /// rows, and it is not written ([`super::unread`]).
+    pub const NOT_READ: GroupIx = GroupIx::MAX;
 }
 
 /// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).
@@ -3450,6 +3501,9 @@ pub(crate) struct TableSumSpec {
     pub axes: SmallVec<[u8; 4]>,
     /// The value a sum starts from.
     pub init: f64,
+    /// Per row of the result, whether anything reads it; empty for all of them
+    /// ([`super::unread`]). An executor that ignores it sums every row.
+    pub rows: Vec<bool>,
 }
 
 #[cfg(test)]
