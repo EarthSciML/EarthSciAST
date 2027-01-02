@@ -267,21 +267,35 @@ impl ForcingSet {
     }
 
     /// A new set, with a new epoch, sharing every buffer but `slot`'s.
-    pub fn replace(&self, slot: usize, mut buf: Arc<[f64]>) -> Result<ForcingSet, RhsError> {
-        let Some(s) = self.slots().get(slot) else {
-            return Err(RhsError::SlotIndex {
-                slot,
-                slots: self.slots().len(),
-            });
-        };
-        check_len(s, &buf)?;
-        let mut bufs: Vec<Arc<[f64]>> = self.bufs.to_vec();
-        round_buffer(&mut buf, self.signature.precisions[slot]);
-        bufs[slot] = buf;
+    pub fn replace(&self, slot: usize, buf: Arc<[f64]>) -> Result<ForcingSet, RhsError> {
+        self.replace_slots([(slot, buf)])
+    }
+
+    /// A new set, with a new epoch, sharing every buffer but those of the
+    /// slots `bufs` names. It costs one list of buffers however many slots it
+    /// fills, where a chain of [`Self::replace`] makes one for each. A slot
+    /// named twice holds the later buffer.
+    pub fn replace_slots(
+        &self,
+        bufs: impl IntoIterator<Item = (usize, Arc<[f64]>)>,
+    ) -> Result<ForcingSet, RhsError> {
+        let mut all: Arc<[Arc<[f64]>]> = self.bufs.iter().cloned().collect();
+        let list = Arc::get_mut(&mut all).expect("a new list has one owner");
+        for (slot, mut buf) in bufs {
+            let Some(s) = self.slots().get(slot) else {
+                return Err(RhsError::SlotIndex {
+                    slot,
+                    slots: self.slots().len(),
+                });
+            };
+            check_len(s, &buf)?;
+            round_buffer(&mut buf, self.signature.precisions[slot]);
+            list[slot] = buf;
+        }
         Ok(ForcingSet {
             epoch: next_epoch(),
             signature: self.signature.clone(),
-            bufs: bufs.into(),
+            bufs: all,
         })
     }
 

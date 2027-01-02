@@ -680,6 +680,33 @@ fn a_folded_gather_refreshes_only_when_its_index_slot_is_written_or_restored() {
     // refill it from the new epoch's values.
     call(9.0, 1, 1.0, 0, 1);
     call(9.0, 3, 3.0, 1, 1);
+    let kept = ctx.kept_segment_storage();
+    assert_eq!(kept.len(), 1);
+    // Other parameters drop the kept values but not their storage.
+    let mut dy = vec![0.0; state.len()];
+    for (r, epoch, sub, left) in [(4.0, 3, 3.0, 0), (4.0, 1, 1.0, 1)] {
+        let params = HashMap::from([("M.r".to_string(), r)]);
+        let forcing = compiled.forcing_handle();
+        forcing
+            .borrow_mut()
+            .insert("M.bc".into(), ArrayD::from_elem(IxDyn(&[n as usize]), sub));
+        run_tape_inputs(
+            &mut ctx,
+            &CallInputs {
+                state: &state,
+                params: &compiled.debug_resolve_params(&params),
+                forcing: ForcingView::Map(&forcing.borrow()),
+                forcing_epoch: Some(epoch),
+                t: 0.0,
+                declared: &discrete,
+            },
+            &mut dy,
+            ZeroDy::Unwritten,
+        );
+        let want = compiled.debug_eval_rhs(&state, 0.0, &params).0;
+        assert_bits_eq(&dy, &want, "after a change of the parameters");
+        assert_eq!(ctx.kept_segment_storage(), kept[..left]);
+    }
 }
 
 /// A forcing a conditional read loads and an unconditional read then shares:

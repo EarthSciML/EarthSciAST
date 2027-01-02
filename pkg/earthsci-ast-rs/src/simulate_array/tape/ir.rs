@@ -2870,30 +2870,29 @@ impl FaultCand {
         }
     }
 
-    /// Per box axis, the positions at which some source dim read along it
-    /// faults; `None` when every cell faults.
-    fn faulting_positions(&self) -> Option<Vec<Vec<bool>>> {
+    /// Whether any cell may fault whatever its position, so that the search
+    /// has to ask at every one: no out-of-range read, a fixed subscript out of
+    /// range, or a subscript known only at run time.
+    fn any_cell_may_fault(&self) -> bool {
         let FaultWhat::ConstOob { dims, .. } = &self.what else {
-            return None;
+            return true;
         };
-        let mut at: Vec<Vec<bool>> = self.shape.iter().map(|&n| vec![false; n]).collect();
-        for od in dims {
-            match &od.sub {
-                OobSub::Fixed(r) if od.faults(*r) => return None,
-                OobSub::Fixed(_) => {}
-                OobSub::Axis { axis, raw } => {
-                    for (p, &r) in raw.iter().enumerate() {
-                        if od.faults(r) {
-                            at[*axis as usize][p] = true;
-                        }
-                    }
-                }
-                // Known only at run time: any cell may fault.
-                OobSub::Data { .. } if od.error => return None,
-                OobSub::Data { .. } => {}
-            }
-        }
-        Some(at)
+        dims.iter().any(|od| match &od.sub {
+            OobSub::Fixed(r) => od.faults(*r),
+            OobSub::Axis { .. } => false,
+            OobSub::Data { .. } => od.error,
+        })
+    }
+
+    /// Whether some source dim read along box axis `axis` faults at `p`.
+    fn faults_at(&self, axis: usize, p: usize) -> bool {
+        let FaultWhat::ConstOob { dims, .. } = &self.what else {
+            return false;
+        };
+        dims.iter().any(|od| match &od.sub {
+            OobSub::Axis { axis: a, raw } => *a as usize == axis && od.faults(raw[p]),
+            _ => false,
+        })
     }
 
     /// The key of the fault at `cell`.
@@ -2940,7 +2939,7 @@ impl FaultCand {
                 (&parent.shape, &parent.visit),
                 0,
                 false,
-                None,
+                &|_, _| true,
                 &mut cell,
                 &mut |c| {
                     parent
@@ -2962,7 +2961,7 @@ impl FaultCand {
         if self.shape.contains(&0) {
             return None;
         }
-        let pos = self.faulting_positions();
+        let all = self.any_cell_may_fault();
         let rank = self.shape.len();
         let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, rank);
         // Depth-first over the visiting order. Below a level whose position
@@ -2973,7 +2972,7 @@ impl FaultCand {
             (&self.shape, &self.visit),
             0,
             false,
-            pos.as_deref(),
+            &|axis, p| all || self.faults_at(axis, p),
             &mut cell,
             &mut |c| {
                 if !self
@@ -2997,12 +2996,14 @@ impl FaultCand {
     }
 }
 
-/// Visit the cells below `level` in visiting order until `f` accepts one.
+/// Visit the cells below `level` in visiting order until `f` accepts one: those
+/// with a position that `faults(axis, position)` accepts, on a level above
+/// (`hit`) or from `level` on.
 fn walk_fault_box(
     axes: (&[usize], &[u8]),
     level: usize,
     hit: bool,
-    pos: Option<&[Vec<bool>]>,
+    faults: &impl Fn(usize, usize) -> bool,
     cell: &mut [usize],
     f: &mut impl FnMut(&[usize]) -> bool,
 ) -> bool {
@@ -3013,15 +3014,12 @@ fn walk_fault_box(
     let a = visit[level] as usize;
     let last = level + 1 == visit.len();
     for p in 0..shape[a] {
-        let here = match pos {
-            None => true,
-            Some(at) => hit || at[a][p],
-        };
+        let here = hit || faults(a, p);
         if last && !here {
             continue;
         }
         cell[a] = p;
-        if walk_fault_box(axes, level + 1, here, pos, cell, f) {
+        if walk_fault_box(axes, level + 1, here, faults, cell, f) {
             return true;
         }
     }

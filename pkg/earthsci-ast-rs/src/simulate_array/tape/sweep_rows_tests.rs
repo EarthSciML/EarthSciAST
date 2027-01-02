@@ -919,6 +919,31 @@ fn shared_constant_tables_make_priming_calls_linear() {
     }
 }
 
+/// Priming again with other parameters: the calls' contexts borrow the same
+/// slabs, as many as ran at once, and give them all back. A large slab is
+/// kept from the second priming on, which `recurs` tells the calls.
+#[test]
+fn priming_again_borrows_the_same_slabs() {
+    use super::exec::lent;
+    let (doc, _) = nested_wrapper_priming_doc(16);
+    let compiled = compile(doc);
+    let prog = taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0;
+    let mut scratch = scratch_with(&compiled, prog);
+    lent::clear();
+    let mut lens = Vec::new();
+    for (k, p) in [3.0, 4.0, 5.0, 3.0].into_iter().enumerate() {
+        let dy = fast_dy(&compiled, &mut scratch, &[1.0], 0.0, &[p]);
+        assert_eq!(dy, [p + 16.0]);
+        assert_eq!(scratch.tape.as_ref().unwrap().primed_again(), k > 0);
+        let mut free = lent::free_lens();
+        free.sort_unstable();
+        lens.push(free);
+    }
+    assert!(!lens[0].is_empty() && lens[0].len() <= 2, "{lens:?}");
+    assert!(lens.iter().all(|l| *l == lens[0]), "{lens:?}");
+    lent::clear();
+}
+
 /// Batched calls reading a constant table at run-time indices, serial and
 /// split over 4 workers: bit for bit the copying build's `dy`, with no
 /// table element copied into any frame.

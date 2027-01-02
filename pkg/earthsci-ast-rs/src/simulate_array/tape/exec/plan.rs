@@ -759,7 +759,7 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
         exec.peers.push(Scratch {
             fscratch: super::fused::FusedScratch::for_peer(prog),
             asm_parts: Vec::new(),
-            funcs: Vec::new(),
+            funcs: super::FuncContexts::default(),
         });
     }
     let mut steps = plan.steps.as_slice();

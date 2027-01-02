@@ -73,7 +73,7 @@
 use super::super::layout::logical_view;
 use super::interp::{
     BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one,
-    keeps_frames, run_frames, scalar_src, take_frames,
+    keeps_frames, run_frames, scalar_src,
 };
 use super::kernels::{count_bisects, count_one};
 use super::resolve::{Slab, src_base, state_ptr};
@@ -306,7 +306,7 @@ const _: () = {
 };
 
 /// A thread's function contexts ([`Scratch::funcs`]).
-type Funcs = Vec<Option<Box<FuncFrames>>>;
+type Funcs = super::FuncContexts;
 
 /// What a slab offset holds while the body is decoded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1801,9 +1801,10 @@ impl RowSweep {
     ) -> Result<(), Abort> {
         use std::sync::atomic::{AtomicU8, Ordering};
         if self.share_funcs.len() < ways - 1 {
-            self.share_funcs.resize_with(ways - 1, Vec::new);
+            self.share_funcs.resize_with(ways - 1, Funcs::default);
         }
         let mut share_funcs = std::mem::take(&mut self.share_funcs);
+        share_funcs.iter_mut().for_each(|f| f.follow(funcs));
         let res: SmallVec<[AtomicU8; 16]> = (0..ways).map(|_| AtomicU8::new(0)).collect();
         let regs = self.regs.as_mut_ptr();
         let branch_lanes = self.branch_lanes.as_mut_ptr();
@@ -2275,7 +2276,8 @@ impl RowCx<'_> {
         };
         let spec = &prog.tables.calls[*call as usize];
         let mut funcs = self.funcs.borrow_mut();
-        let mut ff = take_frames(prog, rc.pc, &mut funcs);
+        let (f, keep) = (func_of(prog, rc.pc), keeps_frames(prog, rc.pc));
+        let mut ff = funcs.take(prog, f, keep);
         ff.args.clear();
         let o = self.reg(rc.out);
         for_lanes!(self, lanes, |l| {
@@ -2310,10 +2312,7 @@ impl RowCx<'_> {
                 k += 1;
             });
         }
-        // As a scalar call: a priming call's context goes as it returns.
-        if keeps_frames(prog, rc.pc) {
-            funcs[func_of(prog, rc.pc)] = Some(ff);
-        }
+        funcs.put(f, keep, ff);
         Ok(())
     }
 

@@ -67,6 +67,7 @@ pub(super) use kernels::{COUNT_SCAN_MAX, gather_strides};
 mod body_split_tests;
 mod lane_fold;
 mod lanes;
+pub(super) mod lent;
 #[cfg(not(target_arch = "wasm32"))]
 mod par;
 #[cfg(not(target_arch = "wasm32"))]
@@ -324,7 +325,67 @@ pub(super) struct Scratch {
     asm_parts: Vec<par::AsmPart>,
     /// This thread's execution contexts of each function the program calls
     /// ([`TapeProgram::funcs`]), made by its first call on this thread.
-    pub(super) funcs: Vec<Option<Box<FuncFrames>>>,
+    pub(super) funcs: FuncContexts,
+}
+
+/// One thread's contexts of the functions a program calls, by function.
+#[derive(Default)]
+pub(super) struct FuncContexts {
+    /// Those of the calls that run at every call of the program. Each holds
+    /// its slab, with its primed values, from one run to the next.
+    kept: Vec<Option<Box<FuncFrames>>>,
+    /// Those of the calls of its CONST and SEGMENT sections: each is lent a
+    /// slab for a run ([`lent`]). In a context that is itself lent its slab,
+    /// every context made for its body's calls is one of these.
+    lent: Vec<Option<Box<FuncFrames>>>,
+    /// The program is the body of such a context.
+    in_lent: bool,
+    /// The sections being run have run before, for other parameters or
+    /// another forcing ([`lent::give`]).
+    recurs: bool,
+}
+
+impl FuncContexts {
+    fn of(&mut self, lent: bool) -> &mut Vec<Option<Box<FuncFrames>>> {
+        if lent { &mut self.lent } else { &mut self.kept }
+    }
+
+    /// The context function `f` of `prog` runs in, made on first use; the
+    /// caller puts it back. `keep`: its values are kept for the next run
+    /// ([`interp::keeps_frames`]).
+    pub(super) fn take(&mut self, prog: &TapeProgram, f: usize, keep: bool) -> Box<FuncFrames> {
+        let lent = self.in_lent || !keep;
+        let recurs = self.recurs;
+        let at = self.of(lent);
+        if at.len() <= f {
+            at.resize_with(prog.funcs.len().max(f + 1), || None);
+        }
+        let mut ff = at[f]
+            .take()
+            .unwrap_or_else(|| Box::new(FuncFrames::new(&prog.funcs[f], lent)));
+        ff.ctx.exec.scratch.funcs.recurs = recurs;
+        ff
+    }
+
+    /// Put back what [`Self::take`] gave for the same `f` and `keep`.
+    pub(super) fn put(&mut self, f: usize, keep: bool, mut ff: Box<FuncFrames>) {
+        if !keep {
+            ff.give_back(self.recurs);
+        }
+        let lent = ff.lent;
+        self.of(lent)[f] = Some(ff);
+    }
+
+    /// Contexts for another thread that runs the same sections.
+    pub(super) fn follow(&mut self, other: &FuncContexts) {
+        self.in_lent = other.in_lent;
+        self.recurs = other.recurs;
+    }
+
+    fn clear(&mut self) {
+        self.kept.clear();
+        self.lent.clear();
+    }
 }
 
 /// One thread's execution context of one function ([`TapeProgram::funcs`]),
@@ -334,11 +395,15 @@ pub(super) struct Scratch {
 /// code, the index tables and the scratch. Frame 0 also runs a lone call.
 pub(super) struct FuncFrames {
     pub(super) ctx: Box<TapeCtx>,
+    /// The slab is lent for a run ([`lent`]), not the context's own.
+    pub(super) lent: bool,
+    /// The current slab came from the pool and has not grown.
+    pooled: bool,
     /// The slab length of one frame.
     pub(super) frame_len: usize,
     #[cfg(test)]
     pub(super) measured_slab: Option<MeasuredSlab>,
-    /// The frames the slab holds.
+    /// The frames that hold the CONST values, once frame 0 does.
     pub(super) cap: usize,
     /// Whether the CONST section has run. A function's CONST section reads
     /// no argument (a scalar argument, an array argument and the time are
@@ -426,24 +491,28 @@ pub(super) struct FrameArgs {
 // execution before it reads them and meaningless between executions.
 unsafe impl Send for FrameArgs {}
 
+#[cfg(test)]
+thread_local! {
+    static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FuncFrames {
-    pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
+    /// A context without a slab: each run gives it one before it reads or
+    /// writes any value, a new one of its own or, if `lent`, one of the
+    /// thread's ([`lent`]).
+    pub(super) fn new(prog: &Arc<TapeProgram>, lent: bool) -> Self {
         let by_instr = frames_by_instr(prog);
         // How wide an execution of the body splits is its caller's choice,
         // made for each execution ([`interp::exec_calls`]).
-        let ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
-        let frame_len = ctx.exec.slab.len();
-        #[cfg(test)]
-        let measured_slab = frame_measurement().map(|counts| {
-            let mut slab = MeasuredSlab { counts, elems: 0 };
-            slab.resize(ctx.exec.slab.capacity());
-            slab
-        });
+        let mut ctx = Box::new(TapeCtx::with_slab(Arc::clone(prog), Vec::new()));
+        ctx.exec.scratch.funcs.in_lent = lent;
         FuncFrames {
             ctx,
-            frame_len,
+            lent,
+            pooled: false,
+            frame_len: prog.slab.total_elems,
             #[cfg(test)]
-            measured_slab,
+            measured_slab: frame_measurement().map(|counts| MeasuredSlab { counts, elems: 0 }),
             cap: 1,
             primed: false,
             args: FrameArgs::default(),
@@ -453,6 +522,29 @@ impl FuncFrames {
             fused_frames: prog.fused.iter().map(fused::frames_ok).collect(),
             fx: Default::default(),
             direct: if by_instr { direct_result(prog) } else { None },
+        }
+    }
+
+    /// Take the slab back from a context whose call has returned, and from the
+    /// contexts of its body's calls. Nothing in it is kept: the next run
+    /// primes the context again, as it would a new one.
+    fn give_back(&mut self, recurs: bool) {
+        #[cfg(test)]
+        RETURNS.set(RETURNS.get() + 1);
+        let exec = &mut self.ctx.exec;
+        lent::give(std::mem::take(&mut exec.slab), recurs || self.pooled);
+        exec.invalid_forcing.fill(false);
+        self.primed = false;
+        self.cap = 1;
+        #[cfg(test)]
+        if let Some(slab) = &mut self.measured_slab {
+            slab.resize(0);
+        }
+        for ff in exec.scratch.funcs.lent.iter_mut().flatten() {
+            // Nested priming calls already returned their own subtrees.
+            if ff.primed {
+                ff.give_back(recurs);
+            }
         }
     }
 
@@ -561,9 +653,12 @@ impl MeasuredSlab {
     pub(super) fn resize(&mut self, elems: usize) {
         use std::sync::atomic::Ordering::Relaxed;
 
-        let added = elems - self.elems;
-        let live = self.counts.live.fetch_add(added, Relaxed) + added;
-        self.counts.peak.fetch_max(live, Relaxed);
+        if let Some(added) = elems.checked_sub(self.elems) {
+            let live = self.counts.live.fetch_add(added, Relaxed) + added;
+            self.counts.peak.fetch_max(live, Relaxed);
+        } else {
+            self.counts.live.fetch_sub(self.elems - elems, Relaxed);
+        }
         self.elems = elems;
     }
 }
@@ -603,8 +698,9 @@ pub(super) fn export_shape(prog: &TapeProgram, e: usize) -> Vec<usize> {
 }
 
 impl TapeExec {
-    pub(crate) fn new(prog: &TapeProgram) -> Self {
-        let slab = vec![0.0f64; prog.slab.total_elems];
+    /// An executor over `slab`, which holds the program's slab unless the
+    /// program is a function's, whose runs bring it ([`FuncFrames`]).
+    fn with_slab(prog: &TapeProgram, slab: Vec<f64>) -> Self {
         let obs: ArrMap = ArrMap::default();
         let parked = vec![true; prog.exports.len()];
         let idx_tables = fused::index_tables_for(prog);
@@ -632,7 +728,8 @@ impl TapeExec {
                         }
                     }
                 }
-                by_slot
+                let targets = by_slot.values().map(Vec::len).sum();
+                (by_slot, targets)
             });
         }
         TapeExec {
@@ -653,7 +750,7 @@ impl TapeExec {
                 fscratch: fused::FusedScratch::for_program(prog),
                 #[cfg(not(target_arch = "wasm32"))]
                 asm_parts: Vec::new(),
-                funcs: Vec::new(),
+                funcs: FuncContexts::default(),
             },
             frame_off: 0,
             idx_tables,
@@ -787,6 +884,10 @@ struct SegmentStore {
     /// `(forcing epoch, its concatenated ranges, forcing validity)`, least
     /// recently used first; at most [`KEPT_SEGMENTS`].
     kept: Vec<(u64, Vec<f64>, Vec<bool>)>,
+    /// Dropped entries, whose storage the next ones take: a change of the
+    /// parameters drops every entry, and a chemistry step makes one for each
+    /// column.
+    spare: Vec<(u64, Vec<f64>, Vec<bool>)>,
 }
 
 impl SegmentStore {
@@ -814,6 +915,24 @@ impl SegmentStore {
             ranges,
             param_epoch: 0,
             kept: Vec::new(),
+            spare: Vec::new(),
+        }
+    }
+
+    /// Drop every entry.
+    fn clear(&mut self) {
+        self.spare.append(&mut self.kept);
+    }
+
+    /// Drop the entry of every forcing epoch `keep` refuses.
+    fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        let mut k = 0;
+        while k < self.kept.len() {
+            if keep(self.kept[k].0) {
+                k += 1;
+            } else {
+                self.spare.push(self.kept.remove(k));
+            }
         }
     }
 
@@ -852,16 +971,18 @@ impl SegmentStore {
     fn keep(&mut self, param_epoch: u64, primed: u64, exec: &TapeExec) {
         if self.param_epoch != param_epoch {
             self.param_epoch = param_epoch;
-            self.kept.clear();
+            self.clear();
         }
         let (_, mut vals, mut invalid) = if self.kept.len() >= KEPT_SEGMENTS {
             self.kept.remove(0)
         } else {
-            (
-                0,
-                Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum()),
-                Vec::new(),
-            )
+            self.spare.pop().unwrap_or_else(|| {
+                (
+                    0,
+                    Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum()),
+                    Vec::new(),
+                )
+            })
         };
         invalid.clone_from(&exec.invalid_forcing);
         vals.clear();
@@ -873,8 +994,20 @@ impl SegmentStore {
 }
 
 impl TapeCtx {
+    /// Whether the last call told the calls of its CONST and SEGMENT sections
+    /// that those had run before.
+    #[cfg(test)]
+    pub(in crate::simulate_array) fn primed_again(&self) -> bool {
+        self.exec.scratch.funcs.recurs
+    }
+
     pub(in crate::simulate_array) fn new(prog: Arc<TapeProgram>) -> Self {
-        let exec = TapeExec::new(&prog);
+        let slab = vec![0.0f64; prog.slab.total_elems];
+        Self::with_slab(prog, slab)
+    }
+
+    fn with_slab(prog: Arc<TapeProgram>, slab: Vec<f64>) -> Self {
+        let exec = TapeExec::with_slab(&prog, slab);
         let mirror = StateMirror::new(&prog);
         TapeCtx {
             prog,
@@ -905,9 +1038,9 @@ impl TapeCtx {
     }
 
     /// Drop the kept entry of every forcing epoch `keep` refuses.
-    pub(crate) fn retain_segments(&mut self, mut keep: impl FnMut(u64) -> bool) {
+    pub(crate) fn retain_segments(&mut self, keep: impl FnMut(u64) -> bool) {
         if let Some(store) = &mut self.segments {
-            store.kept.retain(|e| keep(e.0));
+            store.retain(keep);
         }
     }
 
@@ -930,6 +1063,13 @@ impl TapeCtx {
             out.extend(s.kept.iter().map(|e| e.0));
         }
         out
+    }
+
+    /// Where the values of each kept entry are stored.
+    #[cfg(test)]
+    pub(crate) fn kept_segment_storage(&self) -> Vec<*const f64> {
+        let store = self.segments.as_ref().expect("the context keeps segments");
+        store.kept.iter().map(|e| e.1.as_ptr()).collect()
     }
 
     /// Invalidate the SEGMENT section: the driver calls this after refreshing
@@ -968,7 +1108,7 @@ impl TapeCtx {
         self.exec.primed_param_epoch = 0;
         self.exec.primed_forcing_epoch = 0;
         if let Some(store) = &mut self.segments {
-            store.kept.clear();
+            store.clear();
         }
         self.exec.scratch.funcs.clear();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1554,13 +1694,14 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         .kept_reach
         .as_ref()
         .filter(|_| exec.primed_param_epoch != 0 && !exec.exports_active);
+    exec.scratch.funcs.recurs = exec.primed_param_epoch != 0;
     if exec.primed_param_epoch != param_epoch {
         let forcing_moved = exec.primed_forcing_epoch != forcing_epoch;
         exec.primed_param_epoch = param_epoch;
         exec.primed_forcing_epoch = forcing_epoch;
         if let Some(store) = segments {
             store.param_epoch = param_epoch;
-            store.kept.clear();
+            store.clear();
         }
         match reach {
             Some(r) => {
