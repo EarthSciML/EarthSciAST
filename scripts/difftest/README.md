@@ -28,6 +28,47 @@ reports operation and edge coverage. Agreement here covers
 the generated static slice. Angle conversion and validator diagnostics have
 separate test surfaces.
 
+## Outcomes
+
+`scalar.py` compares the values of valid, simple documents. `outcome.py` draws
+documents of other kinds, valid and invalid, and compares what each participant
+makes of them:
+
+- whether it accepts the document when it loads, validates and flattens it,
+- the error codes, and the path and variable each error names,
+- the document it saves,
+- the values of the inline tests, where it can run them, and
+- whether it answers within the time limit.
+
+```sh
+python scripts/difftest/outcome.py --cases 300 \
+  --adapter 'julia=julia --project=formal/.lake/difftest-julia scripts/difftest/outcome_julia.jl' \
+  --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
+  --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \
+  --adapter 'go=formal/.lake/esm-outcome-difftest'
+```
+
+`outcome_cases.py` holds the generators, one family for each part of the spec.
+`--family NAME` runs one of them. Lean is the reference where it models the
+document, and the most common answer elsewhere. Comparing participants cannot
+show a mistake that they all make, so a family also states whether a document is
+valid where the spec plainly decides it.
+
+A difference has a signature such as `cycles/accepts:go:observed_cycle`: the
+family, the kind of difference, the participant, and the codes concerned.
+`known_disagreements.json` maps the signatures of known ones to a summary and a
+document that shows each. A run
+
+- reports a known difference and goes on,
+- fails on a new one, and writes it, shrunk, to `conformance-results/outcomes.json`,
+- fails on a known one that its document no longer shows: remove the entry with
+  the fix.
+
+**Do not narrow a generator to avoid a known difference.** List it instead. To
+list every new difference of a run, pass `--record` and then write their
+summaries. The list need not be complete: the nightly workflow draws other
+documents each time, and finding what is missing is its purpose.
+
 ## Elementary functions
 
 The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
@@ -111,13 +152,7 @@ double. JSON cannot spell the first four, so an array holding one of them is
 the `broadcast` of `/` over a numerator array and a denominator array
 (`0/0`, `±1/0`, `0/-1`). The filters (`>`, `<=`, `!=`) and reductions see these
 cells, so NaN is excluded by some filters and admitted by `!=`. Transposes,
-reshapes and concatenations carry them through. The indirect gather reads only
-the finite edge values, because Julia refuses a computed subscript into an
-array defined element-wise (`index reached _compile unresolved`), whatever its
-values. Lean, Python and Rust return the gathered cell. For the same reason a
-one-cell bare transpose reads only those values: Julia refuses a bare
-transpose of a one-cell array defined element-wise (`the result is rank 0 but
-got 2 subscripts`).
+reshapes and concatenations carry them through.
 
 Each participant stays alive for the sweep. Use `--adapter NAME=COMMAND` to
 add a participant. `--timeout` bounds each complete request and response.

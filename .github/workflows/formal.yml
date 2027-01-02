@@ -512,10 +512,11 @@ jobs:
       run: |
         # Use cheaper code generation for the binding's small static probes.
         # Resolve workspace features as in standard conformance while
-        # building just the inline adapter.
+        # building just these adapters.
         cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml --workspace \
           --config 'profile.dev.package.earthsci-ast.opt-level=0' \
-          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust
+          --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust \
+          --bin earthsci-outcome-adapter-rust
         sccache --show-stats
 
     # TypeScript and Go have no simulator. Their adapters answer the scalar
@@ -539,7 +540,7 @@ jobs:
 
     - name: Build Go differential adapter
       working-directory: pkg/earthsci-ast-go
-      run: go build -o "$RUNNER_TEMP/esm-scalar-difftest" ./cmd/esm-scalar-difftest
+      run: go build -o "$RUNNER_TEMP/" ./cmd/esm-scalar-difftest ./cmd/esm-outcome-difftest
 
     - name: Compare generated scalar and shaped cases with native binding compilers
       run: |
@@ -566,6 +567,30 @@ jobs:
         done
         python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" \
           --shaped-cases "$shaped_cases" --timeout 300 "${adapters[@]}" "${replays[@]}"
+
+    # Valid and invalid documents: who accepts them, with which errors, and what
+    # they save and compute. Known differences are listed, not avoided.
+    - name: Compare what each binding makes of generated documents
+      if: success() || failure()
+      run: |
+        python scripts/difftest/test_outcome.py
+        seed=20261026
+        cases=300
+        if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          seed="$GITHUB_RUN_ID"
+          cases=1500
+        fi
+        python scripts/difftest/outcome.py --seed "$seed" --cases "$cases" \
+          --adapter 'julia=julia scripts/difftest/outcome_julia.jl' \
+          --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-outcome-adapter-rust' \
+          --adapter 'typescript=node scripts/difftest/outcome_typescript.mjs' \
+          --adapter "go=$RUNNER_TEMP/esm-outcome-difftest"
+
+    - uses: actions/upload-artifact@v7
+      if: failure() && hashFiles('conformance-results/outcomes.json') != ''
+      with:
+        name: outcome-difftest-reproducer-${{ github.run_attempt }}
+        path: conformance-results/outcomes.json
 
     - uses: actions/upload-artifact@v7
       if: failure() && hashFiles('conformance-results/scalar-difftest.esm') != ''
