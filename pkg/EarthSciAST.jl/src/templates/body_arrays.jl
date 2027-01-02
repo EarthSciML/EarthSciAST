@@ -217,13 +217,14 @@ function _body_reads(r::_BodyArrayReader, name::AbstractString)::_BodyReads
             end
             if _tpl_is_call(e)
                 inner = _body_reads(r, e.name)
+                roles = element ? _ew_roles(r.ctx, e.name) : nothing
                 computes[] |= val && inner.computes
                 inner.computes && faq !== nothing && bounded_by!(bounds, faq)
                 for (p, v) in something(e.bindings, ())
                     read = p in inner.value
                     walk(
                         v, val && read, p in inner.in_faq ? e : (read ? faq : nothing), bound,
-                        element && read || p in inner.indexed
+                        p in inner.indexed || (roles !== nothing && get(roles.role, p, :none) in (:value, :mixed))
                     )
                     v isa VarExpr && v.name in params || continue
                     p in inner.extents && val && push!(extents, v.name)

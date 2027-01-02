@@ -748,7 +748,8 @@ end
     )
     defs = _tc_d(
         "second" => _tc_tpl(["v", "a"], _tc_ix(_tc_op("+", "v", "a"), 2)),
-        "lookup" => _tc_tpl(["table", "i"], _tc_ix("table", "i"))
+        "lookup" => _tc_tpl(["table", "i"], _tc_ix("table", "i")),
+        "pick" => _tc_tpl(["table", "i"], _tc_ix(_tc_ref("lookup"; table = "table", i = "i"), 2))
     )
     doc(e) = _tc_doc(
         vars, [_tc_d("lhs" => _tc_D(v), "rhs" => v == "y" ? e : 0.0) for v in ["u", "a", "y"]],
@@ -756,5 +757,7 @@ end
     )
     _tc_check(doc(_tc_ref("second"; v = "u", a = 3)); ref = doc(_tc_op("+", _tc_ix("u", 2), 3)))
     lookup = _tc_ref("lookup"; table = "a", i = _tc_op("floor", "u"))
-    _tc_check(doc(_tc_ix(lookup, 2)); ref = doc(_tc_ix("a", _tc_op("floor", _tc_ix("u", 2)))))
+    expected = doc(_tc_ix("a", _tc_op("floor", _tc_ix("u", 2))))
+    _tc_check(doc(_tc_ix(lookup, 2)); ref = expected)
+    _tc_check(doc(_tc_ref("pick"; table = "a", i = _tc_op("floor", "u"))); ref = expected)
 end
