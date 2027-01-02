@@ -123,6 +123,7 @@ struct LaneInner {
     timing: LaneTime,
     blocks: Blocks,
     layout: LaneLayout,
+    share_blocks: HashMap<String, Vec<usize>>,
     /// The extents and first index of each axis of every state the lanes hold
     /// shares of.
     share_extents: HashMap<String, (Vec<usize>, Vec<i64>)>,
@@ -5291,6 +5292,11 @@ pub(super) fn build(
     counts.absorb(&gather_tape.pass_counts);
     let pass_records = counts.program_records(prog.passes(), "tape");
     let gather = Arc::new(gather_tape);
+    let public = layout.lane_public(&sets, capacity, &shares, &placed);
+    let mut share_blocks = HashMap::<String, Vec<usize>>::new();
+    for (i, block) in public.u.iter().enumerate().filter(|(_, b)| b.share) {
+        share_blocks.entry(block.name.clone()).or_default().push(i);
+    }
     Ok(LaneProgram {
         inner: Arc::new(LaneInner {
             id: next_program_id(),
@@ -5299,7 +5305,8 @@ pub(super) fn build(
             shared: Shared::new(&gather),
             slot_of,
             timing,
-            layout: layout.lane_public(&sets, capacity, &shares, &placed),
+            layout: public,
+            share_blocks,
             share_extents: (shares.iter())
                 .map(|n| (n.clone(), (Vec::new(), Vec::new())))
                 .chain(placed.keys().map(|n| {

@@ -35,7 +35,12 @@ function share_elements!(
         out::AbstractVector{<:Integer}, lp::LaneProgram, block::LaneBlock, cells::AbstractMatrix, n::Integer
     )
     dims = _share_dims(lp, block.name)
-    any(b -> b === block || (b.offset == block.offset && b.name == block.name && b.positions == block.positions), lp.layout.u) ||
+    valid = any(lp.share_blocks[block.name]) do i
+        b = lp.layout.u[i]
+        b === block || (b.offset == block.offset && b.name == block.name && b.share == block.share &&
+            b.positions == block.positions && b.extents == block.extents && b.sets == block.sets)
+    end
+    valid ||
         throw(ArgumentError("share_elements!: the block of '$(block.name)' is not of this lane program"))
     L = _check_share_cells(lp, cells, n, "share_elements!")
     m = prod(block.extents; init = 1)
@@ -73,8 +78,9 @@ function add_shares!(
     length(out) == prod(dims; init = 1) || throw(
         DimensionMismatch("add_shares!: `out` has $(length(out)) entries; '$state' has $(prod(dims; init = 1))")
     )
-    for l in 1:Int(n), block in lp.layout.u
-        block.name == state || continue
+    blocks = lp.share_blocks[state]
+    for l in 1:Int(n), i in blocks
+        block = lp.layout.u[i]
         base = _share_base(block, dims, cells, l)
         for e in 1:prod(block.extents; init = 1)
             out[base + _share_free(block, dims, e)] += du[(block.offset + e - 1) * L + l]

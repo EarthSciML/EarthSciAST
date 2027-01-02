@@ -89,8 +89,10 @@ impl LaneProgram {
             return Err(shape("out (the state's elements)", len, out.len()));
         }
         let (capacity, d) = (inner.capacity, inner.sets.len());
+        let blocks = inner.share_blocks.get(state).map_or(&[][..], Vec::as_slice);
         for l in 0..n {
-            for block in inner.layout.blocks(state) {
+            for &i in blocks {
+                let block = &inner.layout.u[i];
                 each_element(block, axes, &cells[l * d..][..d], |e, element| {
                     out[element] += du[(block.offset + e) * capacity + l];
                 });

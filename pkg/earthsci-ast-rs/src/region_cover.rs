@@ -805,7 +805,7 @@ fn volume(b: &[Axis]) -> u128 {
 /// giving O(n^(1 - 1/(2d))) visits per query for fixed d. Each fully contained
 /// node returns its earliest sweep rank directly. Two stepped boxes can
 /// interleave, so a node holding one (`dense` is false) is searched to its leaves.
-struct BoxIndex {
+pub(crate) struct BoxIndex {
     bounds: Vec<Axis>,
     inner: Vec<Axis>,
     earliest: usize,
@@ -814,7 +814,7 @@ struct BoxIndex {
 }
 
 impl BoxIndex {
-    fn build(boxes: &[(usize, &[Axis])], order: &mut [usize], depth: usize) -> Self {
+    pub(crate) fn build(boxes: &[(usize, &[Axis])], order: &mut [usize], depth: usize) -> Self {
         if let [rank] = *order {
             return Self {
                 bounds: boxes[rank].1.to_vec(),
@@ -856,7 +856,7 @@ impl BoxIndex {
         }
     }
 
-    fn first_before(&self, b: &[Axis], before: usize) -> usize {
+    pub(crate) fn first_before(&self, b: &[Axis], before: usize) -> usize {
         #[cfg(test)]
         tests::VISITS.with(|visits| visits.set(visits.get() + 1));
         let meets = |bounds: &[Axis]| bounds.iter().zip(b).all(|(x, y)| x.extent_meets(*y));
@@ -937,6 +937,24 @@ mod tests {
 
     fn b(axes: &[[i64; 2]]) -> Region {
         Region::Box(axes.iter().map(|&[lo, hi]| Axis::dense(lo, hi)).collect())
+    }
+
+    #[test]
+    fn later_writer_queries_prune_disjoint_grid_cells() {
+        // As in lane share placement, the last axis is the writer's ordinal.
+        let n = 4096;
+        let cells: Vec<_> = (0..n)
+            .map(|k| [k % 64, k / 64, k].map(|x| Axis::dense(x, x)))
+            .collect();
+        let entries: Vec<_> = cells.iter().map(|b| &b[..]).enumerate().collect();
+        let mut order: Vec<_> = (0..cells.len()).collect();
+        let index = BoxIndex::build(&entries, &mut order, 0);
+        VISITS.with(|v| v.set(0));
+        for &[x, y, k] in &cells {
+            let query = [x, y, Axis::dense(k.lo + 1, n)];
+            assert_eq!(index.first_before(&query, cells.len()), cells.len());
+        }
+        assert!(VISITS.with(std::cell::Cell::get) < 256 * cells.len());
     }
 
     #[test]

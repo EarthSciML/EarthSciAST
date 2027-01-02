@@ -3596,6 +3596,10 @@ end
             @test all(in(eachindex(out)), at)
         end
     end
+    @test lp.share_blocks["Shares.twice"] == findall(b -> b.name == "Shares.twice", LL.u)
+    b = only(lane_blocks(LL, "Shares.bins"))
+    larger = RRT.LaneBlock(b.name, b.sets, [4], b.offset, b.share, b.positions)
+    @test_throws ArgumentError share_elements!(zeros(Int, 4 * L), lp, larger, cells, L)
     # No share of the state, a cell outside its index set, and a wrong length.
     out = zeros(4)
     @test_throws "no share of a state 'Shares.u'" add_shares!(out, lp, "Shares.u", du, cells, L)

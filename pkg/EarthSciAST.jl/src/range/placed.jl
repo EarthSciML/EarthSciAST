@@ -353,23 +353,28 @@ function _regions(T::_Totals, m::OpExpr, at::Vector{_At}, w::_Walk)
     end
     empty(b) = any(x -> x[2] < x[1], b)
     out = _SharePiece[]
+    order = findall(b -> !empty(b), boxes)
+    isempty(order) && return out
+    # Include the region number so the first hit is the first later writer.
+    indexed = map(eachindex(boxes)) do k
+        axes = _CoverAxis[_cover_axis(lo, hi) for (lo, hi) in boxes[k]]
+        push!(axes, _cover_axis(k, k))
+    end
+    index = _cover_box_index(indexed, order)
     for (k, (box, value)) in enumerate(zip(boxes, m.values))
         (empty(box) || _lane_is_zero(value)) && continue
         v = copy(w)
         v.depth += 1
         all(((x, b),) -> _keep!(v, x, b...), collect(zip(at, box))) || continue
-        gone = false
-        for later in boxes[(k + 1):end]
-            empty(later) && continue
-            spans = [(_reach(v, x), b) for (x, b) in zip(at, later)]
-            if all(((r, b),) -> b[1] <= r[1] && r[2] <= b[2], spans)
-                gone = true
-                break
-            end
-            all(((r, b),) -> max(r[1], b[1]) <= min(r[2], b[2]), spans) &&
+        if k < length(boxes)
+            query = _CoverAxis[_cover_axis(_reach(v, x)...) for x in at]
+            push!(query, _cover_axis(k + 1, length(boxes)))
+            hit = _cover_first_before(index, query, length(boxes) + 1)
+            if hit <= length(boxes)
+                all(((r, b),) -> b[1] <= first(r) && last(r) <= b[2], zip(query, boxes[hit])) && continue
                 throw(_NotATotal("a later region of a makearray covers part of a total"))
+            end
         end
-        gone && continue
         value isa OpExpr && !_is_faq_op(value.op) && value.op == "apply_operator" &&
             throw(_NotATotal("a template call that fills a region is not a total"))
         rank = _share_rank(T, value)
@@ -417,7 +422,7 @@ function _leaf(T::_Totals, e::ASTExpr, w::_Walk)
     end
     if sum_
         of = loops(left)
-        of === nothing || return _SharePiece[_piece(T, _total_over(T, e, left, of), w, along, e)]
+        of === nothing || return _SharePiece[_piece(T, _total_over(T, e, left, of), w, along, of)]
     elseif e isa VarExpr && length(left) == length(T.sets) && haskey(T.defs, e.name)
         return _SharePiece[_piece(T, _share(T, e), w, along)]
     end
@@ -427,14 +432,14 @@ function _leaf(T::_Totals, e::ASTExpr, w::_Walk)
     if sum_
         first_why = why
         of = loops(left)
-        of === nothing || return _SharePiece[_piece(T, _total_over(T, e, left, of), w, along, e)]
+        of === nothing || return _SharePiece[_piece(T, _total_over(T, e, left, of), w, along, of)]
         why = first_why
     end
     throw(why)
 end
 
 # The term `e`, whose loops along the lane sets are `along`.
-function _piece(T::_Totals, e::ASTExpr, w::_Walk, along::Dict{Int, Int}, total = nothing)
+function _piece(T::_Totals, e::ASTExpr, w::_Walk, along::Dict{Int, Int}, lane_loops = ())
     roots = ASTExpr[IntExpr(0) for _ in w.roots]
     at = Vector{SharePosition}(undef, length(w.roots))
     free = Tuple{String, Int}[]
@@ -474,7 +479,7 @@ function _piece(T::_Totals, e::ASTExpr, w::_Walk, along::Dict{Int, Int}, total =
     ]
     body = _put(e, w, roots)
     cell = Set{String}(_share_loop(s) for s in T.sets)
-    total === nothing || union!(cell, keys(_ranges_dict(total)))
+    union!(cell, lane_loops)
     isempty(free) || !_chosen_by_cell(body, cell) ||
         throw(_NotATotal(_CHOSEN_BY_CELL))
     return _SharePiece(positions, free, body, roots)

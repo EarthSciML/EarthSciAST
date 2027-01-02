@@ -195,6 +195,14 @@
             "lon"
           ],
           "default": 1.0
+        },
+        "local_filter": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "bin"
+          ],
+          "default": 1.0
         }
       },
       "equations": [
@@ -1330,6 +1338,70 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "local_filter"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "b"
+            ],
+            "ranges": {
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "i": {
+                  "from": "lon"
+                },
+                "j": {
+                  "from": "lat"
+                },
+                "k": {
+                  "from": "bin"
+                }
+              },
+              "expr": {
+                "op": "ifelse",
+                "args": [
+                  {
+                    "op": "==",
+                    "args": [
+                      "b",
+                      "k"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      "k",
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      }
+                    ]
+                  },
+                  0.0
+                ]
+              }
             }
           }
         }

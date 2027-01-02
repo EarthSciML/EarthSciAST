@@ -9,6 +9,7 @@
 //! rule over the lane sets and its free loops: an ordinary state of the lanes.
 
 use super::{Totals, share_sym};
+use crate::region_cover::{Axis, BoxIndex};
 use crate::simulate_array::range::SharePosition;
 use crate::simulate_array::range::lanes::{array_rank, is_zero, lane_faq_fields_ok, op_node, sums};
 use crate::simulate_array::{AlgebraicRule, RhsRule, VarShape};
@@ -577,7 +578,25 @@ impl Totals<'_> {
             boxes.push(bounds);
         }
         let empty = |b: &[[i64; 2]]| b.iter().any(|[lo, hi]| hi < lo);
+        // Index the region number as one more axis so the first hit is
+        // the first later writer, even when the read narrows a region.
+        let indexed: Vec<Vec<Axis>> = boxes
+            .iter()
+            .enumerate()
+            .map(|(k, b)| {
+                b.iter()
+                    .map(|&[lo, hi]| Axis::dense(lo, hi))
+                    .chain([Axis::dense(k as i64, k as i64)])
+                    .collect()
+            })
+            .collect();
+        let entries: Vec<_> = indexed.iter().map(Vec::as_slice).enumerate().collect();
+        let mut order: Vec<_> = (0..boxes.len()).filter(|&k| !empty(&boxes[k])).collect();
         let mut out = Vec::new();
+        if order.is_empty() {
+            return Ok(out);
+        }
+        let index = BoxIndex::build(&entries, &mut order, 0);
         'region: for (k, (bounds, value)) in boxes.iter().zip(values).enumerate() {
             if empty(bounds) || is_zero(value) {
                 continue;
@@ -587,13 +606,23 @@ impl Totals<'_> {
             if !(at.iter().zip(bounds)).all(|(&at, &[lo, hi])| inner.keep(at, lo, hi)) {
                 continue;
             }
-            for later in boxes[k + 1..].iter().filter(|b| !empty(b)) {
-                let pairs =
-                    || (at.iter().zip(later)).map(|(&at, &[lo, hi])| (inner.range(at), (lo, hi)));
-                if pairs().all(|((a, b), (lo, hi))| lo <= a && b <= hi) {
-                    continue 'region;
-                }
-                if pairs().all(|((a, b), (lo, hi))| a.max(lo) <= b.min(hi)) {
+            if k + 1 < boxes.len() {
+                let query: Vec<_> = at
+                    .iter()
+                    .map(|&x| {
+                        let (lo, hi) = inner.range(x);
+                        Axis::dense(lo, hi)
+                    })
+                    .chain([Axis::dense(k as i64 + 1, boxes.len() as i64)])
+                    .collect();
+                if let Some(later) = boxes.get(index.first_before(&query, boxes.len())) {
+                    if query
+                        .iter()
+                        .zip(later)
+                        .all(|(x, &[lo, hi])| lo <= x.lo && x.hi <= hi)
+                    {
+                        continue 'region;
+                    }
                     return Err("a later region of a makearray covers part of a total".to_string());
                 }
             }
@@ -619,7 +648,7 @@ impl Totals<'_> {
         let mut scope = scope.clone();
         scope.note(self, e);
         let (along, left) = self.along(&scope, true);
-        left.is_empty().then(|| self.piece(e, &scope, &along, None))
+        left.is_empty().then(|| self.piece(e, &scope, &along, &[]))
     }
 
     /// The loop of the state that runs over each lane set, whole, and the lane
@@ -658,7 +687,7 @@ impl Totals<'_> {
         scope.note(self, e);
         let (along, left) = self.along(&scope, false);
         if left.is_empty() {
-            return Ok(vec![self.piece(e, &scope, &along, None)?]);
+            return Ok(vec![self.piece(e, &scope, &along, &[])?]);
         }
         let why = match e {
             Expr::Operator(f)
@@ -667,8 +696,8 @@ impl Totals<'_> {
             {
                 match self.lane_loops(f, &left) {
                     Ok(loops) => {
-                        let total = self.total_over(f, &left, loops)?;
-                        return Ok(vec![self.piece(&total, &scope, &along, Some(f))?]);
+                        let total = self.total_over(f, &left, loops.clone())?;
+                        return Ok(vec![self.piece(&total, &scope, &along, &loops)?]);
                     }
                     Err(why) => why,
                 }
@@ -677,21 +706,21 @@ impl Totals<'_> {
                 if left.len() == self.sets.len() && self.scalars.contains_key(x.as_str()) =>
             {
                 let share = self.share(e)?;
-                return Ok(vec![self.piece(&share, &scope, &along, None)?]);
+                return Ok(vec![self.piece(&share, &scope, &along, &[])?]);
             }
             _ => "a term is the same for every cell along a lane set, which no cell owns".into(),
         };
         // Loops that subscript nothing are told apart by their length alone.
         let (along, left) = self.along(&scope, true);
         if left.is_empty() {
-            return Ok(vec![self.piece(e, &scope, &along, None)?]);
+            return Ok(vec![self.piece(e, &scope, &along, &[])?]);
         }
         if let Expr::Operator(f) = e
             && crate::faq::is_faq_op(&f.op)
             && let Ok(loops) = self.lane_loops(f, &left)
         {
-            let total = self.total_over(f, &left, loops)?;
-            return Ok(vec![self.piece(&total, &scope, &along, Some(f))?]);
+            let total = self.total_over(f, &left, loops.clone())?;
+            return Ok(vec![self.piece(&total, &scope, &along, &loops)?]);
         }
         Err(why)
     }
@@ -702,7 +731,7 @@ impl Totals<'_> {
         e: &Expr,
         scope: &Scope,
         along: &HashMap<usize, usize>,
-        total: Option<&ExpressionNode>,
+        lane_loops: &[String],
     ) -> Result<Piece, String> {
         let mut roots = Vec::with_capacity(scope.roots.len());
         let mut free = Vec::new();
@@ -767,12 +796,7 @@ impl Totals<'_> {
         let mut cell: HashSet<&str> = HashSet::new();
         let syms: Vec<String> = self.sets.iter().map(|s| share_sym(s)).collect();
         cell.extend(syms.iter().map(String::as_str));
-        cell.extend(
-            total
-                .iter()
-                .flat_map(|f| f.ranges.iter().flatten())
-                .map(|(k, _)| k.as_str()),
-        );
+        cell.extend(lane_loops.iter().map(String::as_str));
         if !free.is_empty() && chosen_by_cell(&body, &cell) {
             return Err(CHOSEN_BY_CELL.into());
         }

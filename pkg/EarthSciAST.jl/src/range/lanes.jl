@@ -216,6 +216,7 @@ struct LaneProgram{F}
     inputs::Vector{String}
     islots::Vector{Int}
     ishared::Vector{Vector{String}}
+    share_blocks::Dict{String, Vector{Int}}
     # The extents of the axes of every state the lanes hold shares of.
     share_dims::Dict{String, Vector{Int}}
 
@@ -227,10 +228,14 @@ struct LaneProgram{F}
             params, shared, tbuf, tshared, treaders, scalar, passes, geo, pad_lanes,
             inputs, islots, ishared, share_dims = Dict{String, Vector{Int}}()
         )
+        share_blocks = Dict(name => Int[] for name in keys(share_dims))
+        for (i, block) in enumerate(layout.u)
+            block.share && push!(share_blocks[block.name], i)
+        end
         return new{typeof(f!)}(
             op, sets, C, f!, internal, layout, index_bufs, gathers, gather_slots, gplans,
             ggroups, gflat, exts, ucopy, uread, acopy, params, shared, tbuf, tshared, treaders, scalar, passes,
-            geo, pad_lanes, inputs, islots, ishared, share_dims
+            geo, pad_lanes, inputs, islots, ishared, share_blocks, share_dims
         )
     end
 end

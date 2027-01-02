@@ -14799,6 +14799,19 @@
        "extents": []
       }
      ],
+     "Shares.local_filter": [
+      {
+       "positions": [
+        {
+         "kind": "free",
+         "offset": 0
+        }
+       ],
+       "extents": [
+        2
+       ]
+      }
+     ],
      "Shares.bins": [
       {
        "positions": [
