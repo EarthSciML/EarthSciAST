@@ -60,47 +60,53 @@ def overlap_area_planar : Template where
       (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
     (Ast.num (1) 13)])]) Binds.nil)))))))))
                   [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.var "k_overlap_area_planar_3"),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.var "k_overlap_area_planar_3"),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil)))))])
+                (Ast.node "-" [
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.var "k_overlap_area_planar_3"),
+                        (Ast.num (1) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (1) 0)])]),
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+                        (Ast.num (2) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (2) 0)])])]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.var "k_overlap_area_planar_3"),
+                        (Ast.num (2) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (2) 0)])]),
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
+                        (Ast.num (1) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (1) 0)])])])])])
               [(Ast.var "ring_a"), (Ast.var "ring_b")]),
             (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_5" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
               (Ast.node "*" [
@@ -136,47 +142,53 @@ def overlap_area_planar : Template where
     (Ast.apply "overlap_area_planar_scale_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil)))))]),
   (Ast.num (1) 13)]) Binds.nil)))))))))
                   [(Ast.var "ring_a"), (Ast.var "ring_b")]),
-                (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_b"),
-    (Ast.var "cell_b"),
-    (Ast.var "k_overlap_area_planar_5"),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_b"),
-    (Ast.var "cell_b"),
-    (Ast.var "k_overlap_area_planar_5"),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_b"),
-    (Ast.var "cell_b"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "ring_b"),
-    (Ast.var "cell_b"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "ring_a"),
-    (Ast.var "cell_a"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil)))))])
+                (Ast.node "-" [
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_b"),
+                        (Ast.var "cell_b"),
+                        (Ast.var "k_overlap_area_planar_5"),
+                        (Ast.num (1) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (1) 0)])]),
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_b"),
+                        (Ast.var "cell_b"),
+                        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+                        (Ast.num (2) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (2) 0)])])]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_b"),
+                        (Ast.var "cell_b"),
+                        (Ast.var "k_overlap_area_planar_5"),
+                        (Ast.num (2) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (2) 0)])]),
+                    (Ast.node "-" [
+                      (Ast.node "index" [
+                        (Ast.var "ring_b"),
+                        (Ast.var "cell_b"),
+                        (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
+                        (Ast.num (1) 0)]),
+                      (Ast.node "index" [
+                        (Ast.var "ring_a"),
+                        (Ast.var "cell_a"),
+                        (Ast.num (1) 0),
+                        (Ast.num (1) 0)])])])])])
               [(Ast.var "ring_a"), (Ast.var "ring_b")]),
             (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_7" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
               (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_8" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
@@ -250,7 +262,7 @@ def overlap_area_spherical : Template where
               (Ast.node "*" [
                 (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_a" (Binds.cons "gf_ring" (Ast.var "ring_a") (Binds.cons "gf_cell" (Ast.var "cell_a") (Binds.cons "gf_n" (Ast.var "nv_a") (Binds.cons "gf_other" (Ast.var "ring_b") Binds.nil))))) Binds.nil)),
                 (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_4" [(Ast.num (1) 0), (Ast.var "nv_b")] Ranges.nil)
-                  (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.node "index" [
+                  (Ast.apply "geo_in3_a" (Binds.cons "gk_px" (Ast.node "index" [
   (Ast.var "ring_a"),
   (Ast.var "cell_a"),
   (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_3") (Binds.cons "gn_n" (Ast.var "nv_a") Binds.nil))),
@@ -330,7 +342,7 @@ def overlap_area_spherical : Template where
               (Ast.node "*" [
                 (Ast.apply "geo_sign" (Binds.cons "gg_x" (Ast.apply "overlap_area_spherical_fan_b" (Binds.cons "gf_ring" (Ast.var "ring_b") (Binds.cons "gf_cell" (Ast.var "cell_b") (Binds.cons "gf_n" (Ast.var "nv_b") (Binds.cons "gf_other" (Ast.var "ring_a") Binds.nil))))) Binds.nil)),
                 (Ast.faq [] "min" (Ranges.cons "k_overlap_area_spherical_6" [(Ast.num (1) 0), (Ast.var "nv_a")] Ranges.nil)
-                  (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.node "index" [
+                  (Ast.apply "geo_in3_b" (Binds.cons "gk_px" (Ast.node "index" [
   (Ast.var "ring_b"),
   (Ast.var "cell_b"),
   (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_5") (Binds.cons "gn_n" (Ast.var "nv_b") Binds.nil))),
@@ -542,42 +554,6 @@ def geo_next : Template where
         (Ast.num (1) 0)]),
       (Ast.num (1) 0)])
 
-/-- `geo_cross2` (params `gc_ux`, `gc_uy`, `gc_wx`, `gc_wy`). -/
-def geo_cross2 : Template where
-  params := ["gc_ux", "gc_uy", "gc_wx", "gc_wy"]
-  body :=
-    (Ast.node "-" [
-      (Ast.node "*" [
-        (Ast.var "gc_ux"),
-        (Ast.var "gc_wy")]),
-      (Ast.node "*" [
-        (Ast.var "gc_uy"),
-        (Ast.var "gc_wx")])])
-
-/-- `geo_side2` (params `gs_px`, `gs_py`, `gs_ax`, `gs_ay`, `gs_bx`, `gs_by`). -/
-def geo_side2 : Template where
-  params := ["gs_px", "gs_py", "gs_ax", "gs_ay", "gs_bx", "gs_by"]
-  body :=
-    (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.var "gs_bx"),
-  (Ast.var "gs_ax")]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.var "gs_by"),
-  (Ast.var "gs_ay")]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.var "gs_px"),
-  (Ast.var "gs_ax")]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.var "gs_py"),
-  (Ast.var "gs_ay")]) Binds.nil)))))
-
-/-- `geo_l1` (params `gl_x`, `gl_y`). -/
-def geo_l1 : Template where
-  params := ["gl_x", "gl_y"]
-  body :=
-    (Ast.node "+" [
-      (Ast.node "abs" [
-        (Ast.var "gl_x")]),
-      (Ast.node "abs" [
-        (Ast.var "gl_y")])])
-
 /-- `geo_in2` (params `gi_px`, `gi_py`, `gi_ax`, `gi_ay`, `gi_bx`, `gi_by`, `gi_s`, `gi_h`). -/
 def geo_in2 : Template where
   params := ["gi_px", "gi_py", "gi_ax", "gi_ay", "gi_bx", "gi_by", "gi_s", "gi_h"]
@@ -585,103 +561,49 @@ def geo_in2 : Template where
     (Ast.node "ifelse" [
       (Ast.node "or" [
         (Ast.node "<=" [
-          (Ast.apply "geo_l1" (Binds.cons "gl_x" (Ast.node "-" [
-  (Ast.var "gi_bx"),
-  (Ast.var "gi_ax")]) (Binds.cons "gl_y" (Ast.node "-" [
-  (Ast.var "gi_by"),
-  (Ast.var "gi_ay")]) Binds.nil))),
+          (Ast.node "+" [
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gi_bx"),
+                (Ast.var "gi_ax")])]),
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gi_by"),
+                (Ast.var "gi_ay")])])]),
           (Ast.node "abs" [
             (Ast.var "gi_h")])]),
         (Ast.node ">=" [
           (Ast.node "*" [
             (Ast.var "gi_s"),
             (Ast.node "+" [
-              (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gi_px") (Binds.cons "gs_py" (Ast.var "gi_py") (Binds.cons "gs_ax" (Ast.var "gi_ax") (Binds.cons "gs_ay" (Ast.var "gi_ay") (Binds.cons "gs_bx" (Ast.var "gi_bx") (Binds.cons "gs_by" (Ast.var "gi_by") Binds.nil))))))),
+              (Ast.node "-" [
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gi_bx"),
+                    (Ast.var "gi_ax")]),
+                  (Ast.node "-" [
+                    (Ast.var "gi_py"),
+                    (Ast.var "gi_ay")])]),
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gi_by"),
+                    (Ast.var "gi_ay")]),
+                  (Ast.node "-" [
+                    (Ast.var "gi_px"),
+                    (Ast.var "gi_ax")])])]),
               (Ast.node "*" [
                 (Ast.var "gi_h"),
-                (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.var "gi_bx"),
-  (Ast.var "gi_ax")]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.var "gi_by"),
-  (Ast.var "gi_ay")]) (Binds.cons "gc_wx" (Ast.num (1) 0) (Binds.cons "gc_wy" (Ast.num (7310585786300049) 16) Binds.nil)))))])])]),
-          (Ast.num (0) 0)])]),
-      (Ast.num (1) 0),
-      (Ast.num (0) 0)])
-
-/-- `geo_dot3` (params `gd_ux`, `gd_uy`, `gd_uz`, `gd_wx`, `gd_wy`, `gd_wz`). -/
-def geo_dot3 : Template where
-  params := ["gd_ux", "gd_uy", "gd_uz", "gd_wx", "gd_wy", "gd_wz"]
-  body :=
-    (Ast.node "+" [
-      (Ast.node "*" [
-        (Ast.var "gd_ux"),
-        (Ast.var "gd_wx")]),
-      (Ast.node "*" [
-        (Ast.var "gd_uy"),
-        (Ast.var "gd_wy")]),
-      (Ast.node "*" [
-        (Ast.var "gd_uz"),
-        (Ast.var "gd_wz")])])
-
-/-- `geo_triple` (params `gr_ox`, `gr_oy`, `gr_oz`, `gr_ax`, `gr_ay`, `gr_az`, `gr_bx`, `gr_by`, `gr_bz`). -/
-def geo_triple : Template where
-  params := ["gr_ox", "gr_oy", "gr_oz", "gr_ax", "gr_ay", "gr_az", "gr_bx", "gr_by", "gr_bz"]
-  body :=
-    (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.var "gr_ox") (Binds.cons "gd_uy" (Ast.var "gr_oy") (Binds.cons "gd_uz" (Ast.var "gr_oz") (Binds.cons "gd_wx" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gr_ay"),
-    (Ast.var "gr_bz")]),
-  (Ast.node "*" [
-    (Ast.var "gr_az"),
-    (Ast.var "gr_by")])]) (Binds.cons "gd_wy" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gr_az"),
-    (Ast.var "gr_bx")]),
-  (Ast.node "*" [
-    (Ast.var "gr_ax"),
-    (Ast.var "gr_bz")])]) (Binds.cons "gd_wz" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gr_ax"),
-    (Ast.var "gr_by")]),
-  (Ast.node "*" [
-    (Ast.var "gr_ay"),
-    (Ast.var "gr_bx")])]) Binds.nil)))))))
-
-/-- `geo_side3` (params `gh_px`, `gh_py`, `gh_pz`, `gh_ax`, `gh_ay`, `gh_az`, `gh_bx`, `gh_by`, `gh_bz`). -/
-def geo_side3 : Template where
-  params := ["gh_px", "gh_py", "gh_pz", "gh_ax", "gh_ay", "gh_az", "gh_bx", "gh_by", "gh_bz"]
-  body :=
-    (Ast.apply "geo_triple" (Binds.cons "gr_ox" (Ast.var "gh_ax") (Binds.cons "gr_oy" (Ast.var "gh_ay") (Binds.cons "gr_oz" (Ast.var "gh_az") (Binds.cons "gr_ax" (Ast.node "-" [
-  (Ast.var "gh_bx"),
-  (Ast.var "gh_ax")]) (Binds.cons "gr_ay" (Ast.node "-" [
-  (Ast.var "gh_by"),
-  (Ast.var "gh_ay")]) (Binds.cons "gr_az" (Ast.node "-" [
-  (Ast.var "gh_bz"),
-  (Ast.var "gh_az")]) (Binds.cons "gr_bx" (Ast.node "-" [
-  (Ast.var "gh_px"),
-  (Ast.var "gh_ax")]) (Binds.cons "gr_by" (Ast.node "-" [
-  (Ast.var "gh_py"),
-  (Ast.var "gh_ay")]) (Binds.cons "gr_bz" (Ast.node "-" [
-  (Ast.var "gh_pz"),
-  (Ast.var "gh_az")]) Binds.nil))))))))))
-
-/-- `geo_in3` (params `gj_g`, `gj_mx`, `gj_my`, `gj_mz`, `gj_s`, `gj_h`, `gj_l`). -/
-def geo_in3 : Template where
-  params := ["gj_g", "gj_mx", "gj_my", "gj_mz", "gj_s", "gj_h", "gj_l"]
-  body :=
-    (Ast.node "ifelse" [
-      (Ast.node "or" [
-        (Ast.node "<=" [
-          (Ast.var "gj_l"),
-          (Ast.var "gj_h")]),
-        (Ast.node ">=" [
-          (Ast.node "*" [
-            (Ast.var "gj_s"),
-            (Ast.node "+" [
-              (Ast.var "gj_g"),
-              (Ast.node "*" [
-                (Ast.var "gj_h"),
-                (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.var "gj_mx") (Binds.cons "gd_uy" (Ast.var "gj_my") (Binds.cons "gd_uz" (Ast.var "gj_mz") (Binds.cons "gd_wx" (Ast.num (5736) 4) (Binds.cons "gd_wy" (Ast.num (6281) 4) (Binds.cons "gd_wz" (Ast.num (5259) 4) Binds.nil)))))))])])]),
+                (Ast.node "-" [
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.var "gi_bx"),
+                      (Ast.var "gi_ax")]),
+                    (Ast.num (7310585786300049) 16)]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.var "gi_by"),
+                      (Ast.var "gi_ay")]),
+                    (Ast.num (1) 0)])])])])]),
           (Ast.num (0) 0)])]),
       (Ast.num (1) 0),
       (Ast.num (0) 0)])
@@ -697,30 +619,6 @@ def geo_sign : Template where
       (Ast.num (1) 0),
       (Ast.num (-1) 0)])
 
-/-- `geo_cross_t` (params `gx_io`, `gx_across`, `gx_g0`, `gx_g1`). -/
-def geo_cross_t : Template where
-  params := ["gx_io", "gx_across", "gx_g0", "gx_g1"]
-  body :=
-    (Ast.node "ifelse" [
-      (Ast.node "or" [
-        (Ast.node "==" [
-          (Ast.var "gx_io"),
-          (Ast.num (0) 0)]),
-        (Ast.node "==" [
-          (Ast.var "gx_across"),
-          (Ast.num (0) 0)])]),
-      (Ast.num (0) 0),
-      (Ast.node "/" [
-        (Ast.var "gx_g0"),
-        (Ast.node "ifelse" [
-          (Ast.node "==" [
-            (Ast.var "gx_g0"),
-            (Ast.var "gx_g1")]),
-          (Ast.num (1) 0),
-          (Ast.node "-" [
-            (Ast.var "gx_g0"),
-            (Ast.var "gx_g1")])])])])
-
 /-- `geo_vos` (params `gv_t`, `gv_tau`, `gv_oa1`, `gv_lin`, `gv_dd`). -/
 def geo_vos : Template where
   params := ["gv_t", "gv_tau", "gv_oa1", "gv_lin", "gv_dd"]
@@ -729,141 +627,381 @@ def geo_vos : Template where
       (Ast.node "*" [
         (Ast.var "gv_t"),
         (Ast.var "gv_tau")]),
-      (Ast.node "+" [
-        (Ast.node "*" [
-          (Ast.var "gv_oa1"),
-          (Ast.node "+" [
-            (Ast.node "sqrt" [
-              (Ast.node "-" [
-                (Ast.num (1) 0),
-                (Ast.node "*" [
-                  (Ast.var "gv_t"),
-                  (Ast.node "-" [
-                    (Ast.num (1) 0),
-                    (Ast.var "gv_t")]),
-                  (Ast.var "gv_dd")])])]),
-            (Ast.num (1) 0)])]),
-        (Ast.node "*" [
-          (Ast.var "gv_t"),
-          (Ast.var "gv_lin")])])])
+      (Ast.node "ifelse" [
+        (Ast.node "and" [
+          (Ast.node "==" [
+            (Ast.node "*" [
+              (Ast.var "gv_t"),
+              (Ast.var "gv_tau")]),
+            (Ast.num (0) 0)]),
+          (Ast.node "==" [
+            (Ast.node "+" [
+              (Ast.node "*" [
+                (Ast.var "gv_oa1"),
+                (Ast.node "+" [
+                  (Ast.node "sqrt" [
+                    (Ast.node "-" [
+                      (Ast.num (1) 0),
+                      (Ast.node "*" [
+                        (Ast.var "gv_t"),
+                        (Ast.node "-" [
+                          (Ast.num (1) 0),
+                          (Ast.var "gv_t")]),
+                        (Ast.var "gv_dd")])])]),
+                  (Ast.num (1) 0)])]),
+              (Ast.node "*" [
+                (Ast.var "gv_t"),
+                (Ast.var "gv_lin")])]),
+            (Ast.num (0) 0)])]),
+        (Ast.num (1) 0),
+        (Ast.node "+" [
+          (Ast.node "*" [
+            (Ast.var "gv_oa1"),
+            (Ast.node "+" [
+              (Ast.node "sqrt" [
+                (Ast.node "-" [
+                  (Ast.num (1) 0),
+                  (Ast.node "*" [
+                    (Ast.var "gv_t"),
+                    (Ast.node "-" [
+                      (Ast.num (1) 0),
+                      (Ast.var "gv_t")]),
+                    (Ast.var "gv_dd")])])]),
+              (Ast.num (1) 0)])]),
+          (Ast.node "*" [
+            (Ast.var "gv_t"),
+            (Ast.var "gv_lin")])])])])
 
 /-- `geo_edge3` (params `gq_t`, `gq_ax`, `gq_ay`, `gq_az`, `gq_qx`, `gq_qy`, `gq_qz`, `gq_ox`, `gq_oy`, `gq_oz`). -/
 def geo_edge3 : Template where
   params := ["gq_t", "gq_ax", "gq_ay", "gq_az", "gq_qx", "gq_qy", "gq_qz", "gq_ox", "gq_oy", "gq_oz"]
   body :=
-    (Ast.apply "geo_vos" (Binds.cons "gv_t" (Ast.var "gq_t") (Binds.cons "gv_tau" (Ast.apply "geo_triple" (Binds.cons "gr_ox" (Ast.var "gq_ox") (Binds.cons "gr_oy" (Ast.var "gq_oy") (Binds.cons "gr_oz" (Ast.var "gq_oz") (Binds.cons "gr_ax" (Ast.var "gq_ax") (Binds.cons "gr_ay" (Ast.var "gq_ay") (Binds.cons "gr_az" (Ast.var "gq_az") (Binds.cons "gr_bx" (Ast.var "gq_qx") (Binds.cons "gr_by" (Ast.var "gq_qy") (Binds.cons "gr_bz" (Ast.var "gq_qz") Binds.nil)))))))))) (Binds.cons "gv_oa1" (Ast.node "+" [
+    (Ast.apply "geo_vos" (Binds.cons "gv_t" (Ast.var "gq_t") (Binds.cons "gv_tau" (Ast.node "+" [
+  (Ast.node "*" [
+    (Ast.var "gq_ox"),
+    (Ast.node "-" [
+      (Ast.node "*" [
+        (Ast.var "gq_ay"),
+        (Ast.var "gq_qz")]),
+      (Ast.node "*" [
+        (Ast.var "gq_az"),
+        (Ast.var "gq_qy")])])]),
+  (Ast.node "*" [
+    (Ast.var "gq_oy"),
+    (Ast.node "-" [
+      (Ast.node "*" [
+        (Ast.var "gq_az"),
+        (Ast.var "gq_qx")]),
+      (Ast.node "*" [
+        (Ast.var "gq_ax"),
+        (Ast.var "gq_qz")])])]),
+  (Ast.node "*" [
+    (Ast.var "gq_oz"),
+    (Ast.node "-" [
+      (Ast.node "*" [
+        (Ast.var "gq_ax"),
+        (Ast.var "gq_qy")]),
+      (Ast.node "*" [
+        (Ast.var "gq_ay"),
+        (Ast.var "gq_qx")])])])]) (Binds.cons "gv_oa1" (Ast.node "+" [
   (Ast.num (1) 0),
-  (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.var "gq_ox") (Binds.cons "gd_uy" (Ast.var "gq_oy") (Binds.cons "gd_uz" (Ast.var "gq_oz") (Binds.cons "gd_wx" (Ast.var "gq_ax") (Binds.cons "gd_wy" (Ast.var "gq_ay") (Binds.cons "gd_wz" (Ast.var "gq_az") Binds.nil)))))))]) (Binds.cons "gv_lin" (Ast.node "+" [
-  (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.var "gq_ox") (Binds.cons "gd_uy" (Ast.var "gq_oy") (Binds.cons "gd_uz" (Ast.var "gq_oz") (Binds.cons "gd_wx" (Ast.node "-" [
-  (Ast.var "gq_qx"),
-  (Ast.var "gq_ax")]) (Binds.cons "gd_wy" (Ast.node "-" [
-  (Ast.var "gq_qy"),
-  (Ast.var "gq_ay")]) (Binds.cons "gd_wz" (Ast.node "-" [
-  (Ast.var "gq_qz"),
-  (Ast.var "gq_az")]) Binds.nil))))))),
-  (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.var "gq_ax") (Binds.cons "gd_uy" (Ast.var "gq_ay") (Binds.cons "gd_uz" (Ast.var "gq_az") (Binds.cons "gd_wx" (Ast.node "-" [
-  (Ast.var "gq_qx"),
-  (Ast.var "gq_ax")]) (Binds.cons "gd_wy" (Ast.node "-" [
-  (Ast.var "gq_qy"),
-  (Ast.var "gq_ay")]) (Binds.cons "gd_wz" (Ast.node "-" [
-  (Ast.var "gq_qz"),
-  (Ast.var "gq_az")]) Binds.nil)))))))]) (Binds.cons "gv_dd" (Ast.apply "geo_dot3" (Binds.cons "gd_ux" (Ast.node "-" [
-  (Ast.var "gq_qx"),
-  (Ast.var "gq_ax")]) (Binds.cons "gd_uy" (Ast.node "-" [
-  (Ast.var "gq_qy"),
-  (Ast.var "gq_ay")]) (Binds.cons "gd_uz" (Ast.node "-" [
-  (Ast.var "gq_qz"),
-  (Ast.var "gq_az")]) (Binds.cons "gd_wx" (Ast.node "-" [
-  (Ast.var "gq_qx"),
-  (Ast.var "gq_ax")]) (Binds.cons "gd_wy" (Ast.node "-" [
-  (Ast.var "gq_qy"),
-  (Ast.var "gq_ay")]) (Binds.cons "gd_wz" (Ast.node "-" [
-  (Ast.var "gq_qz"),
-  (Ast.var "gq_az")]) Binds.nil))))))) Binds.nil))))))
+  (Ast.node "+" [
+    (Ast.node "*" [
+      (Ast.var "gq_ox"),
+      (Ast.var "gq_ax")]),
+    (Ast.node "*" [
+      (Ast.var "gq_oy"),
+      (Ast.var "gq_ay")]),
+    (Ast.node "*" [
+      (Ast.var "gq_oz"),
+      (Ast.var "gq_az")])])]) (Binds.cons "gv_lin" (Ast.node "+" [
+  (Ast.node "+" [
+    (Ast.node "*" [
+      (Ast.var "gq_ox"),
+      (Ast.node "-" [
+        (Ast.var "gq_qx"),
+        (Ast.var "gq_ax")])]),
+    (Ast.node "*" [
+      (Ast.var "gq_oy"),
+      (Ast.node "-" [
+        (Ast.var "gq_qy"),
+        (Ast.var "gq_ay")])]),
+    (Ast.node "*" [
+      (Ast.var "gq_oz"),
+      (Ast.node "-" [
+        (Ast.var "gq_qz"),
+        (Ast.var "gq_az")])])]),
+  (Ast.node "+" [
+    (Ast.node "*" [
+      (Ast.var "gq_ax"),
+      (Ast.node "-" [
+        (Ast.var "gq_qx"),
+        (Ast.var "gq_ax")])]),
+    (Ast.node "*" [
+      (Ast.var "gq_ay"),
+      (Ast.node "-" [
+        (Ast.var "gq_qy"),
+        (Ast.var "gq_ay")])]),
+    (Ast.node "*" [
+      (Ast.var "gq_az"),
+      (Ast.node "-" [
+        (Ast.var "gq_qz"),
+        (Ast.var "gq_az")])])])]) (Binds.cons "gv_dd" (Ast.node "+" [
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gq_qx"),
+      (Ast.var "gq_ax")]),
+    (Ast.node "-" [
+      (Ast.var "gq_qx"),
+      (Ast.var "gq_ax")])]),
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gq_qy"),
+      (Ast.var "gq_ay")]),
+    (Ast.node "-" [
+      (Ast.var "gq_qy"),
+      (Ast.var "gq_ay")])]),
+  (Ast.node "*" [
+    (Ast.node "-" [
+      (Ast.var "gq_qz"),
+      (Ast.var "gq_az")]),
+    (Ast.node "-" [
+      (Ast.var "gq_qz"),
+      (Ast.var "gq_az")])])]) Binds.nil))))))
 
-/-- `geo_edge_in3_a` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
-def geo_edge_in3_a : Template where
+/-- `geo_in3_a` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
+def geo_in3_a : Template where
   params := ["gk_px", "gk_py", "gk_pz", "gk_ax", "gk_ay", "gk_az", "gk_bx", "gk_by", "gk_bz", "gk_s"]
   body :=
-    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gk_px") (Binds.cons "gh_py" (Ast.var "gk_py") (Binds.cons "gh_pz" (Ast.var "gk_pz") (Binds.cons "gh_ax" (Ast.var "gk_ax") (Binds.cons "gh_ay" (Ast.var "gk_ay") (Binds.cons "gh_az" (Ast.var "gk_az") (Binds.cons "gh_bx" (Ast.var "gk_bx") (Binds.cons "gh_by" (Ast.var "gk_by") (Binds.cons "gh_bz" (Ast.var "gk_bz") Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_by"),
-      (Ast.var "gk_ay")]),
-    (Ast.var "gk_pz")]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_bz"),
-      (Ast.var "gk_az")]),
-    (Ast.var "gk_py")])]) (Binds.cons "gj_my" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_bz"),
-      (Ast.var "gk_az")]),
-    (Ast.var "gk_px")]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_bx"),
-      (Ast.var "gk_ax")]),
-    (Ast.var "gk_pz")])]) (Binds.cons "gj_mz" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_bx"),
-      (Ast.var "gk_ax")]),
-    (Ast.var "gk_py")]),
-  (Ast.node "*" [
-    (Ast.node "-" [
-      (Ast.var "gk_by"),
-      (Ast.var "gk_ay")]),
-    (Ast.var "gk_px")])]) (Binds.cons "gj_s" (Ast.var "gk_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_bx"),
-      (Ast.var "gk_ax")])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_by"),
-      (Ast.var "gk_ay")])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_bz"),
-      (Ast.var "gk_az")])])]) Binds.nil))))))))
+    (Ast.node "ifelse" [
+      (Ast.node "or" [
+        (Ast.node "<=" [
+          (Ast.node "+" [
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_bx"),
+                (Ast.var "gk_ax")])]),
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_by"),
+                (Ast.var "gk_ay")])]),
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_bz"),
+                (Ast.var "gk_az")])])]),
+          (Ast.num (1) 13)]),
+        (Ast.node ">=" [
+          (Ast.node "*" [
+            (Ast.var "gk_s"),
+            (Ast.node "+" [
+              (Ast.node "+" [
+                (Ast.node "*" [
+                  (Ast.var "gk_ax"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_by"),
+                        (Ast.var "gk_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_pz"),
+                        (Ast.var "gk_az")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bz"),
+                        (Ast.var "gk_az")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_py"),
+                        (Ast.var "gk_ay")])])])]),
+                (Ast.node "*" [
+                  (Ast.var "gk_ay"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bz"),
+                        (Ast.var "gk_az")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_px"),
+                        (Ast.var "gk_ax")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bx"),
+                        (Ast.var "gk_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_pz"),
+                        (Ast.var "gk_az")])])])]),
+                (Ast.node "*" [
+                  (Ast.var "gk_az"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bx"),
+                        (Ast.var "gk_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_py"),
+                        (Ast.var "gk_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_by"),
+                        (Ast.var "gk_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_px"),
+                        (Ast.var "gk_ax")])])])])]),
+              (Ast.node "*" [
+                (Ast.num (1) 13),
+                (Ast.node "+" [
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_by"),
+                          (Ast.var "gk_ay")]),
+                        (Ast.var "gk_pz")]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_bz"),
+                          (Ast.var "gk_az")]),
+                        (Ast.var "gk_py")])]),
+                    (Ast.num (5736) 4)]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_bz"),
+                          (Ast.var "gk_az")]),
+                        (Ast.var "gk_px")]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_bx"),
+                          (Ast.var "gk_ax")]),
+                        (Ast.var "gk_pz")])]),
+                    (Ast.num (6281) 4)]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_bx"),
+                          (Ast.var "gk_ax")]),
+                        (Ast.var "gk_py")]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gk_by"),
+                          (Ast.var "gk_ay")]),
+                        (Ast.var "gk_px")])]),
+                    (Ast.num (5259) 4)])])])])]),
+          (Ast.num (0) 0)])]),
+      (Ast.num (1) 0),
+      (Ast.num (0) 0)])
 
-/-- `geo_edge_in3_b` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
-def geo_edge_in3_b : Template where
+/-- `geo_in3_b` (params `gk_px`, `gk_py`, `gk_pz`, `gk_ax`, `gk_ay`, `gk_az`, `gk_bx`, `gk_by`, `gk_bz`, `gk_s`). -/
+def geo_in3_b : Template where
   params := ["gk_px", "gk_py", "gk_pz", "gk_ax", "gk_ay", "gk_az", "gk_bx", "gk_by", "gk_bz", "gk_s"]
   body :=
-    (Ast.apply "geo_in3" (Binds.cons "gj_g" (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gk_px") (Binds.cons "gh_py" (Ast.var "gk_py") (Binds.cons "gh_pz" (Ast.var "gk_pz") (Binds.cons "gh_ax" (Ast.var "gk_ax") (Binds.cons "gh_ay" (Ast.var "gk_ay") (Binds.cons "gh_az" (Ast.var "gk_az") (Binds.cons "gh_bx" (Ast.var "gk_bx") (Binds.cons "gh_by" (Ast.var "gk_by") (Binds.cons "gh_bz" (Ast.var "gk_bz") Binds.nil)))))))))) (Binds.cons "gj_mx" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gk_ay"),
-    (Ast.var "gk_bz")]),
-  (Ast.node "*" [
-    (Ast.var "gk_az"),
-    (Ast.var "gk_by")])]) (Binds.cons "gj_my" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gk_az"),
-    (Ast.var "gk_bx")]),
-  (Ast.node "*" [
-    (Ast.var "gk_ax"),
-    (Ast.var "gk_bz")])]) (Binds.cons "gj_mz" (Ast.node "-" [
-  (Ast.node "*" [
-    (Ast.var "gk_ax"),
-    (Ast.var "gk_by")]),
-  (Ast.node "*" [
-    (Ast.var "gk_ay"),
-    (Ast.var "gk_bx")])]) (Binds.cons "gj_s" (Ast.var "gk_s") (Binds.cons "gj_h" (Ast.num (1) 13) (Binds.cons "gj_l" (Ast.node "+" [
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_bx"),
-      (Ast.var "gk_ax")])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_by"),
-      (Ast.var "gk_ay")])]),
-  (Ast.node "abs" [
-    (Ast.node "-" [
-      (Ast.var "gk_bz"),
-      (Ast.var "gk_az")])])]) Binds.nil))))))))
+    (Ast.node "ifelse" [
+      (Ast.node "or" [
+        (Ast.node "<=" [
+          (Ast.node "+" [
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_bx"),
+                (Ast.var "gk_ax")])]),
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_by"),
+                (Ast.var "gk_ay")])]),
+            (Ast.node "abs" [
+              (Ast.node "-" [
+                (Ast.var "gk_bz"),
+                (Ast.var "gk_az")])])]),
+          (Ast.num (1) 13)]),
+        (Ast.node ">=" [
+          (Ast.node "*" [
+            (Ast.var "gk_s"),
+            (Ast.node "+" [
+              (Ast.node "+" [
+                (Ast.node "*" [
+                  (Ast.var "gk_ax"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_by"),
+                        (Ast.var "gk_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_pz"),
+                        (Ast.var "gk_az")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bz"),
+                        (Ast.var "gk_az")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_py"),
+                        (Ast.var "gk_ay")])])])]),
+                (Ast.node "*" [
+                  (Ast.var "gk_ay"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bz"),
+                        (Ast.var "gk_az")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_px"),
+                        (Ast.var "gk_ax")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bx"),
+                        (Ast.var "gk_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_pz"),
+                        (Ast.var "gk_az")])])])]),
+                (Ast.node "*" [
+                  (Ast.var "gk_az"),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_bx"),
+                        (Ast.var "gk_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_py"),
+                        (Ast.var "gk_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gk_by"),
+                        (Ast.var "gk_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gk_px"),
+                        (Ast.var "gk_ax")])])])])]),
+              (Ast.node "*" [
+                (Ast.num (1) 13),
+                (Ast.node "+" [
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.var "gk_ay"),
+                        (Ast.var "gk_bz")]),
+                      (Ast.node "*" [
+                        (Ast.var "gk_az"),
+                        (Ast.var "gk_by")])]),
+                    (Ast.num (5736) 4)]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.var "gk_az"),
+                        (Ast.var "gk_bx")]),
+                      (Ast.node "*" [
+                        (Ast.var "gk_ax"),
+                        (Ast.var "gk_bz")])]),
+                    (Ast.num (6281) 4)]),
+                  (Ast.node "*" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.var "gk_ax"),
+                        (Ast.var "gk_by")]),
+                      (Ast.node "*" [
+                        (Ast.var "gk_ay"),
+                        (Ast.var "gk_bx")])]),
+                    (Ast.num (5259) 4)])])])])]),
+          (Ast.num (0) 0)])]),
+      (Ast.num (1) 0),
+      (Ast.num (0) 0)])
 
 /-- `geo_pair2` (params `gp_px`, `gp_py`, `gp_qx`, `gp_qy`, `gp_ax`, `gp_ay`, `gp_bx`, `gp_by`, `gp_ox`, `gp_oy`, `gp_sa`, `gp_sb`, `gp_h`). -/
 def geo_pair2 : Template where
@@ -872,50 +1010,820 @@ def geo_pair2 : Template where
     (Ast.node "+" [
       (Ast.node "*" [
         (Ast.node "-" [
-          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil))))))))),
-          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil)))))))))]),
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "<=" [
+                (Ast.node "+" [
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_bx"),
+                      (Ast.var "gp_ax")])]),
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_by"),
+                      (Ast.var "gp_ay")])])]),
+                (Ast.node "abs" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_h")])])]),
+              (Ast.node ">=" [
+                (Ast.node "*" [
+                  (Ast.var "gp_sb"),
+                  (Ast.node "+" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_bx"),
+                          (Ast.var "gp_ax")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_py"),
+                          (Ast.var "gp_ay")])]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_by"),
+                          (Ast.var "gp_ay")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_px"),
+                          (Ast.var "gp_ax")])])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_h")]),
+                      (Ast.node "-" [
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_bx"),
+                            (Ast.var "gp_ax")]),
+                          (Ast.num (7310585786300049) 16)]),
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_by"),
+                            (Ast.var "gp_ay")]),
+                          (Ast.num (1) 0)])])])])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (1) 0),
+            (Ast.num (0) 0)]),
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "<=" [
+                (Ast.node "+" [
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_bx"),
+                      (Ast.var "gp_ax")])]),
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_by"),
+                      (Ast.var "gp_ay")])])]),
+                (Ast.node "abs" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_h")])])]),
+              (Ast.node ">=" [
+                (Ast.node "*" [
+                  (Ast.var "gp_sb"),
+                  (Ast.node "+" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_bx"),
+                          (Ast.var "gp_ax")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_qy"),
+                          (Ast.var "gp_ay")])]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_by"),
+                          (Ast.var "gp_ay")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_qx"),
+                          (Ast.var "gp_ax")])])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_h")]),
+                      (Ast.node "-" [
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_bx"),
+                            (Ast.var "gp_ax")]),
+                          (Ast.num (7310585786300049) 16)]),
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_by"),
+                            (Ast.var "gp_ay")]),
+                          (Ast.num (1) 0)])])])])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (1) 0),
+            (Ast.num (0) 0)])]),
         (Ast.node "*" [
           (Ast.var "gp_sa"),
-          (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil))))))))),
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_px") (Binds.cons "gs_py" (Ast.var "gp_py") (Binds.cons "gs_ax" (Ast.var "gp_ax") (Binds.cons "gs_ay" (Ast.var "gp_ay") (Binds.cons "gs_bx" (Ast.var "gp_bx") (Binds.cons "gs_by" (Ast.var "gp_by") Binds.nil))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_qx") (Binds.cons "gs_py" (Ast.var "gp_qy") (Binds.cons "gs_ax" (Ast.var "gp_ax") (Binds.cons "gs_ay" (Ast.var "gp_ay") (Binds.cons "gs_bx" (Ast.var "gp_bx") (Binds.cons "gs_by" (Ast.var "gp_by") Binds.nil))))))) Binds.nil))))),
-          (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.var "gp_px"),
-  (Ast.var "gp_ox")]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.var "gp_py"),
-  (Ast.var "gp_oy")]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.var "gp_qx"),
-  (Ast.var "gp_ox")]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.var "gp_qy"),
-  (Ast.var "gp_oy")]) Binds.nil)))))])]),
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "==" [
+                (Ast.node "-" [
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_bx"),
+                              (Ast.var "gp_ax")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_by"),
+                              (Ast.var "gp_ay")])])]),
+                        (Ast.node "abs" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_h")])])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sb"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_py"),
+                                  (Ast.var "gp_ay")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_px"),
+                                  (Ast.var "gp_ax")])])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_h")]),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_bx"),
+                                    (Ast.var "gp_ax")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_by"),
+                                    (Ast.var "gp_ay")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)]),
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_bx"),
+                              (Ast.var "gp_ax")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_by"),
+                              (Ast.var "gp_ay")])])]),
+                        (Ast.node "abs" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_h")])])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sb"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_ay")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_ax")])])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_h")]),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_bx"),
+                                    (Ast.var "gp_ax")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_by"),
+                                    (Ast.var "gp_ay")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)])]),
+                (Ast.num (0) 0)]),
+              (Ast.node "==" [
+                (Ast.node "-" [
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qx"),
+                              (Ast.var "gp_px")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qy"),
+                              (Ast.var "gp_py")])])]),
+                        (Ast.node "abs" [
+                          (Ast.var "gp_h")])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sa"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_px")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_ay"),
+                                  (Ast.var "gp_py")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_py")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_ax"),
+                                  (Ast.var "gp_px")])])]),
+                            (Ast.node "*" [
+                              (Ast.var "gp_h"),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qx"),
+                                    (Ast.var "gp_px")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qy"),
+                                    (Ast.var "gp_py")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)]),
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qx"),
+                              (Ast.var "gp_px")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qy"),
+                              (Ast.var "gp_py")])])]),
+                        (Ast.node "abs" [
+                          (Ast.var "gp_h")])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sa"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_px")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_py")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_py")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_px")])])]),
+                            (Ast.node "*" [
+                              (Ast.var "gp_h"),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qx"),
+                                    (Ast.var "gp_px")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qy"),
+                                    (Ast.var "gp_py")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (0) 0),
+            (Ast.node "/" [
+              (Ast.node "-" [
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_bx"),
+                    (Ast.var "gp_ax")]),
+                  (Ast.node "-" [
+                    (Ast.var "gp_py"),
+                    (Ast.var "gp_ay")])]),
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_by"),
+                    (Ast.var "gp_ay")]),
+                  (Ast.node "-" [
+                    (Ast.var "gp_px"),
+                    (Ast.var "gp_ax")])])]),
+              (Ast.node "ifelse" [
+                (Ast.node "==" [
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_py"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_px"),
+                        (Ast.var "gp_ax")])])]),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_ax")])])])]),
+                (Ast.num (1) 0),
+                (Ast.node "-" [
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_py"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_px"),
+                        (Ast.var "gp_ax")])])]),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_ax")])])])])])])]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_px"),
+                (Ast.var "gp_ox")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_oy")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_py"),
+                (Ast.var "gp_oy")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_ox")])])])])]),
       (Ast.node "*" [
         (Ast.node "-" [
-          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
-          (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]),
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "<=" [
+                (Ast.node "+" [
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_qx"),
+                      (Ast.var "gp_px")])]),
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_qy"),
+                      (Ast.var "gp_py")])])]),
+                (Ast.node "abs" [
+                  (Ast.var "gp_h")])]),
+              (Ast.node ">=" [
+                (Ast.node "*" [
+                  (Ast.var "gp_sa"),
+                  (Ast.node "+" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_qx"),
+                          (Ast.var "gp_px")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_ay"),
+                          (Ast.var "gp_py")])]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_qy"),
+                          (Ast.var "gp_py")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_ax"),
+                          (Ast.var "gp_px")])])]),
+                    (Ast.node "*" [
+                      (Ast.var "gp_h"),
+                      (Ast.node "-" [
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_qx"),
+                            (Ast.var "gp_px")]),
+                          (Ast.num (7310585786300049) 16)]),
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_qy"),
+                            (Ast.var "gp_py")]),
+                          (Ast.num (1) 0)])])])])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (1) 0),
+            (Ast.num (0) 0)]),
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "<=" [
+                (Ast.node "+" [
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_qx"),
+                      (Ast.var "gp_px")])]),
+                  (Ast.node "abs" [
+                    (Ast.node "-" [
+                      (Ast.var "gp_qy"),
+                      (Ast.var "gp_py")])])]),
+                (Ast.node "abs" [
+                  (Ast.var "gp_h")])]),
+              (Ast.node ">=" [
+                (Ast.node "*" [
+                  (Ast.var "gp_sa"),
+                  (Ast.node "+" [
+                    (Ast.node "-" [
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_qx"),
+                          (Ast.var "gp_px")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_by"),
+                          (Ast.var "gp_py")])]),
+                      (Ast.node "*" [
+                        (Ast.node "-" [
+                          (Ast.var "gp_qy"),
+                          (Ast.var "gp_py")]),
+                        (Ast.node "-" [
+                          (Ast.var "gp_bx"),
+                          (Ast.var "gp_px")])])]),
+                    (Ast.node "*" [
+                      (Ast.var "gp_h"),
+                      (Ast.node "-" [
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_qx"),
+                            (Ast.var "gp_px")]),
+                          (Ast.num (7310585786300049) 16)]),
+                        (Ast.node "*" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_qy"),
+                            (Ast.var "gp_py")]),
+                          (Ast.num (1) 0)])])])])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (1) 0),
+            (Ast.num (0) 0)])]),
         (Ast.node "*" [
           (Ast.var "gp_sb"),
-          (Ast.apply "geo_cross_t" (Binds.cons "gx_io" (Ast.node "-" [
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_ax") (Binds.cons "gi_py" (Ast.var "gp_ay") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil))))))))),
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_bx") (Binds.cons "gi_py" (Ast.var "gp_by") (Binds.cons "gi_ax" (Ast.var "gp_px") (Binds.cons "gi_ay" (Ast.var "gp_py") (Binds.cons "gi_bx" (Ast.var "gp_qx") (Binds.cons "gi_by" (Ast.var "gp_qy") (Binds.cons "gi_s" (Ast.var "gp_sa") (Binds.cons "gi_h" (Ast.var "gp_h") Binds.nil)))))))))]) (Binds.cons "gx_across" (Ast.node "-" [
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_px") (Binds.cons "gi_py" (Ast.var "gp_py") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil))))))))),
-  (Ast.apply "geo_in2" (Binds.cons "gi_px" (Ast.var "gp_qx") (Binds.cons "gi_py" (Ast.var "gp_qy") (Binds.cons "gi_ax" (Ast.var "gp_ax") (Binds.cons "gi_ay" (Ast.var "gp_ay") (Binds.cons "gi_bx" (Ast.var "gp_bx") (Binds.cons "gi_by" (Ast.var "gp_by") (Binds.cons "gi_s" (Ast.var "gp_sb") (Binds.cons "gi_h" (Ast.node "-" [
-  (Ast.var "gp_h")]) Binds.nil)))))))))]) (Binds.cons "gx_g0" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_ax") (Binds.cons "gs_py" (Ast.var "gp_ay") (Binds.cons "gs_ax" (Ast.var "gp_px") (Binds.cons "gs_ay" (Ast.var "gp_py") (Binds.cons "gs_bx" (Ast.var "gp_qx") (Binds.cons "gs_by" (Ast.var "gp_qy") Binds.nil))))))) (Binds.cons "gx_g1" (Ast.apply "geo_side2" (Binds.cons "gs_px" (Ast.var "gp_bx") (Binds.cons "gs_py" (Ast.var "gp_by") (Binds.cons "gs_ax" (Ast.var "gp_px") (Binds.cons "gs_ay" (Ast.var "gp_py") (Binds.cons "gs_bx" (Ast.var "gp_qx") (Binds.cons "gs_by" (Ast.var "gp_qy") Binds.nil))))))) Binds.nil))))),
-          (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.var "gp_ax"),
-  (Ast.var "gp_ox")]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.var "gp_ay"),
-  (Ast.var "gp_oy")]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.var "gp_bx"),
-  (Ast.var "gp_ox")]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.var "gp_by"),
-  (Ast.var "gp_oy")]) Binds.nil)))))])])])
+          (Ast.node "ifelse" [
+            (Ast.node "or" [
+              (Ast.node "==" [
+                (Ast.node "-" [
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qx"),
+                              (Ast.var "gp_px")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qy"),
+                              (Ast.var "gp_py")])])]),
+                        (Ast.node "abs" [
+                          (Ast.var "gp_h")])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sa"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_px")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_ay"),
+                                  (Ast.var "gp_py")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_py")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_ax"),
+                                  (Ast.var "gp_px")])])]),
+                            (Ast.node "*" [
+                              (Ast.var "gp_h"),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qx"),
+                                    (Ast.var "gp_px")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qy"),
+                                    (Ast.var "gp_py")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)]),
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qx"),
+                              (Ast.var "gp_px")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_qy"),
+                              (Ast.var "gp_py")])])]),
+                        (Ast.node "abs" [
+                          (Ast.var "gp_h")])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sa"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_px")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_py")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_py")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_px")])])]),
+                            (Ast.node "*" [
+                              (Ast.var "gp_h"),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qx"),
+                                    (Ast.var "gp_px")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_qy"),
+                                    (Ast.var "gp_py")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)])]),
+                (Ast.num (0) 0)]),
+              (Ast.node "==" [
+                (Ast.node "-" [
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_bx"),
+                              (Ast.var "gp_ax")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_by"),
+                              (Ast.var "gp_ay")])])]),
+                        (Ast.node "abs" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_h")])])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sb"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_py"),
+                                  (Ast.var "gp_ay")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_px"),
+                                  (Ast.var "gp_ax")])])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_h")]),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_bx"),
+                                    (Ast.var "gp_ax")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_by"),
+                                    (Ast.var "gp_ay")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)]),
+                  (Ast.node "ifelse" [
+                    (Ast.node "or" [
+                      (Ast.node "<=" [
+                        (Ast.node "+" [
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_bx"),
+                              (Ast.var "gp_ax")])]),
+                          (Ast.node "abs" [
+                            (Ast.node "-" [
+                              (Ast.var "gp_by"),
+                              (Ast.var "gp_ay")])])]),
+                        (Ast.node "abs" [
+                          (Ast.node "-" [
+                            (Ast.var "gp_h")])])]),
+                      (Ast.node ">=" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_sb"),
+                          (Ast.node "+" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qy"),
+                                  (Ast.var "gp_ay")])]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.node "-" [
+                                  (Ast.var "gp_qx"),
+                                  (Ast.var "gp_ax")])])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_h")]),
+                              (Ast.node "-" [
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_bx"),
+                                    (Ast.var "gp_ax")]),
+                                  (Ast.num (7310585786300049) 16)]),
+                                (Ast.node "*" [
+                                  (Ast.node "-" [
+                                    (Ast.var "gp_by"),
+                                    (Ast.var "gp_ay")]),
+                                  (Ast.num (1) 0)])])])])]),
+                        (Ast.num (0) 0)])]),
+                    (Ast.num (1) 0),
+                    (Ast.num (0) 0)])]),
+                (Ast.num (0) 0)])]),
+            (Ast.num (0) 0),
+            (Ast.node "/" [
+              (Ast.node "-" [
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_qx"),
+                    (Ast.var "gp_px")]),
+                  (Ast.node "-" [
+                    (Ast.var "gp_ay"),
+                    (Ast.var "gp_py")])]),
+                (Ast.node "*" [
+                  (Ast.node "-" [
+                    (Ast.var "gp_qy"),
+                    (Ast.var "gp_py")]),
+                  (Ast.node "-" [
+                    (Ast.var "gp_ax"),
+                    (Ast.var "gp_px")])])]),
+              (Ast.node "ifelse" [
+                (Ast.node "==" [
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_ay"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_ax"),
+                        (Ast.var "gp_px")])])]),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_px")])])])]),
+                (Ast.num (1) 0),
+                (Ast.node "-" [
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_ay"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_ax"),
+                        (Ast.var "gp_px")])])]),
+                  (Ast.node "-" [
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "*" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")]),
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_px")])])])])])])]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_ax"),
+                (Ast.var "gp_ox")]),
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_oy")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_ay"),
+                (Ast.var "gp_oy")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ox")])])])])])])
 
 /-- `geo_pair3` (params `gp_px`, `gp_py`, `gp_pz`, `gp_qx`, `gp_qy`, `gp_qz`, `gp_ax`, `gp_ay`, `gp_az`, `gp_bx`, `gp_by`, `gp_bz`, `gp_ox`, `gp_oy`, `gp_oz`, `gp_sa`, `gp_sb`). -/
 def geo_pair3 : Template where
@@ -925,47 +1833,1445 @@ def geo_pair3 : Template where
       (Ast.node "==" [
         (Ast.node "*" [
           (Ast.node "-" [
-            (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_px") (Binds.cons "gk_py" (Ast.var "gp_py") (Binds.cons "gk_pz" (Ast.var "gp_pz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil))))))))))),
-            (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_qx") (Binds.cons "gk_py" (Ast.var "gp_qy") (Binds.cons "gk_pz" (Ast.var "gp_qz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil)))))))))))]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bz"),
+                        (Ast.var "gp_az")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sb"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_ax"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_az")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_ay")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_ay"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_ax")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_az")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_az"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_ay")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_ax")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_py")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_px")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bz"),
+                        (Ast.var "gp_az")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sb"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_ax"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_az")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_ay")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_ay"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_ax")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_az")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_az"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_ay")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_ax")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)])]),
           (Ast.node "-" [
-            (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_ax") (Binds.cons "gk_py" (Ast.var "gp_ay") (Binds.cons "gk_pz" (Ast.var "gp_az") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil))))))))))),
-            (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_bx") (Binds.cons "gk_py" (Ast.var "gp_by") (Binds.cons "gk_pz" (Ast.var "gp_bz") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil)))))))))))]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qz"),
+                        (Ast.var "gp_pz")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sa"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_px"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_az"),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ay"),
+                                (Ast.var "gp_py")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_py"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ax"),
+                                (Ast.var "gp_px")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_az"),
+                                (Ast.var "gp_pz")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_pz"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ay"),
+                                (Ast.var "gp_py")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ax"),
+                                (Ast.var "gp_px")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qz"),
+                        (Ast.var "gp_pz")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sa"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_px"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_py")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_py"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_px")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_pz")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_pz"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_py")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_px")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)])]),
           (Ast.var "gp_sa"),
           (Ast.var "gp_sb")]),
         (Ast.num (-1) 0)]),
       (Ast.node "+" [
         (Ast.node "*" [
           (Ast.node "-" [
-            (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_px") (Binds.cons "gk_py" (Ast.var "gp_py") (Binds.cons "gk_pz" (Ast.var "gp_pz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil))))))))))),
-            (Ast.apply "geo_edge_in3_a" (Binds.cons "gk_px" (Ast.var "gp_qx") (Binds.cons "gk_py" (Ast.var "gp_qy") (Binds.cons "gk_pz" (Ast.var "gp_qz") (Binds.cons "gk_ax" (Ast.var "gp_ax") (Binds.cons "gk_ay" (Ast.var "gp_ay") (Binds.cons "gk_az" (Ast.var "gp_az") (Binds.cons "gk_bx" (Ast.var "gp_bx") (Binds.cons "gk_by" (Ast.var "gp_by") (Binds.cons "gk_bz" (Ast.var "gp_bz") (Binds.cons "gk_s" (Ast.var "gp_sb") Binds.nil)))))))))))]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bz"),
+                        (Ast.var "gp_az")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sb"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_ax"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_az")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_ay")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_ay"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_ax")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_az")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_az"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_ay")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_ax")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_py")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_px")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bx"),
+                        (Ast.var "gp_ax")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_by"),
+                        (Ast.var "gp_ay")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_bz"),
+                        (Ast.var "gp_az")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sb"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_ax"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_az")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_ay")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_ay"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_az")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_ax")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_az")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_az"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_ax")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_ay")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_ay")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_ax")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bz"),
+                                  (Ast.var "gp_az")]),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_bx"),
+                                  (Ast.var "gp_ax")]),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.node "-" [
+                                  (Ast.var "gp_by"),
+                                  (Ast.var "gp_ay")]),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)])]),
           (Ast.node "*" [
             (Ast.var "gp_sa"),
             (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.node "/" [
-  (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_px") (Binds.cons "gh_py" (Ast.var "gp_py") (Binds.cons "gh_pz" (Ast.var "gp_pz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil)))))))))),
-  (Ast.node "ifelse" [
-    (Ast.node "==" [
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_px") (Binds.cons "gh_py" (Ast.var "gp_py") (Binds.cons "gh_pz" (Ast.var "gp_pz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil)))))))))),
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_qx") (Binds.cons "gh_py" (Ast.var "gp_qy") (Binds.cons "gh_pz" (Ast.var "gp_qz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil))))))))))]),
-    (Ast.num (1) 0),
-    (Ast.node "-" [
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_px") (Binds.cons "gh_py" (Ast.var "gp_py") (Binds.cons "gh_pz" (Ast.var "gp_pz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil)))))))))),
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_qx") (Binds.cons "gh_py" (Ast.var "gp_qy") (Binds.cons "gh_pz" (Ast.var "gp_qz") (Binds.cons "gh_ax" (Ast.var "gp_ax") (Binds.cons "gh_ay" (Ast.var "gp_ay") (Binds.cons "gh_az" (Ast.var "gp_az") (Binds.cons "gh_bx" (Ast.var "gp_bx") (Binds.cons "gh_by" (Ast.var "gp_by") (Binds.cons "gh_bz" (Ast.var "gp_bz") Binds.nil))))))))))])])]) (Binds.cons "gq_ax" (Ast.var "gp_px") (Binds.cons "gq_ay" (Ast.var "gp_py") (Binds.cons "gq_az" (Ast.var "gp_pz") (Binds.cons "gq_qx" (Ast.var "gp_qx") (Binds.cons "gq_qy" (Ast.var "gp_qy") (Binds.cons "gq_qz" (Ast.var "gp_qz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])]),
+  (Ast.node "+" [
+    (Ast.node "*" [
+      (Ast.var "gp_ax"),
+      (Ast.node "-" [
         (Ast.node "*" [
           (Ast.node "-" [
-            (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_ax") (Binds.cons "gk_py" (Ast.var "gp_ay") (Binds.cons "gk_pz" (Ast.var "gp_az") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil))))))))))),
-            (Ast.apply "geo_edge_in3_b" (Binds.cons "gk_px" (Ast.var "gp_bx") (Binds.cons "gk_py" (Ast.var "gp_by") (Binds.cons "gk_pz" (Ast.var "gp_bz") (Binds.cons "gk_ax" (Ast.var "gp_px") (Binds.cons "gk_ay" (Ast.var "gp_py") (Binds.cons "gk_az" (Ast.var "gp_pz") (Binds.cons "gk_bx" (Ast.var "gp_qx") (Binds.cons "gk_by" (Ast.var "gp_qy") (Binds.cons "gk_bz" (Ast.var "gp_qz") (Binds.cons "gk_s" (Ast.var "gp_sa") Binds.nil)))))))))))]),
+            (Ast.var "gp_by"),
+            (Ast.var "gp_ay")]),
+          (Ast.node "-" [
+            (Ast.var "gp_pz"),
+            (Ast.var "gp_az")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_bz"),
+            (Ast.var "gp_az")]),
+          (Ast.node "-" [
+            (Ast.var "gp_py"),
+            (Ast.var "gp_ay")])])])]),
+    (Ast.node "*" [
+      (Ast.var "gp_ay"),
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_bz"),
+            (Ast.var "gp_az")]),
+          (Ast.node "-" [
+            (Ast.var "gp_px"),
+            (Ast.var "gp_ax")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_bx"),
+            (Ast.var "gp_ax")]),
+          (Ast.node "-" [
+            (Ast.var "gp_pz"),
+            (Ast.var "gp_az")])])])]),
+    (Ast.node "*" [
+      (Ast.var "gp_az"),
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_bx"),
+            (Ast.var "gp_ax")]),
+          (Ast.node "-" [
+            (Ast.var "gp_py"),
+            (Ast.var "gp_ay")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_by"),
+            (Ast.var "gp_ay")]),
+          (Ast.node "-" [
+            (Ast.var "gp_px"),
+            (Ast.var "gp_ax")])])])])]),
+  (Ast.node "ifelse" [
+    (Ast.node "==" [
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_ax"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_pz"),
+                (Ast.var "gp_az")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_py"),
+                (Ast.var "gp_ay")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_ay"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_px"),
+                (Ast.var "gp_ax")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_pz"),
+                (Ast.var "gp_az")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_az"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_py"),
+                (Ast.var "gp_ay")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_px"),
+                (Ast.var "gp_ax")])])])])]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_ax"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_az")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_ay")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_ay"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_ax")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_az")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_az"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_ay")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_ax")])])])])])]),
+    (Ast.num (1) 0),
+    (Ast.node "-" [
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_ax"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_pz"),
+                (Ast.var "gp_az")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_py"),
+                (Ast.var "gp_ay")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_ay"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_px"),
+                (Ast.var "gp_ax")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_pz"),
+                (Ast.var "gp_az")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_az"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_py"),
+                (Ast.var "gp_ay")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_px"),
+                (Ast.var "gp_ax")])])])])]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_ax"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_az")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_ay")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_ay"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_az")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_ax")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_az")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_az"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_ax")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_ay")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_ay")]),
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_ax")])])])])])])])]) (Binds.cons "gq_ax" (Ast.var "gp_px") (Binds.cons "gq_ay" (Ast.var "gp_py") (Binds.cons "gq_az" (Ast.var "gp_pz") (Binds.cons "gq_qx" (Ast.var "gp_qx") (Binds.cons "gq_qy" (Ast.var "gp_qy") (Binds.cons "gq_qz" (Ast.var "gp_qz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qz"),
+                        (Ast.var "gp_pz")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sa"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_px"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_az"),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ay"),
+                                (Ast.var "gp_py")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_py"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ax"),
+                                (Ast.var "gp_px")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_az"),
+                                (Ast.var "gp_pz")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_pz"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ay"),
+                                (Ast.var "gp_py")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_ax"),
+                                (Ast.var "gp_px")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)]),
+            (Ast.node "ifelse" [
+              (Ast.node "or" [
+                (Ast.node "<=" [
+                  (Ast.node "+" [
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qx"),
+                        (Ast.var "gp_px")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qy"),
+                        (Ast.var "gp_py")])]),
+                    (Ast.node "abs" [
+                      (Ast.node "-" [
+                        (Ast.var "gp_qz"),
+                        (Ast.var "gp_pz")])])]),
+                  (Ast.num (1) 13)]),
+                (Ast.node ">=" [
+                  (Ast.node "*" [
+                    (Ast.var "gp_sa"),
+                    (Ast.node "+" [
+                      (Ast.node "+" [
+                        (Ast.node "*" [
+                          (Ast.var "gp_px"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_pz")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_py")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_py"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qz"),
+                                (Ast.var "gp_pz")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_px")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bz"),
+                                (Ast.var "gp_pz")])])])]),
+                        (Ast.node "*" [
+                          (Ast.var "gp_pz"),
+                          (Ast.node "-" [
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qx"),
+                                (Ast.var "gp_px")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_by"),
+                                (Ast.var "gp_py")])]),
+                            (Ast.node "*" [
+                              (Ast.node "-" [
+                                (Ast.var "gp_qy"),
+                                (Ast.var "gp_py")]),
+                              (Ast.node "-" [
+                                (Ast.var "gp_bx"),
+                                (Ast.var "gp_px")])])])])]),
+                      (Ast.node "*" [
+                        (Ast.num (1) 13),
+                        (Ast.node "+" [
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qz")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qy")])]),
+                            (Ast.num (5736) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_pz"),
+                                (Ast.var "gp_qx")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qz")])]),
+                            (Ast.num (6281) 4)]),
+                          (Ast.node "*" [
+                            (Ast.node "-" [
+                              (Ast.node "*" [
+                                (Ast.var "gp_px"),
+                                (Ast.var "gp_qy")]),
+                              (Ast.node "*" [
+                                (Ast.var "gp_py"),
+                                (Ast.var "gp_qx")])]),
+                            (Ast.num (5259) 4)])])])])]),
+                  (Ast.num (0) 0)])]),
+              (Ast.num (1) 0),
+              (Ast.num (0) 0)])]),
           (Ast.node "*" [
             (Ast.var "gp_sb"),
             (Ast.apply "geo_edge3" (Binds.cons "gq_t" (Ast.node "/" [
-  (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_ax") (Binds.cons "gh_py" (Ast.var "gp_ay") (Binds.cons "gh_pz" (Ast.var "gp_az") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil)))))))))),
+  (Ast.node "+" [
+    (Ast.node "*" [
+      (Ast.var "gp_px"),
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qy"),
+            (Ast.var "gp_py")]),
+          (Ast.node "-" [
+            (Ast.var "gp_az"),
+            (Ast.var "gp_pz")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qz"),
+            (Ast.var "gp_pz")]),
+          (Ast.node "-" [
+            (Ast.var "gp_ay"),
+            (Ast.var "gp_py")])])])]),
+    (Ast.node "*" [
+      (Ast.var "gp_py"),
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qz"),
+            (Ast.var "gp_pz")]),
+          (Ast.node "-" [
+            (Ast.var "gp_ax"),
+            (Ast.var "gp_px")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qx"),
+            (Ast.var "gp_px")]),
+          (Ast.node "-" [
+            (Ast.var "gp_az"),
+            (Ast.var "gp_pz")])])])]),
+    (Ast.node "*" [
+      (Ast.var "gp_pz"),
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qx"),
+            (Ast.var "gp_px")]),
+          (Ast.node "-" [
+            (Ast.var "gp_ay"),
+            (Ast.var "gp_py")])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.var "gp_qy"),
+            (Ast.var "gp_py")]),
+          (Ast.node "-" [
+            (Ast.var "gp_ax"),
+            (Ast.var "gp_px")])])])])]),
   (Ast.node "ifelse" [
     (Ast.node "==" [
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_ax") (Binds.cons "gh_py" (Ast.var "gp_ay") (Binds.cons "gh_pz" (Ast.var "gp_az") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil)))))))))),
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_bx") (Binds.cons "gh_py" (Ast.var "gp_by") (Binds.cons "gh_pz" (Ast.var "gp_bz") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil))))))))))]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_px"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_az"),
+                (Ast.var "gp_pz")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ay"),
+                (Ast.var "gp_py")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_py"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ax"),
+                (Ast.var "gp_px")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_az"),
+                (Ast.var "gp_pz")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_pz"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ay"),
+                (Ast.var "gp_py")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ax"),
+                (Ast.var "gp_px")])])])])]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_px"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_pz")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_py")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_py"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_px")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_pz")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_pz"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_py")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_px")])])])])])]),
     (Ast.num (1) 0),
     (Ast.node "-" [
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_ax") (Binds.cons "gh_py" (Ast.var "gp_ay") (Binds.cons "gh_pz" (Ast.var "gp_az") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil)))))))))),
-      (Ast.apply "geo_side3" (Binds.cons "gh_px" (Ast.var "gp_bx") (Binds.cons "gh_py" (Ast.var "gp_by") (Binds.cons "gh_pz" (Ast.var "gp_bz") (Binds.cons "gh_ax" (Ast.var "gp_px") (Binds.cons "gh_ay" (Ast.var "gp_py") (Binds.cons "gh_az" (Ast.var "gp_pz") (Binds.cons "gh_bx" (Ast.var "gp_qx") (Binds.cons "gh_by" (Ast.var "gp_qy") (Binds.cons "gh_bz" (Ast.var "gp_qz") Binds.nil))))))))))])])]) (Binds.cons "gq_ax" (Ast.var "gp_ax") (Binds.cons "gq_ay" (Ast.var "gp_ay") (Binds.cons "gq_az" (Ast.var "gp_az") (Binds.cons "gq_qx" (Ast.var "gp_bx") (Binds.cons "gq_qy" (Ast.var "gp_by") (Binds.cons "gq_qz" (Ast.var "gp_bz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])])]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_px"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_az"),
+                (Ast.var "gp_pz")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ay"),
+                (Ast.var "gp_py")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_py"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ax"),
+                (Ast.var "gp_px")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_az"),
+                (Ast.var "gp_pz")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_pz"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ay"),
+                (Ast.var "gp_py")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_ax"),
+                (Ast.var "gp_px")])])])])]),
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.var "gp_px"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_pz")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_py")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_py"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qz"),
+                (Ast.var "gp_pz")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_px")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bz"),
+                (Ast.var "gp_pz")])])])]),
+        (Ast.node "*" [
+          (Ast.var "gp_pz"),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qx"),
+                (Ast.var "gp_px")]),
+              (Ast.node "-" [
+                (Ast.var "gp_by"),
+                (Ast.var "gp_py")])]),
+            (Ast.node "*" [
+              (Ast.node "-" [
+                (Ast.var "gp_qy"),
+                (Ast.var "gp_py")]),
+              (Ast.node "-" [
+                (Ast.var "gp_bx"),
+                (Ast.var "gp_px")])])])])])])])]) (Binds.cons "gq_ax" (Ast.var "gp_ax") (Binds.cons "gq_ay" (Ast.var "gp_ay") (Binds.cons "gq_az" (Ast.var "gp_az") (Binds.cons "gq_qx" (Ast.var "gp_bx") (Binds.cons "gq_qy" (Ast.var "gp_by") (Binds.cons "gq_qz" (Ast.var "gp_bz") (Binds.cons "gq_ox" (Ast.var "gp_ox") (Binds.cons "gq_oy" (Ast.var "gp_oy") (Binds.cons "gq_oz" (Ast.var "gp_oz") Binds.nil)))))))))))])])]),
       (Ast.num (0) 0)])
 
 /-- `overlap_area_planar_fan_a` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -973,47 +3279,53 @@ def overlap_area_planar_fan_a : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_1" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.var "k_overlap_area_planar_1"),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.var "k_overlap_area_planar_1"),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil)))))
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.var "k_overlap_area_planar_1"),
+              (Ast.num (1) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (1) 0)])]),
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+              (Ast.num (2) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (2) 0)])])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.var "k_overlap_area_planar_1"),
+              (Ast.num (2) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (2) 0)])]),
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+              (Ast.num (1) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (1) 0)])])])])
       [(Ast.var "gf_ring"), (Ast.var "gf_other")])
 
 /-- `overlap_area_planar_fan_b` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -1021,47 +3333,53 @@ def overlap_area_planar_fan_b : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "+" (Ranges.cons "k_overlap_area_planar_2" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_cross2" (Binds.cons "gc_ux" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.var "k_overlap_area_planar_2"),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_uy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.var "k_overlap_area_planar_2"),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) (Binds.cons "gc_wx" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-    (Ast.num (1) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (1) 0)])]) (Binds.cons "gc_wy" (Ast.node "-" [
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-    (Ast.num (2) 0)]),
-  (Ast.node "index" [
-    (Ast.var "gf_ring"),
-    (Ast.var "gf_cell"),
-    (Ast.num (1) 0),
-    (Ast.num (2) 0)])]) Binds.nil)))))
+      (Ast.node "-" [
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.var "k_overlap_area_planar_2"),
+              (Ast.num (1) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (1) 0)])]),
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+              (Ast.num (2) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (2) 0)])])]),
+        (Ast.node "*" [
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.var "k_overlap_area_planar_2"),
+              (Ast.num (2) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (2) 0)])]),
+          (Ast.node "-" [
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_planar_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+              (Ast.num (1) 0)]),
+            (Ast.node "index" [
+              (Ast.var "gf_ring"),
+              (Ast.var "gf_cell"),
+              (Ast.num (1) 0),
+              (Ast.num (1) 0)])])])])
       [(Ast.var "gf_other"), (Ast.var "gf_ring")])
 
 /-- `overlap_area_planar_scale_a` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -1069,15 +3387,19 @@ def overlap_area_planar_scale_a : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "max" (Ranges.cons "k_overlap_area_planar_9" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_l1" (Binds.cons "gl_x" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_planar_9"),
-  (Ast.num (1) 0)]) (Binds.cons "gl_y" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_planar_9"),
-  (Ast.num (2) 0)]) Binds.nil)))
+      (Ast.node "+" [
+        (Ast.node "abs" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.var "k_overlap_area_planar_9"),
+            (Ast.num (1) 0)])]),
+        (Ast.node "abs" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.var "k_overlap_area_planar_9"),
+            (Ast.num (2) 0)])])])
       [(Ast.var "gf_ring"), (Ast.var "gf_other")])
 
 /-- `overlap_area_planar_scale_b` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -1085,15 +3407,19 @@ def overlap_area_planar_scale_b : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "max" (Ranges.cons "k_overlap_area_planar_10" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_l1" (Binds.cons "gl_x" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_planar_10"),
-  (Ast.num (1) 0)]) (Binds.cons "gl_y" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_planar_10"),
-  (Ast.num (2) 0)]) Binds.nil)))
+      (Ast.node "+" [
+        (Ast.node "abs" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.var "k_overlap_area_planar_10"),
+            (Ast.num (1) 0)])]),
+        (Ast.node "abs" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.var "k_overlap_area_planar_10"),
+            (Ast.num (2) 0)])])])
       [(Ast.var "gf_other"), (Ast.var "gf_ring")])
 
 /-- `overlap_area_spherical_fan_a` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -1101,43 +3427,94 @@ def overlap_area_spherical_fan_a : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_1" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_triple" (Binds.cons "gr_ox" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (1) 0)]) (Binds.cons "gr_oy" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (2) 0)]) (Binds.cons "gr_oz" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (3) 0)]) (Binds.cons "gr_ax" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_1"),
-  (Ast.num (1) 0)]) (Binds.cons "gr_ay" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_1"),
-  (Ast.num (2) 0)]) (Binds.cons "gr_az" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_1"),
-  (Ast.num (3) 0)]) (Binds.cons "gr_bx" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gr_by" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gr_bz" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (3) 0)]) Binds.nil))))))))))
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (1) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (2) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (3) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (3) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (2) 0)])])])]),
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (2) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (3) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (1) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (1) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (3) 0)])])])]),
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (3) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (1) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (2) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_1"),
+                (Ast.num (2) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_1") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (1) 0)])])])])])
       [(Ast.var "gf_ring"), (Ast.var "gf_other")])
 
 /-- `overlap_area_spherical_fan_b` (params `gf_ring`, `gf_cell`, `gf_n`, `gf_other`). -/
@@ -1145,43 +3522,94 @@ def overlap_area_spherical_fan_b : Template where
   params := ["gf_ring", "gf_cell", "gf_n", "gf_other"]
   body :=
     (Ast.faq [] "+" (Ranges.cons "k_overlap_area_spherical_2" [(Ast.num (1) 0), (Ast.var "gf_n")] Ranges.nil)
-      (Ast.apply "geo_triple" (Binds.cons "gr_ox" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (1) 0)]) (Binds.cons "gr_oy" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (2) 0)]) (Binds.cons "gr_oz" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.num (1) 0),
-  (Ast.num (3) 0)]) (Binds.cons "gr_ax" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_2"),
-  (Ast.num (1) 0)]) (Binds.cons "gr_ay" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_2"),
-  (Ast.num (2) 0)]) (Binds.cons "gr_az" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.var "k_overlap_area_spherical_2"),
-  (Ast.num (3) 0)]) (Binds.cons "gr_bx" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (1) 0)]) (Binds.cons "gr_by" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (2) 0)]) (Binds.cons "gr_bz" (Ast.node "index" [
-  (Ast.var "gf_ring"),
-  (Ast.var "gf_cell"),
-  (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
-  (Ast.num (3) 0)]) Binds.nil))))))))))
+      (Ast.node "+" [
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (1) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (2) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (3) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (3) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (2) 0)])])])]),
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (2) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (3) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (1) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (1) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (3) 0)])])])]),
+        (Ast.node "*" [
+          (Ast.node "index" [
+            (Ast.var "gf_ring"),
+            (Ast.var "gf_cell"),
+            (Ast.num (1) 0),
+            (Ast.num (3) 0)]),
+          (Ast.node "-" [
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (1) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (2) 0)])]),
+            (Ast.node "*" [
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.var "k_overlap_area_spherical_2"),
+                (Ast.num (2) 0)]),
+              (Ast.node "index" [
+                (Ast.var "gf_ring"),
+                (Ast.var "gf_cell"),
+                (Ast.apply "geo_next" (Binds.cons "gn_v" (Ast.var "k_overlap_area_spherical_2") (Binds.cons "gn_n" (Ast.var "gf_n") Binds.nil))),
+                (Ast.num (1) 0)])])])])])
       [(Ast.var "gf_other"), (Ast.var "gf_ring")])
 
 /-- Every template of the file, by name: the scope a reference in a body
@@ -1191,20 +3619,12 @@ def lib : List (String × Template) :=
    ("overlap_area_spherical", overlap_area_spherical),
    ("lonlat_to_unit", lonlat_to_unit),
    ("geo_next", geo_next),
-   ("geo_cross2", geo_cross2),
-   ("geo_side2", geo_side2),
-   ("geo_l1", geo_l1),
    ("geo_in2", geo_in2),
-   ("geo_dot3", geo_dot3),
-   ("geo_triple", geo_triple),
-   ("geo_side3", geo_side3),
-   ("geo_in3", geo_in3),
    ("geo_sign", geo_sign),
-   ("geo_cross_t", geo_cross_t),
    ("geo_vos", geo_vos),
    ("geo_edge3", geo_edge3),
-   ("geo_edge_in3_a", geo_edge_in3_a),
-   ("geo_edge_in3_b", geo_edge_in3_b),
+   ("geo_in3_a", geo_in3_a),
+   ("geo_in3_b", geo_in3_b),
    ("geo_pair2", geo_pair2),
    ("geo_pair3", geo_pair3),
    ("overlap_area_planar_fan_a", overlap_area_planar_fan_a),
