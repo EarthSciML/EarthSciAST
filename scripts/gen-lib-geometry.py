@@ -40,12 +40,9 @@ Each step is written once, as a helper template (prefix `geo_`), and called by
 reference (`apply_operator`, esm-spec §9.7.3):
 
     geo_next(v, n)                     the next vertex slot, cyclic
-    geo_cross2 / geo_side2 / geo_l1    planar cross product, signed side, L1 norm
-    geo_dot3 / geo_triple / geo_side3  spherical dot, o . (a x b), (a x b) . p
-    geo_in2 / geo_in3                  1 inside, 0 outside one half-plane, displaced
-    geo_edge_in3_a / _b                geo_in3 of a vertex of ring A / ring B
+    geo_in2                            1 inside, 0 outside one half-plane, displaced
+    geo_in3_a / _b                     the same on the sphere, of a vertex of ring A / ring B
     geo_sign(x)                        +1 when x >= 0, else -1 (orientation)
-    geo_cross_t(io, across, g0, g1)    the crossing parameter of one pair of edges
     geo_pair2 / geo_pair3              what one pair of edges adds, for both polygons
     geo_vos(t, ...)                    the Van Oosterom-Strackee term of a spherical
                                        edge's prefix up to chord parameter t
@@ -166,27 +163,30 @@ def geo_next(v, n):
     return ifelse(op("<", v, n), add(v, 1), 1)
 
 
-@helper(
-    "geo_cross2",
-    ["gc_ux", "gc_uy", "gc_wx", "gc_wy"],
-    "The planar cross product u x w = ux wy - uy wx.",
-)
-def geo_cross2(ux, uy, wx, wy):
-    return sub(mul(ux, wy), mul(uy, wx))
+def minus(u, w):
+    return tuple(sub(x, y) for x, y in zip(u, w))
 
 
-@helper(
-    "geo_side2",
-    ["gs_px", "gs_py", "gs_ax", "gs_ay", "gs_bx", "gs_by"],
-    "(b - a) x (p - a): positive when p is left of the directed line a -> b.",
-)
-def geo_side2(px, py, ax, ay, bx, by):
-    return geo_cross2(sub(bx, ax), sub(by, ay), sub(px, ax), sub(py, ay))
+def cross2(u, w):
+    """The planar cross product u x w."""
+    return sub(mul(u[0], w[1]), mul(u[1], w[0]))
 
 
-@helper("geo_l1", ["gl_x", "gl_y"], "The L1 norm |x| + |y|.")
-def geo_l1(x, y):
-    return add(absn(x), absn(y))
+def norm1(u):
+    return add(*(absn(x) for x in u))
+
+
+def side2(p, a, e):
+    """e x (p - a): positive when p is left of the line through a along e."""
+    return cross2(e, minus(p, a))
+
+
+def inner_side2(e, s, h):
+    """The test "signed side g is on the inner side" for an edge e of a polygon of
+    orientation s and points displaced by h (1, SHIFT_SLOPE) (see `geo_in2`)."""
+    moved = mul(h, cross2(e, (1, SHIFT_SLOPE)))
+    short = op("<=", norm1(e), absn(h))
+    return lambda g: ifelse(op("or", short, op(">=", mul(s, add(g, moved)), 0)), 1, 0)
 
 
 @helper(
@@ -200,70 +200,34 @@ def geo_l1(x, y):
     "test is about the same two polygons.",
 )
 def geo_in2(px, py, ax, ay, bx, by, s, h):
-    d = (sub(bx, ax), sub(by, ay))
-    g = add(geo_side2(px, py, ax, ay, bx, by), mul(h, geo_cross2(*d, 1, SHIFT_SLOPE)))
-    short = op("<=", geo_l1(*d), absn(h))
-    return ifelse(op("or", short, op(">=", mul(s, g), 0)), 1, 0)
+    e = minus((bx, by), (ax, ay))
+    return inner_side2(e, s, h)(side2((px, py), (ax, ay), e))
 
 
-@helper(
-    "geo_dot3",
-    ["gd_ux", "gd_uy", "gd_uz", "gd_wx", "gd_wy", "gd_wz"],
-    "The dot product u . w.",
-)
-def geo_dot3(ux, uy, uz, wx, wy, wz):
-    return add(mul(ux, wx), mul(uy, wy), mul(uz, wz))
+def dot3(u, w):
+    return add(*(mul(x, y) for x, y in zip(u, w)))
 
 
-def _cross3(ax, ay, az, bx, by, bz):
-    return (
-        sub(mul(ay, bz), mul(az, by)),
-        sub(mul(az, bx), mul(ax, bz)),
-        sub(mul(ax, by), mul(ay, bx)),
-    )
+def cross3(u, w):
+    return tuple(sub(mul(u[i], w[j]), mul(u[j], w[i])) for i, j in ((1, 2), (2, 0), (0, 1)))
 
 
-@helper(
-    "geo_triple",
-    ["gr_ox", "gr_oy", "gr_oz", "gr_ax", "gr_ay", "gr_az", "gr_bx", "gr_by", "gr_bz"],
-    "The triple product o . (a x b).",
-)
-def geo_triple(ox, oy, oz, ax, ay, az, bx, by, bz):
-    return geo_dot3(ox, oy, oz, *_cross3(ax, ay, az, bx, by, bz))
+def triple(o, a, b):
+    """o . (a x b)."""
+    return dot3(o, cross3(a, b))
 
 
-@helper(
-    "geo_side3",
-    ["gh_px", "gh_py", "gh_pz", "gh_ax", "gh_ay", "gh_az", "gh_bx", "gh_by", "gh_bz"],
-    "(a x b) . p = a . ((b - a) x (p - a)): positive when p is left of the great circle a -> b. "
-    "The differences keep the rounding error in proportion to the edge length.",
-)
-def geo_side3(px, py, pz, ax, ay, az, bx, by, bz):
-    return geo_triple(
-        ax, ay, az, sub(bx, ax), sub(by, ay), sub(bz, az), sub(px, ax), sub(py, ay), sub(pz, az)
-    )
+def side3(p, a, e):
+    """(a x (a + e)) . p = a . (e x (p - a)): positive when p is left of the great circle
+    from a to a + e. The differences keep the rounding error in proportion to the edge length."""
+    return triple(a, e, minus(p, a))
 
 
-@helper(
-    "geo_in3",
-    ["gj_g", "gj_mx", "gj_my", "gj_mz", "gj_s", "gj_h", "gj_l"],
-    "1 when s (g + h w . m) >= 0, else 0: the side g of a point against a great-circle edge of a "
-    f"polygon of orientation s, with ring B displaced by w {SHIFT:g}, w = {SHIFT_DIR3}. For a vertex q of "
-    "ring B and an edge a -> b of ring A, m = a x b and h > 0; for a vertex p of ring A and an edge "
-    "a -> b of ring B, m = (b - a) x p and h > 0 as well (w . m is the change of (a x b) . p when a and b "
-    "move by w). An edge whose L1 length `gj_l` is at most h (a repeated vertex, exactly or up to "
-    "rounding) has every point inside.",
-)
-def geo_in3(g, mx, my, mz, s, h, length):
-    return ifelse(
-        op(
-            "or",
-            op("<=", length, h),
-            op(">=", mul(s, add(g, mul(h, geo_dot3(mx, my, mz, *SHIFT_DIR3)))), 0),
-        ),
-        1,
-        0,
-    )
+def inner_side3(g, m, e, s):
+    """1 when s (g + h w . m) >= 0, else 0, for the signed side g of a point against an edge e of
+    a polygon of orientation s, with ring B displaced by h w (h = SHIFT, w = SHIFT_DIR3)."""
+    moved = mul(SHIFT, dot3(m, SHIFT_DIR3))
+    return ifelse(op("or", op("<=", norm1(e), SHIFT), op(">=", mul(s, add(g, moved)), 0)), 1, 0)
 
 
 @helper("geo_sign", ["gg_x"], "The orientation sign of a fan sum: 1 when gg_x >= 0, else -1.")
@@ -272,32 +236,20 @@ def geo_sign(x):
 
 
 @helper(
-    "geo_cross_t",
-    ["gx_io", "gx_across", "gx_g0", "gx_g1"],
-    "The chord parameter g0 / (g0 - g1) at which an edge e crosses an edge f of the other polygon, 0 "
-    "when they do not cross; g0, g1 are the signed distances of e's end points from f's line. `io` is "
-    "(start of e inside f's line) - (end of e inside it); `across` is the same difference for the "
-    "end points of f against e's line, so the same four tests decide the crossing for e and for f.",
-)
-def geo_cross_t(io, across, g0, g1):
-    return ifelse(
-        op("or", op("==", io, 0), op("==", across, 0)),
-        0,
-        _cross_ratio(g0, g1),
-    )
-
-
-@helper(
     "geo_vos",
     ["gv_t", "gv_tau", "gv_oa1", "gv_lin", "gv_dd"],
     "atan2 of the Van Oosterom-Strackee half-angle of the spherical triangle (o, a, x(t)), x(t) the "
     "point at chord parameter t on the edge a -> q: atan2(t tau, (1 + o.a)(|a + t d| + 1) + t "
-    "(o.d + a.d)) with d = q - a, tau = o . (a x q), dd = d . d and |a + t d| = sqrt(1 - t (1 - t) dd).",
+    "(o.d + a.d)) with d = q - a, tau = o . (a x q), dd = d . d and |a + t d| = sqrt(1 - t (1 - t) dd). "
+    "When a is the point opposite o, both arguments are 0 and the second is taken as 1: the value 0 "
+    "is unchanged and the derivative is finite.",
 )
 def geo_vos(t, tau, oa1, lin, dd):
     chord = op("sqrt", sub(1, mul(t, sub(1, t), dd)))
     den = add(mul(oa1, add(chord, 1)), mul(t, lin))
-    return op("atan2", mul(t, tau), den)
+    num = mul(t, tau)
+    opposite = op("and", op("==", num, 0), op("==", den, 0))
+    return op("atan2", num, ifelse(opposite, 1, den))
 
 
 @helper(
@@ -317,15 +269,11 @@ def geo_vos(t, tau, oa1, lin, dd):
     "Half the signed area of the spherical triangle the part [0, t] of the edge a -> q spans with "
     "the vertex o (see geo_vos).",
 )
-def geo_edge3(t, ax, ay, az, qx, qy, qz, ox, oy, oz):
-    a = (ax, ay, az)
-    q = (qx, qy, qz)
-    o = (ox, oy, oz)
-    d = tuple(sub(q[i], a[i]) for i in range(3))
-    tau = geo_triple(*o, *a, *q)
-    oa1 = add(1, geo_dot3(*o, *a))
-    lin = add(geo_dot3(*o, *d), geo_dot3(*a, *d))
-    return geo_vos(t, tau, oa1, lin, geo_dot3(*d, *d))
+def geo_edge3(t, *c):
+    a, q, o = (c[:3], c[3:6], c[6:])
+    d = minus(q, a)
+    lin = add(dot3(o, d), dot3(a, d))
+    return geo_vos(t, triple(o, a, q), add(1, dot3(o, a)), lin, dot3(d, d))
 
 
 # --------------------------------------------------------------------------- bodies
@@ -387,7 +335,7 @@ def scale_helper(tname, which, sym, arrays):
     def body(ring, cell, n, other):
         first = which == "a"
         args = [ring, other] if first else [other, ring]
-        return faq(sym, n, geo_l1(*Ring(ring, cell, n, 2).pt(sym)), "max", args)
+        return faq(sym, n, norm1(Ring(ring, cell, n, 2).pt(sym)), "max", args)
 
     return helper(
         f"{tname}_scale_{which}",
@@ -397,30 +345,37 @@ def scale_helper(tname, which, sym, arrays):
 
 
 IN3_PARAMS = [f"gk_{v}{c}" for v in "pab" for c in "xyz"] + ["gk_s"]
+IN3_TEXT = (
+    "side of the great-circle edge a -> b of a polygon of orientation `gk_s`, else 0, with ring B "
+    f"displaced by w {SHIFT:g}, w = {SHIFT_DIR3}: s (g + {SHIFT:g} w . m) >= 0 with "
+    "g = a . ((b - a) x (p - a)). An edge whose L1 length is at most the displacement (a repeated "
+    "vertex, exactly or up to rounding) has every point inside"
+)
 
 
 @helper(
-    "geo_edge_in3_a",
+    "geo_in3_a",
     IN3_PARAMS,
-    "geo_in3 of a vertex p of ring A against an edge a -> b of ring B of orientation `gk_s`.",
+    f"1 when a vertex p of ring A is on the inner {IN3_TEXT}. The edge is ring B's, and "
+    "m = (b - a) x p: w . m is the change of (a x b) . p when a and b move by w.",
 )
-def geo_edge_in3_a(*args):
+def geo_in3_a(*args):
     *c, s = args
     p, a, b = (tuple(c[3 * k : 3 * k + 3]) for k in range(3))
-    d = tuple(sub(b[k], a[k]) for k in range(3))
-    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*d, *p), s, SHIFT, add(*(absn(x) for x in d)))
+    e = minus(b, a)
+    return inner_side3(side3(p, a, e), cross3(e, p), e, s)
 
 
 @helper(
-    "geo_edge_in3_b",
+    "geo_in3_b",
     IN3_PARAMS,
-    "geo_in3 of a vertex p of ring B against an edge a -> b of ring A of orientation `gk_s`.",
+    f"1 when a vertex p of ring B is on the inner {IN3_TEXT}. The edge is ring A's, and m = a x b.",
 )
-def geo_edge_in3_b(*args):
+def geo_in3_b(*args):
     *c, s = args
     p, a, b = (tuple(c[3 * k : 3 * k + 3]) for k in range(3))
-    length = add(*(absn(sub(b[k], a[k])) for k in range(3)))
-    return geo_in3(geo_side3(*p, *a, *b), *_cross3(*a, *b), s, SHIFT, length)
+    e = minus(b, a)
+    return inner_side3(side3(p, a, e), cross3(a, b), e, s)
 
 
 def _pair_params(dim):
@@ -444,9 +399,11 @@ def _points(c, dim):
 
 def fan2(p, q, o):
     """Twice the signed area of the triangle o, p, q."""
-    return geo_cross2(sub(p[0], o[0]), sub(p[1], o[1]), sub(q[0], o[0]), sub(q[1], o[1]))
+    return cross2(minus(p, o), minus(q, o))
 
 
+# Keep all four side tests in the pair helper so runners can eliminate
+# common subexpressions across both edges after JSON serialization.
 @helper(
     "geo_pair2",
     [*_pair_params(2), "gp_h"],
@@ -455,31 +412,40 @@ def fan2(p, q, o):
 def geo_pair2(*args):
     *c, sa, sb, h = args
     p, q, a, b, o = _points(c, 2)
-    io_a = sub(geo_in2(*p, *a, *b, sb, neg(h)), geo_in2(*q, *a, *b, sb, neg(h)))
-    io_b = sub(geo_in2(*a, *p, *q, sa, h), geo_in2(*b, *p, *q, sa, h))
-    t_a = geo_cross_t(io_a, io_b, geo_side2(*p, *a, *b), geo_side2(*q, *a, *b))
-    t_b = geo_cross_t(io_b, io_a, geo_side2(*a, *p, *q), geo_side2(*b, *p, *q))
-    return add(mul(io_a, mul(sa, t_a, fan2(p, q, o))), mul(io_b, mul(sb, t_b, fan2(a, b, o))))
+    d, e = minus(q, p), minus(b, a)
+    gp, gq, ga, gb = side2(p, a, e), side2(q, a, e), side2(a, p, d), side2(b, p, d)
+    inside_b, inside_a = inner_side2(e, sb, neg(h)), inner_side2(d, sa, h)
+    io_a = sub(inside_b(gp), inside_b(gq))
+    io_b = sub(inside_a(ga), inside_a(gb))
+
+    def crossing_at(io, across, g0, g1):
+        none = op("or", op("==", io, 0), op("==", across, 0))
+        return ifelse(none, 0, _cross_ratio(g0, g1))
+
+    return add(
+        mul(io_a, mul(sa, crossing_at(io_a, io_b, gp, gq), fan2(p, q, o))),
+        mul(io_b, mul(sb, crossing_at(io_b, io_a, ga, gb), fan2(a, b, o))),
+    )
 
 
 @helper("geo_pair3", _pair_params(3), f"{PAIR_TEXT}. Half the solid angle.")
 def geo_pair3(*args):
     *c, sa, sb = args
     p, q, a, b, o = _points(c, 3)
-    io_a = sub(geo_edge_in3_a(*p, *a, *b, sb), geo_edge_in3_a(*q, *a, *b, sb))
-    io_b = sub(geo_edge_in3_b(*a, *p, *q, sa), geo_edge_in3_b(*b, *p, *q, sa))
+    d, e, normal_a = minus(q, p), minus(b, a), cross3(p, q)
+    gp, gq, ga, gb = side3(p, a, e), side3(q, a, e), side3(a, p, d), side3(b, p, d)
+    io_a = sub(inner_side3(gp, cross3(e, p), e, sb), inner_side3(gq, cross3(e, q), e, sb))
+    io_b = sub(inner_side3(ga, normal_a, d, sa), inner_side3(gb, normal_a, d, sa))
     # Undo the ring orientations. At the same intersection the two directed
     # side changes have opposite signs (swap the normals in their triple
     # product with the intersection). At antipodes they have the same sign.
     # A zero change also fails this test, before either triangle is evaluated.
     crossing = op("==", mul(io_a, io_b, sa, sb), -1)
-    t_a = _cross_ratio(geo_side3(*p, *a, *b), geo_side3(*q, *a, *b))
-    t_b = _cross_ratio(geo_side3(*a, *p, *q), geo_side3(*b, *p, *q))
     return ifelse(
         crossing,
         add(
-            mul(io_a, mul(sa, geo_edge3(t_a, *p, *q, *o))),
-            mul(io_b, mul(sb, geo_edge3(t_b, *a, *b, *o))),
+            mul(io_a, mul(sa, geo_edge3(_cross_ratio(gp, gq), *p, *q, *o))),
+            mul(io_b, mul(sb, geo_edge3(_cross_ratio(ga, gb), *a, *b, *o))),
         ),
         0,
     )
@@ -498,12 +464,12 @@ def build(manifold, tname):
         def ofan(r, v):
             o = r.pt(1)
             p, q = r.pt(v), r.pt(r.nxt(v))
-            return geo_cross2(sub(p[0], o[0]), sub(p[1], o[1]), sub(q[0], o[0]), sub(q[1], o[1]))
+            return fan2(p, q, o)
 
     else:
 
         def ofan(r, v):
-            return geo_triple(*r.pt(1), *r.pt(v), *r.pt(r.nxt(v)))
+            return triple(r.pt(1), r.pt(v), r.pt(r.nxt(v)))
 
     fanA = fan_helper(tname, "a", sym[0], ofan, arrays, dim)("ring_a", "cell_a", "nv_a", "ring_b")
     fanB = fan_helper(tname, "b", sym[1], ofan, arrays, dim)("ring_b", "cell_b", "nv_b", "ring_a")
@@ -529,7 +495,7 @@ def build(manifold, tname):
         if dim == 2:
             test = geo_in2(*v, h if R is B else neg(h))
         else:
-            test = (geo_edge_in3_b if R is B else geo_edge_in3_a)(*v)
+            test = (geo_in3_b if R is B else geo_in3_a)(*v)
         end_inside = faq(k_in, S.n, test, "min", arrays)
         term = (
             fan2(R.pt(k), R.pt(k1), origin)
@@ -613,7 +579,7 @@ def library():
                 "contribute exactly zero. Half-space tests are linear in the chord parameter; each "
                 "clipped edge contributes the signed area of the spherical triangle it spans with the "
                 "first vertex of `ring_a` (Van Oosterom-Strackee, `atan2`). Which vertices are inside and "
-                f"which edges cross is decided with ring_b displaced by about {SHIFT:g} (`geo_in3`), the "
+                f"which edges cross is decided with ring_b displaced by about {SHIFT:g} (`geo_in3_a`, `geo_in3_b`), the "
                 "same displacement for every test, as in `overlap_area_planar`. Each polygon must lie "
                 "within a hemisphere; non-convex input is outside the contract."
             ),

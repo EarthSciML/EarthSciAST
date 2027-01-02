@@ -47,7 +47,7 @@ through one `showerror`.
 A handful of subtypes are INTERNAL control-flow signals rather than user-facing
 diagnostics — `EarthSciAST`-private types whose names begin with `_`
 (`_CanonFail`, `_Decline`,
-`_BroadcastBudgetExceeded`). They are caught by their concrete type at the
+`_BroadcastBudgetExceeded`, `_NotATotal`). They are caught by their concrete type at the
 throw's immediate call site and never escape the package; they subtype this
 root so that every exception the package raises is an `EarthSciASTError`. The
 signals outside the root are `_HaloDone` (range/tile.jl) and `_ReadsDone`
