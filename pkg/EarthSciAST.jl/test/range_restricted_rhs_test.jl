@@ -1099,6 +1099,25 @@ end
             ),
         ]
     )
+    @testset "a ragged contraction indexes a computed array of cut states" begin
+        doc = deepcopy(ragged_doc)
+        rate = only(eq["rhs"] for eq in doc["models"]["M"]["equations"] if eq["lhs"] == "rate")
+        rate["expr"] = ix(jfaq(ix("u", "k"), ["k"], Dict("k" => Dict("from" => "parents"))), "j")
+        prog = rhs_program(esm_problem(doc, (0.0, 1.0); program_build = true))
+        dec = Decomposition(axes = ["parents" => (period = nothing,)])
+        for f in (
+                () -> halo(prog, dec),
+                () -> restrict(prog, dec; owned = ("parents" => 1:2,), storage = ("parents" => 1:3,)),
+            )
+            err = try
+                f()
+            catch e
+                e
+            end
+            @test err isa SimulateError && err.code == "range_global_locality"
+        end
+    end
+
     @testset "keeps $named" for (doc, named, rate) in (
             (join_doc, "M.cell_class", [3.0, 5.0, 5.0, 3.0]),
             (ragged_doc, "M.count", [10.0, 50.0, 150.0]),
@@ -1462,6 +1481,151 @@ _rrt_eq_ab(body) = Dict(
     ),
     "rhs" => _rrt_ix(_rrt_faq(["i", "j"], _rrt_xy(), body), "a", "b")
 )
+
+# An operator's contraction over a cut axis is refused whether its body reads the state
+# or an array computed in the call from it, `total(2 u[m] for m)`; its reads of single
+# elements of such an array are the state reads they make, and have their halo.
+@testset "tiles read an array computed in a call as the state it reads" begin
+    nx, ny = 8, 3
+    from(s) = Dict("from" => s)
+    u2 = _rrt_faq(["m", "n"], Dict("m" => from("x"), "n" => from("y")), _rrt_op("*", 2.0, _rrt_ix("u", "m", "n")))
+    sum_over(s, e) = _rrt_faq([], Dict("q" => from(s)), e)
+    step = Dict("op" => "const", "args" => Any[], "value" => [0, 1])
+    bodies = Dict(
+        "total" => sum_over("x", _rrt_ix("p", "q", "row")),
+        "difference" => _rrt_op(
+            "+", _rrt_op("-", _rrt_ix("p", _rrt_op("+", "at", 1), "row"), _rrt_ix("p", "at", "row")),
+            sum_over("y", _rrt_ix("p", "at", "q"))
+        ),
+        # The argument `p` is read at a contraction index of its own, short, axis.
+        "stencil" => sum_over("two", _rrt_ix("p", "q", "row"))
+    )
+    u_at_step = _rrt_faq(
+        ["s", "n"], Dict("s" => from("two"), "n" => from("y")),
+        _rrt_ix("u", _rrt_op("+", "i", _rrt_op("-", _rrt_ix(step, "s"))), "n")
+    )
+    function program(name, p; width = nx, body = bodies[name])
+        params = Dict("total" => ["p", "row"], "difference" => ["p", "at", "row"], "stencil" => ["p", "row"])
+        b = Dict("p" => p, "at" => "i", "row" => "j")
+        call = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => name,
+            "bindings" => Dict(k => b[k] for k in params[name])
+        )
+        D = _rrt_op("D", _rrt_ix("u", "i", "j"))
+        D["wrt"] = "t"
+        doc = Dict(
+            "esm" => "2.4.0", "metadata" => Dict("name" => name, "authors" => ["test"]),
+            "index_sets" => Dict(
+                s => Dict("kind" => "interval", "size" => n) for (s, n) in ("x" => width, "y" => ny, "two" => 2)
+            ),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict("u" => _rrt_st(["x", "y"])),
+                    "operators" => Dict(name => Dict("params" => params[name], "body" => body)),
+                    "equations" => [
+                        Dict(
+                            "lhs" => _rrt_faq(["i", "j"], _rrt_xy(), D),
+                            "rhs" => _rrt_faq(["i", "j"], _rrt_xy(), call)
+                        ),
+                    ]
+                )
+            )
+        )
+        path = joinpath(mktempdir(), "$name.esm")
+        write(path, EarthSciAST.JSON3.write(doc))
+        prob = esm_problem(path, (0.0, 1.0); program_build = true)
+        return rhs_program(prob), prob.p
+    end
+    cut(s) = Decomposition(axes = [s => (period = nothing,)])
+    code(f) =
+    try
+        f()
+        nothing
+    catch e
+        e isa SimulateError ? e.code : rethrow()
+    end
+    run(x, u, p) = (
+        du = fill(NaN, length(u));
+        rhs!(du, x, rhs_workspace(x), u, Float64[], p, 0.0, default_forcing_set(x));
+        du
+    )
+
+    total, p = program("total", u2)
+    @test code(() -> halo(total, cut("x"))) == "range_global_locality"
+    @test code(() -> restrict(total, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:4,))) ==
+        "range_global_locality"
+    @test code(() -> restrict(total, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
+        "range_global_locality"
+    @test halo(total, cut("y")) == Dict(("M.u", "y") => (0, 0))
+
+    shift = _rrt_op("-", _rrt_op("+", "i", "s"), 1)
+    cyclic = _rrt_faq(
+        ["s", "n"], Dict("s" => from("x"), "n" => from("y")),
+        _rrt_ix("u", _rrt_op("ifelse", _rrt_op(">", shift, nx), _rrt_op("-", shift, nx), shift), "n")
+    )
+    let (prog, _) = program("total", cyclic)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+        @test code(() -> restrict(prog, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
+            "range_global_locality"
+    end
+
+    explicit = _rrt_faq([], Dict("q" => [1, nx]), _rrt_ix("p", "q", "row"))
+    let (prog, _) = program("total", cyclic; body = explicit)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+    end
+
+    # Shift the read inside the operator. Its image exceeds the enumeration limit.
+    width = isqrt(RRT._IMAGE_LIMIT) + 1
+    offset = _rrt_op("-", _rrt_op("+", "at", "q"), 1)
+    wrapped = _rrt_op("ifelse", _rrt_op(">", offset, width), _rrt_op("-", offset, width), offset)
+    shifted = sum_over("x", _rrt_ix("p", wrapped, "row"))
+    let (prog, _) = program("difference", u2; width, body = shifted)
+        @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+    end
+
+    # The derived set has no declared size and its producer starts at 2,
+    # so the observed extent cannot be inferred as a dense 1-based range.
+    observed = _rrt_faq(["k"], Dict("k" => [2, nx]), _rrt_ix("u", "k"))
+    observed["id"] = "producer"
+    doc = _rrt_rate_doc(
+        Dict(
+            "x" => Dict("kind" => "interval", "size" => nx),
+            "subset" => Dict("kind" => "derived", "from_faq" => "producer")
+        ),
+        "x", Dict("v" => Dict("type" => "unknown", "shape" => ["subset"])),
+        [
+            Dict("lhs" => "v", "rhs" => observed),
+            Dict("lhs" => "rate", "rhs" => _rrt_faq(["i"], Dict("i" => from("x")), _rrt_ix("v", 1))),
+        ]
+    )
+    prog = rhs_program(esm_problem(doc, (0.0, 1.0); program_build = true))
+    @test code(() -> halo(prog, cut("x"))) == "range_global_locality"
+    @test code(() -> restrict(prog, cut("x"); owned = ("x" => 1:4,), storage = ("x" => 1:nx,))) ==
+        "range_global_locality"
+
+    for (name, arg, reach) in (("difference", u2, (0, 1)), ("stencil", u_at_step, (1, 0)))
+        prog, p = program(name, arg)
+        dec = cut("x")
+        @test halo(prog, dec) == Dict(("M.u", "x") => reach)
+        block = only(tile_layout(prog).u)
+        u = 0.5 .+ sin.(1:(nx * ny))
+        G = run(prog, u, p)
+        for xo in (1:3, 4:nx)
+            xs = (first(xo) - reach[1]):(last(xo) + reach[2])
+            tile = restrict(prog, dec; owned = ("x" => xo,), storage = ("x" => xs,))
+            b = only(tile_layout(tile).u)
+            uS = fill(NaN, tile_layout(tile).n_u)
+            for c in intersect(xs, 1:nx), j in 1:ny
+                uS[RRT._tile_slot(b, (c, j))] = u[RRT._tile_slot(block, (c, j))]
+            end
+            duS = run(tile, uS, p)
+            @test all(
+                _rrt_bits(duS[RRT._tile_slot(b, (c, j))]) == _rrt_bits(G[RRT._tile_slot(block, (c, j))])
+                    for c in xo, j in 1:ny
+            )
+        end
+    end
+end
 
 @testset "shifted partial-grid reduction in a lane divisor" begin
     totals = RRT._Totals(
@@ -2389,8 +2553,8 @@ function _rrt_region_reads(ma, sets, arrays; subs = ["i_" * s for (s, _) in sets
         :lane, RRT._AxisModel(
             Dict{String, Tuple{String, Bool}}(), Dict{String, Int}(), Dict{String, Union{Nothing, Int}}()
         ), Dict{String, UnitRange{Int}}(), Dict{String, UnitRange{Int}}(), Dict{String, Vector{String}}(),
-        Dict{String, Vector{Int}}(), Set{String}(), Dict{String, RRT.ASTExpr}(), Dict{String, RRT.ASTExpr}(),
-        Set{String}(), Dict{String, Int}(), known, Set{String}(), Dict{Tuple{String, String}, Tuple{Int, Int}}(),
+        Dict{String, Vector{Union{Nothing, Int}}}(), Set{String}(), Dict{String, RRT.ASTExpr}(), Dict{String, RRT.ASTExpr}(),
+        Set{String}(), Dict{String, Int}(), known, Set{String}(), Dict{String, Any}(), Dict{String, Any}(), Dict{Tuple{String, String}, Tuple{Int, Int}}(),
         Set{String}(), Dict{String, Vector{RRT._Bind}}(), String[], Set{String}()
     )
     ctx = (;

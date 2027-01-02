@@ -17,7 +17,8 @@
 # One loop variable's binding: the global cells it ranges over; the cut axis
 # it is aligned with ("" for none); its offsets relative to the reading output
 # cell (`dlo > dhi` when unknown); whether it is a contraction index; whether
-# its value is only known at run time.
+# its value is only known at run time; the cut axes swept by contractions reaching
+# this index through nested reads ("" for a range without a cut axis).
 struct _Bind
     cells::_ISet
     axis::String
@@ -25,17 +26,19 @@ struct _Bind
     dhi::Int
     contracted::Bool
     runtime::Bool
+    swept::Tuple{Vararg{String}}
 end
+_Bind(cells, axis, dlo, dhi, contracted, runtime) = _Bind(cells, axis, dlo, dhi, contracted, runtime, ())
 _Bind(cells::_ISet) = _Bind(cells, "", 1, 0, false, false)
 _has_offsets(b::_Bind) = b.dlo <= b.dhi
-_with_cells(b::_Bind, c::_ISet) = _Bind(c, b.axis, b.dlo, b.dhi, b.contracted, b.runtime)
+_with_cells(b::_Bind, c::_ISet) = _Bind(c, b.axis, b.dlo, b.dhi, b.contracted, b.runtime, b.swept)
 
 function _bind_merge(a::_Bind, b::_Bind)
     lo = _has_offsets(a) ? (_has_offsets(b) ? min(a.dlo, b.dlo) : a.dlo) : b.dlo
     hi = _has_offsets(a) ? (_has_offsets(b) ? max(a.dhi, b.dhi) : a.dhi) : b.dhi
     return _Bind(
         _iset_union(a.cells, b.cells), isempty(a.axis) ? b.axis : a.axis,
-        lo, hi, a.contracted || b.contracted, a.runtime || b.runtime
+        lo, hi, a.contracted || b.contracted, a.runtime || b.runtime, Tuple(union(a.swept, b.swept))
     )
 end
 
@@ -99,7 +102,8 @@ mutable struct _NeedCtx
     owned::Dict{String, UnitRange{Int}}        # cut axis → owned cells (tile)
     storage::Dict{String, UnitRange{Int}}      # cut axis → storage cells (tile)
     shapes::Dict{String, Vector{String}}       # array variable → index sets
-    extents::Dict{String, Vector{Int}}         # array variable → extents
+    # array variable → extents, `nothing` for one not known here
+    extents::Dict{String, Vector{Union{Nothing, Int}}}
     states::Set{String}                       # array states
     obs_defs::Dict{String, ASTExpr}            # array observeds
     scalar_defs::Dict{String, ASTExpr}         # scalar observeds
@@ -107,6 +111,8 @@ mutable struct _NeedCtx
     params::Dict{String, Int}                  # integer-valued scalar parameters
     const_arrays::AbstractDict
     arrays::Set{String}                       # every non-state array name (const, live)
+    index_sets::AbstractDict                  # what a `{from: …}` range of a body spans
+    derived_extents::AbstractDict
     reach::Dict{Tuple{String, String}, Tuple{Int, Int}}
     reads::Set{String}
     obs_need::Dict{String, Vector{_Bind}}
@@ -138,13 +144,13 @@ end
 
 _NeedCtx(
     mode, axes, owned, storage, shapes, extents, states, obs_defs,
-    scalar_defs, mat_obs, params, const_arrays, arrays, reach, reads, obs_need, work,
-    scalar_stack
+    scalar_defs, mat_obs, params, const_arrays, arrays, index_sets, derived_extents,
+    reach, reads, obs_need, work, scalar_stack
 ) =
     _NeedCtx(
     mode, axes, owned, storage, shapes, extents, states, obs_defs,
-    scalar_defs, mat_obs, params, const_arrays, arrays, reach, reads, obs_need,
-    work, scalar_stack, Dict{Tuple{String, Bool}, _Seam}(), ("", ()),
+    scalar_defs, mat_obs, params, const_arrays, arrays, index_sets, derived_extents,
+    reach, reads, obs_need, work, scalar_stack, Dict{Tuple{String, Bool}, _Seam}(), ("", ()),
     Any[], IdDict{Any, Dict{Tuple{String, Tuple{String, Tuple}}, Vector{UInt8}}}(),
     _build_templates(), nothing,
     Dict{Tuple{Vector{UInt}, UInt}, Tuple{Vector{Any}, Any, Dict{Tuple{String, Tuple{String, Tuple}}, Vector{UInt8}}}}()
@@ -352,9 +358,22 @@ function _bind_sub(
         )
         return _Bind(_ISet(), "", 1, 0, false, true)
     end
-    if cut !== nothing
+    # A nested array's output index read at a contraction index, the `k` of
+    # `Σ_q (u[k] for k)[q]`, runs over what that index does.
+    if dimset === nothing
+        # An anonymous read can combine the output and contraction indices
+        # before either reaches a named state dimension.
+        for v in vars, axis in env[v].swept
+            isempty(axis) && continue
+            any(w -> env[w].axis == axis, vars) && throw(
+                _global_locality(rule, axis, "it contracts (or scans) over the index `$v` along it")
+            )
+        end
+    elseif cut !== nothing
+        aligned = any(v -> env[v].axis == cut[1], vars)
         for v in vars
-            env[v].contracted && throw(
+            b = env[v]
+            (b.contracted || cut[1] in b.swept || (!aligned && !isempty(b.swept))) && throw(
                 _global_locality(
                     rule, dimset,
                     "it contracts (or scans) over the index `$v` along it"
@@ -381,7 +400,10 @@ function _bind_sub(
         )
         return g
     end
-    per_x = length(vars) == 1 ? Tuple{Int, Int}[] : nothing
+    # The variable the offsets are taken from, and its value at each image cell.
+    on_axis = cut === nothing ? Int[] : findall(v -> env[v].axis == cut[1], vars)
+    from = length(vars) == 1 ? 1 : length(on_axis) == 1 ? only(on_axis) : nothing
+    per_x = Tuple{Int, Int}[]
     if isempty(vars)
         g = evalat()
         g === nothing && return _Bind(_ISet(), "", 1, 0, false, true)
@@ -394,7 +416,7 @@ function _bind_sub(
             g = evalat()
             g === nothing && return _Bind(_ISet(), "", 1, 0, false, true)
             push!(pts, g)
-            per_x === nothing || push!(per_x, (combo[1], g))
+            from === nothing || push!(per_x, (combo[from], g))
         end
     end
     image = _iset_points(pts)
@@ -404,11 +426,12 @@ function _bind_sub(
         al = unique!([env[v].axis for v in vars if !isempty(env[v].axis)])
         length(al) == 1 && length(vars) == 1 && (axis = al[1])
     end
-    isempty(axis) && return _Bind(image, "", 1, 0, false, false)
+    swept = Tuple(s for v in vars for s in env[v].swept)
+    isempty(axis) && return _Bind(image, "", 1, 0, false, false, swept)
     indom(g) = cut === nothing || g in _axis_domain(ctx.axes, axis, face)
     dlo, dhi = typemax(Int), typemin(Int)
-    if per_x !== nothing && env[vars[1]].axis == axis
-        b = env[vars[1]]
+    if from !== nothing && env[vars[from]].axis == axis
+        b = env[vars[from]]
         if _has_offsets(b)
             for (x, g) in per_x
                 indom(g) || continue
@@ -435,8 +458,8 @@ function _bind_sub(
             end
         end
     end
-    dlo > dhi && return _Bind(image, axis, 1, 0, false, false)
-    return _Bind(image, axis, dlo, dhi, false, false)
+    dlo > dhi && return _Bind(image, axis, 1, 0, false, false, swept)
+    return _Bind(image, axis, dlo, dhi, false, false, swept)
 end
 
 function _is_arrayish(ctx::_NeedCtx, e::ASTExpr)
@@ -514,7 +537,7 @@ function _need_walk!(
         # A bare aggregate: a reduction over its ranges.
         env2 = copy(env)
         for (k, r) in _ranges_dict(o)
-            env2[String(k)] = _Bind(_range_cells(ctx, r), "", 1, 0, true, false)
+            env2[String(k)] = _contraction_bind(ctx, r)
         end
         _need_walk!(ctx, o.expr_body, env2, anchors, rule)
         o.filter === nothing || _need_walk!(ctx, o.filter, env2, anchors, rule)
@@ -543,18 +566,39 @@ function _need_walk!(
     return nothing
 end
 
-# The cells a `ranges` entry spans.
-function _range_cells(ctx::_NeedCtx, r)
-    r isa AbstractVector || return _ISet()
+# The cells a `ranges` entry spans, none when they have no build-time value.
+_range_cells(ctx::_NeedCtx, r) = something(_range_cells_or_nothing(ctx, r), _ISet())
+
+# The same, `nothing` when they have no build-time value. The ranges of the
+# equations are resolved; one in an operator's body still names its index set.
+function _range_cells_or_nothing(ctx::_NeedCtx, r)
+    if r isa IndexSetRef
+        cells = _cell_static_range(r, ctx.index_sets, ctx.derived_extents)
+        return cells === nothing ? nothing : _ISet(first(cells):last(cells))
+    end
+    r isa AbstractVector || return nothing
     vals = Int[]
     for x in r
         v = _region_int(ctx, x)
-        v === nothing && return _ISet()
+        v === nothing && return nothing
         push!(vals, v)
     end
     length(vals) == 2 && return _ISet(vals[1]:vals[2])
     length(vals) == 3 && return _iset_points(vals[1]:vals[2]:vals[3])
-    return _ISet()
+    return nothing
+end
+
+# The binding of a contraction index over the `ranges` entry `r`.
+function _contraction_bind(ctx::_NeedCtx, r)
+    cells = _range_cells_or_nothing(ctx, r)
+    # Resolved ranges and explicit intervals have no set name. Keep every
+    # matching cut axis, since several axes can have the same extent.
+    swept = if r isa IndexSetRef
+        (get(ctx.axes.cut, r.from, ("", false))[1],)
+    else
+        Tuple(a for (a, n) in ctx.axes.N if cells == _ISet(1:n))
+    end
+    return _Bind(something(cells, _ISet()), "", 1, 0, true, cells === nothing, isempty(swept) ? ("",) : swept)
 end
 
 # The build-time integer value of subscript `e` under the loop bindings `env`
@@ -613,6 +657,7 @@ function _restrict_env(
     end
     length(vars) == 1 || return env
     v = vars[1]
+    env[v].runtime && return env
     keep = Int[]
     for x in _points(env[v].cells)
         idx[v] = x
@@ -687,7 +732,8 @@ function _need_index_g!(
         for (d, x) in enumerate(outs)
             d <= length(subs) || break
             b = _bind_sub(ctx, subs[d], env, anchors, nothing, rule)
-            if haskey(rd, x) && !b.runtime
+            # (A range that names its set holds every cell the read can ask for.)
+            if haskey(rd, x) && !b.runtime && !(rd[x] isa IndexSetRef)
                 rc = _range_cells(ctx, rd[x])
                 isempty(rc) || (b = _with_cells(b, _iset_intersect(b.cells, rc)))
             end
@@ -696,7 +742,7 @@ function _need_index_g!(
         end
         for (k, r) in rd
             k in outs && continue
-            env2[String(k)] = _Bind(_range_cells(ctx, r), "", 1, 0, true, false)
+            env2[String(k)] = _contraction_bind(ctx, r)
         end
         any(x -> haskey(env2, x) && !env2[x].runtime && isempty(env2[x].cells), outs) &&
             return nothing
@@ -869,7 +915,7 @@ function _need_observed!(ctx::_NeedCtx, n::String, binds::Vector{_Bind}, rule::S
         b = binds[d]
         cut = get(ctx.axes.cut, sh[d], nothing)
         if cut === nothing
-            nb[d] = _Bind(_ISet(1:ext[d]))
+            nb[d] = ext[d] === nothing ? _Bind(_ISet(), "", 1, 0, false, true) : _Bind(_ISet(1:ext[d]))
         else
             cells = b.cells
             n in ctx.mat_obs && (cells = _iset_intersect(cells, 1:ext[d]))

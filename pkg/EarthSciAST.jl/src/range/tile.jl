@@ -293,7 +293,7 @@ function _need_context(
         param_arrays
     )
     shapes = Dict{String, Vector{String}}(spec.shapes)
-    extents = Dict{String, Vector{Int}}()
+    extents = Dict{String, Vector{Union{Nothing, Int}}}()
     obs_defs = Dict{String, ASTExpr}()
     scalar_defs = Dict{String, ASTExpr}()
     for eq in parts.equations
@@ -304,7 +304,12 @@ function _need_context(
         if v !== nothing && _is_array_shape(v.shape)
             sh = String[string(s) for s in v.shape]
             dims = _materialized_obs_dims(eq.rhs, v.shape, index_sets, parts.derived_extents)
-            dims === nothing && (dims = Int[get(spec.axes.N, s, 0) for s in sh])
+            dims === nothing && (
+                dims = map(sh) do s
+                    declared = _declared_shape_extents([s], index_sets, parts.derived_extents)
+                    declared === nothing ? get(spec.axes.N, s, nothing) : only(declared)
+                end
+            )
             obs_defs[n] = eq.rhs
             shapes[n] = sh
             extents[n] = dims
@@ -332,7 +337,7 @@ function _need_context(
     ctx = _NeedCtx(
         spec.mode, spec.axes, spec.owned, spec.storage, shapes, extents,
         states, obs_defs, scalar_defs,
-        Set{String}(cls.mat_array_vars), params, ca, arrays,
+        Set{String}(cls.mat_array_vars), params, ca, arrays, index_sets, parts.derived_extents,
         Dict{Tuple{String, String}, Tuple{Int, Int}}(), Set{String}(),
         Dict{String, Vector{_Bind}}(), String[], Set{String}()
     )

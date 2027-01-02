@@ -3581,6 +3581,219 @@
    ]
   },
   {
+   "id": "global_argument_sum_uncut",
+   "kind": "tile_partition",
+   "document": "fixtures/global_argument_sum.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "decomposition": {
+    "axes": [
+     {
+      "index_set": "y",
+      "period": null
+     }
+    ],
+    "faces": []
+   },
+   "halo": [
+    {
+     "variable": "ArgumentSum.u",
+     "index_set": "y",
+     "lo": 0,
+     "hi": 0
+    }
+   ],
+   "tilings": [
+    {
+     "id": "1x1",
+     "tiles": [
+      {
+       "owned": {
+        "y": [
+         1,
+         5
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         5
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "2x1",
+     "tiles": [
+      {
+       "owned": {
+        "y": [
+         1,
+         2
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         2
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         3,
+         5
+        ]
+       },
+       "storage": {
+        "y": [
+         3,
+         5
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "3",
+     "tiles": [
+      {
+       "owned": {
+        "y": [
+         1,
+         1
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         1
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         2,
+         3
+        ]
+       },
+       "storage": {
+        "y": [
+         2,
+         3
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         4,
+         5
+        ]
+       },
+       "storage": {
+        "y": [
+         4,
+         5
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "narrow",
+     "tiles": [
+      {
+       "owned": {
+        "y": [
+         1,
+         2
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         2
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         3,
+         3
+        ]
+       },
+       "storage": {
+        "y": [
+         3,
+         3
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         4,
+         5
+        ]
+       },
+       "storage": {
+        "y": [
+         4,
+         5
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "rank_storage",
+     "tiles": [
+      {
+       "owned": {
+        "y": [
+         1,
+         2
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         5
+        ]
+       }
+      },
+      {
+       "owned": {
+        "y": [
+         3,
+         5
+        ]
+       },
+       "storage": {
+        "y": [
+         1,
+         5
+        ]
+       }
+      }
+     ],
+     "shared_storage": true
+    }
+   ],
+   "covers": [
+    "tile_partition",
+    "contraction_along_whole_axis",
+    "array_argument"
+   ]
+  },
+  {
    "id": "observed_chain_storage_short",
    "kind": "tile_error",
    "document": "fixtures/observed_chain.esm",

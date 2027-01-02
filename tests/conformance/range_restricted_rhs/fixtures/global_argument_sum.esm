@@ -1,0 +1,160 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "global_argument_sum",
+    "description": "A horizontal contraction inside an operator, over an array computed in the call: du[i, j] is the sum over the whole x axis of row j of 2 u, scaled by k. The operator sums its argument `p`; the argument is a faq over x that reads u. Its locality is global along x, as if the sum read u itself; a tile restriction that cuts x is refused with range_global_locality naming the rule and the axis x.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-31T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 6
+    },
+    "y": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "ArgumentSum": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "y"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "total",
+              "bindings": {
+                "p": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "m"
+                  ],
+                  "ranges": {
+                    "m": {
+                      "from": "x"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      2.0,
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "m",
+                          "j"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "w": "k"
+              }
+            }
+          }
+        }
+      ],
+      "operators": {
+        "total": {
+          "params": [
+            "p",
+            "w"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "w",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "q": {
+                    "from": "x"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "q"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
