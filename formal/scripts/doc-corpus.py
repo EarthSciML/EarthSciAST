@@ -70,7 +70,7 @@ def run(binary, mode, *paths):
 
 
 def check_one(binary, src, out_dir, typst):
-    """The failures of one document, as (kind, message) pairs."""
+    """Return (failure pairs, whether Typst compiled successfully)."""
     stem = out_dir / doc_id(src)
     rc, stdout, err = run(binary, "doc-round-trip", src, stem)
     fails = []
@@ -93,7 +93,8 @@ def check_one(binary, src, out_dir, typst):
         )
         if p.returncode != 0:
             fails.append(("typst compile", f"{src}: {p.stderr.strip()[:600]}"))
-    return fails
+        return fails, p.returncode == 0
+    return fails, False
 
 
 def main():
@@ -117,10 +118,16 @@ def main():
         # Every document imports esm. Let one Typst process unpack its dependencies
         # before parallel compiles can race to populate a cold package cache.
         pending = iter(files)
-        results = [check(next(pending))] if args.typst and files else []
+        fails = []
+        if args.typst:
+            for src in pending:
+                failures, compiled = check(src)
+                fails.extend(failures)
+                if compiled:
+                    break
         with ThreadPoolExecutor(args.jobs) as pool:
-            results.extend(pool.map(check, pending))
-        fails = [x for r in results for x in r]
+            for failures, _ in pool.map(check, pending):
+                fails.extend(failures)
         if args.katex:
             p = subprocess.run(
                 ["node", str(KATEX_CHECK), str(out_dir)], capture_output=True, text=True
