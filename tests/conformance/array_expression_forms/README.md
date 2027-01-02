@@ -113,14 +113,24 @@ there, `i` is read only where a binding may forget to look: in an argument of a
 definition (scalar, or beside a whole array), or in a definition that applies another.
 The `fixed_*` sums of the same documents do not read `i`.
 
+The `fixtures/region_application*.esm` documents fill regions of a `makearray`
+with a definition that reads an argument inside its own sum. A region value is an
+array expression (esm-spec §4.3.2), so the application denotes the array over its
+arguments' index sets (§9.6.11) and its operands align by index-set name
+(§4.3.4); the two index sets have one size, so that a wrong alignment is a wrong
+number and not a shape error. Each has a `_written_out` twin: the same model with
+every cell written out and no definition, which gives the expected values.
+
 A symbolic subscript through a `reshape` that reorders elements needs integer
 division, which has no gather form; Julia refuses it by name
 (`E_TREEWALK_SHAPE_OP`), and no fixture here asks for it.
 
 ## Named exclusions
 
-None. Every fixture is required under `interpreter` and `native` in Julia,
-Rust and Python.
+Every fixture is required under `interpreter` and `native` in Julia, Rust and
+Python, but for `region_application` and
+`region_application_initial_and_derivative`. Julia and Rust refuse those two,
+which are valid documents: a gap to close, not a rule.
 
 The bare-operator spelling of the positional broadcast (`a + reshape(b, [1, 2])`
 with no `broadcast` node) is not a fixture: Python aligns it the NumPy way

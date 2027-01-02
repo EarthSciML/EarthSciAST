@@ -1,0 +1,97 @@
+{
+  "fixture": "region_application_initial_and_derivative_written_out",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "start",
+      "actual": 3.42
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "start",
+      "actual": 9.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "start",
+      "actual": 6.46
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "field",
+      "actual": 0.3420000000000001
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "field",
+      "actual": 0.6840000000000002
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "field",
+      "actual": 0.855
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "field",
+      "actual": 1.3679999999999999
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "field",
+      "actual": 1.8239999999999998
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "field",
+      "actual": 2.052
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "field",
+      "actual": 3.23
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "field",
+      "actual": 3.876
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "field",
+      "actual": 4.199
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "rate",
+      "actual": 1.7099999999999997
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "rate",
+      "actual": 2.2799999999999994
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "rate",
+      "actual": 3.229999999999999
+    }
+  ]
+}

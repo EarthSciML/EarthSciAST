@@ -55,11 +55,12 @@ def initialization_steps(prepared: PreparedSystem) -> Assignments:
     steps = []
     for target, value, _cells in prepared.init_plan[0].steps:
         body = ic_as_values(value)
-        axes = prepared.var_axes.get(target)
-        if axes and prepared.shapes.get(target) and _written_box(prepared, target, body) is None:
+        axes = prepared.var_axes.get(target) if prepared.shapes.get(target) else None
+        if axes and _written_box(prepared, target, body) is None:
             _refuse_unalignable_operand(target, body, prepared.var_axes)
-            body = align_expression(body, axes, prepared.var_axes, sizes)
-        steps.append((target, body))
+        else:
+            axes = None
+        steps.append((target, align_expression(body, axes, prepared.var_axes, sizes)))
     return steps
 
 

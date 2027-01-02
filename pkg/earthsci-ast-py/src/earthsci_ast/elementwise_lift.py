@@ -24,6 +24,11 @@ position, gathered at that cell, aligned by index-set name (§4.3.4). An
 equation with no such application is left as it was: a shaped read an author
 wrote by hand in a reduction body or a subscript is never given this meaning.
 
+A ``makearray`` takes each region value whole (§4.3.2), so an application in one
+is no operand of the equation around it: its result is over the union of its own
+operands' index sets, and the array it denotes fills the region.
+:func:`lift_region_values` writes such a value as the ``faq`` over that union.
+
 Flatten writes the lift into the flattened equations
 (:func:`write_elementwise_lift`), so the build's lift
 (:func:`lift_elementwise_applications`) finds something to do only where
@@ -37,7 +42,15 @@ import dataclasses
 from collections.abc import Callable, Iterable
 
 from .esm_types import AppliedName, Expr, ExprNode
-from .expr_walk import faq_axes, fresh_loops, is_anonymous_array, is_reduction
+from .expr_walk import (
+    faq_axes,
+    fresh_loops,
+    is_anonymous_array,
+    is_reduction,
+    loop_symbols,
+    map_changed_children,
+    walk_once,
+)
 from .flatten import (
     Contribution,
     FlattenedEquation,
@@ -46,6 +59,7 @@ from .flatten import (
     _index_set_extents,
     _union_origins,
 )
+from .index_alignment import promoted_axes
 from .op_registry import resolve_alias, scalar_fn_names
 from .shape_cover import operand_shapes, positional_extents
 
@@ -142,9 +156,11 @@ def _visit(
             rec(a)
 
 
-def _reads(expr: Expr, target: str) -> list[tuple[Operand, bool]]:
+def _reads(
+    expr: Expr, target: str, bound: frozenset[str] = frozenset()
+) -> list[tuple[Operand, bool]]:
     """Every ``(operand, applied)`` :func:`_visit` reports for ``target``'s
-    right-hand side ``expr``. ``array_shape_mismatch`` when a template
+    right-hand side ``expr``, inside loops over ``bound``. ``array_shape_mismatch`` when a template
     application reads an anonymous array in a value position: it has no index
     sets, so nothing says which element each cell reads (esm-spec §9.6.11)."""
 
@@ -164,7 +180,7 @@ def _reads(expr: Expr, target: str) -> list[tuple[Operand, bool]]:
         )
 
     out: list[tuple[Operand, bool]] = []
-    _visit(expr, lambda n, applied: out.append((n, applied)), refuse)
+    _visit(expr, lambda n, applied: out.append((n, applied)), refuse, bound)
     return out
 
 
@@ -294,10 +310,15 @@ class _Cell:
 
 
 def _lifted_rhs(
-    rhs: Expr, target: str, axes: list[str], shapes: Shapes, sizes: dict[str, int]
+    rhs: Expr,
+    target: str,
+    axes: list[str],
+    shapes: Shapes,
+    sizes: dict[str, int],
+    bound: frozenset[str] = frozenset(),
 ) -> ExprNode:
-    """``rhs`` lifted over ``axes``: a ``faq`` over them of ``rhs`` read at the
-    cell."""
+    """``rhs``, inside loops over ``bound``, lifted over ``axes``: a ``faq`` over
+    them of ``rhs`` read at the cell."""
     if len(set(axes)) != len(axes):
         raise ElementwiseLiftError(
             f"array_shape_mismatch: '{target}': the elementwise application is over "
@@ -309,7 +330,7 @@ def _lifted_rhs(
         args=[],
         output_idx=list(loops),
         ranges={loop: {"from": axis} for loop, axis in zip(loops, axes)},
-        expr=_Cell(target, axes, loops, shapes, sizes).read(rhs),
+        expr=_Cell(target, axes, loops, shapes, sizes).read(rhs, bound),
     )
 
 
@@ -457,7 +478,7 @@ def lift_elementwise_applications(flat: FlattenedSystem) -> FlattenedSystem:
     """
     lift = _lift(flat)
     if lift is None:
-        return flat
+        return lift_region_values(flat)
     equations, field_ics, lifted = lift
     out = dataclasses.replace(flat, equations=equations, field_ics=field_ics)
     for part in ("state_variables", "parameters", "observed_variables"):
@@ -471,4 +492,75 @@ def lift_elementwise_applications(flat: FlattenedSystem) -> FlattenedSystem:
                     for n, v in reg.items()
                 ),
             )
-    return out
+    return lift_region_values(out)
+
+
+def lift_region_values(flat: FlattenedSystem) -> FlattenedSystem:
+    """``flat`` with every ``makearray`` region value that holds an elementwise
+    application written as the array it denotes, wherever the ``makearray`` is;
+    ``flat`` itself when there is none. The initialization system's equations are
+    left alone, as the lift of a right-hand side leaves them."""
+    seen: set[int] = set()
+    sides = [*(eq.rhs for eq in flat.equations), *(rhs for _, rhs in flat.field_ics)]
+    if not any(_holds_applied_region(node) for rhs in sides for node in walk_once(rhs, seen)):
+        return flat
+    sizes = _index_set_extents(flat)
+    shapes: Shapes = {n: list(axes) for n, axes in promoted_axes(flat).items() if axes}
+    regions = _RegionValues(operand_shapes(flat, sizes, shapes), sizes)
+    equations = []
+    for eq in flat.equations:
+        target = _lhs_name(eq.lhs)
+        rhs = regions.read(eq.rhs, target)
+        if rhs is not eq.rhs:
+            contributions = [
+                dataclasses.replace(c, expr=regions.read(c.expr, target)) for c in eq.contributions
+            ]
+            eq = dataclasses.replace(eq, rhs=rhs, contributions=contributions)
+        equations.append(eq)
+    field_ics = [(name, regions.read(rhs, f"ic({name})")) for name, rhs in flat.field_ics]
+    return dataclasses.replace(flat, equations=equations, field_ics=field_ics)
+
+
+def _holds_applied_region(node: Expr) -> bool:
+    return (
+        isinstance(node, ExprNode)
+        and node.op == "makearray"
+        and any(_holds_application(value, set()) for value in node.values or [])
+    )
+
+
+class _RegionValues:
+    """Lifts the region values of an expression (:func:`lift_region_values`). A
+    subtree that occurs again inside the same loops is rewritten once."""
+
+    def __init__(self, shapes: Shapes, sizes: dict[str, int]) -> None:
+        self.shapes = shapes
+        self.sizes = sizes
+        self.done: dict[tuple[int, frozenset[str]], tuple[ExprNode, Expr]] = {}
+
+    def read(self, expr: Expr, target: str, bound: frozenset[str] = frozenset()) -> Expr:
+        if not isinstance(expr, ExprNode):
+            return expr
+        key = (id(expr), bound)
+        if key not in self.done:
+            inner = bound.union(loop_symbols(expr))
+            new = map_changed_children(expr, lambda child: self.read(child, target, inner))
+            if new.op == "makearray":
+                values = [self._value(value, target, inner) for value in new.values or []]
+                if any(a is not b for a, b in zip(values, new.values or [])):
+                    new = dataclasses.replace(new, values=values)
+            # The key's node is held, so that its address is not reused.
+            self.done[key] = (expr, new)
+        return self.done[key][1]
+
+    def _value(self, value: Expr, target: str, bound: frozenset[str]) -> Expr:
+        if not isinstance(value, ExprNode) or not _holds_application(value, set()):
+            return value
+        # A parameter that is itself a region value is taken whole by the
+        # ``makearray`` in the definition's body: no value position reads it.
+        whole = dataclasses.replace(value, template_argument=False)
+        operands = _reads(whole, target, bound)
+        if not any(applied and _operand_axes(o, self.shapes) for o, applied in operands):
+            return value
+        axes = _union_axes(operands, self.shapes)
+        return _lifted_rhs(value, target, axes, self.shapes, self.sizes, bound)

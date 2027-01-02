@@ -1,0 +1,115 @@
+{
+  "fixture": "region_application_written_out",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "whole",
+      "actual": 1.1400000000000001
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "whole",
+      "actual": 1.9
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "whole",
+      "actual": 2.66
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "cells",
+      "actual": 1.9
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "cells",
+      "actual": 1.9
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 6,
+      "variable": "cells",
+      "actual": 2.66
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 7,
+      "variable": "grid",
+      "actual": 0.3420000000000001
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 8,
+      "variable": "grid",
+      "actual": 0.6840000000000002
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 9,
+      "variable": "grid",
+      "actual": 0.855
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 10,
+      "variable": "grid",
+      "actual": 2.66
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 11,
+      "variable": "grid",
+      "actual": 5.32
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 12,
+      "variable": "grid",
+      "actual": 8.74
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 13,
+      "variable": "grid",
+      "actual": 3.23
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 14,
+      "variable": "grid",
+      "actual": 3.876
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 15,
+      "variable": "grid",
+      "actual": 4.199
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 16,
+      "variable": "inside",
+      "actual": 1.8278688524590163
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 17,
+      "variable": "inside",
+      "actual": 2.746448087431694
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 18,
+      "variable": "inside",
+      "actual": 3.865027322404371
+    }
+  ]
+}
