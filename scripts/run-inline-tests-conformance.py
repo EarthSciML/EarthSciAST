@@ -74,8 +74,9 @@ the run; configured, it is gated exactly like a REQUIRED binding (an adapter
 that crashes, times out or answers ``unavailable`` fails the run), and its
 per-fixture refusals are ledgered under ``named_exclusions`` like any other. A
 manifest cannot list it in ``bindings_required`` or in a fixture's ``required``
-ledger. Where it is the reference, it is held to its own golden bit for bit
-(``scripts/formal-audit.py fixtures`` runs that check). The Lean interpreter can cover part of a
+ledger. Where it is the reference, it is held to its own golden bit for bit, and to
+the fault of a fault fixture (``scripts/formal-audit.py fixtures`` runs that check
+with ``--reference-only``, which leaves out the other fixtures of the tier). The Lean interpreter can cover part of a
 fixture via ``lean_assertion_exclusions``, a variable-to-reason map in which a
 bare array name covers all its elements. The report
 names the excluded assertions and every other assertion must have a result.
@@ -740,6 +741,11 @@ def excluded_reason(fx: dict, binding: str, compiler: str) -> dict | None:
     return None
 
 
+def reference_fixtures(manifest: dict, bindings: list[str]) -> list[dict]:
+    """The fixtures whose reference is the ONE binding named."""
+    return [fx for fx in manifest["fixtures"] if bindings == [fx["reference_binding"]]]
+
+
 # === The documents and their authored expectations ========================
 
 
@@ -1020,9 +1026,12 @@ def compare_fixture(
                 "code": code or outcome,
                 "reason": f"{ex['reason']} It {what}.",
             }
-        if ex is None and compiler not in ((fx.get("required") or {}).get(binding) or []):
-            # Only the compilers the fixture's `required` ledger names are held
-            # to the fault. What an unrequired participant without a named
+        held = compiler in ((fx.get("required") or {}).get(binding) or []) or (
+            (binding, compiler) == (fx["reference_binding"], REFERENCE_COMPILER)
+        )
+        if ex is None and not held:
+            # Only the reference and the compilers the fixture's `required` ledger
+            # names are held to the fault. What an unrequired participant without a named
             # exclusion did is reported, and gates nothing.
             return {
                 "status": "ok",
@@ -1695,9 +1704,18 @@ def run_suite(
     compiler: str,
     adapter_output: Path | None = None,
     reference_output: Path | None = None,
+    reference_only: bool = False,
 ) -> int:
     manifest = load_manifest(manifest_path)
     fixtures = manifest["fixtures"]
+    if reference_only:
+        fixtures = reference_fixtures(manifest, bindings)
+        if not fixtures or compiler != REFERENCE_COMPILER:
+            _eprint(
+                f"error: --reference-only takes one binding that is the reference of some "
+                f"fixture, and --compiler {REFERENCE_COMPILER}"
+            )
+            return 2
     required = set(manifest["bindings_required"])
     scope = manifest.get("scope_excluded", {})
     if not bindings:
@@ -2016,7 +2034,7 @@ def write_golden_mode(args: Any) -> int | None:
         _eprint(f"manifest error: {e}")
         return 2
     bindings = [b.strip() for b in args.bindings.split(",") if b.strip()]
-    owned = [fx for fx in manifest["fixtures"] if bindings == [fx["reference_binding"]]]
+    owned = reference_fixtures(manifest, bindings)
     if not owned or args.compiler != REFERENCE_COMPILER:
         owners = sorted({fx["reference_binding"] for fx in manifest["fixtures"]})
         _eprint(
@@ -2906,6 +2924,19 @@ def _fault_exclusion_controls(
             f"control/{fx['id']}/fault-exclusion-{label}-is-a-manifest-error",
             f"an exclusion from the fault recording {extra} was accepted",
         )
+    outcomes = {
+        owner: compare_fixture(
+            {**fx, "reference_binding": owner, "named_exclusions": []},
+            honest,
+            *(None, authored, rtol, atol, "lean", REFERENCE_COMPILER),
+        )["status"]
+        for owner in REFERENCE_BINDINGS
+    }
+    check(
+        outcomes == {"julia": "ok", "lean": "fail"},
+        f"control/{fx['id']}/fault-holds-its-reference",
+        f"Lean answered a fault fixture, graded by its reference as {outcomes}",
+    )
 
 
 def _golden_controls(
@@ -3712,6 +3743,11 @@ def parse_args(argv: list[str]) -> Any:
         ),
     )
     p.add_argument(
+        "--reference-only",
+        action="store_true",
+        help="Gate only the fixtures whose reference is the one named binding.",
+    )
+    p.add_argument(
         "--write-lowering",
         action="store_true",
         help=(
@@ -3757,6 +3793,7 @@ def main(argv: list[str] | None = None) -> int:
             args.compiler,
             args.adapter_output,
             args.reference_output,
+            args.reference_only,
         )
     except ManifestError as e:
         _eprint(f"manifest error: {e}")

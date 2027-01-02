@@ -554,44 +554,57 @@ def check_notation(args):
 SCRIPTS = ROOT / "scripts"
 ESM_LEAN = FORMAL / ".lake" / "build" / "bin" / "esm-lean"
 INLINE_RUNNER = SCRIPTS / "run-inline-tests-conformance.py"
-# Tier -> the command that recomputes its expected outputs with `esm-lean` and
-# exits nonzero when a committed one differs.
-OWNED_TIERS = {
-    "document formats, canonical documents": (
-        SCRIPTS / "gen-document-format-fixtures.py",
-        "--check",
-    ),
-    "canonical expressions": (SCRIPTS / "run-canonical-lean.py",),
+LEAN_INLINE_TESTS = SCRIPTS / "run-lean-inline-tests.py"
+# The expected outputs with a generator of their own -> the command that recomputes
+# them with `esm-lean` and exits nonzero when a committed one differs. The
+# documents' generator covers `document_format` and `canonical_document`.
+GENERATED_TIERS = {
+    "canonical_document": (SCRIPTS / "gen-document-format-fixtures.py", "--check"),
+    "canonical": (SCRIPTS / "run-canonical-lean.py",),
     "determinism": (SCRIPTS / "run-determinism-conformance.py", "--bindings", "lean"),
-    "closed functions": (SCRIPTS / "run-closed-functions-lean.py", "--no-build"),
-    **{
-        tier: (
-            INLINE_RUNNER,
-            "--manifest",
-            ROOT / "tests" / "conformance" / tier / "manifest.json",
-            *("--bindings", "lean", "--compiler", "interpreter"),
-        )
-        for tier in (
-            "interp_templates",
-            "datetime_templates",
-            "relational_templates",
-            "geometry_templates",
-        )
-    },
+    "closed_functions": (SCRIPTS / "run-closed-functions-lean.py", "--no-build"),
 }
+
+
+def owned_tiers(report):
+    """Every tier with an expected output the model owns -> the command that
+    recomputes those. Apart from `GENERATED_TIERS`, they are the conformance
+    manifests in which the tier or a fixture names `lean` as its
+    `reference_binding`."""
+    tiers = dict(GENERATED_TIERS)
+    for path in sorted((ROOT / "tests" / "conformance").glob("*/manifest.json")):
+        tier = path.parent.name
+        manifest = load_json(path, report)
+        if tier in tiers or not manifest:
+            continue
+        fixtures = manifest.get("fixtures")
+        owners = {manifest.get("reference_binding")}
+        if isinstance(fixtures, list):
+            owners.update(f.get("reference_binding") for f in fixtures if isinstance(f, dict))
+        if "lean" not in owners:
+            continue
+        if manifest.get("runner") == "inline_tests":
+            tiers[tier] = (
+                *(INLINE_RUNNER, "--manifest", path, "--reference-only"),
+                *("--bindings", "lean", "--compiler", "interpreter"),
+            )
+        else:
+            tiers[tier] = (LEAN_INLINE_TESTS, "--manifest", path, "--check-reference")
+    return tiers
 
 
 def check_fixtures(args):
     """The expected outputs the model owns match what the built `esm-lean` computes."""
     report = Report()
+    tiers = owned_tiers(report)
     env = {
         **os.environ,
         "EARTHSCI_DETERMINISM_ADAPTER_LEAN": f"{ESM_LEAN} determinism",
-        "EARTHSCI_INLINE_TESTS_ADAPTER_LEAN": f"{sys.executable} {SCRIPTS / 'run-lean-inline-tests.py'}",
+        "EARTHSCI_INLINE_TESTS_ADAPTER_LEAN": f"{sys.executable} {LEAN_INLINE_TESTS}",
     }
 
     def recompute(tier):
-        command = OWNED_TIERS[tier]
+        command = tiers[tier]
         if command[0] == INLINE_RUNNER:
             command = (*command, "--output", Path(directory) / f"{tier}.json")
         return subprocess.run(
@@ -599,12 +612,14 @@ def check_fixtures(args):
         )
 
     with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor() as pool:
-        for tier, proc in zip(OWNED_TIERS, pool.map(recompute, OWNED_TIERS), strict=True):
+        for tier, proc in zip(tiers, pool.map(recompute, tiers), strict=True):
             out = (proc.stdout + proc.stderr).strip()
             if proc.returncode:
                 report.error(f"{tier}: the committed outputs are not what esm-lean gives:\n{out}")
             else:
-                print(f"{tier}: {out.splitlines()[-1] if len(OWNED_TIERS[tier]) < 4 else 'OK'}")
+                print(
+                    f"{tier}: {'OK' if tiers[tier][0] == INLINE_RUNNER else out.splitlines()[-1]}"
+                )
     return report.done("fixtures")
 
 
