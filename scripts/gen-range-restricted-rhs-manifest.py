@@ -65,6 +65,10 @@ DOCS = {
         "document": "fixtures/lanes_time_observed_whole_domain.esm"
     },
     "lanes_scalar_model": {"document": "fixtures/lanes_scalar_model.esm"},
+    "lanes_shares": {"document": "fixtures/lanes_shares.esm"},
+    "lanes_shares_columns": {"document": "fixtures/lanes_shares_columns.esm"},
+    "lanes_shares_own_axes": {"document": "fixtures/lanes_shares_own_axes.esm"},
+    "lanes_shares_operators": {"document": "fixtures/lanes_shares_operators.esm"},
     "lanes_select": {"document": "fixtures/lanes_select.esm"},
     "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
     "lanes_makearray_many_regions": {"document": "fixtures/lanes_makearray_many_regions.esm"},
@@ -1038,6 +1042,150 @@ def lane_cases():
     return out
 
 
+def share_batch(id, cells, capacity, given, **more):
+    """`cells` padded to `capacity` with the last, and each given state's value per lane."""
+    n = len(cells)
+    return {
+        "id": id,
+        "capacity": capacity,
+        "cells": cells + [cells[-1]] * (capacity - n),
+        "n": n,
+        "given": {name: [f(lane) for lane in range(capacity)] for name, f in given.items()},
+        **more,
+    }
+
+
+def one_component(name, writes):
+    return {"writes": [f"{name}.{v}" for v in writes], "terms": [{"component": name}]}
+
+
+def share_cases():
+    """Lanes of operators with 0-d states: shares of a total."""
+    rng = random.Random(1343)
+    out = []
+    for doc, model, kind, sets, grid, totals, left_out in (
+        (
+            "lanes_shares",
+            "Shares",
+            "cells",
+            ["lon", "lat"],
+            [[i, j] for j in range(1, 4) for i in range(1, 5)],
+            [
+                "plain",
+                "literal_ranges",
+                "filtered",
+                "inner_sum",
+                "inner_filtered",
+                "scaled",
+                "summed",
+                "chosen",
+                "timed",
+                "fed",
+                "through_observed",
+                "mean",
+            ],
+            ["unused"],
+        ),
+        (
+            "lanes_shares_columns",
+            "Columns",
+            "columns",
+            ["lon"],
+            [[i] for i in range(1, 5)],
+            ["burden", "surface"],
+            [],
+        ),
+        (
+            "lanes_shares_own_axes",
+            "Own",
+            "cells",
+            ["lon", "lat"],
+            [[i, j] for j in range(1, 4) for i in range(1, 4)],
+            ["total", "factor", "paced", "paired", "parameter_sum"],
+            [],
+        ),
+    ):
+        w = f"{model}.w"
+
+        def given(f, fed=(f"{model}.fed",) if "fed" in totals else ()):
+            return {w: f, **{name: lambda lane: 2.0 * f(lane) - 0.25 for name in fed}}
+
+        n = len(grid)
+        mixed = rng.sample(grid, n)[: n - 1]
+        out.append(
+            {
+                "id": doc,
+                "kind": "lanes_shares",
+                **doc_ref(doc),
+                "selection": SELECT_ALL,
+                "lane_kind": kind,
+                "lane_sets": sets,
+                "shares": {f"{model}.{name}": f"{model}.{name}_term" for name in totals},
+                "left_out": [f"{model}.{name}" for name in left_out],
+                "batches": [
+                    share_batch("one_lane", [grid[1]], 1, given(lambda lane: 0.75)),
+                    share_batch("every_cell", grid, n, given(lambda lane: 0.75), every_cell=True),
+                    share_batch(
+                        "every_cell_padded", grid, 67, given(lambda lane: 1.25), every_cell=True
+                    ),
+                    share_batch("permuted", mixed, n, given(lambda lane: 1.25)),
+                    share_batch("value_per_lane", mixed, n, given(lambda lane: 0.5 + 0.125 * lane)),
+                    share_batch(
+                        "value_and_time_per_lane",
+                        mixed + mixed,
+                        3 * n,
+                        given(lambda lane: 1.5 - 0.03125 * lane),
+                        times=[0.25 * (lane % 7) for lane in range(3 * n)],
+                    ),
+                ],
+                "covers": ["lanes", "shares_of_a_total"],
+            }
+        )
+    # The 0-d state read, like the array state, is one the operator does not write.
+    first = out[0]
+    out.append(
+        {
+            **first,
+            "id": "lanes_shares_selected",
+            **doc_ref("lanes_shares_operators"),
+            "selection": one_component("scaled", ["total", "total_term"]),
+            "shares": {"scaled.total": "scaled.total_term"},
+            "left_out": [],
+            "batches": [
+                {**b, "given": {"Grid.w": b["given"]["Shares.w"]}} for b in first["batches"]
+            ],
+        }
+    )
+    for name, code in (
+        ("constant_added", "range_box_invalid"),
+        ("state_added", "range_box_invalid"),
+        ("maximum", "range_box_invalid"),
+        ("one_lane_set", "range_box_invalid"),
+        ("part_of_a_lane_set", "range_box_invalid"),
+        ("product_of_totals", "range_box_invalid"),
+        ("divided_by_total", "range_box_invalid"),
+        ("varying_divisor", "range_box_invalid"),
+        ("function_of_total", "range_box_invalid"),
+        ("condition_on_total", "range_box_invalid"),
+        ("own_decay", "range_box_invalid"),
+        ("other_cell", "compiler_refused_rule"),
+    ):
+        out.append(
+            {
+                "id": f"lanes_shares_refuse_{name}",
+                "kind": "lanes_shares_error",
+                **doc_ref("lanes_shares_operators"),
+                "selection": one_component(name, ["total"]),
+                "lane_kind": "cells",
+                "lane_sets": ["lon", "lat"],
+                "capacity": 4,
+                "expect_error": err(code, variable=f"{name}.total"),
+                "covers": ["lanes", "shares_of_a_total"],
+            }
+        )
+    return out
+
+
 # What one element of each output of fixtures/element_reads.esm reads,
 # from the equations alone: per output, (what it covers, the output's extents,
 # the elements read at one output index per variable, whether they are exactly
@@ -1262,6 +1410,14 @@ def build():
         },
         "fills": {"dead_halo": "NaN", "du_prefill": "NaN"},
         "cases": cases,
+        "share_cases": {
+            "bindings_required": ["julia", "rust"],
+            "scope_excluded": {
+                "python": 'No lanes of an operator with 0-d states (API_SPEC §5.8, "Shares of a total").'
+            },
+            "sum_tolerance": {"rel": 1e-14},
+            "cases": share_cases(),
+        },
     }
 
 
