@@ -363,6 +363,7 @@ def collect_algebraic(
 ) -> None:
     """The residuals of the flattened original's implicit equations, and the
     ``z`` layout of the algebraic unknowns they read."""
+    from .elementwise_lift import lift_region_values
     from .expression import free_variables
     from .serialize import _serialize_expression
 
@@ -391,6 +392,8 @@ def collect_algebraic(
         return bool(getattr(v, "shape", None))
 
     z.sort(key=lambda n: (shaped(n), n))
+    if z and flat.field_ics:
+        flat = lift_region_values(flat)
     base = 1
     for n in z:
         sets = list(getattr(flat.state_variables[n], "shape", None) or [])

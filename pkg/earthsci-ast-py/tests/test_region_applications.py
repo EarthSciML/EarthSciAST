@@ -220,3 +220,19 @@ def test_flattening_does_not_write_the_region_lift():
     lifted, number = lift_elementwise_applications(flat).equations[0].rhs.values
     assert [lifted.ranges[s] for s in lifted.output_idx] == [{"from": "x"}]
     assert number == 1.0
+
+
+def test_stripped_algebraic_start_lifts_region_application():
+    from earthsci_ast import stripped
+
+    doc = _document(
+        ["x"],
+        [
+            {"lhs": _op("ic", "z"), "rhs": _regions((X, _wsum("u")))},
+            {"lhs": _op("*", 2, "z"), "rhs": "p"},
+            {"lhs": _op("D", "v", wrt="t"), "rhs": 0.0},
+        ],
+    )
+    doc["models"]["M"]["variables"]["v"] = {"type": "unknown", "default": 1.0}
+    prob = esm_problem(doc, (0.0, 1.0), strip=["algebraic"])
+    np.testing.assert_allclose(stripped(prob).z0, P.sum() * U)

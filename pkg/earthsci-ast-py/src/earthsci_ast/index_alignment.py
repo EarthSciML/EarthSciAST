@@ -548,7 +548,9 @@ class _Scope:
     inner: dict[frozenset[str], _Scope] = field(default_factory=dict)
 
     def without(self, symbols: list[str]) -> _Scope:
-        hidden = frozenset(symbols).intersection(self.axes)
+        if not symbols:
+            return self
+        hidden = frozenset(name for name in symbols if name in self.axes)
         if not hidden:
             return self
         if hidden not in self.inner:

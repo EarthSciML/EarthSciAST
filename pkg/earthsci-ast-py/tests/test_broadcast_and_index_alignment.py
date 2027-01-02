@@ -1018,3 +1018,15 @@ def test_a_one_element_axis_is_refused_at_build(rhs, compiler: str, monkeypatch)
     results = run_inline_tests(load_string(_singleton_axis_doc(rhs)), compiler=compiler)
     assert [r.passed for r in results] == [False]
     assert "array_shape_mismatch" in (results[0].message or "")
+
+
+def test_unshadowed_loop_does_not_scan_variable_axes():
+    from earthsci_ast.index_alignment import _Scope
+
+    class Axes(dict):
+        def __iter__(self):
+            raise AssertionError("unexpected scan of variable axes")
+
+    scope = _Scope(Axes(p=("x",)))
+    assert scope.without([]) is scope
+    assert scope.without(["i"]) is scope
