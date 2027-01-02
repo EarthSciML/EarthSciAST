@@ -37,8 +37,10 @@ function share_elements!(
     dims = _share_dims(lp, block.name)
     valid = any(lp.share_blocks[block.name]) do i
         b = lp.layout.u[i]
-        b === block || (b.offset == block.offset && b.name == block.name && b.share == block.share &&
-            b.positions == block.positions && b.extents == block.extents && b.sets == block.sets)
+        b === block || (
+            b.offset == block.offset && b.name == block.name && b.share == block.share &&
+                b.positions == block.positions && b.extents == block.extents && b.sets == block.sets
+        )
     end
     valid ||
         throw(ArgumentError("share_elements!: the block of '$(block.name)' is not of this lane program"))
