@@ -56,16 +56,10 @@ valid where the spec plainly decides it.
 
 A difference has a signature such as `cycles/accepts:go:observed_cycle`: the
 family, the kind of difference, the participant, and the codes concerned.
-Any difference fails the run. `known_disagreements.json` lists the signatures of
-those already found, with a summary and a document that shows them, and the run
-reports them apart from new ones. It writes the new ones, shrunk, to
-`conformance-results/outcomes.json`. It also names a known one that its document
-no longer shows: remove that signature with the fix, and add a shared fixture.
+Any difference fails the run. `conformance-results/outcomes.json` holds each one
+with the shortest document drawn that shows it. Fix it, and add a shared fixture.
 
-**Do not narrow a generator to avoid a known difference.** List it instead. To
-list every new difference of a run, pass `--record` and then write their
-summaries. The list need not be complete: the nightly workflow draws other
-documents each time, and finding what is missing is its purpose.
+**Do not narrow a generator to avoid a known difference.**
 
 ## Elementary functions
 

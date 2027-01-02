@@ -24,12 +24,14 @@ trap 'rm -f "$body"' EXIT
   else
     echo "Could not retrieve failed steps. See the [run logs]($run)."
   fi
+  echo
+  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save scalar models under \`tests/differential/scalar/\` and shaped models under \`tests/differential/shaped/\` with the fix, and every run replays it."
   if [ -d "$reproducers" ]; then
     find "$reproducers" -type f -name '*.esm' | sort | while read -r file; do
       echo
       echo "The generated model on which the participants disagree, as shrunk (\`$(basename "$file")\`):"
       echo
-      if [ "$(wc -c < "$file")" -le 25000 ]; then
+      if [ "$(wc -c < "$file")" -le 10000 ]; then
         echo '````json'
         cat "$file"
         echo
@@ -38,16 +40,16 @@ trap 'rm -f "$body"' EXIT
         echo "It is too long to show here. Download it from the run's artifacts."
       fi
     done
+    # One document for each kind of generated model, as GitHub limits an issue's length.
     find "$reproducers" -type f -name outcomes.json -exec jq -r '
-      "\n### New differences between the participants: \(.new | length)",
-      (.new | to_entries[:10][] | "\n`\(.key)`: \(.value.detail[:500])\n\n````json\n\(.value.files | tojson | .[:4000])\n````"),
-      (if (.new | length) > 10 then "\nThe rest are in the artifacts of the run." else empty end),
-      (if .fixed != [] then "\n### Fixed, to remove from the list\n", (.fixed[] | "- `\(.)`") else empty end),
-      (if .known != [] then "\n### Known and not fixed\n", (.known[] | "- \(.)") else empty end)
+      "\n### \(length) differences between the participants\n",
+      (to_entries[] | "- `\(.key)`: \(.value.detail | gsub("\n"; " ") | .[:120])"),
+      (to_entries | group_by(.key | split("/")[0])[] | min_by(.value.files | tojson | length)
+        | "\nA model that shows `\(.key)`:\n\n````json\n\(.value.files | tojson
+          | if length > 2000 then "(too long to show here)" else . end)\n````"),
+      "\nThe run\u0027s artifacts have a model for each."
     ' {} +
   fi
-  echo
-  echo "Each night draws new models from its run ID, so a later run that passes does not show that the cause is fixed. Save scalar models under \`tests/differential/scalar/\` and shaped models under \`tests/differential/shaped/\` with the fix, and every run replays it. List a new difference that is not fixed at once in \`scripts/difftest/known_disagreements.json\` (\`scripts/difftest/README.md\`)."
 } > "$body"
 
 open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author 'app/github-actions' --limit 100 \

@@ -2,7 +2,7 @@
 
 Each family draws documents, valid and invalid, around one part of the spec. A
 family must not avoid documents on which the participants are known to
-disagree: those belong in `known_disagreements.json`.
+disagree.
 """
 
 from hypothesis import strategies as st
