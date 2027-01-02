@@ -93,11 +93,12 @@
             "instructions": 3
           },
           "passes": {
-            "const_dedup": 22,
-            "fuse": 40,
+            "const_dedup": 2,
+            "fuse": 24,
             "kept_reach": 21,
-            "shared_constants": 45,
-            "value_numbering": 48
+            "shared_constants": 49,
+            "simplification": 31,
+            "value_numbering": 139
           },
           "rules": [
             "observed OverlapGatedRegrid.A_ij: const, taped",
@@ -123,11 +124,12 @@
             "instructions": 55
           },
           "passes": {
-            "fuse": 76,
+            "fuse": 52,
             "kept_reach": 39,
-            "narrow": 50,
-            "shared_constants": 104,
-            "value_numbering": 37
+            "narrow": 18,
+            "shared_constants": 36,
+            "simplification": 31,
+            "value_numbering": 196
           },
           "rules": [
             "observed OverlapGatedRegridRingParams.A_ij: const, taped",
@@ -150,11 +152,13 @@
           "fusion": {},
           "passes": {
             "call_batching": 3,
-            "const_dedup": 10,
-            "fuse": 36,
+            "const_dedup": 7,
+            "fuse": 18,
             "kept_reach": 10,
-            "shared_constants": 98,
-            "value_numbering": 17
+            "narrow": 4,
+            "shared_constants": 42,
+            "simplification": 31,
+            "value_numbering": 107
           },
           "rules": [
             "initial condition PolygonIntersectionAreaPaddedRing.area_state: const, vectorized",
@@ -176,12 +180,14 @@
         "lowering": {
           "fusion": {},
           "passes": {
-            "call_batching": 3,
-            "const_dedup": 10,
-            "fuse": 33,
+            "call_batching": 4,
+            "const_dedup": 7,
+            "fuse": 15,
             "kept_reach": 10,
-            "shared_constants": 98,
-            "value_numbering": 17
+            "narrow": 4,
+            "shared_constants": 42,
+            "simplification": 31,
+            "value_numbering": 107
           },
           "rules": [
             "initial condition PolygonIntersectionAreaPlanar.area_state: const, vectorized",

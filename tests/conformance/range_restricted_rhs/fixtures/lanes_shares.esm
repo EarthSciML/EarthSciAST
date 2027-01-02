@@ -1,0 +1,2766 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "lanes_shares",
+    "description": "0-d states whose rules are totals over every cell of a 4 x 3 grid: a plain sum, one over literal ranges, filtered ones, one with a further loop inside the cell, multiples, sums, a choice, one through an observed and a mean. Beside each total stands an array state whose rule is the total's term at a cell. The 0-d state w, whose rule is zero, is read by the array rules, by an observed and by totals; the 0-d state unused is read by none. The rule of fed is a total that reads its own state, as the rule of its term does.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2027-01-01T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lon": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lat": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Shares": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "w": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "unused": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.3
+        },
+        "p": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.7
+        },
+        "area": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ]
+        },
+        "damp": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "flux": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "plain": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "plain_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "literal_ranges": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "literal_ranges_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "filtered": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "filtered_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "inner_sum": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "inner_sum_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "inner_filtered": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "inner_filtered_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "scaled": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "scaled_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "summed": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "summed_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "chosen": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "chosen_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "timed": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "timed_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "fed": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "fed_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "through_observed": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "through_observed_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "mean": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "mean_term": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lon",
+            "lat"
+          ],
+          "default": 1.0
+        },
+        "double1": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double2": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double3": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double4": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double5": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double6": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double7": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "double8": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "area",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                1.0,
+                {
+                  "op": "*",
+                  "args": [
+                    0.25,
+                    {
+                      "op": "cos",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "damp",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "w"
+            ]
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "area",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "cos",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    "damp"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    1.0,
+                    {
+                      "op": "sin",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            3.0,
+                            "t"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "k",
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "unused"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              0.0
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "plain"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "exp",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "plain_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": {
+                      "from": "lon"
+                    },
+                    "j": {
+                      "from": "lat"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "exp",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "c",
+                              "i",
+                              "j"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "literal_ranges"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ],
+              "j": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "i",
+                    "j"
+                  ]
+                },
+                "w"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "literal_ranges_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": [
+                      1,
+                      4
+                    ],
+                    "j": [
+                      1,
+                      3
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "c",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      "w"
+                    ]
+                  }
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "filtered"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "exp",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "filter": {
+              "op": ">",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                1.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "filtered_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": {
+                      "from": "lon"
+                    },
+                    "j": {
+                      "from": "lat"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "exp",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "c",
+                              "i",
+                              "j"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "filter": {
+                    "op": ">",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      1.0
+                    ]
+                  }
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "inner_sum"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              },
+              "m": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    "m",
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inner_sum_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": {
+                      "from": "lon"
+                    },
+                    "j": {
+                      "from": "lat"
+                    },
+                    "m": {
+                      "from": "bin"
+                    }
+                  },
+                  "expr": {
+                    "op": "/",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "+",
+                        "args": [
+                          "m",
+                          {
+                            "op": "index",
+                            "args": [
+                              "c",
+                              "i",
+                              "j"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "inner_filtered"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              },
+              "m": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "sqrt",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "m",
+                        {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "filter": {
+              "op": "<",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    "i",
+                    "m"
+                  ]
+                },
+                5
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "inner_filtered_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "i",
+                    "j"
+                  ],
+                  "ranges": {
+                    "i": {
+                      "from": "lon"
+                    },
+                    "j": {
+                      "from": "lat"
+                    },
+                    "m": {
+                      "from": "bin"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          "i",
+                          "j"
+                        ]
+                      },
+                      {
+                        "op": "sqrt",
+                        "args": [
+                          {
+                            "op": "+",
+                            "args": [
+                              "m",
+                              {
+                                "op": "index",
+                                "args": [
+                                  "c",
+                                  "i",
+                                  "j"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "filter": {
+                    "op": "<",
+                    "args": [
+                      {
+                        "op": "+",
+                        "args": [
+                          "i",
+                          "m"
+                        ]
+                      },
+                      5
+                    ]
+                  }
+                },
+                "i",
+                "j"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "scaled"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "/",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2.0,
+                  "w",
+                  {
+                    "op": "-",
+                    "args": [
+                      {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [],
+                        "ranges": {
+                          "i": {
+                            "from": "lon"
+                          },
+                          "j": {
+                            "from": "lat"
+                          }
+                        },
+                        "expr": {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "u",
+                                "i",
+                                "j"
+                              ]
+                            },
+                            {
+                              "op": "exp",
+                              "args": [
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "c",
+                                    "i",
+                                    "j"
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "p"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "scaled_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    "w",
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            {
+                              "op": "faq",
+                              "args": [],
+                              "output_idx": [
+                                "i",
+                                "j"
+                              ],
+                              "ranges": {
+                                "i": {
+                                  "from": "lon"
+                                },
+                                "j": {
+                                  "from": "lat"
+                                }
+                              },
+                              "expr": {
+                                "op": "*",
+                                "args": [
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "u",
+                                      "i",
+                                      "j"
+                                    ]
+                                  },
+                                  {
+                                    "op": "exp",
+                                    "args": [
+                                      {
+                                        "op": "index",
+                                        "args": [
+                                          "c",
+                                          "i",
+                                          "j"
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            },
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "p"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "summed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "ranges": {
+                      "i": {
+                        "from": "lon"
+                      },
+                      "j": {
+                        "from": "lat"
+                      }
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            "i",
+                            "j"
+                          ]
+                        },
+                        {
+                          "op": "exp",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "c",
+                                "i",
+                                "j"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      "k",
+                      {
+                        "op": "faq",
+                        "args": [],
+                        "output_idx": [],
+                        "ranges": {
+                          "i": {
+                            "from": "lon"
+                          },
+                          "j": {
+                            "from": "lat"
+                          }
+                        },
+                        "expr": {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i",
+                            "j"
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  0
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": [
+                    1,
+                    4
+                  ],
+                  "j": [
+                    1,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "summed_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        {
+                          "op": "faq",
+                          "args": [],
+                          "output_idx": [
+                            "i",
+                            "j"
+                          ],
+                          "ranges": {
+                            "i": {
+                              "from": "lon"
+                            },
+                            "j": {
+                              "from": "lat"
+                            }
+                          },
+                          "expr": {
+                            "op": "*",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "u",
+                                  "i",
+                                  "j"
+                                ]
+                              },
+                              {
+                                "op": "exp",
+                                "args": [
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "c",
+                                      "i",
+                                      "j"
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        "k",
+                        {
+                          "op": "index",
+                          "args": [
+                            {
+                              "op": "faq",
+                              "args": [],
+                              "output_idx": [
+                                "i",
+                                "j"
+                              ],
+                              "ranges": {
+                                "i": {
+                                  "from": "lon"
+                                },
+                                "j": {
+                                  "from": "lat"
+                                }
+                              },
+                              "expr": {
+                                "op": "index",
+                                "args": [
+                                  "c",
+                                  "i",
+                                  "j"
+                                ]
+                              }
+                            },
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    0
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "i",
+                        "j"
+                      ],
+                      "ranges": {
+                        "i": [
+                          1,
+                          4
+                        ],
+                        "j": [
+                          1,
+                          3
+                        ]
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              "i",
+                              "j"
+                            ]
+                          },
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              "i",
+                              "j"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "i",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "chosen"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": ">",
+                "args": [
+                  "w",
+                  1.0
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "exp",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  0.5,
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "ranges": {
+                      "i": {
+                        "from": "lon"
+                      },
+                      "j": {
+                        "from": "lat"
+                      }
+                    },
+                    "expr": {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "chosen_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    "w",
+                    1.0
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "i",
+                        "j"
+                      ],
+                      "ranges": {
+                        "i": {
+                          "from": "lon"
+                        },
+                        "j": {
+                          "from": "lat"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              "i",
+                              "j"
+                            ]
+                          },
+                          {
+                            "op": "exp",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "c",
+                                  "i",
+                                  "j"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "i",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    0.5,
+                    {
+                      "op": "index",
+                      "args": [
+                        {
+                          "op": "faq",
+                          "args": [],
+                          "output_idx": [
+                            "i",
+                            "j"
+                          ],
+                          "ranges": {
+                            "i": {
+                              "from": "lon"
+                            },
+                            "j": {
+                              "from": "lat"
+                            }
+                          },
+                          "expr": {
+                            "op": "index",
+                            "args": [
+                              "c",
+                              "i",
+                              "j"
+                            ]
+                          }
+                        },
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "timed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "cos",
+                "args": [
+                  "t"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "sin",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            "t",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "timed_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "cos",
+                  "args": [
+                    "t"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "i",
+                        "j"
+                      ],
+                      "ranges": {
+                        "i": {
+                          "from": "lon"
+                        },
+                        "j": {
+                          "from": "lat"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              "i",
+                              "j"
+                            ]
+                          },
+                          {
+                            "op": "sin",
+                            "args": [
+                              {
+                                "op": "+",
+                                "args": [
+                                  "t",
+                                  "i"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "i",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "fed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  "fed",
+                  1.0
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "c",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    "fed"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "fed_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "+",
+                  "args": [
+                    "fed",
+                    1.0
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "i",
+                        "j"
+                      ],
+                      "ranges": {
+                        "i": {
+                          "from": "lon"
+                        },
+                        "j": {
+                          "from": "lat"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "c",
+                              "i",
+                              "j"
+                            ]
+                          },
+                          "fed"
+                        ]
+                      }
+                    },
+                    "i",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "through_observed"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "double8"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "through_observed_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "area",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "cos",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "c",
+                            "i",
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                256
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "mean"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "/",
+            "args": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "lon"
+                  },
+                  "j": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "area",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "a": {
+                    "from": "lon"
+                  },
+                  "b": {
+                    "from": "lat"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "area",
+                    "a",
+                    "b"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "mean_term",
+                    "i",
+                    "j"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lon"
+              },
+              "j": {
+                "from": "lat"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "area",
+                        "i",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i",
+                        "j"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "a": {
+                      "from": "lon"
+                    },
+                    "b": {
+                      "from": "lat"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "area",
+                      "a",
+                      "b"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "double1",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "flux",
+              "flux"
+            ]
+          }
+        },
+        {
+          "lhs": "double2",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double1",
+              "double1"
+            ]
+          }
+        },
+        {
+          "lhs": "double3",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double2",
+              "double2"
+            ]
+          }
+        },
+        {
+          "lhs": "double4",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double3",
+              "double3"
+            ]
+          }
+        },
+        {
+          "lhs": "double5",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double4",
+              "double4"
+            ]
+          }
+        },
+        {
+          "lhs": "double6",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double5",
+              "double5"
+            ]
+          }
+        },
+        {
+          "lhs": "double7",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double6",
+              "double6"
+            ]
+          }
+        },
+        {
+          "lhs": "double8",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "double7",
+              "double7"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
