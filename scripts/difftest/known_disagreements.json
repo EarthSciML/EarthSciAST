@@ -3808,7 +3808,7 @@
  {
   "summary": "A call passes an undeclared name for a parameter that names a loop: the bindings report different errors.",
   "signatures": [
-   "loop_parameters/details:rust:output_index_without_range"
+   "loop_parameters/details:python:undefined_variable"
   ],
   "files": {
    "main.esm": {
@@ -3871,7 +3871,7 @@
          "name": "total",
          "bindings": {
           "p": "i",
-          "q": 2
+          "q": "a"
          }
         }
        }
