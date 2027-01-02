@@ -846,7 +846,7 @@ jobs:
         with:
           scope: tests
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock') }}
-          profile: test-builds-wasm-opt0
+          profile: test-builds-wasm-opt0-${{ hashFiles('pkg/earthsci-ast-rs/ci-native.toml') }}
 
       # The checks, WASM and native builds together exceed 512 MiB. Writing
       # early misses evicts the native entries before cargo test reaches them.
@@ -901,14 +901,14 @@ jobs:
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
       - name: Check default Rust library and CLI features
-        run: cargo check --locked --workspace --verbose --timings
+        run: cargo check --locked --workspace --config ci-native.toml --verbose --timings
 
       # A consumer that only builds problems (EarthSciIntegrator's planner)
       # depends on the crate with `default-features = false`, so the library
       # must compile without `solve` (esm-libraries-spec §2.5.9, issue #581).
       # The library only: the test suite integrates trajectories throughout.
       - name: Build library without default features
-        run: cargo check --lib --no-default-features --verbose
+        run: cargo check --lib --no-default-features --config ci-native.toml --verbose
 
       - name: Install wasm32 target
         if: matrix.rust == 'stable'
@@ -984,7 +984,7 @@ jobs:
         run: |
           # Use cheaper code generation for the native correctness suites.
           cargo test --verbose --timings --workspace --exclude earthsci-narrative \
-            --config 'profile.test.package.earthsci-ast.opt-level=0' \
+            --config ci-native.toml --config 'profile.test.package.earthsci-ast.opt-level=0' \
             --features "${FEATURES_ALL:-$FEATURES}"
 
       - name: Save Rust dependencies
@@ -1028,7 +1028,7 @@ jobs:
         if: ${{ !cancelled() && matrix.docs }}
         run: |
           cargo test --locked -p earthsci-narrative \
-            --config 'profile.test.package.earthsci-ast.opt-level=0'
+            --config ci-native.toml --config 'profile.test.package.earthsci-ast.opt-level=0'
 
       # The scaling gates time and count the code the stable compiler emits, as
       # the scheduled sweep does, so this leg makes stable the default toolchain
@@ -1136,12 +1136,12 @@ jobs:
         if: ${{ !cancelled() && matrix.docs }}
         run: |
           cargo test --locked --no-run --bench benchmarks --workspace \
-            --config 'profile.test.package.earthsci-ast.opt-level=0' \
+            --config ci-native.toml --config 'profile.test.package.earthsci-ast.opt-level=0' \
             --features "$FEATURES_ALL"
 
       - name: Generate Rust documentation
         if: matrix.docs
-        run: cargo doc --no-deps --workspace --features "$FEATURES_ALL"
+        run: cargo doc --no-deps --workspace --config ci-native.toml --features "$FEATURES_ALL"
 
       - name: Upload Cargo build timings
         if: ${{ !cancelled() }}

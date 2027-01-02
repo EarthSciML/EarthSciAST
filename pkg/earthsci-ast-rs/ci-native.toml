@@ -1,0 +1,29 @@
+# Cargo --config for native conformance checks, tests and rustdoc only.
+# Override the workspace's dev wildcard (also inherited by test) for
+# dependencies outside the numerical hot path. Keep solver, array and
+# expression evaluation dependencies at their usual optimization level.
+[profile.dev.package]
+# Macro expansion tools are rebuilt for several distinct feature sets.
+syn.opt-level = 0
+quote.opt-level = 0
+proc-macro2.opt-level = 0
+serde_derive.opt-level = 0
+clap_derive.opt-level = 0
+thiserror-impl.opt-level = 0
+zerocopy-derive.opt-level = 0
+wasm-bindgen-macro-support.opt-level = 0
+
+# The EarthSciIO tests read small fixtures, not production datasets.
+arrow-array.opt-level = 0
+arrow-buffer.opt-level = 0
+arrow-cmp.opt-level = 0
+arrow-data.opt-level = 0
+arrow-ipc.opt-level = 0
+arrow-schema.opt-level = 0
+arrow-select.opt-level = 0
+parquet.opt-level = 0
+zarrs.opt-level = 0
+earthsciio.opt-level = 0
+zstd-sys.opt-level = 0
+lz4-sys.opt-level = 0
+blosc-src.opt-level = 0
