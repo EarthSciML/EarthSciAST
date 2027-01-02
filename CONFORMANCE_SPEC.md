@@ -4749,7 +4749,7 @@ plausible number; the new message names the unresolved operand instead of
 describing a state lookup that was never the point.
 
 **Gate.** `tests/conformance/pde_inline_dead_observed/` holds the shared fixture
-and the Julia-minted golden. The fixture's `diag = 2*base` is dead, and
+and the Lean-minted golden. The fixture's `diag = 2*base` is dead, and
 `chain = diag + base` is dead AND reads a dead observed, so the recursive
 resolution is pinned and not just the one-level case. Its only state is
 integrated with a zero right-hand side, so the trajectory is constant and the
@@ -6787,8 +6787,8 @@ whole of what issue #432 was about.
 #### 5.43.9 Gate
 
 `tests/conformance/static_evaluation_assertions/` holds the shared fixtures and
-the Julia-minted goldens. Per-binding runners gate every assertion actual
-against them: **Julia** —
+the goldens, each naming the reference that minted it, Julia or Lean. Per-binding
+runners gate every assertion actual against them: **Julia** —
 `pkg/EarthSciAST.jl/test/conformance_static_evaluation_assertions_test.jl`;
 **Python** —
 `pkg/earthsci-ast-py/tests/test_static_evaluation_assertions_conformance.py`;
@@ -7161,11 +7161,14 @@ model of this specification (`formal/`) where the manifest's
 `reference_binding` is `lean`. A fixture may name its own `reference_binding`,
 so a tier can have both. `--write-golden` mints only the goldens of the
 fixtures whose reference is the binding it is given, and refuses any other
-compiler. Lean is the reference where it computes the value exactly or with the
-document's own once-rounded operations; a document that integrates in time, or
-whose values come from a platform's math library, keeps the Julia interpreter.
-Lean is held to its own goldens bit for bit (`scripts/formal-audit.py
-fixtures`). The Julia interpreter is the same reference
+compiler. Lean is the reference of every fixture whose asserted values it
+computes in full, each exactly or with the document's own once-rounded
+operations. An assertion that needs an integration in time, or a value that
+comes from a platform's math library, keeps the fixture with the Julia
+interpreter, and so does a construct the model does not cover yet. Lean is held
+to its own goldens bit for bit, and to the fault of a fault fixture it is the
+reference of (`scripts/formal-audit.py fixtures`). The tiers each binding's own
+test suite drives name their reference the same way. The Julia interpreter is the same reference
 §5.38 and §5.44 use and for the same reason: the interpreter is complete over
 the evaluable core (`esm-libraries-spec.md` §2.5.10) and shares no code with the
 compiled or vectorized tiers it gates, so a compiled path that reproduces it has
@@ -7371,7 +7374,7 @@ binding per compiler, named `inline-tests <tier> <compiler> producer
 
 | Binding | Adapter |
 |---|---|
-| Julia (reference) | `pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl` |
+| Julia | `pkg/EarthSciAST.jl/scripts/inline_tests_adapter.jl` |
 | Rust | `pkg/earthsci-ast-rs/src/bin/earthsci-inline-tests-adapter-rust.rs`, feature `conformance-adapters` |
 | Python | `pkg/earthsci-ast-py/src/earthsci_ast/cli/inline_tests_adapter.py` |
 
