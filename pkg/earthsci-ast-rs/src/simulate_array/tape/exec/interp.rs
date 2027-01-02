@@ -2282,6 +2282,22 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             let dst = slab.slot(*out);
             unsafe { index_gather(dst, spec, &sv, &iv) };
         }
+        Instr::TableSum {
+            x,
+            src,
+            idx,
+            spec,
+            out,
+        } => {
+            let sum = &prog.tables.table_sums[*spec as usize];
+            let gather = &prog.tables.index_gathers[sum.gather as usize];
+            let plan = &prog.tables.plans[sum.plan as usize];
+            let xv = resolve_src(x, env, slab);
+            let sv = resolve_src(src, env, slab);
+            let iv = resolve_rv(idx, &gather.shape, env, slab);
+            let dst = slab.slot(*out);
+            unsafe { super::table_sum::table_sum(dst, sum, plan, gather, &xv, &sv, &iv) };
+        }
         Instr::DataGather {
             src,
             spec,

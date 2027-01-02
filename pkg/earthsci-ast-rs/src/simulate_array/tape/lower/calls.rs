@@ -187,13 +187,14 @@ fn fingerprint(prog: &TapeProgram, payloads: &mut PayloadHashes) -> u128 {
     let t = &prog.tables;
     let _ = write!(
         h,
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         prog.instrs,
         t.slots,
         t.plans,
         t.regions,
         t.assemblies,
         t.index_gathers,
+        t.table_sums,
         t.gather_tables,
         t.seg_tables,
         t.faults,
@@ -391,6 +392,12 @@ pub(super) fn finish_program(
     if passes.on(Pass::SharedConstants) {
         let n = super::super::shared_consts::share_constants(prog);
         counts.note(Pass::SharedConstants, n);
+    }
+    if passes.on(Pass::TableSum) {
+        counts.note(
+            Pass::TableSum,
+            super::super::table_sum::sum_table_reads(prog),
+        );
     }
     let cont = prog.section_range(Cadence::Continuous).len() as u32;
     if passes.on(Pass::Prune) {
