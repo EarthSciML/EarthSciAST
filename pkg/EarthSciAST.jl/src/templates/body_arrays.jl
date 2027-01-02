@@ -48,15 +48,17 @@ end
 
 # `params` are the parameters of the definition whose body `e` is in, `nothing` in an
 # equation.
-function _read_reference_arrays(r::_BodyArrayReader, e::ASTExpr, params::Union{Nothing, Vector{String}} = nothing)
+function _read_reference_arrays(
+        r::_BodyArrayReader, e::ASTExpr, params::Union{Nothing, Vector{String}} = nothing, shapes = r.shapes
+    )
     e isa OpExpr || return e
     return get!(r.memo, e) do
         # Read on its own first: what it becomes holds the references below it.
-        read = _index_of_application(r, e, params !== nothing)
-        read === e || return _read_reference_arrays(r, read, params)
-        n = map_children(c -> _read_reference_arrays(r, c, params), e)
+        read = _index_of_application(r, e, params !== nothing, shapes)
+        read === e || return _read_reference_arrays(r, read, params, shapes)
+        n = map_children(c -> _read_reference_arrays(r, c, params, shapes), e)
         _tpl_is_call(n) &&
-            return _reference_with_read_body(r, _instance_with_body_arrays(r, n, something(params, String[])))
+            return _reference_with_read_body(r, _instance_with_body_arrays(r, n, params, shapes))
         (_is_faq_op(n.op) && n.expr_body !== nothing) || return n
         cell = _BodyCell(n)
         memo = IdDict{OpExpr, ASTExpr}()
@@ -72,16 +74,16 @@ end
 # definition's own and have no index sets.
 # Any other expression as it is, and one in a definition's body whose arrays are its
 # parameters: an instance of that definition holds them (`_instance_with_body_arrays`).
-function _index_of_application(r::_BodyArrayReader, e::OpExpr, in_body::Bool)
+function _index_of_application(r::_BodyArrayReader, e::OpExpr, in_body::Bool, shapes)
     (e.op == "index" && length(e.args) >= 2) || return e
     (in_body ? _is_elementwise(r, e.args[1]) : _applies_elementwise(r, e.args[1])) || return e
     base = e.args[1]
     _refuse_anonymous_arrays(base, VarExpr("index(…)"), r.ctx)
-    axes = _application_axes(base, r.shapes, r.ctx)
+    axes = _application_axes(base, shapes, r.ctx)
     array = if !isempty(axes)
-        _lift_elementwise_application(base, axes, r.shapes, r.ctx, "index(…)")
+        _lift_elementwise_application(base, axes, shapes, r.ctx, "index(…)")
     else
-        extents = _own_array_extents(r, base)
+        extents = _own_array_extents(r, base, shapes)
         extents === nothing && return e
         loops = _fresh_loops(base, length(extents); ctx = r.ctx)
         _cell_faq(base, loops, Dict{String, Any}(l => Any[1, n] for (l, n) in zip(loops, extents)))
@@ -92,17 +94,17 @@ end
 # `call` with each elementwise combination of arrays bound to a parameter the definition
 # reads as a whole array, `2 u` for the `p` of `Σ_k p[k]`, as the `faq` over its index sets
 # that it is: the call is given an array computed before it.
-function _call_with_computed_arrays(r::_BodyArrayReader, call::OpExpr)
+function _call_with_computed_arrays(r::_BodyArrayReader, call::OpExpr, params, shapes)
     call.bindings === nothing && return call
     roles = _ew_roles(r.ctx, call.name)
     roles === nothing && return call
     bindings = Dict{String, ASTExpr}(call.bindings)
     for (p, v) in call.bindings
         (get(roles.role, p, :none) == :array && _is_elementwise(r, v)) || continue
-        axes = _application_axes(v, r.shapes, r.ctx)
+        axes = _application_axes(v, shapes, r.ctx)
         isempty(axes) && continue
         bindings[p] = _read_reference_arrays(
-            r, _lift_elementwise_application(v, axes, r.shapes, r.ctx, "the argument `$p`")
+            r, _lift_elementwise_application(v, axes, shapes, r.ctx, "the argument `$p`"), params, shapes
         )
     end
     return bindings == call.bindings ? call : reconstruct(call; bindings)
@@ -111,14 +113,22 @@ end
 # The extents of the arrays that the definitions `e` applies compute and combine
 # elementwise, placed by position (§4.3.4); `nothing` when there are none, or one is not
 # known here.
-function _own_array_extents(r::_BodyArrayReader, e::ASTExpr)::Union{Nothing, Vector{Int}}
+function _own_array_extents(r::_BodyArrayReader, e::ASTExpr, shapes)::Union{Nothing, Vector{Int}}
     out = Int[]
     known = true
+    intern = _InternCtx()
+    seen = Base.IdSet{OpExpr}()
     function walk(x)
         x isa OpExpr || return
-        _tpl_is_call(x) && return walk(_expanded_root(x, r.tt.reg))
+        if _tpl_is_call(x)
+            # Expansion reparses the body, so repeated calls have distinct identities.
+            key = _intern_expr(x, intern)
+            key in seen && return
+            push!(seen, key)
+            return walk(_expanded_root(x, r.tt.reg))
+        end
         if _is_array_node(x)
-            n = _array_node_extents(x, n -> get(r.shapes, n, nothing), r.index_sets, r.derived_extents)
+            n = _array_node_extents(x, n -> get(shapes, n, nothing), r.index_sets, r.derived_extents)
             n === nothing && return (known = false; nothing)
             for (d, k) in enumerate(n)
                 d > length(out) ? push!(out, k) : (out[d] = max(out[d], k))
@@ -139,8 +149,11 @@ function _is_elementwise(r::_BodyArrayReader, e::ASTExpr)
     if _tpl_is_call(e)
         t = _ew_template(r.ctx, e.name)
         t === nothing && return false
-        # A definition that is a parameter reads what it is given element by element.
-        return last(t) isa VarExpr || _is_elementwise(r, last(t))
+        body = last(t)
+        (body isa VarExpr || _is_elementwise(r, body)) && return true
+        # Value positions also include subscripts and reduction bodies and filters.
+        roles = _ew_roles(r.ctx, e.name)
+        return !isempty(roles.free_value) || any(v -> v in (:value, :mixed), values(roles.role))
     end
     return !_is_array_node(e) && _is_elementwise_node(e)
 end
@@ -251,25 +264,25 @@ function _is_array_valued(r::_BodyArrayReader, e::ASTExpr)::Bool
 end
 
 # The same, a variable that is an array included.
-_reads_array(r::_BodyArrayReader, e::ASTExpr) =
-    _is_array_valued(r, e) || !isempty(_ew_reads(e, r.shapes, r.ctx))
+_reads_array(r::_BodyArrayReader, e::ASTExpr, shapes) =
+    _is_array_valued(r, e) || !isempty(_ew_reads(e, shapes, r.ctx))
 
 # `call`, or its instance holding each array bound to a parameter that a `faq` of the
 # definition combines elementwise, or an `index` of it reads in an elementwise combination,
 # and each number that such a read depends on.
-function _instance_with_body_arrays(r::_BodyArrayReader, call::OpExpr, params)
+function _instance_with_body_arrays(r::_BodyArrayReader, call::OpExpr, params, shapes)
     call.bindings === nothing && return call
     reads = _body_reads(r, call.name)
     S = Set{String}(
         p for (p, v) in call.bindings if
             (p in reads.in_faq && _is_array_valued(r, v)) || (p in reads.bounds && v isa IntExpr) ||
-            (p in reads.indexed && _reads_array(r, v))
+            (p in reads.indexed && _reads_array(r, v, shapes))
     )
-    isempty(S) && return _call_with_computed_arrays(r, call)
+    isempty(S) && return _call_with_computed_arrays(r, call, params, shapes)
     names = Dict{String, Set{String}}(p => _tpl_free_leaves(v) for (p, v) in call.bindings)
-    call = _tpl_substituted_call(r.tt, call, S, names, Set{String}(), params)
+    call = _tpl_substituted_call(r.tt, call, S, names, Set{String}(), something(params, String[]))
     # A value substituted beside another may bring its own.
-    return _instance_with_body_arrays(r, call, params)
+    return _instance_with_body_arrays(r, call, params, shapes)
 end
 
 # `call` re-pointed at the variant of its definition whose own `faq`s read their arrays
@@ -279,9 +292,11 @@ function _reference_with_read_body(r::_BodyArrayReader, call::OpExpr)
     variant = get!(r.read_bodies, name) do
         t = _ew_template(r.ctx, name)
         t === nothing && return name
-        body = _read_reference_arrays(r, t[2], t[1])
+        # Parameters shadow model variables only within this definition.
+        shapes = isdisjoint(t[1], keys(r.shapes)) ? r.shapes : filter(p -> first(p) ∉ t[1], r.shapes)
+        body = _read_reference_arrays(r, t[2], t[1], shapes)
         body = _cell_read_nested_producers(
-            body, IdDict{OpExpr, ASTExpr}(), r.index_sets, r.derived_extents; shapes = n -> get(r.shapes, n, nothing)
+            body, IdDict{OpExpr, ASTExpr}(), r.index_sets, r.derived_extents; shapes = n -> get(shapes, n, nothing)
         )
         body === t[2] ? name : _register_body_variant!(r, name, _TPL_BODY, t[1], body)
     end
