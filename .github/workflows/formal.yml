@@ -26,6 +26,7 @@ on:
       - 'esm-spec.md'
       - 'CONFORMANCE_SPEC.md'
       - 'scripts/formal-audit.py'
+      - 'scripts/test_formal_audit.py'
       - 'scripts/run-closed-functions-lean.py'
       - 'scripts/gen-datetime-fixtures.py'
       - 'scripts/run-inline-tests-conformance.py'
@@ -99,6 +100,7 @@ on:
       - 'esm-spec.md'
       - 'CONFORMANCE_SPEC.md'
       - 'scripts/formal-audit.py'
+      - 'scripts/test_formal_audit.py'
       - 'scripts/run-closed-functions-lean.py'
       - 'scripts/gen-datetime-fixtures.py'
       - 'scripts/run-inline-tests-conformance.py'
@@ -207,11 +209,13 @@ jobs:
 
     # The inventory and token checks need no Lean, so they run first and
     # report even when the Lean build fails.
-    - name: Audit inventory, tokens and notation
+    - name: Audit inventory, Lean references, tokens and notation
       run: |
         python3 scripts/formal-audit.py tokens
         python3 scripts/formal-audit.py notation
         python3 scripts/formal-audit.py inventory
+        python3 scripts/formal-audit.py references
+        python3 -m unittest scripts/test_formal_audit.py
 
     - name: Check the datetime scenario set
       run: python3 scripts/gen-datetime-fixtures.py --check
@@ -295,8 +299,10 @@ jobs:
       working-directory: formal
       run: lake build
 
-    - name: Audit registry against the build
-      run: python3 scripts/formal-audit.py registry --lean
+    - name: Audit registry and the spec's Lean references against the build
+      run: |
+        python3 scripts/formal-audit.py registry --lean
+        python3 scripts/formal-audit.py references --lean
 
     - name: Save Lean model build
       if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.lean-build-cache.outputs.cache-hit != 'true'

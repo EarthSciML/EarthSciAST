@@ -2,6 +2,27 @@
 
 **EarthSciML Abstract Syntax Tree Format — Version 2.8.0**
 
+## Where the rules are: this document and the Lean model
+
+The specification of the ESM format is this document together with the Lean model in
+[`formal/`](formal/README.md). Each rule is stated in one of the two:
+
+- **A section with the line "Normative definition (Lean)" names Lean
+  definitions, and those definitions are normative.** That includes their doc
+  comments and every definition they use. A theorem named there is a proven
+  consequence of them. The rest of the section, its examples included, only
+  describes them. The one exception is text under "Also normative (not in
+  Lean)", which states what the Lean model does not cover.
+- **In every other section the prose is normative.**
+
+**If a named Lean definition and any prose disagree, the Lean definition
+holds**, whether the prose is in this document or in another one. The prose is
+then a mistake to correct, and an implementation that follows it is wrong. If the
+Lean definition is not what the format should do, change the Lean definition
+first, with its proofs and the shared fixtures (`formal/README.md`, "Changing the
+specification"). Until that change is made, the Lean definition holds. Where the
+model answers `unsupported_construct` it defines nothing, and the prose holds.
+
 > **2.8.0: the axes of `_var`.** An operator model MAY declare the index sets of
 > `_var` in the object `placeholder` (§6.4, "Axes of `_var`"), so that a
 > discretization rule applies to `_var` itself; a document declaring an earlier

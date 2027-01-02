@@ -10,6 +10,12 @@ happens when each phase starts; purely editorial defects (numbering,
 wording, a default only one reading permits) are fixed without a ruling
 and recorded here, and substantive ones go to the maintainer.
 
+When the section of a clause names a Lean definition, that definition is the
+specification (`README.md`, "Changing the specification"). A question about it asks
+whether the definition is what is wanted, and a ruling is carried out by changing
+the definition, its proofs and the shared fixtures. An older entry may quote a
+sentence the spec no longer has; the clause keeps it in `replaced_quote`.
+
 Ordered by the plan phase that needs the ruling first. A phase cannot close
 with a pending question among its own clauses.
 
