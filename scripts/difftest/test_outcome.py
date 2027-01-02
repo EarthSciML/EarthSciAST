@@ -1,12 +1,9 @@
 """Tests of how `outcome.py` tells differences between participants apart."""
 
-import json
 import sys
 import unittest
-from types import SimpleNamespace
-from unittest.mock import patch
 
-from outcome import KNOWN, Adapter, code_of, differences, record, replay
+from outcome import Adapter, code_of, differences
 
 BITS = {"one": str(0x3FF0000000000000), "two": str(0x4000000000000000)}
 
@@ -91,32 +88,6 @@ class Restart(unittest.TestCase):
         self.addCleanup(adapter.close)
         self.assertEqual(adapter.ask({"sleep": 600}), {"slow": True})
         self.assertEqual(adapter.ask({"sleep": 0}), {"findings": []})
-
-
-class KnownDisagreements(unittest.TestCase):
-    def test_each_has_a_summary_and_a_document(self):
-        entries = json.loads(KNOWN.read_text("utf-8"))
-        signatures = [s for entry in entries for s in entry["signatures"]]
-        self.assertEqual(len(signatures), len(set(signatures)))
-        for entry in entries:
-            with self.subTest(entry["signatures"]):
-                self.assertTrue(entry["signatures"] and entry["summary"])
-                self.assertIn("main.esm", entry["files"])
-
-    def test_record_covers_differences_with_few_documents(self):
-        both, one = {"main.esm": 1}, {"main.esm": 2}
-        found = {1: {"values:rust": "", "saved:go": ""}, 2: {"saved:go": ""}}
-        participants = SimpleNamespace(ask=lambda files: files["main.esm"])
-        new = {
-            "f/values:rust": {"detail": "x", "files": both, "verdict": None},
-            "f/saved:go": {"detail": "y", "files": one, "verdict": None},
-        }
-        with patch("outcome.differences", side_effect=lambda answers, _: found[answers]):
-            (entry,) = record(participants, [], new)
-            self.assertEqual(entry["signatures"], sorted(new))
-            self.assertEqual(replay(participants, [entry]), [])
-            stale = entry | {"files": one}
-            self.assertEqual(replay(participants, [stale]), [(stale, ["f/values:rust"])])
 
 
 if __name__ == "__main__":

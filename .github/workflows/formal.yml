@@ -565,7 +565,7 @@ jobs:
           --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
 
     # The random searches run nightly and on demand, each time on other models.
-    # Any disagreement fails them, including one that is already known.
+    # Any disagreement fails them.
     - name: Compare the values of random models
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       run: |

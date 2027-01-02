@@ -6,9 +6,8 @@ and unusual ones (`outcome_cases.py`) and compares whether each participant
 accepts a document, the errors it reports, the form it saves, the values of the
 inline tests, and whether it answers in time.
 
-Any difference fails the run. `known_disagreements.json` lists those already
-found, each with a document that shows it, so that the report tells them from new
-ones. The generator never avoids a known difference.
+Any difference fails the run, and the report holds the shortest document drawn
+that shows it. The generator never avoids a known difference.
 """
 
 from __future__ import annotations
@@ -34,9 +33,7 @@ from scalar import agree
 
 ROOT = Path(__file__).resolve().parents[2]
 WARMUP_DOCUMENT = Path(__file__).with_name("warmup.esm")
-KNOWN = Path(__file__).with_name("known_disagreements.json")
 WARMUP = 300.0
-SHRUNK = 3
 STAGES = ("load", "validate", "flatten")
 CODE = re.compile(r"\b(?:E_[A-Z0-9_]+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
 
@@ -305,106 +302,40 @@ class Participants:
             return {name: reply.result() for name, reply in replies.items()}
 
 
-class New(Exception):
-    pass
-
-
-def sweep(
-    participants: Participants, known: dict[str, str], args: argparse.Namespace
-) -> dict[str, dict]:
-    """Draw `args.cases` documents, split over the families, and return the new differences."""
-    new: dict[str, dict] = {}
-    seen: Counter[str] = Counter()
+def sweep(participants: Participants, args: argparse.Namespace) -> dict[str, dict]:
+    """Draw `args.cases` documents, split over the families, and return the differences."""
+    shown: dict[str, dict] = {}
     for index, (name, family) in enumerate(FAMILIES.items()):
         if args.family and name not in args.family:
             continue
         drawn = args.cases // len(FAMILIES) + (index < args.cases % len(FAMILIES))
+        if not drawn:
+            continue
         outcomes: Counter[str] = Counter()
-        answers: dict[str, dict[str, str]] = {}
 
-        def check(case: dict, target: str | None) -> None:
-            text = json.dumps(case, sort_keys=True)
-            if text not in answers:
-                answers[text] = differences(participants.ask(case["files"]), case["verdict"])
-            found = {f"{name}/{key}": detail for key, detail in answers[text].items()}
-            if target is not None:
-                if target in found:
-                    new[target] = {"detail": found[target], **case}
-                    raise New(target)
-                return
+        def check(case: dict) -> None:
+            found = differences(participants.ask(case["files"]), case["verdict"])
             outcomes["differing" if found else "agreed"] += 1
-            for key, detail in found.items():
-                if key in known:
-                    seen[key] += 1
-                elif key not in new or len(text) < len(json.dumps(new[key])):
-                    new[key] = {"detail": detail, **case}
+            for kind, detail in found.items():
+                key, entry = f"{name}/{kind}", {"detail": detail, **case}
+                if key not in shown or len(json.dumps(entry)) < len(json.dumps(shown[key])):
+                    shown[key] = entry
 
-        def explore(target: str | None) -> None:
-            phases = (Phase.generate, Phase.shrink) if target else (Phase.generate,)
-            configured = settings(
-                max_examples=drawn,
-                deadline=None,
-                database=None,
-                phases=phases,
-                suppress_health_check=list(HealthCheck),
-            )
-            test = configured(given(family())(lambda case: check(case, target)))
-            try:
-                seed(args.seed)(test)()
-            except New:
-                pass
-
-        if drawn:
-            start = time.monotonic()
-            explore(None)
-            print(
-                f"{name}: {sum(outcomes.values())} documents, {outcomes['differing']} with a "
-                f"difference, {time.monotonic() - start:.0f} s",
-                flush=True,
-            )
-            if args.shrink:
-                # Each takes many documents. The rest keep the shortest one drawn.
-                for key in [k for k in new if k.startswith(f"{name}/")][:SHRUNK]:
-                    explore(key)
-    for key, count in sorted(seen.items()):
-        print(f"known: {key} ({count}): {known[key]}")
-    return new
-
-
-def replay(participants: Participants, entries: list[dict]) -> list[tuple[dict, list[str]]]:
-    """Each entry with the signatures that its document no longer shows."""
-    stale = []
-    for entry in entries:
-        found = differences(participants.ask(entry["files"]), entry["verdict"])
-        gone = [s for s in entry["signatures"] if s.partition("/")[2] not in found]
-        if gone:
-            stale.append((entry, gone))
-    return stale
-
-
-def record(participants: Participants, entries: list[dict], new: dict[str, dict]) -> list[dict]:
-    """`entries` with the new differences added, in as few documents as cover them."""
-    shows = []
-    for case in {json.dumps({k: e[k] for k in ("files", "verdict")}) for e in new.values()}:
-        files, verdict = (content := json.loads(case))["files"], content["verdict"]
-        found = differences(participants.ask(files), verdict).keys()
-        shows.append((content, {s for s in new if s.partition("/")[2] in found}))
-    # A document stands for the differences of its own family only.
-    uncovered = set(new)
-    while uncovered:
-        content, covered = max(
-            (
-                (content, {s for s in shown & uncovered if s.partition("/")[0] == family})
-                for content, shown in shows
-                for family in {s.partition("/")[0] for s in shown & uncovered}
-            ),
-            key=lambda pair: (len(pair[1]), -len(json.dumps(pair[0]))),
+        configured = settings(
+            max_examples=drawn,
+            deadline=None,
+            database=None,
+            phases=(Phase.generate,),
+            suppress_health_check=list(HealthCheck),
         )
-        signatures = sorted(covered)
-        summary = new[signatures[0]]["detail"]
-        entries = [*entries, {"summary": summary, "signatures": signatures, **content}]
-        uncovered -= covered
-    return sorted(entries, key=lambda e: e["signatures"])
+        start = time.monotonic()
+        seed(args.seed)(configured(given(family())(check)))()
+        print(
+            f"{name}: {outcomes.total()} documents, {outcomes['differing']} with a "
+            f"difference, {time.monotonic() - start:.0f} s",
+            flush=True,
+        )
+    return shown
 
 
 def main() -> int:
@@ -415,38 +346,20 @@ def main() -> int:
     parser.add_argument("--cases", type=int, default=300)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--family", action="append", choices=FAMILIES)
-    parser.add_argument("--no-replay", dest="replay", action="store_false")
-    parser.add_argument("--no-shrink", dest="shrink", action="store_false")
-    parser.add_argument("--record", action="store_true", help="list the new differences as known")
     parser.add_argument("--report", type=Path, default=ROOT / "conformance-results/outcomes.json")
     args = parser.parse_args()
     commands = {"python": [sys.executable, str(Path(__file__).with_name("outcome_python.py"))]}
     for spec in args.adapter:
         name, _, command = spec.partition("=")
         commands[name] = shlex.split(command)
-    entries = json.loads(KNOWN.read_text("utf-8"))
-    known = {s: entry["summary"] for entry in entries for s in entry["signatures"]}
     with Participants(commands, args.lean.resolve(), args.timeout) as participants:
-        stale = replay(participants, entries) if args.replay else []
-        new = sweep(participants, known, args)
-        if args.record:
-            for entry, gone in stale:
-                entry["signatures"] = [s for s in entry["signatures"] if s not in gone]
-            entries = record(participants, [e for e in entries if e["signatures"]], new)
-            KNOWN.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8")
-    for _, gone in stale:
-        for key in gone:
-            print(f"FIXED: {key} no longer occurs; remove it from {KNOWN.name}")
-    for key, entry in sorted(new.items()):
-        print(f"NEW: {key}: {entry['detail'][:400]}")
-    unfixed = sorted({entry["summary"] for entry in entries})
-    print(f"{len(new)} new differences, {len(stale)} fixed, {len(unfixed)} known problems left")
+        found = sweep(participants, args)
+    for key, entry in sorted(found.items()):
+        print(f"{key}: {entry['detail'][:400]}")
+    print(f"{len(found)} differences")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    report = {"new": new, "fixed": [s for _, gone in stale for s in gone], "known": unfixed}
-    args.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    if args.record:
-        return 0
-    return 1 if new or stale or unfixed else 0
+    args.report.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8")
+    return 1 if found else 0
 
 
 if __name__ == "__main__":
