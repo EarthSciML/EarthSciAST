@@ -90,6 +90,8 @@ mod lane_lists_tests;
 mod layout;
 mod lower;
 #[cfg(test)]
+pub(super) use lower::FOLDS;
+#[cfg(test)]
 mod lowering_limit_tests;
 #[cfg(test)]
 mod makearray_index_tests;
@@ -520,7 +522,10 @@ pub(crate) type TapeBuild = Result<std::sync::Arc<TapeProgram>, Rc<DeclinedTape>
 ///   nothing mutates them through `&self`; a changed document is a new model,
 ///   with an empty cache.
 /// * the DISCRETE-forcing set, which decides each observed's cadence tier and
-///   the section each forcing load runs in;
+///   the section each forcing load runs in. It always holds every declared
+///   forcing input, refreshed or not ([`ArrayCompiled::tape`]), so a Problem
+///   and its `RhsProgram` run one program and the build evaluates once the
+///   constants it has to know;
 /// * the NAMES and SHAPES of the forcing inputs, which decide which reads
 ///   are forcing loads and the box each one compiles against (from the
 ///   forcing buffer when it holds the name, else its declared shape);
@@ -582,6 +587,15 @@ impl ArrayCompiled {
         &self,
         discrete_forcing: &HashSet<String>,
     ) -> (TapeBuild, Rc<TapeBuildReport>) {
+        // A program of this model (`RhsProgram`) can be given new forcing on any
+        // call, so there every declared input is discrete. It is here too, so
+        // that both run one tape. What reads only inputs nothing refreshes is
+        // then computed again when another input is refreshed, to the same value.
+        let discrete_forcing: &HashSet<String> = &discrete_forcing
+            .iter()
+            .chain(self.forcing_decls.keys())
+            .cloned()
+            .collect();
         let key = self.tape_key(discrete_forcing);
         if let Some(built) = self.tape_cache.get(&key) {
             return built;
@@ -614,9 +628,7 @@ impl ArrayCompiled {
     }
 
     /// Reuse a Problem's tape for its `program_copy` when the copy lowers
-    /// against the same forcing names and boxes. An external program treats
-    /// every forcing input as discrete, so the cache entry must also have
-    /// been built for that cadence.
+    /// against the same forcing names and boxes.
     pub(super) fn cached_program_tape(
         &self,
         original: &Self,

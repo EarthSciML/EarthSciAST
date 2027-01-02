@@ -556,12 +556,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 3,
-            "instructions": 9
+            "groups": 2,
+            "instructions": 4
           },
           "passes": {
-            "fuse": 3,
-            "kept_reach": 35,
+            "fuse": 2,
+            "kept_reach": 33,
             "value_numbering": 1
           },
           "rules": [
@@ -586,12 +586,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 3,
-            "instructions": 9
+            "groups": 2,
+            "instructions": 4
           },
           "passes": {
-            "fuse": 3,
-            "kept_reach": 34,
+            "fuse": 2,
+            "kept_reach": 32,
             "value_numbering": 1
           },
           "rules": [
@@ -615,12 +615,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 2,
-            "instructions": 4
+            "groups": 1,
+            "instructions": 2
           },
           "passes": {
-            "fuse": 2,
-            "kept_reach": 19
+            "fuse": 1,
+            "kept_reach": 18
           },
           "rules": [
             "observed JoinOnParameterKey.tbl_year: const, taped",
@@ -641,12 +641,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 2,
-            "instructions": 4
+            "groups": 1,
+            "instructions": 2
           },
           "passes": {
-            "fuse": 2,
-            "kept_reach": 18
+            "fuse": 1,
+            "kept_reach": 17
           },
           "rules": [
             "observed JoinOnParameterKey.tbl_year: const, taped",

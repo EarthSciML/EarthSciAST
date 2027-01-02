@@ -39,6 +39,12 @@ thread_local! {
     static STANDALONE_PASSES: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many observeds the builds of this thread evaluated.
+    pub(in crate::simulate_array) static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Why [`eval_standalone_rule`] produced no value.
 #[derive(Debug)]
 pub(crate) enum StandaloneError {
@@ -387,6 +393,106 @@ impl TapeBuilder<'_> {
         out
     }
 
+    /// Define each observed the build folded ([`Self::fold_const_observed`])
+    /// with its values in place of the instruction that computes them, which
+    /// every workspace would otherwise run again when it primes its CONST
+    /// section. They are what that instruction computes, on this executor.
+    ///
+    /// An observed keeps its computation when more than one instruction
+    /// writes it, or one that writes something else too.
+    pub(super) fn define_folded_values(&mut self) {
+        let mut values: FxHashMap<SlotId, (DimU, Arc<Vec<f64>>)> = FxHashMap::default();
+        for (name, value) in self.folded.take() {
+            if let (Some(value), Some(ObsVal::Taped(LV::Arr(s)))) =
+                (value, self.obs_defined.get(&name))
+            {
+                let slot = &self.tables.slots[*s as usize];
+                if !slot.scalar && slot.shape == value.0 && slot.origin.iter().all(|&o| o == 1) {
+                    values.insert(*s, value);
+                }
+            }
+        }
+        if values.is_empty() {
+            return;
+        }
+
+        // Count every reader (including exports and later sections). Only
+        // single-output pure instructions outside control flow can go.
+        let mut writers = vec![0usize; self.tables.slots.len()];
+        let mut reads = vec![0usize; writers.len()];
+        let mut sites = Vec::new();
+        let tables = self.slot_tables();
+        for (section, stream) in self.streams.iter().enumerate() {
+            let mut body = 0;
+            for (c, chunk) in stream.iter().enumerate() {
+                for (i, (instr, _)) in chunk.instrs.iter().enumerate() {
+                    instr.for_each_read(&tables, |s| reads[s as usize] += 1);
+                    let mut defs = 0;
+                    let mut out = 0;
+                    instr.for_each_def(&tables, |s| {
+                        writers[s as usize] += 1;
+                        defs += 1;
+                        out = s;
+                    });
+                    if body > 0 {
+                        body -= 1;
+                    } else {
+                        body = instr.region_len(&tables);
+                        if section == Cadence::Const as usize
+                            && defs == 1
+                            && matches!(instr.effect(), Effect::Pure)
+                        {
+                            sites.push((c, i, out));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Walk backwards so losing the last reader propagates to the
+        // producer's own inputs. Leave unrelated unused slots alone.
+        let stream = &self.streams[Cadence::Const as usize];
+        let mut unused = FxHashSet::default();
+        let mut replacements = Vec::new();
+        let mut remove = FxHashSet::default();
+        for (c, i, out) in sites.into_iter().rev() {
+            if writers[out as usize] != 1 {
+                continue;
+            }
+            let instr = &stream[c].instrs[i].0;
+            if unused.contains(&out) {
+                remove.insert((c, i));
+            } else {
+                if !values.contains_key(&out) || matches!(instr, Instr::ConstArray { .. }) {
+                    continue;
+                }
+                replacements.push((c, i, out));
+            }
+            instr.for_each_read(&tables, |s| {
+                reads[s as usize] -= 1;
+                if reads[s as usize] == 0 {
+                    unused.insert(s);
+                }
+            });
+        }
+        for (c, i, out) in replacements.into_iter().rev() {
+            let (shape, values) = values.remove(&out).expect("one site per slot");
+            let data = self.tables.const_data.len() as u32;
+            self.tables
+                .const_data
+                .push(ConstArrayData { shape, values });
+            self.streams[Cadence::Const as usize][c].instrs[i].0 = Instr::ConstArray { data, out };
+        }
+        if !remove.is_empty() {
+            for (c, chunk) in self.streams[Cadence::Const as usize].iter_mut().enumerate() {
+                let mut index = 0..;
+                chunk
+                    .instrs
+                    .retain(|_| !remove.contains(&(c, index.next().unwrap())));
+            }
+        }
+    }
+
     fn fold_const_observed_uncached(&self, name: &str) -> Option<(DimU, Arc<Vec<f64>>)> {
         if self.obs_tier.get(name) != Some(&Cadence::Const) {
             return None;
@@ -420,6 +526,8 @@ impl TapeBuilder<'_> {
         }
         let inputs: Vec<(&str, &ndarray::ArrayD<f64>)> =
             values.iter().map(|(n, a)| (n.as_str(), a)).collect();
+        #[cfg(test)]
+        FOLDS.set(FOLDS.get() + 1);
         // No parameters beyond the baked ones.
         let a = eval_standalone_rule(
             rule,

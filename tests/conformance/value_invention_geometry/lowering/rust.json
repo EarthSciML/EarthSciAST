@@ -120,12 +120,12 @@
       {
         "lowering": {
           "fusion": {
-            "groups": 13,
-            "instructions": 55
+            "groups": 3,
+            "instructions": 12
           },
           "passes": {
-            "fuse": 52,
-            "kept_reach": 39,
+            "fuse": 42,
+            "kept_reach": 22,
             "narrow": 18,
             "shared_constants": 36,
             "simplification": 31,

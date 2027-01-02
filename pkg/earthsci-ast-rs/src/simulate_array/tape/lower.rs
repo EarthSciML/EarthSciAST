@@ -209,6 +209,8 @@ mod sparse_contraction;
 #[cfg(test)]
 pub(crate) use sparse_contraction::{set_kept_permille, with_kept_permille};
 mod standalone;
+#[cfg(test)]
+pub(in crate::simulate_array) use standalone::FOLDS;
 mod static_select;
 mod tuples;
 mod wholesale;
@@ -4787,6 +4789,11 @@ pub(super) fn build_tape_program(
 
     // ---- exports -----------------------------------------------------------
     let exports = b.compute_exports(observed_rules, compiled.tape_serves_passes());
+
+    // An emitted XLA module would hold the values as text, so it computes them.
+    if backend == "tape" {
+        b.define_folded_values();
+    }
 
     // ---- flatten + fusion + liveness + coloring ----------------------------
     let rules_for_refusal: Vec<RuleInfo> = b.rules.clone();
