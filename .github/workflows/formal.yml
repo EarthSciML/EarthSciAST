@@ -266,16 +266,21 @@ jobs:
         path: formal/.lake/packages
         key: ${{ steps.lake-cache.outputs.cache-primary-key }}
 
-    # Reuse model artifacts from audited main builds with identical Lean
-    # inputs. Lake checks the restored build traces before the registry audit.
+    # On a source edit, let Lake check an audited main build's traces and
+    # rebuild affected modules. Include paths in the fallback prefix so a
+    # deleted or renamed module cannot leave an importable stale olean.
     - name: Key Lean model build
       id: lean-build-key
       shell: bash
       run: |
-        inputs=$(git ls-files --stage -- ':(glob)formal/**/*.lean' \
-          formal/lakefile.toml formal/lake-manifest.json formal/lean-toolchain \
+        sources=':(glob)formal/**/*.lean'
+        config=$(git ls-files --stage -- formal/lakefile.toml formal/lake-manifest.json formal/lean-toolchain \
           | sha256sum | cut -d ' ' -f 1)
-        echo "key=lean-model-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$inputs" >> "$GITHUB_OUTPUT"
+        paths=$(git ls-files -- "$sources" | sha256sum | cut -d ' ' -f 1)
+        inputs=$(git ls-files --stage -- "$sources" | sha256sum | cut -d ' ' -f 1)
+        prefix="lean-model-v2-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$config-$paths-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$inputs" >> "$GITHUB_OUTPUT"
 
     - name: Restore Lean model build
       id: lean-build-cache
@@ -283,10 +288,11 @@ jobs:
       with:
         path: formal/.lake/build
         key: ${{ steps.lean-build-key.outputs.key }}
+        restore-keys: ${{ steps.lean-build-key.outputs.prefix }}
 
     - name: Build model
       working-directory: formal
-      run: lake build
+      run: lake build Esm Adapter esm-lean
 
     - name: Audit registry against the build
       run: python3 scripts/formal-audit.py registry --lean

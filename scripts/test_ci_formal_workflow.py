@@ -15,6 +15,73 @@ MTIME_SCRIPT = Path("scripts/set-julia-precompile-mtimes.py")
 
 
 class FormalWorkflow(unittest.TestCase):
+    def test_build_checks_all_adapter_modules_before_audit(self):
+        steps = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())["jobs"]["lean"]["steps"]
+        restore = next(s for s in steps if s.get("id") == "lean-build-cache")
+        build = next(s for s in steps if s.get("name") == "Build model")
+        audit = next(s for s in steps if s.get("name") == "Audit registry against the build")
+        self.assertLess(steps.index(restore), steps.index(build))
+        self.assertLess(steps.index(build), steps.index(audit))
+        self.assertEqual(build["run"].split(), ["lake", "build", "Esm", "Adapter", "esm-lean"])
+        self.assertIn('globs = ["Adapter.+"]', (ROOT / "formal/lakefile.toml").read_text())
+
+    def test_lean_build_cache_boundaries(self):
+        steps = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())["jobs"]["lean"]["steps"]
+        generate = next(s for s in steps if s.get("id") == "lean-build-key")
+        restore = next(s for s in steps if s.get("id") == "lean-build-cache")
+        self.assertEqual(restore["with"]["key"], "${{ steps.lean-build-key.outputs.key }}")
+        self.assertEqual(
+            restore["with"]["restore-keys"], "${{ steps.lean-build-key.outputs.prefix }}"
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            formal = root / "formal"
+            source = formal / "Adapter" / "Flatten.lean"
+            source.parent.mkdir(parents=True)
+            source.write_text("original")
+            configs = ["lakefile.toml", "lake-manifest.json", "lean-toolchain"]
+            for name in configs:
+                (formal / name).write_text(name)
+
+            output = root / "outputs"
+
+            def keys():
+                subprocess.run(["git", "add", "-A", "formal"], cwd=root, check=True)
+                output.write_text("")
+                subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", generate["run"]],
+                    cwd=root,
+                    check=True,
+                    env=dict(os.environ, GITHUB_OUTPUT=str(output)),
+                )
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertTrue(values["key"].startswith(values["prefix"]))
+                return values["prefix"], values["key"]
+
+            prefix, exact = keys()
+            source.write_text("edited")
+            edited_prefix, edited_key = keys()
+            self.assertEqual(edited_prefix, prefix)
+            self.assertNotEqual(edited_key, exact)
+
+            extra = formal / "Esm.lean"
+            extra.write_text("added")
+            added_prefix, _ = keys()
+            self.assertNotEqual(added_prefix, prefix)
+            extra.unlink()
+            self.assertEqual(keys()[0], prefix)
+            renamed = source.rename(source.with_name("Renamed.lean"))
+            self.assertNotEqual(keys()[0], prefix)
+            renamed.rename(source)
+
+            for name in configs:
+                with self.subTest(config=name):
+                    (formal / name).write_text("changed")
+                    self.assertNotEqual(keys()[0], prefix)
+                    (formal / name).write_text(name)
+
     def test_julia_precompile_mtime_helper_triggers_formal(self):
         workflow = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())
         # PyYAML reads the unquoted `on` key as a boolean.
